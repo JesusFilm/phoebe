@@ -21,6 +21,7 @@ import type {
 } from "../../src/contracts/bench.ts";
 import type { AgentRunRecord } from "../../src/contracts/unit-record.ts";
 import type { LabeledPr, UnitTarget } from "../../src/github-client.ts";
+import { FETCH_ORIGIN_ARGS } from "../../src/git-model.ts";
 import { stubGitHub } from "../../src/github-stub.ts";
 import { selectPipeline } from "../../src/pipeline.ts";
 import type { WorkKindCtx, WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
@@ -367,7 +368,7 @@ function harness(opts: {
     github,
     origin: {
       fetch: () => {
-        git(fx.repoDir, ["fetch", "--quiet", "--prune", "origin"]);
+        git(fx.repoDir, [...FETCH_ORIGIN_ARGS]);
       },
       branchHead: (branch) => asSha(git(fx.repoDir, ["rev-parse", `origin/${branch}`]).trim()),
       commitsBehind: () => 0,

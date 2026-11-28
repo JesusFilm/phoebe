@@ -19,10 +19,12 @@ import {
   addWorktreeForExistingBranch,
   addWorktreeForNewBranch,
   appendTrailerToCommits,
+  BranchNotOnOriginError,
   commitCount,
   defaultGit,
   dirtyFileCount,
   ensureClone,
+  FETCH_ORIGIN_ARGS,
   fetchOrigin,
   listWorktrees,
   lockWorktree,
@@ -244,10 +246,30 @@ describe("git model", () => {
     ]);
   });
 
-  test("fetchOrigin fetches in the clone", () => {
+  // Pruned, so a branch origin deleted leaves no remote-tracking ref behind for a
+  // lease to be built from (#1010).
+  test("fetchOrigin fetches in the clone, pruning deleted branches", () => {
     const { runner, calls } = spyGit();
     fetchOrigin("/data/repo", runner);
-    expect(calls).toEqual([{ args: ["fetch", "origin"], cwd: "/data/repo" }]);
+    expect(calls).toEqual([{ args: ["fetch", "--prune", "origin"], cwd: "/data/repo" }]);
+    expect(FETCH_ORIGIN_ARGS).toEqual(["fetch", "--prune", "origin"]);
+  });
+
+  test("originBranchSha reads the exact remote-tracking ref, and throws a typed error when it is gone", () => {
+    const main = git(repoDir, "rev-parse", "refs/remotes/origin/main").trim();
+    git(repoDir, "update-ref", "refs/remotes/origin/phoebe/nested/below", main);
+    try {
+      expect(originBranchSha(repoDir, asBranchRef("phoebe/nested/below"), testGit)).toBe(main);
+      // `phoebe/nested` is only a prefix of a ref here, not a branch.
+      expect(() => originBranchSha(repoDir, asBranchRef("phoebe/nested"), testGit)).toThrow(
+        BranchNotOnOriginError,
+      );
+      expect(() => originBranchSha(repoDir, asBranchRef("phoebe/gone"), testGit)).toThrow(
+        "origin has no branch `phoebe/gone`",
+      );
+    } finally {
+      git(repoDir, "update-ref", "-d", "refs/remotes/origin/phoebe/nested/below");
+    }
   });
 });
 

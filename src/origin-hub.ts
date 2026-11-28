@@ -12,6 +12,7 @@ import {
   addWorktreeForExistingBranch,
   addWorktreeForNewBranch,
   appendTrailerToCommits,
+  BranchNotOnOriginError,
   commitCount,
   defaultGit,
   dirtyFileCount,
@@ -146,6 +147,21 @@ export function createOriginHub(
       return createOriginHub(config, inContainer, withOutputPrefix(git, echo), opts);
     },
   };
+}
+
+/**
+ * `hub.branchHead(branch)`, or null when origin no longer has the branch. The
+ * fetch prunes (#1010), so a PR merged or closed with its branch deleted
+ * between selection and the end of an agent run has no head to read. Any other
+ * failure still throws.
+ */
+export function branchHeadOnOrigin(hub: OriginHub, branch: BranchRef): Sha | null {
+  try {
+    return hub.branchHead(branch);
+  } catch (error) {
+    if (error instanceof BranchNotOnOriginError) return null;
+    throw error;
+  }
 }
 
 /**

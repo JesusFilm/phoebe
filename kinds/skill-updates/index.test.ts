@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { resolveConfig, type PhoebeConfig } from "../../src/config-schema.ts";
+import { FETCH_ORIGIN_ARGS } from "../../src/git-model.ts";
 import { stubGitHub } from "../../src/github-stub.ts";
 import { selectPipeline } from "../../src/pipeline.ts";
 import { hashSkillFolder, readSkillLock, verifySkills } from "../../src/skill-lock.ts";
@@ -285,7 +286,7 @@ function harness(fx: Fixture, block: Record<string, unknown> = {}): Harness {
       github: stubGitHub({}).forCycle() as unknown as WorkKindRunCtx["github"],
       origin: {
         fetch: () => {
-          git(fx.hub, ["fetch", "--quiet", "--prune", "origin"]);
+          git(fx.hub, [...FETCH_ORIGIN_ARGS]);
         },
         branchHead: () => {
           throw new Error("unused");
@@ -426,6 +427,35 @@ describe("a tag-pinned source", () => {
     const ran = await h.cycle();
     expect(ran.map((u) => [u.action, u.from, u.to])).toEqual([["open", "v1.4.0", "v2.0.0"]]);
     expect(lockAt(fx.checkout(`origin/${BRANCH}`))["alpha"]).toMatchObject({ ref: "v2.0.0" });
+  });
+
+  // #1010: GitHub deletes a merged PR's branch, and the hub clone kept its old
+  // remote-tracking ref. The push lease named that SHA, which origin no longer
+  // held, so every later update for the source was rejected as stale info.
+  test("a merged update whose branch origin deleted: the next update recreates the branch and opens a PR", async () => {
+    const fx = fixture();
+    fx.release(V1_4_0, "v1.4.0");
+    const h = harness(fx);
+    await h.cycle();
+    merge(fx, h, 1);
+    const merged = git(fx.hub, ["rev-parse", `origin/${BRANCH}`]).trim();
+    git(fx.origin, ["update-ref", "-d", `refs/heads/${BRANCH}`]);
+    expect(git(fx.hub, ["rev-parse", `refs/remotes/origin/${BRANCH}`]).trim()).toBe(merged);
+
+    fx.release({ "skills/eng/alpha/SKILL.md": "# alpha\nv2.1\n" }, "v1.4.1");
+    h.clock.now = new Date(h.clock.now.getTime() + DAY);
+    const ran = await h.cycle();
+    expect(ran.map((u) => [u.action, u.from, u.to])).toEqual([["open", "v1.4.0", "v1.4.1"]]);
+    expect(h.github.prs.map((pr) => [pr.number, pr.state])).toEqual([
+      [1, "merged"],
+      [2, "open"],
+    ]);
+    expect(parseMarker(h.github.prs[1]!.body)?.ref).toBe("v1.4.1");
+
+    const pushed = git(fx.origin, ["rev-parse", `refs/heads/${BRANCH}`]).trim();
+    expect(pushed).not.toBe(merged);
+    expect(git(fx.hub, ["rev-parse", `refs/remotes/origin/${BRANCH}`]).trim()).not.toBe(merged);
+    expect(lockAt(fx.checkout(pushed))["alpha"]).toMatchObject({ ref: "v1.4.1" });
   });
 
   test("closing a PR unmerged vetoes its ref; the major still comes, and a newer minor too", async () => {
