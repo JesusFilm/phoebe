@@ -127,7 +127,7 @@ RUN ln -s ../lib/node_modules/renovate/dist/renovate.js /usr/local/bin/renovate
 # so there is no separate digest to carry here: the version pin is the whole
 # control. It runs on the image's own node, which the `chmod` below makes
 # execute-only.
-ARG CLAUDE_CODE_VERSION=2.1.287
+ARG CLAUDE_CODE_VERSION=2.1.332
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 # phoebe:end-provider claude
 
