@@ -92,6 +92,7 @@ import {
 } from "./execution-gate.ts";
 import { defaultGit, type GitRunner } from "./git-model.ts";
 import {
+  branchHeadOnOrigin,
   breakOwnLeases,
   createOriginHub,
   ensureOriginClone,
@@ -1597,7 +1598,10 @@ export function createEngine(options: EngineOptions): Engine {
    * snapshot origin, prepare a worktree on the PR branch, install, optionally
    * prime the tree, run the agent, then re-snapshot origin and count the
    * host-side commits. Only `onResult` differs per work kind (push vs. failure
-   * comment vs. watermark); the worktree is always removed.
+   * comment vs. watermark); the worktree is always removed. A PR branch that
+   * is gone from origin on either snapshot ends the workflow without
+   * `onResult`: the PR was merged or closed, and a push would bring the
+   * branch back (#1010).
    */
   async function runAgentWorkflow(opts: {
     picked: PickedWorkUnit;
@@ -1615,7 +1619,11 @@ export function createEngine(options: EngineOptions): Engine {
     const { scope } = opts;
 
     scope.hub.fetch();
-    const originShaBefore = scope.hub.branchHead(branch);
+    const originShaBefore = branchHeadOnOrigin(scope.hub, branch);
+    if (originShaBefore === null) {
+      scope.echo(`${branch} is gone from origin; the PR was merged or closed since it was picked.`);
+      return;
+    }
 
     const worktreeDir = prepareWorktree({ branch, scope });
     try {
@@ -1644,7 +1652,14 @@ export function createEngine(options: EngineOptions): Engine {
       });
 
       scope.hub.fetch();
-      const originShaAfter = scope.hub.branchHead(branch);
+      const originShaAfter = branchHeadOnOrigin(scope.hub, branch);
+      // Pushing now would create the deleted branch again, so the result is dropped.
+      if (originShaAfter === null) {
+        scope.echo(
+          `${branch} was deleted on origin while the agent ran; the PR was merged or closed. Nothing pushed.`,
+        );
+        return;
+      }
       const localCommitCount = scope.hub.commitCount(worktreeDir, `origin/${branch}..HEAD`);
 
       await opts.onResult({

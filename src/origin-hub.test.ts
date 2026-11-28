@@ -14,7 +14,13 @@ import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { asBranchRef } from "./branded.ts";
 import { resolveConfig } from "./config-schema.ts";
 import type { GitRunner } from "./git-model.ts";
-import { breakOwnLeases, createOriginHub, requiresOriginClone } from "./origin-hub.ts";
+import {
+  branchHeadOnOrigin,
+  breakOwnLeases,
+  createOriginHub,
+  requiresOriginClone,
+  type OriginHub,
+} from "./origin-hub.ts";
 import { formatLeaseReason } from "./worktree-lease.ts";
 
 const IDENTITY = [
@@ -92,6 +98,33 @@ describe("commitsBehind", () => {
 
   test("reads zero for a branch level with its upstream", () => {
     expect(hub().commitsBehind(asBranchRef("main"), "main")).toBe(0);
+  });
+});
+
+// The fetch prunes (#1010), so a PR merged with its branch deleted leaves no
+// remote-tracking ref. The PR workflow reads that as "gone", not as a crash.
+describe("branchHeadOnOrigin", () => {
+  test("reads the head of a branch origin has", () => {
+    const h = hub();
+    expect(branchHeadOnOrigin(h, FEATURE)).toBe(h.branchHead(FEATURE));
+  });
+
+  test("is null for a branch pruned from the clone, where branchHead throws", () => {
+    const h = hub();
+    const gone = asBranchRef("phoebe/issue-1010");
+    expect(() => h.branchHead(gone)).toThrow("origin has no branch");
+    expect(branchHeadOnOrigin(h, gone)).toBeNull();
+  });
+
+  test("still throws any other failure", () => {
+    const broken = {
+      branchHead: () => {
+        throw new Error("not a git repository");
+      },
+    };
+    expect(() => branchHeadOnOrigin(broken as unknown as OriginHub, FEATURE)).toThrow(
+      "not a git repository",
+    );
   });
 });
 

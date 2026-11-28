@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import type { UnitRecord } from "../../src/contracts/unit-record.ts";
 import { resolveConfig } from "../../src/config-schema.ts";
 import type { MentioningPr, UnitTarget } from "../../src/github-client.ts";
+import { FETCH_ORIGIN_ARGS } from "../../src/git-model.ts";
 import { stubGitHub } from "../../src/github-stub.ts";
 import { selectPipeline } from "../../src/pipeline.ts";
 import type { WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
@@ -214,7 +215,7 @@ function harness(opts: {
     github,
     origin: {
       fetch: () => {
-        git(fx.repoDir, ["fetch", "--quiet", "--prune", "origin"]);
+        git(fx.repoDir, [...FETCH_ORIGIN_ARGS]);
       },
       branchHead: () => {
         throw new Error("unused");

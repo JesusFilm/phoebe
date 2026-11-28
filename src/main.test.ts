@@ -14,7 +14,7 @@
 // any method a test did not declare, so a cycle that reaches further than the
 // test says fails loudly instead of quietly finding no work. `stubGit` below
 // answers the three commands the selection path issues — `fetch origin`,
-// `rev-parse origin/<branch>` and the `rev-list --count` behind-check — and
+// the `for-each-ref` branch-head read and the `rev-list --count` behind-check — and
 // records every call, so "no worktree, no push" is an assertion rather than a
 // hope.
 
@@ -320,6 +320,7 @@ function stubGit(
   behind: Record<string, number> = {},
   dirtyPaths: readonly string[] = [],
   worktreeList = "",
+  gone: readonly string[] = [],
 ): { git: GitRunner; calls: string[][] } {
   const calls: string[][] = [];
   const leases = parseLeases(worktreeList);
@@ -350,11 +351,15 @@ function stubGit(
     // `status --porcelain` — what the readonly workspace's boundary check
     // (#397) asks of a tree the engine is about to delete.
     if (args[0] === "status") return dirtyPaths.map((path) => ` M ${path}`).join("\n");
-    if (args[0] === "rev-parse") {
-      const ref = (args[1] ?? "").replace(/^origin\//, "");
-      const found = shas[ref];
+    // `for-each-ref --format=... refs/remotes/origin/<branch>` — the branch-head read.
+    if (args[0] === "for-each-ref") {
+      const refname = args[2] ?? "";
+      const branch = refname.replace(/^refs\/remotes\/origin\//, "");
+      // A branch origin deleted: the pruning fetch left no ref, so no line (#1010).
+      if (gone.includes(branch)) return "";
+      const found = shas[branch];
       if (!found) throw new Error(`stubGit: no sha declared for \`git ${args.join(" ")}\``);
-      return `${found}\n`;
+      return `${refname} ${found}\n`;
     }
     throw new Error(`stubGit: unexpected \`git ${args.join(" ")}\``);
   };
@@ -365,7 +370,7 @@ async function runCycle(opts: {
   github: GitHubStubOverrides;
   /** This engine's config — the whole point of #280 is that it is an argument. */
   config?: Partial<PhoebeUserConfig>;
-  /** What `git rev-parse origin/<ref>` answers, keyed by ref. */
+  /** The SHA `refs/remotes/origin/<ref>` is at, keyed by ref. */
   shas?: Record<string, Sha>;
   env?: NodeJS.ProcessEnv;
   run?: Partial<EngineRunOptions>;
@@ -381,6 +386,8 @@ async function runCycle(opts: {
   dirtyPaths?: readonly string[];
   /** What `git worktree list --porcelain` answers — the worktree leases (#418). */
   worktreeList?: string;
+  /** Branches the pruning fetch removed: no remote-tracking ref to read (#1010). */
+  gone?: readonly string[];
   /** Which pipeline this engine is (#418); defaults to the reserved `work`. */
   pipeline?: string;
   /** The deployment's name (#686); null builds the engine without one. */
@@ -397,6 +404,7 @@ async function runCycle(opts: {
     opts.behind ?? {},
     opts.dirtyPaths ?? [],
     opts.worktreeList ?? "",
+    opts.gone ?? [],
   );
   const events: UnitRef[] = [];
   const records = opts.records ?? [];
@@ -1781,7 +1789,7 @@ describe("--dry-run", () => {
     );
     // No worktree, no push: discovery reads origin and nothing else. Every
     // GitHub write is unstubbed, so one attempted comment would have thrown.
-    expect(result.gitCalls.map((args) => args[0])).toEqual(["fetch", "rev-parse"]);
+    expect(result.gitCalls.map((args) => args[0])).toEqual(["fetch", "for-each-ref"]);
     // Nothing was started, so nothing was observed as started.
     expect(result.events).toEqual([]);
     // And nothing ran, so the unit history stays empty (#926).
@@ -2825,6 +2833,76 @@ describe("what an agent's own lines carry", () => {
     });
     await agentLines(undefined, { spawnAgent, runOpts: { signal: AbortSignal.abort() } });
     expect(killed).toEqual(["SIGTERM"]);
+  });
+});
+
+// The fetch prunes (#1010), so a PR merged with its branch deleted after it
+// was picked has no remote-tracking ref left. The PR workflow reads that as the
+// PR being gone, not as a crash, and builds no tree a push would bring back.
+describe("a PR workflow on a branch origin deleted", () => {
+  test("ends before the worktree, the agent and onResult", async () => {
+    const dataBase = tenantRoot();
+    const promptFile = join(dataBase, "nudge-prompt.md");
+    writeFileSync(promptFile, "Nudge PR {{DEFAULT_BRANCH}}.");
+    const results: unknown[] = [];
+    const spawned: string[] = [];
+    const definition: AnyWorkKindDefinition = {
+      name: "nudge",
+      oneShotEligible: true,
+      promptFile,
+      workspace: "worktree",
+      report: {
+        noun: "stale PR(s)",
+        describe: (unit: { prNumber: number }) => `stale-PR nudge for PR #${unit.prNumber}`,
+      },
+      fetch: (ctx) => Promise.resolve({ prs: ctx.github.openPrs() }),
+      select: (gathered: { prs: { number: number; headRefName: BranchRef }[] }) => {
+        const pick = gathered.prs[0] ?? null;
+        return {
+          unit: pick
+            ? { ref: `pr:${pick.number}`, prNumber: Number(pick.number), branch: pick.headRefName }
+            : null,
+          skipped: [],
+          total: gathered.prs.length,
+        };
+      },
+      run: (unit: { prNumber: number; branch: BranchRef }, ctx: WorkKindRunCtx) =>
+        ctx.agent.prWorkflow({
+          pr: { prNumber: asPrNumber(unit.prNumber), headRefName: unit.branch },
+          promptArgs: {},
+          onResult: (outcome) => {
+            results.push(outcome);
+          },
+        }),
+    };
+    const result = await runCycle({
+      config: { workOrder: ["nudge"] },
+      customKinds: [{ name: "nudge", definition, options: undefined }],
+      dataBase,
+      gone: [issueBranch(4)],
+      spawnAgent: (file) => {
+        spawned.push(file);
+        throw new Error("no agent should start");
+      },
+      github: {
+        ...prWorld([{ number: 44, issueNumber: 4 }]),
+        resolveLogin: () => PHOEBE_LOGIN,
+        newestUnitMarkerAuthor: () => PHOEBE_LOGIN,
+      },
+      env: { GH_TOKEN: "t" },
+      inContainer: true,
+      run: { runOnce: true, dryRun: false },
+    });
+
+    expect(results).toEqual([]);
+    expect(spawned).toEqual([]);
+    expect(result.lines).toContain(
+      `${TAG}[nudge pr:44] ${issueBranch(4)} is gone from origin; the PR was merged or closed since it was picked.`,
+    );
+    const writes = result.gitCalls.filter(
+      (args) => args[0] === "push" || (args[0] === "worktree" && args[1] === "add"),
+    );
+    expect(writes).toEqual([]);
   });
 });
 

@@ -150,18 +150,28 @@ export function ensureClone(
 // gone remote) still fails ~10s later into the caller's existing recovery.
 const FETCH_RETRY_SCHEDULE_MS = [2_000, 8_000];
 
+/**
+ * The hub's fetch. `--prune` drops the remote-tracking ref of every branch
+ * origin no longer has (#1010), so a ref under `refs/remotes/origin/` always
+ * names a branch that exists. Without it a merged-and-deleted branch keeps its
+ * old ref forever, and a lease built from it names a SHA origin does not hold.
+ * Pruning touches only remote-tracking refs, never local branches or worktrees.
+ * Test fakes for the hub's fetch run these same arguments.
+ */
+export const FETCH_ORIGIN_ARGS: readonly string[] = ["fetch", "--prune", "origin"];
+
 export function fetchOrigin(
   repoDir: string,
   git: GitRunner = defaultGit,
   sleepSync?: SleepSync,
   warn: (line: string) => void = (line) => console.warn(`[phoebe] ${line}`),
 ): void {
-  withBackoffSync(() => git(["fetch", "origin"], { cwd: repoDir, stdio: "inherit" }), {
+  withBackoffSync(() => git([...FETCH_ORIGIN_ARGS], { cwd: repoDir, stdio: "inherit" }), {
     scheduleMs: FETCH_RETRY_SCHEDULE_MS,
     isRetryable: () => true,
     onRetry: (_error, delayMs, retry) => {
       warn(
-        `\`git fetch origin\` failed — retrying in ${delayMs / 1000}s ` +
+        `\`git ${FETCH_ORIGIN_ARGS.join(" ")}\` failed — retrying in ${delayMs / 1000}s ` +
           `(retry ${retry}/${FETCH_RETRY_SCHEDULE_MS.length}).`,
       );
     },
@@ -169,12 +179,41 @@ export function fetchOrigin(
   });
 }
 
+/**
+ * The hub clone has no remote-tracking ref for `branch`: origin deleted it (the
+ * fetch prunes, #1010), or it was never pushed. Typed so a caller that can
+ * expect a branch to vanish under it, such as a PR merged mid-run, can tell
+ * this from a broken clone.
+ */
+export class BranchNotOnOriginError extends Error {
+  readonly branch: BranchRef;
+
+  constructor(branch: BranchRef) {
+    super(`origin has no branch \`${branch}\`: it was deleted there, or never pushed.`);
+    this.name = "BranchNotOnOriginError";
+    this.branch = branch;
+  }
+}
+
+/**
+ * The SHA `refs/remotes/origin/<branch>` is at, as of the last fetch. Throws
+ * {@link BranchNotOnOriginError} when there is no such ref. `for-each-ref`
+ * rather than `rev-parse`: a missing ref is an empty answer, not a failure, so
+ * any error git does raise is a real one.
+ */
 export function originBranchSha(
   repoDir: string,
   branch: BranchRef,
   git: GitRunner = defaultGit,
 ): Sha {
-  return asSha(git(["rev-parse", `origin/${branch}`], { cwd: repoDir }).trim());
+  const ref = `refs/remotes/origin/${branch}`;
+  // A pattern also matches the refs below it (`origin/a` matches `origin/a/b`),
+  // so the line is picked by its exact refname.
+  const line = git(["for-each-ref", "--format=%(refname) %(objectname)", ref], { cwd: repoDir })
+    .split("\n")
+    .find((entry) => entry.startsWith(`${ref} `));
+  if (line === undefined) throw new BranchNotOnOriginError(branch);
+  return asSha(line.slice(ref.length + 1).trim());
 }
 
 /** Filesystem-safe worktree directory name for a branch. */
