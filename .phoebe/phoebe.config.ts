@@ -181,6 +181,16 @@ export const config = defineConfig({
   // pipeline of its own, like the dependency kinds, so a scan never waits
   // behind `work`'s slot.
   //
+  // Dogfood for the observer kind (#924): it reads the other pipelines' unit
+  // history, groups the units that went wrong into findings, and files each as
+  // a PR or issue labelled `phoebe:observer`, never the ready label, so nothing
+  // changes until a maintainer merges one. It runs only when asked, from the
+  // console's Run observer button, `phoebe observe` or `POST /api/observe`; no
+  // `every`, so it never runs on its own. The observer refuses a pipeline that
+  // runs any other kind, hence `observe` of its own. Model, effort, `lookback`,
+  // `mode` and `maxProposals` stay at their defaults. See docs/work-kinds.md →
+  // observer.
+  //
   pipelines: {
     dependencies: {
       pollIntervalMs: 600_000,
@@ -208,6 +218,11 @@ export const config = defineConfig({
           path: "phoebe-agent/kinds/skill-updates",
           labels: ["skip-changeset"],
         },
+      },
+    },
+    observe: {
+      kinds: {
+        observer: { path: "phoebe-agent/kinds/observer" },
       },
     },
     intake: {
