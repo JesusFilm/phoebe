@@ -30,7 +30,6 @@ export function RunObserver({
   const [asked, setAsked] = useState<Record<string, string>>({});
 
   const running = useRef<Record<string, string | null>>({});
-  const runningKey = targets.map((target) => `${target.label}=${target.runningSince}`).join("|");
   useEffect(() => {
     let settled = false;
     for (const target of targets) {
@@ -38,16 +37,17 @@ export function RunObserver({
       if (before !== null && target.runningSince === null) settled = true;
       running.current[target.label] = target.runningSince;
     }
-    const seen = targets.filter((target) => target.runningSince !== null);
-    if (seen.length > 0) {
-      setAsked((previous) => {
-        const next = { ...previous };
-        for (const target of seen) delete next[target.label];
-        return next;
-      });
-    }
+    setAsked((previous) => {
+      const shown = targets.filter(
+        (target) => target.runningSince !== null && target.label in previous,
+      );
+      if (shown.length === 0) return previous;
+      const next = { ...previous };
+      for (const target of shown) delete next[target.label];
+      return next;
+    });
     if (settled) onSettled();
-  }, [runningKey]);
+  }, [targets, onSettled]);
 
   if (targets.length === 0) return null;
 
