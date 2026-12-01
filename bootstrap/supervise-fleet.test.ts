@@ -812,10 +812,12 @@ describe("superviseFleet — solo's one pipeline", () => {
     expect(h.entries).toHaveLength(1);
   });
 
-  test("a relaunch that cannot resolve the engine retries instead of exiting", async () => {
+  async function drainedOntoUnreachableEngine(failing: ReadonlySet<number>) {
+    const attempts: number[] = [];
     const h = soloHarness({
       launch: async (attempt) => {
-        if (attempt === 1 || attempt === 2) throw new Error("network is down");
+        attempts.push(attempt);
+        if (failing.has(attempt)) throw new Error("network is down");
         return {
           entry: `/engine/${attempt}/src/cli.ts`,
           sha: SHA_A,
@@ -835,17 +837,37 @@ describe("superviseFleet — solo's one pipeline", () => {
     await settle();
     h.children[0]?.exit();
     await settle();
+    return { ...h, attempts };
+  }
 
-    expect(h.entries).toHaveLength(1);
-
-    h.tick();
-    await settle();
-    expect(h.entries).toEqual(["/engine/0/src/cli.ts", "/engine/3/src/cli.ts"]);
-
+  async function stopAfterRelaunch(h: ReturnType<typeof soloHarness>): Promise<void> {
     h.requestStop();
     await settle();
     h.children[1]?.exit();
     await h.result;
+  }
+
+  test("a relaunch that cannot resolve the engine retries at once when the drained child's exit wakes the loop", async () => {
+    const h = await drainedOntoUnreachableEngine(new Set([1]));
+
+    expect(h.attempts).toEqual([0, 1, 2]);
+    expect(h.entries).toEqual(["/engine/0/src/cli.ts", "/engine/2/src/cli.ts"]);
+
+    await stopAfterRelaunch(h);
+  });
+
+  test("a relaunch whose immediate retry also fails retries at the poll cadence instead of exiting", async () => {
+    const h = await drainedOntoUnreachableEngine(new Set([1, 2]));
+
+    expect(h.attempts).toEqual([0, 1, 2]);
+    expect(h.entries).toHaveLength(1);
+
+    h.tick();
+    await settle();
+    expect(h.attempts).toEqual([0, 1, 2, 3]);
+    expect(h.entries).toEqual(["/engine/0/src/cli.ts", "/engine/3/src/cli.ts"]);
+
+    await stopAfterRelaunch(h);
   });
 
   test("a failure on the very first launch is fatal — a bad config fails loudly", async () => {
