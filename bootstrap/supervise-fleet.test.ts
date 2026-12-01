@@ -601,7 +601,7 @@ const patientDrainTimer: DrainTimer = () => ({
 function soloHarness(
   options: {
     launch?: (attempt: number) => Promise<LaunchedEngine> | LaunchedEngine;
-    decide?: (run: FleetRun) => PipelineExitAction;
+    decide?: (run: FleetRun, backoffMs: number) => PipelineExitAction;
   } = {},
 ) {
   const clock = gatedClock();
@@ -656,7 +656,7 @@ function soloHarness(
     onRunTick: (tick) => ticks.push(tick.elapsedMs),
     onEngineChange: (reason) => relaunches.push(reason),
     pipelineExit: {
-      decide: (run) => options.decide?.(run) ?? "exit",
+      decide: (run, backoffMs) => options.decide?.(run, backoffMs) ?? "exit",
       propagateOnStop: true,
     },
   });
@@ -961,6 +961,22 @@ describe("superviseFleet — solo's one pipeline", () => {
     await settle();
     h.children[1]?.exit();
     await h.result;
+  });
+
+  test("the policy is told the backoff the supervisor was given", async () => {
+    const backoffs: number[] = [];
+    const h = soloHarness({
+      decide: (_run, backoffMs) => {
+        backoffs.push(backoffMs);
+        return "exit";
+      },
+    });
+    await settle();
+
+    h.children[0]?.exit({ code: 1, signal: null });
+    await h.result;
+
+    expect(backoffs).toEqual([500]);
   });
 
   test("a stop landing during the crash backoff does not respawn into a shutdown", async () => {

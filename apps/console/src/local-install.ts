@@ -1,5 +1,5 @@
 import { MAX_RUN_LINES } from "phoebe-agent/contracts";
-import { spendCrossingText, spendReleaseText } from "../../../src/contracts/spend.ts";
+import { spendCrossingText, spendReleaseText } from "phoebe-agent/contracts/spend";
 import type {
   CompanionEnvironment,
   ConfigEditValue,

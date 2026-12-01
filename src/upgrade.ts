@@ -1,8 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { engineBaseDir } from "../bootstrap/engine-base-dir.mjs";
 import { readEngineSource, type ResolvedEngineSource } from "../bootstrap/engine-source.ts";
 import {
   buildAuthenticatedRepoUrl,
@@ -561,17 +561,13 @@ export type RunUpgradeOptions = {
   deps?: UpgradeDeps;
 };
 
-function defaultEngineBaseDir(): string {
-  return process.env["PHOEBE_ENGINE_DIR"] ?? join(tmpdir(), "phoebe-agent");
-}
-
 function defaultRunMigrations(opts: {
   source: GithubSource;
   configPath: string;
   token: string | undefined;
 }): number | null {
   const { entry } = materializeGithubEngine(opts.source, {
-    baseDir: defaultEngineBaseDir(),
+    baseDir: engineBaseDir(),
     token: opts.token,
   });
   const migrationsIndex = join(dirname(entry), "migrations", "index.ts");
