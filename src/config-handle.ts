@@ -1,3 +1,12 @@
+import type {
+  ExportDefaultDeclaration,
+  Expression,
+  File,
+  Node,
+  ObjectExpression,
+  ObjectProperty,
+  Statement,
+} from "@babel/types";
 import { parse } from "./migrations/vendor/babel-parser.mjs";
 import type { ConfigEditValue } from "./contracts/config-edit.ts";
 
@@ -108,9 +117,9 @@ export function workKindInstruction(kind: string): string {
  */
 export const REASON_WORKORDER_NOT_FOUND = "`workOrder` field not found in config";
 
-type BNode = any;
+type ParsedFile = File & { errors: readonly { message: string }[] };
 
-function unwrapTs(node: BNode): BNode {
+function unwrapTs(node: Node): Node {
   while (
     node.type === "TSAsExpression" ||
     node.type === "TSSatisfiesExpression" ||
@@ -121,50 +130,52 @@ function unwrapTs(node: BNode): BNode {
   return node;
 }
 
-function propKeyName(key: BNode): string | null {
-  if (key.type === "Identifier") return key.name as string;
-  if (key.type === "StringLiteral") return key.value as string;
+function propKeyName(key: Node): string | null {
+  if (key.type === "Identifier") return key.name;
+  if (key.type === "StringLiteral") return key.value;
   if (key.type === "NumericLiteral") return String(key.value);
   return null;
 }
 
-type ResolvedConfig = { ok: true; configObj: BNode };
+type ResolvedConfig = { ok: true; configObj: ObjectExpression };
 type ResolveFailure = { ok: false; reason: string };
 
 function resolveConfigObject(source: string): ResolvedConfig | ResolveFailure {
-  let ast: BNode;
+  let ast: ParsedFile;
   try {
     ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
   } catch (e) {
     return { ok: false, reason: `parse error: ${e instanceof Error ? e.message : String(e)}` };
   }
 
-  const errors = ast.errors as Array<{ message: string }>;
-  if (errors.length > 0) {
-    return { ok: false, reason: `parse error: ${errors[0]!.message}` };
+  const firstError = ast.errors[0];
+  if (firstError !== undefined) {
+    return { ok: false, reason: `parse error: ${firstError.message}` };
   }
 
-  const body = ast.program.body as BNode[];
+  const body: Statement[] = ast.program.body;
 
-  let expr: BNode;
+  let expr: Node;
   let configVarName: string | null = null;
 
-  const defaultExportNode = body.find((n: BNode) => n.type === "ExportDefaultDeclaration");
+  const defaultExportNode = body.find(
+    (n): n is ExportDefaultDeclaration => n.type === "ExportDefaultDeclaration",
+  );
   if (defaultExportNode) {
     expr = defaultExportNode.declaration;
   } else {
-    let namedInit: BNode | null = null;
+    let namedInit: Expression | null = null;
     for (const stmt of body) {
       if (
         stmt.type === "ExportNamedDeclaration" &&
         stmt.declaration?.type === "VariableDeclaration"
       ) {
-        for (const decl of stmt.declaration.declarations as BNode[]) {
-          if (decl.id?.type === "Identifier" && (decl.id.name as string) === "config") {
+        for (const decl of stmt.declaration.declarations) {
+          if (decl.id.type === "Identifier" && decl.id.name === "config") {
             if (!decl.init) {
               return { ok: false, reason: "`config` has no initializer" };
             }
-            namedInit = decl.init as BNode;
+            namedInit = decl.init;
             configVarName = "config";
             break;
           }
@@ -179,10 +190,10 @@ function resolveConfigObject(source: string): ResolvedConfig | ResolveFailure {
   }
 
   if (expr.type === "Identifier") {
-    const varName = expr.name as string;
+    const varName = expr.name;
     configVarName = varName;
 
-    let init: BNode | null = null;
+    let init: Expression | null = null;
     outer: for (const stmt of body) {
       const varDecl =
         stmt.type === "VariableDeclaration"
@@ -192,8 +203,8 @@ function resolveConfigObject(source: string): ResolvedConfig | ResolveFailure {
             ? stmt.declaration
             : null;
       if (varDecl) {
-        for (const decl of varDecl.declarations as BNode[]) {
-          if (decl.id?.type === "Identifier" && (decl.id.name as string) === varName) {
+        for (const decl of varDecl.declarations) {
+          if (decl.id.type === "Identifier" && decl.id.name === varName) {
             if (!decl.init) {
               return { ok: false, reason: `\`${varName}\` has no initializer` };
             }
@@ -217,11 +228,11 @@ function resolveConfigObject(source: string): ResolvedConfig | ResolveFailure {
         if (
           left.type === "MemberExpression" &&
           left.object.type === "Identifier" &&
-          (left.object.name as string) === vn
+          left.object.name === vn
         ) {
           const propText =
             left.property.type === "Identifier"
-              ? (left.property.name as string)
+              ? left.property.name
               : source.slice(left.property.start as number, left.property.end as number);
           return {
             ok: false,
@@ -236,17 +247,17 @@ function resolveConfigObject(source: string): ResolvedConfig | ResolveFailure {
 
   if (expr.type === "CallExpression") {
     const callee = expr.callee;
-    if (callee.type !== "Identifier" || (callee.name as string) !== "defineConfig") {
+    if (callee.type !== "Identifier" || callee.name !== "defineConfig") {
       return {
         ok: false,
         reason: "default export is a call expression but not `defineConfig(...)`",
       };
     }
-    const args = expr.arguments as BNode[];
-    if (args.length !== 1) {
+    const [arg, ...extraArgs] = expr.arguments;
+    if (arg === undefined || extraArgs.length > 0) {
       return { ok: false, reason: "`defineConfig` called with wrong number of arguments" };
     }
-    expr = unwrapTs(args[0]);
+    expr = unwrapTs(arg);
     if (expr.type !== "ObjectExpression") {
       return { ok: false, reason: "`defineConfig` argument is not an inline object literal" };
     }
@@ -262,16 +273,13 @@ function resolveConfigObject(source: string): ResolvedConfig | ResolveFailure {
   return { ok: true, configObj: expr };
 }
 
-function objectShapeReason(obj: BNode, label: string): string | null {
+function objectShapeReason(obj: ObjectExpression, label: string): string | null {
   const seenKeys = new Set<string>();
-  for (const prop of obj.properties as BNode[]) {
-    if (prop.type === "SpreadElement" || prop.type === "RestElement") {
+  for (const prop of obj.properties) {
+    if (prop.type === "SpreadElement") {
       return `${label} contains a spread element (\`...\`)`;
     }
-    if (prop.type !== "ObjectProperty" && prop.type !== "ObjectMethod") {
-      return `${label} contains an unexpected property type: ${prop.type as string}`;
-    }
-    if (prop.computed as boolean) {
+    if (prop.computed) {
       return `${label} contains a computed key`;
     }
     const keyName = propKeyName(prop.key);
@@ -286,27 +294,27 @@ function objectShapeReason(obj: BNode, label: string): string | null {
   return null;
 }
 
-function findProp(configObj: BNode, key: string): BNode | null {
-  for (const prop of configObj.properties as BNode[]) {
+function findProp(configObj: ObjectExpression, key: string): ObjectProperty | null {
+  for (const prop of configObj.properties) {
     if (prop.type === "ObjectProperty" && propKeyName(prop.key) === key) return prop;
   }
   return null;
 }
 
-function extractLiteral(outer: BNode): LiteralValue | undefined {
+function extractLiteral(outer: Node): LiteralValue | undefined {
   const node = unwrapTs(outer);
-  if (node.type === "StringLiteral") return node.value as string;
-  if (node.type === "NumericLiteral") return node.value as number;
-  if (node.type === "BooleanLiteral") return node.value as boolean;
+  if (node.type === "StringLiteral") return node.value;
+  if (node.type === "NumericLiteral") return node.value;
+  if (node.type === "BooleanLiteral") return node.value;
   if (node.type === "NullLiteral") return null;
   if (node.type === "ArrayExpression") {
-    const elements = (node.elements as (BNode | null)[]).map((element) =>
-      element === null ? null : unwrapTs(element),
-    );
-    if (elements.some((element) => element === null || element.type !== "StringLiteral")) {
-      return undefined;
+    const values: string[] = [];
+    for (const element of node.elements) {
+      const inner = element === null ? null : unwrapTs(element);
+      if (inner === null || inner.type !== "StringLiteral") return undefined;
+      values.push(inner.value);
     }
-    return elements.map((element) => (element as BNode).value as string);
+    return values;
   }
   return undefined;
 }
@@ -326,7 +334,7 @@ export function editConfigGetField(source: string, key: string): GetFieldResult 
   const prop = findProp(resolved.configObj, key);
   if (!prop) return { ok: true, found: false };
 
-  const valueNode: BNode = prop.value;
+  const valueNode = prop.value;
   const raw = source.slice(valueNode.start as number, valueNode.end as number);
   const literal = extractLiteral(valueNode);
   return { ok: true, found: true, raw, literal };
@@ -345,7 +353,7 @@ export function editConfigGetFieldAt(source: string, path: readonly string[]): G
   if (!located.ok) return located;
   if (!located.found) return { ok: true, found: false };
 
-  const valueNode: BNode = located.prop.value;
+  const valueNode = located.prop.value;
   const raw = source.slice(valueNode.start as number, valueNode.end as number);
   return { ok: true, found: true, raw, literal: extractLiteral(valueNode) };
 }
@@ -368,10 +376,10 @@ export function editConfigSetField(
   const serialized = serializeLiteral(value);
 
   if (prop) {
-    if (prop.shorthand as boolean) {
+    if (prop.shorthand) {
       return { ok: false, reason: `property "${key}" is a shorthand — cannot overwrite` };
     }
-    const valueNode: BNode = prop.value;
+    const valueNode = prop.value;
     if (extractLiteral(valueNode) === undefined) {
       return {
         ok: false,
@@ -450,12 +458,12 @@ export function editConfigAppendWorkKind(source: string, kind: string): ConfigEd
     return { ok: false, reason: REASON_WORKORDER_NOT_FOUND };
   }
 
-  const arrayNode: BNode = workOrderProp.value;
+  const arrayNode = workOrderProp.value;
   if (arrayNode.type !== "ArrayExpression") {
     return { ok: false, reason: "`workOrder` is not a plain array literal" };
   }
 
-  const elements = arrayNode.elements as BNode[];
+  const elements = arrayNode.elements;
 
   for (const elem of elements) {
     if (elem === null) {
@@ -472,7 +480,7 @@ export function editConfigAppendWorkKind(source: string, kind: string): ConfigEd
     }
   }
 
-  if (elements.some((e: BNode) => (e.value as string) === kind)) {
+  if (elements.some((e) => e?.type === "StringLiteral" && e.value === kind)) {
     return { ok: true, content: source };
   }
 
@@ -551,7 +559,7 @@ function excerpt(text: string): string {
   return oneLine.length > 60 ? `${oneLine.slice(0, 57)}...` : oneLine;
 }
 
-function nonStaticReason(node: BNode, source: string, label: string): string | null {
+function nonStaticReason(node: Node, source: string, label: string): string | null {
   const inner = unwrapTs(node);
   switch (inner.type) {
     case "StringLiteral":
@@ -560,11 +568,11 @@ function nonStaticReason(node: BNode, source: string, label: string): string | n
     case "NullLiteral":
       return null;
     case "UnaryExpression":
-      return (inner.operator as string) === "-" && inner.argument.type === "NumericLiteral"
+      return inner.operator === "-" && inner.argument.type === "NumericLiteral"
         ? null
         : `${label} holds a computed value (\`${excerpt(source.slice(inner.start as number, inner.end as number))}\`)`;
     case "ArrayExpression":
-      for (const element of inner.elements as BNode[]) {
+      for (const element of inner.elements) {
         if (element === null) return `${label} contains an elision (empty slot)`;
         if (element.type === "SpreadElement") {
           return `${label} contains a spread element (\`...\`)`;
@@ -576,9 +584,10 @@ function nonStaticReason(node: BNode, source: string, label: string): string | n
     case "ObjectExpression": {
       const shape = objectShapeReason(inner, label);
       if (shape !== null) return shape;
-      for (const prop of inner.properties as BNode[]) {
+      for (const prop of inner.properties) {
+        if (prop.type === "SpreadElement") return `${label} contains a spread element (\`...\`)`;
         if (prop.type === "ObjectMethod") return `${label} contains a method`;
-        if (prop.shorthand as boolean) return `${label} contains a shorthand property`;
+        if (prop.shorthand) return `${label} contains a shorthand property`;
         const reason = nonStaticReason(prop.value, source, label);
         if (reason !== null) return reason;
       }
@@ -592,9 +601,13 @@ function nonStaticReason(node: BNode, source: string, label: string): string | n
 type LocatedProp =
   | { ok: false; reason: string }
   | { ok: true; found: false }
-  | { ok: true; found: true; parent: BNode; prop: BNode };
+  | { ok: true; found: true; parent: ObjectExpression; prop: ObjectProperty };
 
-function locatePath(source: string, configObj: BNode, path: readonly string[]): LocatedProp {
+function locatePath(
+  source: string,
+  configObj: ObjectExpression,
+  path: readonly string[],
+): LocatedProp {
   let obj = configObj;
   for (let i = 0; i < path.length; i++) {
     const prop = findProp(obj, path[i]!);
@@ -692,7 +705,7 @@ export function editConfigMoveField(
   const located = locatePath(source, resolved.configObj, from);
   if (!located.ok) return located;
   if (!located.found) return { ok: false, reason: `${fromLabel} not found in config` };
-  if (located.prop.shorthand as boolean) {
+  if (located.prop.shorthand) {
     return { ok: false, reason: `${fromLabel} is a shorthand property — cannot move` };
   }
 
@@ -705,7 +718,7 @@ export function editConfigMoveField(
     return { ok: false, reason: `\`${to.join(".")}\` already exists — keep one of the two` };
   }
 
-  const valueNode: BNode = located.prop.value;
+  const valueNode = located.prop.value;
   const valueSource = source.slice(valueNode.start as number, valueNode.end as number);
   const originIndent = lineIndentAt(source, located.prop.start as number);
   const without = removeProp(source, located.parent, located.prop);
@@ -742,10 +755,10 @@ export function editConfigSetFieldAt(
   const serialized = serializeLiteral(value);
   if (!located.found) return insertAtPath(source, path, serialized, "");
 
-  if (located.prop.shorthand as boolean) {
+  if (located.prop.shorthand) {
     return { ok: false, reason: `${label} is a shorthand property — cannot overwrite` };
   }
-  const valueNode: BNode = unwrapTs(located.prop.value);
+  const valueNode = unwrapTs(located.prop.value);
   if (extractLiteral(valueNode) === undefined) {
     return {
       ok: false,
@@ -754,7 +767,7 @@ export function editConfigSetFieldAt(
         `(\`${excerpt(source.slice(valueNode.start as number, valueNode.end as number))}\`)`,
     };
   }
-  const outer: BNode = located.prop.value;
+  const outer = located.prop.value;
   return {
     ok: true,
     content:
@@ -809,11 +822,16 @@ export function editConfigListKeys(
   return {
     ok: true,
     found: true,
-    keys: (value.properties as BNode[]).map((prop) => propKeyName(prop.key)!),
+    keys: value.properties.flatMap((prop) =>
+      prop.type === "SpreadElement" ? [] : [propKeyName(prop.key)!],
+    ),
   };
 }
 
-function objectIndent(source: string, obj: BNode): { multiLine: boolean; elemIndent: string } {
+function objectIndent(
+  source: string,
+  obj: ObjectExpression,
+): { multiLine: boolean; elemIndent: string } {
   const objSource = source.slice(obj.start as number, obj.end as number);
   const innerSource = objSource.slice(1, objSource.length - 1);
   if (!innerSource.includes("\n")) return { multiLine: false, elemIndent: "" };
@@ -823,7 +841,7 @@ function objectIndent(source: string, obj: BNode): { multiLine: boolean; elemInd
     objSource.slice(lastNlBeforeClose + 1, objSource.length - 1).match(/^(\s*)/)?.[1] ?? "";
 
   let elemIndent = `${closingIndent}  `;
-  const props = obj.properties as BNode[];
+  const props = obj.properties;
   if (props.length > 0) {
     const lastProp = props[props.length - 1]!;
     const lineStart = source.lastIndexOf("\n", (lastProp.start as number) - 1) + 1;
@@ -837,11 +855,16 @@ function propertyKeySource(key: string): string {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? key : JSON.stringify(key);
 }
 
-function insertProperty(source: string, obj: BNode, rawKey: string, valueSource: string): string {
+function insertProperty(
+  source: string,
+  obj: ObjectExpression,
+  rawKey: string,
+  valueSource: string,
+): string {
   const key = propertyKeySource(rawKey);
   const closingBracePos = (obj.end as number) - 1;
   const { multiLine: isMultiLine, elemIndent } = objectIndent(source, obj);
-  const props = obj.properties as BNode[];
+  const props = obj.properties;
 
   if (isMultiLine) {
     const closingLineStart = source.lastIndexOf("\n", closingBracePos - 1) + 1;
@@ -876,7 +899,7 @@ function insertProperty(source: string, obj: BNode, rawKey: string, valueSource:
   return source.slice(0, lastPropEnd) + `, ${key}: ${valueSource}` + source.slice(lastPropEnd);
 }
 
-function removeProp(source: string, obj: BNode, prop: BNode): string {
+function removeProp(source: string, obj: ObjectExpression, prop: ObjectProperty): string {
   const objSource = source.slice(obj.start as number, obj.end as number);
   const isMultiLine = objSource.includes("\n");
 
@@ -898,8 +921,8 @@ function removeProp(source: string, obj: BNode, prop: BNode): string {
     return source.slice(0, removeStart) + source.slice(removeEnd);
   }
 
-  const props = obj.properties as BNode[];
-  const propIdx = props.findIndex((p: BNode) => p === prop);
+  const props = obj.properties;
+  const propIdx = props.indexOf(prop);
 
   if (props.length === 1) {
     return source.slice(0, (obj.start as number) + 1) + source.slice((obj.end as number) - 1);
