@@ -1766,7 +1766,20 @@ export function createEngine(options: EngineOptions): Engine {
 
     const { scope } = opts;
     scope.hub.fetch();
-    const worktreeDir = prepareWorktree({ branch: agentBranch, baseRef: worktreeBase, scope });
+    // An issue picked up again while its PR is open (#1026) continues from the
+    // PR's head. Resetting to `worktreeBase` would start the agent without the
+    // PR's commits, and the lease push below would replace them. Whatever the
+    // PR's base should now be is left to the stacking and retarget flow.
+    const openPr = github.findIssuePr(issueNumber);
+    const prHead = openPr === null ? null : branchHeadOnOrigin(scope.hub, agentBranch);
+    const startRef = prHead === null ? worktreeBase : `origin/${agentBranch}`;
+    if (openPr !== null && prHead !== null) {
+      log.say(
+        `PR #${openPr} is open for ${agentBranch} — continuing from its head on origin, ` +
+          `not resetting to ${worktreeBase}.`,
+      );
+    }
+    const worktreeDir = prepareWorktree({ branch: agentBranch, baseRef: startRef, scope });
     try {
       await runShellCommand(
         config.installCommand,
@@ -1786,11 +1799,13 @@ export function createEngine(options: EngineOptions): Engine {
         signal: opts.signal,
       });
 
-      const newCommitCount = scope.hub.commitCount(worktreeDir, `${worktreeBase}..HEAD`);
+      // Counted from where the tree started, so a PR's earlier commits are
+      // neither counted as new nor rewritten by the credit trailer.
+      const newCommitCount = scope.hub.commitCount(worktreeDir, `${startRef}..HEAD`);
 
       if (newCommitCount > 0) {
         if (config.creditIssueAuthor) {
-          stampIssueAuthorCredit({ issueNumber, worktreeDir, baseRef: worktreeBase, scope });
+          stampIssueAuthorCredit({ issueNumber, worktreeDir, baseRef: startRef, scope });
         }
         scope.hub.pushBranchWithLease(worktreeDir, agentBranch);
         const existingPr = github.findIssuePr(issueNumber);

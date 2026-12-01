@@ -2984,6 +2984,53 @@ describe("a PR workflow's worktree", () => {
   });
 });
 
+// #1026: an issue picked up again while its PR is open starts from the PR's
+// head, so the agent sees the PR's commits and its push is a fast-forward.
+describe("an issue run's worktree", () => {
+  /** The `worktree add` argv one executing issues cycle issued. */
+  async function issueWorktreeAdds(openPr: number | null): Promise<string[][]> {
+    const gitCalls: string[][] = [];
+    try {
+      await runCycle({
+        config: { workOrder: ["issues"], installCommand: "exit 1" },
+        dataBase: tenantRoot(),
+        shas: { main: sha("main"), [issueBranch(7)]: sha("pr7") },
+        gitCalls,
+        spawnAgent: () => {
+          throw new Error("the failing install ends the unit first");
+        },
+        github: {
+          listReadyIssues: () => [anIssue(7)],
+          issueLabels: () => ["ready-for-agent"],
+          addIssueLabel: () => {},
+          findIssuePr: () => (openPr === null ? null : asPrNumber(openPr)),
+          resolveLogin: () => PHOEBE_LOGIN,
+          newestUnitMarkerAuthor: () => PHOEBE_LOGIN,
+        },
+        env: { GH_TOKEN: "t" },
+        inContainer: true,
+        run: { runOnce: true, dryRun: false },
+      });
+    } catch {
+      // The install fails on purpose, after the tree is built.
+    }
+    return gitCalls.filter((args) => args[0] === "worktree" && args[1] === "add");
+  }
+
+  test("continues from the PR head on origin when the issue's PR is open", async () => {
+    const adds = await issueWorktreeAdds(70);
+    expect(adds).toHaveLength(1);
+    expect(adds[0]?.slice(0, 4)).toEqual(["worktree", "add", "-B", issueBranch(7)]);
+    expect(adds[0]?.at(-1)).toBe(`origin/${issueBranch(7)}`);
+  });
+
+  test("starts from the resolved base when the issue has no PR", async () => {
+    const adds = await issueWorktreeAdds(null);
+    expect(adds).toHaveLength(1);
+    expect(adds[0]?.at(-1)).toBe("origin/main");
+  });
+});
+
 // The unit history (#926): every unit that completes, fails or times out leaves
 // one record, carrying what its agent runs reported. The writer and its rotation
 // are pinned in unit-record.test.ts and the stream parsing in usage.test.ts;
