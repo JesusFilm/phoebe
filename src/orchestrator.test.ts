@@ -923,14 +923,23 @@ const NO_WORK: WalkData = {
 
 const walkRegistry = buildRegistry(resolveConfig(sampleUserConfig));
 
+function unreachableFromSelect<Service extends object>(name: string): Service {
+  return new Proxy({} as Service, {
+    get(_target, prop) {
+      if (typeof prop !== "string" || prop === "then") return undefined;
+      throw new Error(`select reached ${name}.${prop}, which a walk must never touch`);
+    },
+  });
+}
+
 function walkCtx(kind: string, data: WalkData): WorkKindCtx {
   return {
     kind,
     config: installedConfig,
     options: undefined,
     env: data.phoebeBase !== undefined ? { PHOEBE_BASE: data.phoebeBase } : {},
-    github: null as never,
-    origin: null as never,
+    github: unreachableFromSelect<WorkKindCtx["github"]>("github"),
+    origin: unreachableFromSelect<WorkKindCtx["origin"]>("origin"),
     cycle: {
       issueBody: (n) => data.issueBodies.get(n) ?? null,
       registerIssues: () => {},

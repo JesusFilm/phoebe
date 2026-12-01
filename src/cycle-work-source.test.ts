@@ -1,10 +1,10 @@
 import { describe, expect, test } from "vite-plus/test";
-import { asPrNumber, asSha, type PrNumber } from "./branded.ts";
-import type { CycleGitHubClient, GitHubClient } from "./github-client.ts";
+import { asBranchRef, asPrNumber, asSha, type PrNumber } from "./branded.ts";
+import type { CycleGitHubClient, GitHubClient, PrMergeInfo } from "./github-client.ts";
 import type { OriginHub } from "./origin-hub.ts";
 import { issueBranch } from "./orchestrator.ts";
 import { resolveConfig } from "./config-schema.ts";
-import { createWorkSource } from "./cycle-work-source.ts";
+import { createWorkSource, withFreshMergeInfo } from "./cycle-work-source.ts";
 import { buildRegistry } from "./work-kinds/registry.ts";
 import type { ChecksCandidate } from "./orchestrator.ts";
 import type { IssueGraphNode } from "./feature-branch.ts";
@@ -324,5 +324,27 @@ describe("cycle-scoped feature membership", () => {
     const { ctxFor } = await workSource.gatherCycle([]);
     ctxFor("issues").cycle.feature(200);
     expect(nodeReads.length).toBeGreaterThan(first);
+  });
+});
+
+describe("withFreshMergeInfo", () => {
+  test("forwards a member the Proxy cycle client answers", () => {
+    const github = stubGitHub({ resolveLogin: () => "phoebe-bot" });
+    const workGitHub = withFreshMergeInfo(github.forCycle(), github);
+    expect(workGitHub.resolveLogin(undefined)).toBe("phoebe-bot");
+  });
+
+  test("reads currentMergeInfo from the uncached client, not the cycle", () => {
+    const fresh: PrMergeInfo = {
+      number: asPrNumber(7),
+      headRefName: issueBranch(7),
+      baseRefName: asBranchRef("main"),
+      headRefOid: asSha("a".repeat(40)),
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "CLEAN",
+    };
+    const github = stubGitHub({ currentMergeInfo: () => fresh });
+    const workGitHub = withFreshMergeInfo(github.forCycle(), github);
+    expect(workGitHub.currentMergeInfo(asPrNumber(7))).toBe(fresh);
   });
 });

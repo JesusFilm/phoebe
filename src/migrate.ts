@@ -25,6 +25,7 @@ import type {
 import { defaultGit, type GitRunner } from "./git-model.ts";
 import { loadUserConfig, resolveConfigPath } from "./load-config.ts";
 import { MIGRATIONS } from "./migrations/index.ts";
+import { overwriteKeepingInode } from "./overwrite-keeping-inode.ts";
 import {
   enumerateWorkspaceTenants,
   type TenantDiscoverySeams,
@@ -147,10 +148,6 @@ function makeReadFile(dir: string): (relPath: string) => string | null {
       return null;
     }
   };
-}
-
-function writeInPlace(abs: string, content: string): void {
-  writeFileSync(abs, content);
 }
 
 function writeNoClobber(abs: string, content: string): void {
@@ -286,7 +283,7 @@ export async function migrateDirectory(opts: MigrateDirectoryOptions): Promise<M
         if (before === null) {
           writeNoClobber(abs, content);
         } else {
-          writeInPlace(abs, content);
+          overwriteKeepingInode(abs, content);
         }
         entries.push({ dir: opts.dir, migrationId: migration.id, relPath, before });
       }
@@ -299,7 +296,7 @@ export async function migrateDirectory(opts: MigrateDirectoryOptions): Promise<M
           } catch {}
         } else {
           try {
-            writeInPlace(abs, entry.before);
+            overwriteKeepingInode(abs, entry.before);
           } catch {}
         }
       }
@@ -334,7 +331,7 @@ export async function migrateDirectory(opts: MigrateDirectoryOptions): Promise<M
           } catch {}
         } else {
           try {
-            writeInPlace(abs, entry.before);
+            overwriteKeepingInode(abs, entry.before);
           } catch {}
         }
       }
@@ -407,6 +404,24 @@ export function computeTenantVerdict(
   return "up-to-date";
 }
 
+function nothingApplied(report: MigrateReport): boolean {
+  return report.results.every((r) => r.state === "not-applicable");
+}
+
+async function probePreexistingInvalid(
+  report: MigrateReport,
+  configPath: string,
+  validate: (configPath: string, counter: number) => Promise<void>,
+): Promise<boolean | undefined> {
+  if (!nothingApplied(report)) return undefined;
+  try {
+    await validate(configPath, 0);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * The migrate verb: migrate the root, then every workspace child it declares.
  * Renders nothing and decides no exit code — the CLI printer and the
@@ -435,16 +450,7 @@ export async function runMigrate(opts: RunMigrateOptions): Promise<FleetMigrateR
     check,
   });
 
-  const rootNothingApplied = rootReport.results.every((r) => r.state === "not-applicable");
-  let rootPreexistingInvalid: boolean | undefined;
-  if (rootNothingApplied) {
-    try {
-      await validate(configPath, 0);
-      rootPreexistingInvalid = false;
-    } catch {
-      rootPreexistingInvalid = true;
-    }
-  }
+  const rootPreexistingInvalid = await probePreexistingInvalid(rootReport, configPath, validate);
 
   if (rootRole === "solo-root") {
     return { rootReport, rootRole, rootSlug, rootPreexistingInvalid, tenantEntries: [] };
@@ -485,15 +491,8 @@ export async function runMigrate(opts: RunMigrateOptions): Promise<FleetMigrateR
         check,
       });
 
-      let preexistingInvalid = false;
-      const nothingApplied = report.results.every((r) => r.state === "not-applicable");
-      if (nothingApplied) {
-        try {
-          await validate(tenant.configPath, 0);
-        } catch {
-          preexistingInvalid = true;
-        }
-      }
+      const preexistingInvalid =
+        (await probePreexistingInvalid(report, tenant.configPath, validate)) ?? false;
 
       tenantEntries.push({
         dir: tenant.dir,
@@ -718,8 +717,13 @@ export type MigrateJson = {
   ok: boolean;
 };
 
-function entryValidation(verdict: TenantVerdict): boolean | null {
-  if (verdict === "migrated" || verdict === "up-to-date") return true;
+function entryValidation(
+  verdict: TenantVerdict,
+  preexisting: "probed" | "not-probed",
+): boolean | null {
+  if (verdict === "migrated") return true;
+  if (preexisting === "not-probed") return null;
+  if (verdict === "up-to-date") return true;
   if (verdict === "invalid") return false;
   return null;
 }
@@ -752,12 +756,10 @@ export function buildMigrateJson(
     slug: fleet.rootSlug ?? null,
     role: fleet.rootRole,
     verdict: rootVerdict,
-    validation:
-      rootVerdict === "migrated"
-        ? true
-        : rootPreexistingInvalid !== undefined
-          ? entryValidation(rootVerdict)
-          : null,
+    validation: entryValidation(
+      rootVerdict,
+      rootPreexistingInvalid === undefined ? "not-probed" : "probed",
+    ),
     migrations: buildJsonMigrations(fleet.rootReport),
   };
 
@@ -778,7 +780,10 @@ export function buildMigrateJson(
       slug: entry.slug,
       role: "tenant" as const,
       verdict: entry.verdict,
-      validation: entryValidation(entry.verdict),
+      validation: entryValidation(
+        entry.verdict,
+        nothingApplied(entry.report!) ? "probed" : "not-probed",
+      ),
       migrations: buildJsonMigrations(entry.report!),
     };
   });
