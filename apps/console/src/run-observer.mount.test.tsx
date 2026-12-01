@@ -9,6 +9,7 @@ import { DeploymentTabPanel } from "./deployment-tabs.tsx";
 import { HistoryTab } from "./history-tab.tsx";
 import type { HistoryReader } from "./history.ts";
 import type { ObserveFetch, ObserveRunner, ObserverTarget } from "./observer.ts";
+import { RunObserver } from "./run-observer.tsx";
 import {
   ago,
   cell,
@@ -236,6 +237,26 @@ describe("what came back", () => {
 
     await act(async () => root.render(tab(read, { targets: [TARGET], run })));
     expect(asked).toHaveLength(2);
+  });
+});
+
+describe("settling", () => {
+  test("a report with the same running targets does not settle; one that drops the run does", async () => {
+    const { run } = runner(STARTED);
+    const busy = { ...TARGET, runningSince: "2026-09-18T11:30:00.000Z" };
+    let settled = 0;
+    const observer = (targets: ObserverTarget[]): ReactElement => (
+      <RunObserver targets={targets} run={run} now={NOW} onSettled={() => (settled += 1)} />
+    );
+    const { root } = await mount(observer([busy]));
+
+    await act(async () => root.render(observer([{ ...busy }])));
+    await act(async () => root.render(observer([{ ...busy }])));
+    expect(settled).toBe(0);
+
+    await act(async () => root.render(observer([TARGET])));
+    await act(async () => root.render(observer([{ ...TARGET }])));
+    expect(settled).toBe(1);
   });
 });
 
