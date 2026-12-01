@@ -613,6 +613,20 @@ function tenantSecretStore(tenant: { slug: string | null }): SecretValues {
 }
 
 /**
+ * A workspace tenant's PAT, read fresh on every lease: the secret store first,
+ * the tenant's `.env` under it. The fingerprints ignore `GH_TOKEN`'s value only
+ * because this read is live, so a rotated token reaches the running child at its
+ * next lease without a relaunch.
+ */
+export function tenantPatReader(tenant: {
+  slug: string | null;
+  envPath: string;
+}): () => string | null {
+  return () =>
+    tenantSecretStore(tenant)["GH_TOKEN"] ?? readTenantEnv(tenant.envPath)["GH_TOKEN"] ?? null;
+}
+
+/**
  * The spawn-failure line, named `<slug>:<pipeline>` (#420) — both arms report
  * through it (#457). A pipeline that never got a process is the one death no exit
  * hook can name, so if the name does not come from here it comes from nowhere.
@@ -881,8 +895,7 @@ function runFleet(opts: {
       child,
       cache: credentialCache,
       mint: null,
-      readPatToken: () =>
-        tenantSecretStore(tenant)["GH_TOKEN"] ?? readTenantEnv(tenant.envPath)["GH_TOKEN"] ?? null,
+      readPatToken: tenantPatReader(tenant),
       warnedOverBudget,
     });
     return {

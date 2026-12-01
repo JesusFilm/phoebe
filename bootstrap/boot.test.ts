@@ -16,6 +16,7 @@ import {
   setupGitCredentials,
   pipelineArgv,
   tenantFingerprint,
+  tenantPatReader,
   liveLeases,
   warnOnce,
   trackFleetPipelines,
@@ -26,6 +27,8 @@ import {
 import { pipelineLabel, type SupervisedPipeline } from "./pipelines.ts";
 import { diffFleet, discoverWorkspaceTenants, type DiscoveredTenant } from "./tenants.ts";
 import { createSlotBroker } from "./slot-broker.ts";
+import { attachCredentialHandler } from "./credential-ipc.ts";
+import { CREDENTIAL_ANSWER, CREDENTIAL_REQUEST } from "../src/credential-client.ts";
 import type { DeploymentState } from "./deployment-state.ts";
 
 describe("resolveEngineEntry", () => {
@@ -189,6 +192,69 @@ describe("tenantFingerprint", () => {
     const present = tenantFingerprint(configPath, envPath);
     expect(present).not.toBeNull();
     expect(present).not.toBe(absent);
+  });
+});
+
+describe("a rotated GH_TOKEN (#205)", () => {
+  test("reaches the running child at its next lease and relaunches nothing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoebe-pat-"));
+    const configPath = join(dir, "phoebe.config.ts");
+    const envPath = join(dir, ".env");
+    writeFileSync(configPath, "export default { repoSlug: 'acme/widget' };\n");
+    writeFileSync(envPath, "GH_TOKEN=ghp_one\nCURSOR_API_KEY=sk-1\n");
+    const tenant: DiscoveredTenant = {
+      id: dir,
+      slug: null,
+      dir,
+      configPath,
+      envPath,
+      gitIdentity: null,
+    };
+    const pipeline: SupervisedPipeline = {
+      id: `${dir}#work`,
+      tenant,
+      pipeline: {
+        name: "work",
+        disabled: false,
+        priority: 0,
+        concurrency: 1,
+        needsClone: true,
+        env: [],
+        kinds: [],
+        fingerprint: "fp",
+      },
+      enumerated: true,
+      siblingEnv: [],
+    };
+    const fingerprints = () => [
+      tenantFingerprint(configPath, envPath),
+      workspacePipelineFingerprint(pipeline, "fp"),
+    ];
+
+    const listeners: Array<(message: unknown) => void> = [];
+    const sent: unknown[] = [];
+    attachCredentialHandler({
+      tenantId: pipeline.id,
+      child: {
+        on: (_event, listener) => listeners.push(listener as (message: unknown) => void),
+        send: (message) => sent.push(message),
+      },
+      cache: new Map(),
+      mint: null,
+      readPatToken: tenantPatReader(tenant),
+      warnedOverBudget: new Set(),
+    });
+    const lease = async () => {
+      for (const listener of listeners) listener({ type: CREDENTIAL_REQUEST, budgetMs: 120_000 });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return sent.at(-1);
+    };
+
+    expect(await lease()).toEqual({ type: CREDENTIAL_ANSWER, token: "ghp_one" });
+    const before = fingerprints();
+    writeFileSync(envPath, "GH_TOKEN=ghp_two\nCURSOR_API_KEY=sk-1\n");
+    expect(fingerprints()).toEqual(before);
+    expect(await lease()).toEqual({ type: CREDENTIAL_ANSWER, token: "ghp_two" });
   });
 });
 

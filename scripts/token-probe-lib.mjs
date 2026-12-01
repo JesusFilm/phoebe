@@ -122,8 +122,8 @@ export const PROBE_WORKFLOW_PATH = ".github/workflows/phoebe-token-probe-never-c
  * token that is not is refused first (403).
  *
  * Verified against a live token on 2026-08-10, and the workflows probe on
- * 2026-11-12 (see the header of `verify-tenant-token.mjs` for what was and was
- * not observed first-hand).
+ * 2026-11-12. docs/operating.md, "Proving the Workflows probe", says what was
+ * and was not observed first-hand.
  */
 export const PERMISSION_PROBES = [
   {

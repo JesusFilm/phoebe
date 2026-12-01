@@ -125,7 +125,9 @@ anything: the four write grants are probed by aiming a `POST`, `PATCH` or `DELET
 at a resource that cannot exist, so GitHub answers with the permission verdict
 and there is nothing to mutate. Trust the Workflows line least. Nobody has yet
 seen what GitHub answers that probe for a token without the grant, so a ✓ there
-could be wrong until someone has. It is safe against a production repo, though it
+could be wrong until someone has.
+[Proving the Workflows probe](operating.md#proving-the-workflows-probe) says how
+to check it. It is safe against a production repo, though it
 does issue write-method requests, which is worth knowing if you are approving it
 through a network policy. It never prints the token.
 
