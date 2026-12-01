@@ -398,14 +398,24 @@ async function runCycle(opts: {
   forgetInherited?: () => void;
   /** Where the cycle's unit records land, for a test whose cycle rejects (#926). */
   records?: UnitRecordInput[];
+  /** Where the cycle's git argv lands, for a test whose cycle rejects (#1024). */
+  gitCalls?: string[][];
 }): Promise<CycleResult> {
-  const { git, calls: gitCalls } = stubGit(
+  const { git: stub, calls: gitCalls } = stubGit(
     opts.shas ?? {},
     opts.behind ?? {},
     opts.dirtyPaths ?? [],
     opts.worktreeList ?? "",
     opts.gone ?? [],
   );
+  const sink = opts.gitCalls;
+  const git: GitRunner =
+    sink === undefined
+      ? stub
+      : (args, runOpts) => {
+          sink.push([...args]);
+          return stub(args, runOpts);
+        };
   const events: UnitRef[] = [];
   const records = opts.records ?? [];
   const config = resolveConfig(
@@ -2903,6 +2913,74 @@ describe("a PR workflow on a branch origin deleted", () => {
       (args) => args[0] === "push" || (args[0] === "worktree" && args[1] === "add"),
     );
     expect(writes).toEqual([]);
+  });
+});
+
+// #1024: the hub clone's local branch is not the PR. An issue kind's
+// `-B <branch> … origin/main` can have reset it to the default branch, so the
+// PR workflow's tree comes from origin's tip, with no local-first lookup.
+describe("a PR workflow's worktree", () => {
+  test("is the branch reset to origin/<branch>", async () => {
+    const dataBase = tenantRoot();
+    const promptFile = join(dataBase, "nudge-prompt.md");
+    writeFileSync(promptFile, "Nudge PR {{DEFAULT_BRANCH}}.");
+    const definition: AnyWorkKindDefinition = {
+      name: "nudge",
+      oneShotEligible: true,
+      promptFile,
+      workspace: "worktree",
+      report: {
+        noun: "stale PR(s)",
+        describe: (unit: { prNumber: number }) => `stale-PR nudge for PR #${unit.prNumber}`,
+      },
+      fetch: (ctx) => Promise.resolve({ prs: ctx.github.openPrs() }),
+      select: (gathered: { prs: { number: number; headRefName: BranchRef }[] }) => {
+        const pick = gathered.prs[0] ?? null;
+        return {
+          unit: pick
+            ? { ref: `pr:${pick.number}`, prNumber: Number(pick.number), branch: pick.headRefName }
+            : null,
+          skipped: [],
+          total: gathered.prs.length,
+        };
+      },
+      run: (unit: { prNumber: number; branch: BranchRef }, ctx: WorkKindRunCtx) =>
+        ctx.agent.prWorkflow({
+          pr: { prNumber: asPrNumber(unit.prNumber), headRefName: unit.branch },
+          promptArgs: {},
+          onResult: () => {},
+        }),
+    };
+    const branch = issueBranch(4);
+    const gitCalls: string[][] = [];
+    try {
+      await runCycle({
+        config: { workOrder: ["nudge"], installCommand: "exit 1" },
+        customKinds: [{ name: "nudge", definition, options: undefined }],
+        dataBase,
+        shas: { [branch]: asSha("4".repeat(40)) },
+        gitCalls,
+        spawnAgent: () => {
+          throw new Error("the failing install ends the unit first");
+        },
+        github: {
+          ...prWorld([{ number: 44, issueNumber: 4 }]),
+          resolveLogin: () => PHOEBE_LOGIN,
+          newestUnitMarkerAuthor: () => PHOEBE_LOGIN,
+        },
+        env: { GH_TOKEN: "t" },
+        inContainer: true,
+        run: { runOnce: true, dryRun: false },
+      });
+    } catch {
+      // The install fails on purpose, after the tree is built, so the agent
+      // never starts; the unit's failure ends the --run-once cycle.
+    }
+
+    const adds = gitCalls.filter((args) => args[0] === "worktree" && args[1] === "add");
+    expect(adds).toHaveLength(1);
+    expect(adds[0]?.slice(0, 4)).toEqual(["worktree", "add", "-B", branch]);
+    expect(adds[0]?.at(-1)).toBe(`origin/${branch}`);
   });
 });
 

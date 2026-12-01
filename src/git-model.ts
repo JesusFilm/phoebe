@@ -232,22 +232,24 @@ export function addWorktreeForNewBranch(
   });
 }
 
-/** Create a worktree on an existing branch (local first, then origin/<branch>). */
+/**
+ * Create a worktree on an existing branch, with the local branch reset to
+ * `origin/<branch>` (#1024).
+ *
+ * Origin is the only copy of a PR branch the engine can trust. The local
+ * branch in the hub clone is shared by every kind that works the same branch
+ * name, and an issue kind's `-B <branch> … origin/main` resets it to the
+ * default branch. Checking that local branch out put a PR kind's agent on
+ * `main`, and its "fix" was every `main` commit the PR lacked.
+ */
 export function addWorktreeForExistingBranch(
   opts: { repoDir: string; worktreeDir: string; branch: BranchRef },
   git: GitRunner = defaultGit,
 ): void {
-  try {
-    git(["worktree", "add", opts.worktreeDir, opts.branch], {
-      cwd: opts.repoDir,
-      stdio: "inherit",
-    });
-  } catch {
-    git(["worktree", "add", "-B", opts.branch, opts.worktreeDir, `origin/${opts.branch}`], {
-      cwd: opts.repoDir,
-      stdio: "inherit",
-    });
-  }
+  git(["worktree", "add", "-B", opts.branch, opts.worktreeDir, `origin/${opts.branch}`], {
+    cwd: opts.repoDir,
+    stdio: "inherit",
+  });
 }
 
 /**
