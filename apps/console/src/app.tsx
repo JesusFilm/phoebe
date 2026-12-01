@@ -84,6 +84,7 @@ import { readContext, textToCopy } from "./context-menu.ts";
 import { CLI_CHANNEL } from "./logs-channels.ts";
 import { UpdateAlerts } from "./update-alert.tsx";
 import { exitOf } from "./verb-run.ts";
+import { useLatest } from "./hooks.ts";
 
 export function App({
   surface,
@@ -162,19 +163,18 @@ export function App({
     [openAlert],
   );
 
-  const wanted = useRef(notifications);
-  wanted.current = notifications;
+  const wanted = useLatest(notifications);
 
   const notify = useCallback(
     (alert: AlertBody, arm: AlertSubject["arm"]) => {
       notifier?.show({
         alert,
         arm,
-        enabled: wanted.current,
+        enabled: wanted(),
         focused: typeof document === "undefined" ? false : document.hasFocus(),
       });
     },
-    [notifier],
+    [notifier, wanted],
   );
 
   const updatesByInstall = useMemo(() => {
@@ -240,12 +240,12 @@ export function App({
           pipeline: null,
         },
         {
-          enabled: wanted.current,
+          enabled: wanted(),
           focused: typeof document === "undefined" ? false : document.hasFocus(),
         },
       );
     }
-  }, [installs, updatesByInstall, notifier]);
+  }, [installs, updatesByInstall, notifier, wanted]);
 
   useEffect(() => {
     if (bridge === null || typeof document === "undefined") return;

@@ -128,6 +128,37 @@ describe("the list", () => {
     });
   });
 
+  test("a slow page for the old filters is not drawn over the new filters' page", async () => {
+    let answerSlow: (fetched: HistoryFetch) => void = () => undefined;
+    const answers: Promise<HistoryFetch>[] = [
+      Promise.resolve({ kind: "page", page: historyPage([NEWER, OLDER]) }),
+      new Promise((resolve) => {
+        answerSlow = resolve;
+      }),
+      Promise.resolve({ kind: "page", page: historyPage([OLDER]) }),
+    ];
+    const asked: HistoryQuery[] = [];
+    const read: HistoryReader = (query) => {
+      asked.push(query);
+      return answers[asked.length - 1]!;
+    };
+    const box = await mount(tab(read));
+
+    await choose(box, "Pipeline", "/etc/phoebe#review");
+    await choose(box, "Outcome", "timed-out");
+    expect(rows(box)).toHaveLength(1);
+    expect(rows(box)[0]).toContain("PR #21");
+
+    await act(async () => answerSlow({ kind: "page", page: historyPage([ESTIMATED, NEWER]) }));
+    expect(asked).toEqual([
+      {},
+      { cell: "/etc/phoebe#review" },
+      { cell: "/etc/phoebe#review", outcome: "timed-out" },
+    ]);
+    expect(rows(box)).toHaveLength(1);
+    expect(rows(box)[0]).toContain("PR #21");
+  });
+
   test("show more asks for the page after the cursor and adds it under the first", async () => {
     const { read, asked } = reader(
       { kind: "page", page: historyPage([NEWER, OLDER]) },
