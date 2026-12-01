@@ -19,10 +19,10 @@
     "phoebe-agent": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^26.0.0",
+    "@types/node": "^26.6.11",
     "electron": "45.3.0",
     "electron-builder": "^26.18.1",
     "typescript": "^7.0.0",
-    "vite-plus": "^1.0.0"
+    "vite-plus": "^1.8.0"
   }
 }
