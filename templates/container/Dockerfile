@@ -212,7 +212,7 @@ RUN set -eux; \
 # so it is made execute-only for the same reason as Cursor's `node` (#61): a
 # same-uid sibling tenant cannot read its /proc/<pid>/environ. The `test` fails
 # the build if a release moves the binary somewhere this `find` misses.
-ARG CODEX_VERSION=0.169.0
+ARG CODEX_VERSION=0.172.0
 RUN npm install -g "@openai/codex@${CODEX_VERSION}" \
  && codex_bin="$(find "$(npm root -g)/@openai/codex" -path '*/vendor/*/bin/codex' -type f)" \
  && test -n "$codex_bin" \
