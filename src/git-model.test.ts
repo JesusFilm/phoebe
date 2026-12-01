@@ -156,40 +156,80 @@ describe("git model", () => {
     removeWorktree(repoDir, worktreeDir, testGit);
   });
 
-  test("existing-branch worktree reuses the local branch left by a prior unit", () => {
-    const branch = asBranchRef("agent/issue-12");
-    const worktreeDir = worktreeDirForBranch(worktreesDir, branch);
-    addWorktreeForExistingBranch({ repoDir, worktreeDir, branch }, testGit);
-    expect(git(worktreeDir, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe(branch);
-    removeWorktree(repoDir, worktreeDir, testGit);
-  });
+  // #1024: the local branch is shared scratch, not the PR. Whatever it points
+  // at, the worktree starts at origin's tip for the branch.
+  describe("existing-branch worktree starts at origin/<branch>", () => {
+    /** A commit on its own branch, published as `origin/<branch>`; returns its SHA. */
+    function publishBranch(branch: string): string {
+      const scratch = join(worktreesDir, "publish-scratch");
+      git(repoDir, "worktree", "add", "--detach", scratch, "origin/main");
+      writeFileSync(join(scratch, `${branch.replace(/\//g, "-")}.txt`), "pr work\n");
+      git(scratch, "add", ".");
+      git(scratch, "commit", "-m", `pr work on ${branch}`);
+      const sha = git(scratch, "rev-parse", "HEAD").trim();
+      git(repoDir, "update-ref", `refs/remotes/origin/${branch}`, sha);
+      removeWorktree(repoDir, scratch, testGit);
+      return sha;
+    }
 
-  test("existing-branch worktree falls back to -B origin/<branch> when the local branch is missing", () => {
-    const { runner, calls } = spyGit();
-    const failPlainAdd: GitRunner = (args, opts) => {
-      if (args[1] === "add" && !args.includes("-B")) {
-        calls.push({ args, ...(opts?.cwd ? { cwd: opts.cwd } : {}) });
-        throw new Error("no such branch");
-      }
-      return runner(args, opts);
-    };
-    addWorktreeForExistingBranch(
-      {
-        repoDir: "/data/repo",
-        worktreeDir: "/data/worktrees/x",
-        branch: asBranchRef("agent/issue-9"),
-      },
-      failPlainAdd,
-    );
-    expect(calls[1]?.args).toEqual([
-      "worktree",
-      "add",
-      "-B",
-      "agent/issue-9",
-      "/data/worktrees/x",
-      "origin/agent/issue-9",
-    ]);
-    expect(calls[1]?.cwd).toBe("/data/repo");
+    test("when an issue kind reset the local branch to the default branch", () => {
+      const branch = asBranchRef("agent/issue-30");
+      const prHead = publishBranch(branch);
+      // What an issue kind's `-B <branch> … origin/main` leaves behind.
+      git(repoDir, "branch", "-f", branch, "origin/main");
+
+      const worktreeDir = worktreeDirForBranch(worktreesDir, branch);
+      addWorktreeForExistingBranch({ repoDir, worktreeDir, branch }, testGit);
+
+      expect(git(worktreeDir, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe(branch);
+      expect(git(worktreeDir, "rev-parse", "HEAD").trim()).toBe(prHead);
+      expect(commitCount(worktreeDir, `origin/${branch}..HEAD`, testGit)).toBe(0);
+      removeWorktree(repoDir, worktreeDir, testGit);
+    });
+
+    test("when the local branch holds commits origin never got", () => {
+      const branch = asBranchRef("agent/issue-31");
+      const prHead = publishBranch(branch);
+      git(repoDir, "branch", "-f", branch, prHead);
+      const leftover = worktreeDirForBranch(worktreesDir, branch);
+      git(repoDir, "worktree", "add", leftover, branch);
+      writeFileSync(join(leftover, "unpushed.txt"), "a push that failed\n");
+      git(leftover, "add", ".");
+      git(leftover, "commit", "-m", "unpushed");
+      removeWorktree(repoDir, leftover, testGit);
+
+      const worktreeDir = worktreeDirForBranch(worktreesDir, branch);
+      addWorktreeForExistingBranch({ repoDir, worktreeDir, branch }, testGit);
+
+      expect(git(worktreeDir, "rev-parse", "HEAD").trim()).toBe(prHead);
+      expect(commitCount(worktreeDir, `origin/${branch}..HEAD`, testGit)).toBe(0);
+      removeWorktree(repoDir, worktreeDir, testGit);
+    });
+
+    test("issues a single -B add from the hub clone", () => {
+      const { runner, calls } = spyGit();
+      addWorktreeForExistingBranch(
+        {
+          repoDir: "/data/repo",
+          worktreeDir: "/data/worktrees/x",
+          branch: asBranchRef("agent/issue-9"),
+        },
+        runner,
+      );
+      expect(calls).toEqual([
+        {
+          args: [
+            "worktree",
+            "add",
+            "-B",
+            "agent/issue-9",
+            "/data/worktrees/x",
+            "origin/agent/issue-9",
+          ],
+          cwd: "/data/repo",
+        },
+      ]);
+    });
   });
 
   test("ensureClone is a no-op when the existing clone's origin matches", () => {
