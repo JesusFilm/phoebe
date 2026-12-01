@@ -179,11 +179,11 @@
     },
     "unslop": {
       "source": "cursor/plugins",
-      "ref": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
+      "ref": "b7b93c36be9bcc36a74db438e0fd385d660bc559",
       "sourceType": "github",
       "skillPath": "pstack/skills/unslop/SKILL.md",
       "computedHash": "4bbcb6719a8f0f6f7fb46752e1c360791d7758a837708e300a06fc7d6907938c",
-      "commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665"
+      "commit": "b7b93c36be9bcc36a74db438e0fd385d660bc559"
     },
     "wayfinder": {
       "source": "mattpocock/skills",
