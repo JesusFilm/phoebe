@@ -1,16 +1,3 @@
-// `phoebe observe` (#937, spec #924): start an observer run now rather than
-// when its `every` says.
-//
-// Inside the container it drops an ask under `state/` for the bootstrapper,
-// the way `phoebe sessions revoke` does, and returns on the ack. The
-// bootstrapper picks the tenant, refuses with a reason or forwards the ask to
-// the observer's pipeline, and the run starts on that pipeline's next pass,
-// which the ask itself brings forward. Nothing waits for the run: its record
-// lands in `phoebe history --kind observer`.
-//
-// On the host it execs itself in the running container with the same flags,
-// as `phoebe history` does.
-
 import { randomBytes } from "node:crypto";
 import { observeAckDir, observeDropDir } from "../bootstrap/observe.ts";
 import { askDrop, type DropAnswer } from "../bootstrap/file-drop.ts";
@@ -118,7 +105,6 @@ export async function runObserveInContainer(
   try {
     answer = await ask(nonce, JSON.stringify({ tenant: parsed.tenant, lookback: parsed.lookback }));
   } catch (error) {
-    // The drop directory is the bootstrapper's to make; with none, nothing is listening.
     if ((error as NodeJS.ErrnoException).code === "ENOENT") throw notRunning();
     throw error;
   }

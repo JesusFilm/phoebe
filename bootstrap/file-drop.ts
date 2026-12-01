@@ -1,16 +1,3 @@
-// A **file drop**: one process asks another for something by writing a file
-// into a directory the other watches, and reads the answer back from a
-// sibling directory (map #690). Two drops use it — the root-only mint drop
-// (#695), where the asker is `phoebe pair` running as root and the owner check
-// is what makes the gate a gate, and the revoke drop (#696), where the asker
-// is `phoebe sessions revoke` running as uid 10001 and the point is that the
-// bootstrapper stays the one process that writes the sessions file.
-//
-// The watcher side is `fs.watch` plus a one-second poll, because `fs.watch`
-// on a bind mount or a tmpfs is not something to rely on alone. The asker side
-// writes to a temp name and renames, so the watcher never reads half a file,
-// and waits a bounded time for the ack.
-
 import { watch, type FSWatcher } from "node:fs";
 import {
   existsSync,
@@ -94,7 +81,6 @@ export function watchDrop(deps: DropWatcherDeps): DropWatcher {
       return;
     }
     for (const name of names) {
-      // The asker's own temp file, mid-write: never read, never acked.
       if (name.startsWith(".") || seen.has(name)) continue;
       const path = join(deps.dir, name);
       let info: { uid: number; isFile: () => boolean };
@@ -105,7 +91,6 @@ export function watchDrop(deps: DropWatcherDeps): DropWatcher {
       }
       if (!info.isFile()) continue;
       if (deps.requireUid !== undefined && info.uid !== deps.requireUid) {
-        // Not ours to read: the owner check is the whole of the gate.
         seen.add(name);
         log(`[phoebe] boot: ignoring ${path} — owned by uid ${info.uid}, not ${deps.requireUid}.`);
         continue;
@@ -132,7 +117,6 @@ export function watchDrop(deps: DropWatcherDeps): DropWatcher {
         );
       }
     }
-    // Forget names that are gone, so the set stays the size of the drop.
     for (const name of seen) if (!names.includes(name)) seen.delete(name);
   };
 

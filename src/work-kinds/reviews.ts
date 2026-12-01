@@ -1,13 +1,3 @@
-// The `reviews` kind: handle human review feedback on open PRs. The agent
-// works the feedback; the kind pushes any commits and posts the
-// handled-watermark comment — built from the pre-run activity snapshot, so
-// feedback posted mid-run still re-selects the PR.
-//
-// A feature's integration PR is never a unit here (#341, ticket #382). Review
-// activity on it is a human reviewing the whole feature, so Phoebe answering it
-// would be Phoebe reviewing the human's review of Phoebe. `conflicts` and
-// `checks` still work it; only this kind stands off.
-
 import type { PhoebeConfig } from "../config-schema.ts";
 import { parseFeatureIssueNumber } from "../feature-branch.ts";
 import {
@@ -45,11 +35,9 @@ type ReviewsUnit = {
   ref: string;
   github: WorkUnitGitHubTarget;
   pr: ReviewsCandidate;
-  /** Resolved at fetch and embedded here — everything run needs rides the unit. */
   phoebeLogin: string;
 };
 
-/** What Phoebe's own summary comments, posted since the run started, report. */
 function newReviewSummaryOutcome(
   ctx: WorkKindRunCtx,
   unit: ReviewsUnit,
@@ -102,9 +90,6 @@ export function reviewsKind(config: PhoebeConfig): AnyWorkKindDefinition {
       return { candidates: collected.candidates, issueBodies: collected.issueBodies, phoebeLogin };
     },
     select(gathered, ctx) {
-      // Without Phoebe's own login there is no telling her comments from anyone
-      // else's, so the kind does not run — and reports nothing, rather than
-      // reporting every PR as skipped.
       if (!gathered.phoebeLogin) {
         return { unit: null, skipped: [], total: 0 };
       }
@@ -149,17 +134,8 @@ export function reviewsKind(config: PhoebeConfig): AnyWorkKindDefinition {
 
           const reported = newReviewSummaryOutcome(ctx, unit, runStartedAt);
           const pushed = localCommitCount > 0 || originShaAfter !== originShaBefore;
-          // Watermark only the activity captured before the agent ran (pr.threads
-          // is the pre-run snapshot from fetch). Re-fetching here could absorb
-          // feedback posted concurrently with the run — marking it handled even
-          // though the agent never observed it, so it would never trigger another
-          // cycle. Any activity newer than this snapshot correctly re-selects
-          // the PR.
           const latestActivityAt = newestReviewThreadCommentCreatedAt(pr.threads);
 
-          // The agent's own failure heading outranks anything else it did: a run
-          // that pushed half the fixes and then got stuck has not handled the
-          // feedback, and recording it as clean would hide that (#816).
           let failed: boolean;
           if (reported.failure) {
             ctx.log(`Review handling for PR #${pr.prNumber} reported it could not finish.`);

@@ -1,6 +1,3 @@
-// `remotes.json` (map #690): the file's round trip, a malformed one, and the
-// record a window sees against the one the file holds.
-
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

@@ -1,7 +1,3 @@
-// The security plan: each severity branch (over the threshold with a fix,
-// over it without one, under it), the fix target, the collapse across
-// sources, and the body each branch renders.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { Advisory, Candidate } from "../dependencies/candidate.ts";
 import { parseMarker } from "../dependencies/fingerprint.ts";

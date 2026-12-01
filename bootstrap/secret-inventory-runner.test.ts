@@ -1,5 +1,3 @@
-// When the inventory is retaken, and what happens when two asks land at once.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { SecretsSection } from "../src/contracts/secrets.ts";
 import type { InventoryTenant } from "../src/secret-inventory.ts";
@@ -13,15 +11,12 @@ const tenant = (slug: string): InventoryTenant => ({
 
 type Harness = {
   sections: Omit<SecretsSection, "updatedAt">[];
-  /** One entry per scan, holding the tenants it was asked about. */
   scans: string[][];
-  /** Let the scan that is waiting finish. */
   settle: () => Promise<void>;
   runner: ReturnType<typeof createSecretInventory>;
   warnings: string[];
 };
 
-/** A runner whose scans do not finish until the test says so. */
 function harness(opts: { fail?: boolean } = {}): Harness {
   const sections: Omit<SecretsSection, "updatedAt">[] = [];
   const scans: string[][] = [];
@@ -55,7 +50,6 @@ function harness(opts: { fail?: boolean } = {}): Harness {
     runner,
     settle: async () => {
       waiting.shift()?.();
-      // Two turns: one for the scan's own await, one for the publish after it.
       await Promise.resolve();
       await Promise.resolve();
     },
@@ -73,8 +67,6 @@ describe("when an inventory is taken", () => {
   });
 
   test("the same tenant set again is not scanned again", async () => {
-    // The poll calls this every few seconds. Taking an inventory loads every
-    // tenant's work kinds, so "nothing moved" has to mean "do nothing".
     const h = harness();
     h.runner.refreshIfTenantsMoved([tenant("acme/widget")]);
     await h.settle();
@@ -96,8 +88,6 @@ describe("when an inventory is taken", () => {
   });
 
   test("a tenant becoming held is a new set too", async () => {
-    // Its keys just became unknown, which is a change to the answer even though
-    // the tenant list is the same length.
     const h = harness();
     h.runner.refreshIfTenantsMoved([tenant("acme/widget")]);
     await h.settle();
@@ -121,8 +111,6 @@ describe("when an inventory is taken", () => {
 
 describe("two asks at once", () => {
   test("the second waits, and then runs — the last answer is the one published", async () => {
-    // Two scans in flight would race to publish, and the loser could be the
-    // older answer. So one runs at a time and the queued ask follows it.
     const h = harness();
     void h.runner.refresh([tenant("acme/widget")]);
     void h.runner.refresh([tenant("acme/gadget")]);

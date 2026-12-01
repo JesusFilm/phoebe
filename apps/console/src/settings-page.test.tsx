@@ -52,7 +52,6 @@ describe("the settings page", () => {
 
     expect(light).toContain('data-theme="phoebe-light"');
     expect(light).toContain("Reading what this machine has");
-    // Without a way to save, the switch is drawn but not live.
     expect(light).toMatch(/<input type="checkbox" disabled=""/);
   });
 
@@ -135,7 +134,6 @@ describe("the gear at the foot of the rail", () => {
     const browser = renderToStaticMarkup(<Rail surface="browser" />);
 
     for (const rail of [companion, browser]) {
-      // The brand heads the rail and is the way home.
       expect(rail).toMatch(
         /<nav class="rail"[^>]*><header class="rail-brand"><a class="rail-home" href="#\/"><img class="rail-mark" [^>]*\/>Phoebe/,
       );

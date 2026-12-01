@@ -1,13 +1,3 @@
-// The reconcile watch (#42): while the engine runs, `phoebe boot` polls the
-// mounted config and the tracked ref, and on a change drains the engine
-// (SIGTERM) and relaunches it in the same container.
-//
-// Two pure seams are tested here: `detectChange`, the decision "is the running
-// engine stale?" — comparing what is live now against what the running engine
-// was launched from — and `configFingerprint`, the stat that makes a no-change
-// poll cheap. The loop that acts on them is bootstrap/supervise-fleet.ts, and it
-// is tested there (solo included, since #416).
-
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,8 +37,6 @@ describe("detectChange", () => {
   });
 
   test("a pinned ref reports nothing to watch, so it never relaunches", () => {
-    // `lsRemoteBranchSha` returns null for a pinned SHA/tag; the running commit
-    // is whatever that pin resolved to, and must not be read as a mismatch.
     expect(
       detectChange({
         launched: { config: "1:2", sha: SHA_A },
@@ -67,8 +55,6 @@ describe("detectChange", () => {
   });
 
   test("an unreadable config is treated as unchanged, not as a change", () => {
-    // A config being rewritten (or a mount blipping) must not relaunch the
-    // engine on the strength of a failed stat.
     expect(
       detectChange({
         launched: { config: "1:2", sha: SHA_A },
@@ -78,7 +64,6 @@ describe("detectChange", () => {
   });
 
   test("a config change is reported ahead of a ref change when both moved", () => {
-    // Re-reading the config may itself change which ref is tracked, so it wins.
     expect(
       detectChange({
         launched: { config: "1:2", sha: SHA_A },
@@ -88,9 +73,6 @@ describe("detectChange", () => {
   });
 
   test("a quarantined tip is not a change to chase — the fallback holds", () => {
-    // Mid-fallback: the engine runs the last-good commit (SHA_A) while the
-    // branch still points at the crash-looping one (SHA_B). Reading that as a
-    // ref change would relaunch straight back into the commit boot is avoiding.
     expect(
       detectChange({
         launched: { config: "1:2", sha: SHA_A, quarantinedSha: SHA_B },
@@ -100,7 +82,6 @@ describe("detectChange", () => {
   });
 
   test("the branch moving past the quarantined commit ends the fallback", () => {
-    // A fix landed. The tip is no longer the bad commit, so reconcile resumes.
     expect(
       detectChange({
         launched: { config: "1:2", sha: SHA_A, quarantinedSha: SHA_B },

@@ -1,18 +1,3 @@
-// The Renovate source (ADR 0003): the `renovate` the container image pins,
-// run against the read-only checkout on the local platform at the `lookup`
-// dry-run level, with its candidates read from the report file it writes.
-// The flags, the global config and the parsing rules are the ones the spike
-// settled (docs/research/renovate-extraction-spike.md).
-//
-// Renovate gets no GitHub credential. Its environment is built from an allow
-// list rather than the engine's own, and the global config turns off the
-// datasources that would call GitHub anyway, so every Action and every other
-// GitHub-served dependency comes back skipped and is left to another source.
-//
-// Both the report and the local platform are experimental upstream, so the
-// parser's test runs against a report recorded from the pinned version, and a
-// pin bump re-records it (templates/container/Dockerfile).
-
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -32,7 +17,6 @@ export const RENOVATE_ON_BY_DEFAULT = true;
 /** 20 minutes. `JesusFilm/core` took about a minute in the spike. */
 export const RENOVATE_TIMEOUT_MS = 20 * 60_000;
 
-/** How long Renovate gets to exit after SIGTERM before it is killed outright. */
 const KILL_GRACE_MS = 10_000;
 
 /** Files the source writes in scratch: Renovate's config, its report and its log. */
@@ -40,7 +24,6 @@ export const RENOVATE_CONFIG_FILE = "renovate-global-config.json";
 export const RENOVATE_REPORT_FILE = "renovate-report.json";
 export const RENOVATE_LOG_FILE = "renovate.log";
 
-/** The datasources that reach GitHub, which a credential-free run must not look up. */
 const GITHUB_DATASOURCES = [
   "github-digest",
   "github-tags",
@@ -61,10 +44,8 @@ export const RENOVATE_GLOBAL_CONFIG = {
   packageRules: [{ matchDatasources: [...GITHUB_DATASOURCES], enabled: false }],
 };
 
-/** Renovate's bunyan level for error; `problems` carries warnings (40) too. */
 const ERROR_LEVEL = 50;
 
-/** The engine variables Renovate inherits. Nothing else, so no token can ride along. */
 const INHERITED_ENV = ["PATH", "HOME"] as const;
 
 /** The part of a kind's run context this source reaches. */
@@ -116,22 +97,10 @@ const DEP_TYPE_BY_NAME: Record<string, DepType> = {
   peerDependencies: "peer",
 };
 
-/**
- * Renovate's `depType` is the manager's own word — `devDependencies` for npm,
- * `dev-dependencies` for Cargo, `final` for a Dockerfile, `action` for a
- * workflow. Anything not named as dev, optional or peer is a production
- * dependency.
- */
 function depType(renovateDepType: string | undefined): DepType {
   return (renovateDepType !== undefined && DEP_TYPE_BY_NAME[renovateDepType]) || "prod";
 }
 
-/**
- * The npm manager's `depType` for an entry that overrides a package other
- * packages pull in, not one a manifest declares: `overrides` in `package.json`,
- * `pnpm.overrides`, `overrides` in `pnpm-workspace.yaml`, and yarn
- * `resolutions`. Read from Renovate's own list of npm dependency types.
- */
 const OVERRIDE_DEP_TYPES: ReadonlySet<string> = new Set([
   "overrides",
   "pnpm.overrides",
@@ -139,12 +108,6 @@ const OVERRIDE_DEP_TYPES: ReadonlySet<string> = new Set([
   "resolutions",
 ]);
 
-/**
- * The contract's update type for one of Renovate's proposals, or null for one
- * it has no word for (`rollback`, `replacement`, `bump`, `lockFileMaintenance`).
- * An in-range move Renovate makes in the lockfile alone is `lockfile` whatever
- * size Renovate gives it.
- */
 function updateType(update: Json): UpdateType | null {
   const type = str(update, "updateType");
   if (update["isLockfileUpdate"] === true || type === "lockfileUpdate") return "lockfile";
@@ -153,12 +116,6 @@ function updateType(update: Json): UpdateType | null {
   return null;
 }
 
-/**
- * One proposal as a candidate. A digest move names its digests; a pin names
- * the range it replaces; anything else names versions, which for a Docker tag
- * is the version Renovate reads out of it (`22.11.0` from
- * `22.11.0-bookworm-slim`).
- */
 function candidateFor(
   manager: string,
   packageFile: string,
@@ -317,12 +274,6 @@ type Exit =
   | { kind: "aborted" }
   | { kind: "spawn-failed"; message: string };
 
-/**
- * Run Renovate to completion, or kill it at the deadline. It runs in its own
- * process group so a timeout also stops the git and package-manager children
- * it starts. Output goes to a log file rather than a pipe, so a child that
- * outlives Renovate cannot hold the run open.
- */
 function runRenovate(opts: {
   command: string;
   args: string[];
@@ -347,9 +298,7 @@ function runRenovate(opts: {
     const killGroup = (signal: NodeJS.Signals): void => {
       try {
         if (child.pid !== undefined) process.kill(-child.pid, signal);
-      } catch {
-        // The group is already gone.
-      }
+      } catch {}
     };
     const stop = (why: "timed-out" | "aborted"): void => {
       if (stopped !== null) return;
@@ -370,14 +319,12 @@ function runRenovate(opts: {
     };
     child.once("error", (error) => settle({ kind: "spawn-failed", message: error.message }));
     child.once("exit", (code, signal) => {
-      // Anything Renovate left running goes with it.
       killGroup("SIGKILL");
       settle(stopped !== null ? { kind: stopped } : { kind: "exited", code, signal });
     });
   });
 }
 
-/** The message of the last error-level line in Renovate's JSON log, if any. */
 function lastLoggedError(logPath: string): string | undefined {
   let text: string;
   try {
@@ -397,9 +344,7 @@ function lastLoggedError(logPath: string): string | undefined {
       ) {
         last = str(record, "msg") ?? last;
       }
-    } catch {
-      // Not a log record.
-    }
+    } catch {}
   }
   return last;
 }

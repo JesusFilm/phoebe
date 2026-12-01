@@ -1,60 +1,3 @@
-// The supervisor's global concurrency broker — scheduling across N repos (#59).
-// One per container, covering every pipeline the supervisor runs in either arm: solo
-// is a one-tenant fleet, so it contends here too rather than against a broker of
-// its own (#416).
-//
-// One engine child per pipeline, but one machine: left ungated, N children could run
-// N heavy work units (worktree + install + agent + test + push) at once and
-// thrash the host. The supervisor holds a single in-memory counting semaphore
-// and hands out a bounded number of *slots*; a child requests one per unit it
-// admits and releases it when that unit finishes. The cheap poll → fetch →
-// select phase stays ungated and parallel across children.
-//
-// A pipeline holds as many slots as it has units in flight, so the cap can no longer
-// be a constant 1 (#407). Three rules replace it:
-//
-//   - **The effective cap is derived**: `max(declared concurrency)` across the
-//     live pipelines, so a pipeline's own `concurrency` is always achievable when it is
-//     the only one working, while the cap still binds across pipelines. Today's fleet
-//     — every pipeline at 1 — derives 1, so the upgrade is a no-op.
-//     `PHOEBE_MAX_CONCURRENT_AGENTS` replaces the derived number absolutely,
-//     even when lower: the operator knows the machine and the tenant does not.
-//     A pipeline declaring more than the cap is not clamped locally; it queues.
-//   - **The slot floor**: a pipeline holding zero slots with a waiter is *starved*
-//     and may be granted one slot over the cap, at most `floorBudget` such
-//     over-grants fleet-wide at once (`PHOEBE_SLOT_FLOOR_BUDGET`, default 1;
-//     0 is a hard ceiling). It guarantees progress, not throughput — one long
-//     unit elsewhere must not make a Slack reporter wait 45 minutes. The
-//     arithmetic that keeps the breach bounded is two rules: a release consumes
-//     the over-grant first, and no freed slot is handed to a waiter while
-//     `inUse` exceeds the cap.
-//   - **Priority orders the queue**: the oldest waiter's tenant is served, then the
-//     pipeline's `priority` (higher first, ties FIFO) picks among that tenant's
-//     waiting pipelines. Tenant-local by design — the knob lives in tenant config,
-//     so a globally-comparable value would let a tenant revoke cross-tenant
-//     fairness. Waiters are sorted at grant time, not at enqueue, which is what
-//     makes `priority` hot: a change lands on everyone already queued with no
-//     queue surgery.
-//
-// Fairness stays per *waiter*, and a waiter belongs to a pipeline rather than to a
-// tenant: a tenant declaring three pipelines gets three queue positions against a
-// one-pipeline tenant's one, deliberately, because that is what declaring three
-// independent streams means. Nothing rotates on top of that, so a tenant already
-// holding the two oldest waiters takes both grants before a tenant that asked
-// later — routine once rolling top-up lets one pipeline queue several waiters at
-// once (#422). That is the rule and not a gap in it (#458): a queue position is
-// earned by asking early, `priority` only ever reorders one tenant's own pipelines,
-// and what keeps the pipeline at the back of a long queue moving is the slot floor
-// above, which is blind to queue length.
-//
-// The broker is the only entity that sees all pipelines — the natural fairness
-// authority — and crash-reclaim is clean: when a child dies (crash / OOM /
-// reconcile-SIGTERM) the supervisor reclaims every slot it held and restores any
-// floor budget it was holding, so no failure mode can permanently shrink the cap
-// or permanently inflate it (#59/#72 carry-forward). This module is the pure
-// semaphore + owner bookkeeping; the IPC adapter that maps child messages onto
-// it lives in bootstrap/broker-ipc.ts.
-
 import type { DeploymentHostKnobs } from "../src/config-schema.ts";
 import { envNames, readNumber, readNumberFrom, settingAt } from "../src/settings-catalogue.ts";
 
@@ -99,7 +42,6 @@ export type EffectiveCap = {
   clamped: readonly { label: string; concurrency: number }[];
 };
 
-/** How an owner reads in a log line when the supervisor gave no label. */
 function labelOf(pipeline: BrokerPipeline): string {
   return pipeline.label ?? pipeline.id;
 }
@@ -163,7 +105,6 @@ export function resolveFloorBudget(
   );
 }
 
-/** How many pipelines a boot line names before it summarizes the rest. */
 const MAX_NAMED_PIPELINES = 3;
 
 function namePipelines(labels: readonly string[]): string {
@@ -243,15 +184,12 @@ export type SlotBroker = {
 export function createSlotBroker(opts: {
   capacity: number;
   floorBudget?: number;
-  /** A starved pipeline was let over the cap. */
   onOverGrant?: (event: OverGrantEvent) => void;
-  /** An over-cap grant came back, restoring the budget. */
   onOverGrantReturned?: (event: OverGrantEvent) => void;
 }): SlotBroker {
   const floorBudget = Math.max(0, Math.floor(opts.floorBudget ?? DEFAULT_SLOT_FLOOR_BUDGET));
   let cap = Math.max(1, Math.floor(opts.capacity));
   const held = new Map<string, number>();
-  /** Which of an owner's held slots are over-cap. At most one per pipeline, by rule. */
   const overGrants = new Map<string, number>();
   const pipelines = new Map<string, BrokerPipeline>();
   const queue: Waiter[] = [];
@@ -264,8 +202,6 @@ export function createSlotBroker(opts: {
   const inUse = (): number => total(held);
   const overGranted = (): number => total(overGrants);
 
-  // An owner the supervisor has not described yet is its own tenant at priority
-  // 0: it keeps a queue position of its own and outranks nobody.
   const tenantOf = (owner: string): string => pipelines.get(owner)?.tenantId ?? owner;
   const priorityOf = (owner: string): number => pipelines.get(owner)?.priority ?? 0;
   const nameOf = (owner: string): string => pipelines.get(owner)?.label ?? owner;
@@ -289,15 +225,6 @@ export function createSlotBroker(opts: {
     floorBudget,
   });
 
-  /**
-   * The grant-time ordering, over the waiters this pass may serve: the tenant
-   * whose waiter has been queued longest is served, and `priority` picks among
-   * that tenant's waiting pipelines, ties falling back to FIFO. Nothing rotates —
-   * a tenant holding the two oldest waiters takes both grants — because the guard
-   * against waiting behind a long queue is the slot floor, not the order (#458).
-   * Read fresh on every grant, so a `priority` edit needs no queue surgery.
-   * Returns the queue index to serve, or -1 when nothing is eligible.
-   */
   const pick = (eligible: (waiter: Waiter) => boolean): number => {
     let chosen = -1;
     let tenant: string | null = null;
@@ -311,8 +238,6 @@ export function createSlotBroker(opts: {
         best = priorityOf(waiter.owner);
         continue;
       }
-      // A different tenant waits behind the oldest waiter however high it ranks:
-      // `priority` is tenant-local, and cross-tenant order is the queue's to keep.
       if (tenantOf(waiter.owner) !== tenant) continue;
       const rank = priorityOf(waiter.owner);
       if (rank > best) {
@@ -334,13 +259,6 @@ export function createSlotBroker(opts: {
     waiter.grant();
   };
 
-  /**
-   * Hand out everything the cap allows, then everything the floor allows. The
-   * two rules that keep a breach bounded live here: the regular loop stops the
-   * moment `inUse` reaches the cap — so while `inUse` exceeds it (an over-grant
-   * is out) a freed slot lets `inUse` fall rather than going to a waiter — and
-   * the floor loop only ever serves a *starved* pipeline, one holding no slot at all.
-   */
   const pump = (): void => {
     while (inUse() < cap) {
       const next = pick(() => true);
@@ -358,19 +276,12 @@ export function createSlotBroker(opts: {
     acquire(owner: string): Promise<void> {
       return new Promise<void>((resolve) => {
         queue.push({ owner, grant: resolve });
-        // Everything queues, even into a free slot: one ordering serves the
-        // regular queue and the floor, so entitlement is decided in one place.
         pump();
       });
     },
     release(owner: string): void {
-      // A release only frees a slot the owner actually holds; ignore a spurious
-      // release (double-release, release-without-acquire) rather than over-grant.
       if ((held.get(owner) ?? 0) === 0) return;
       drop(held, owner);
-      // The over-grant goes back first, so the pipeline drops back to a normal
-      // citizen — and the budget frees for the next starved pipeline — as early as
-      // possible.
       if ((overGrants.get(owner) ?? 0) > 0) {
         drop(overGrants, owner);
         opts.onOverGrantReturned?.(event(owner));
@@ -378,9 +289,6 @@ export function createSlotBroker(opts: {
       pump();
     },
     reclaim(owner: string): void {
-      // Drop the dead owner's queued requests first (their promises never
-      // resolve — the child is gone), then release each slot it held, budget
-      // included, so those capacity units go to live waiters.
       for (let i = queue.length - 1; i >= 0; i -= 1) {
         if (queue[i]?.owner === owner) queue.splice(i, 1);
       }
@@ -395,8 +303,6 @@ export function createSlotBroker(opts: {
     },
     setCapacity(capacity: number): void {
       cap = Math.max(1, Math.floor(capacity));
-      // A cap that grew has slots to give; one that shrank hands out nothing
-      // until `inUse` has fallen back under it, which `pump` already encodes.
       pump();
     },
     get inUse() {

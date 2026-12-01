@@ -1,8 +1,3 @@
-// The expected hashes below are worked examples, not recomputations: each was
-// produced outside this module by piping `path \0 length \0 content` for the
-// files that should count through `sha256sum`. The live-repo test checks against
-// the hashes the upstream `skills` CLI wrote into `skills-lock.json`.
-
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,7 +7,6 @@ import { hashSkillFolder, verifySkills } from "./skill-lock.ts";
 
 const repoRoot = join(import.meta.dirname, "..");
 
-/** `SKILL.md` holding `a\nb`, and nothing else. */
 const A_NEWLINE_B = "4058bc44bc7597183c059420bd8bbba3573e19903fc369850148f6931eb5ff96";
 
 const scratch: string[] = [];
@@ -20,7 +14,6 @@ afterEach(() => {
   for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-/** A fresh directory holding `files` (relative path → content). */
 function folder(files: Record<string, string | Buffer>): string {
   const dir = mkdtempSync(join(tmpdir(), "skill-lock-"));
   scratch.push(dir);
@@ -37,8 +30,6 @@ describe("hashSkillFolder", () => {
   });
 
   test("sorts paths by UTF-8 bytes, not UTF-16 code units", () => {
-    // U+FF5E is EF BD 9E in UTF-8 and sorts before the emoji (F0 9F 98 80);
-    // JavaScript's default sort compares the emoji's D83D surrogate and puts it first.
     const dir = folder({ "\u{FF5E}.md": "x\n", "\u{1F600}.md": "y\n" });
 
     expect(hashSkillFolder(dir)).toBe(
@@ -47,8 +38,6 @@ describe("hashSkillFolder", () => {
   });
 
   test("hashes a backslash in a file name as a slash, as upstream does", () => {
-    // On POSIX `docs\b.md` is one file at the top of the folder, but upstream
-    // turns every backslash into `/` before sorting and hashing.
     const dir = folder({ "SKILL.md": "a\nb", "docs\\b.md": "x\n" });
 
     expect(hashSkillFolder(dir)).toBe(
@@ -86,8 +75,6 @@ describe("hashSkillFolder", () => {
   });
 
   test("skips a directory named metadata.json, and everything under it", () => {
-    // Upstream checks the name before the entry type; this hash is what
-    // skills@1.9.0 itself computes for the folder.
     const dir = folder({ "SKILL.md": "a\nb", "metadata.json/x.md": "x\n" });
 
     expect(hashSkillFolder(dir)).toBe(A_NEWLINE_B);
@@ -137,7 +124,6 @@ describe("verifySkills", () => {
     expect(results.filter((r) => r.status !== "matching")).toEqual([]);
   });
 
-  /** A repo with `skills/<name>/SKILL.md` = `a\nb` for each name, and `lock` as its lock. */
   function repo(names: string[], lock: unknown): string {
     const files: Record<string, string> = { "skills-lock.json": JSON.stringify(lock) };
     for (const name of names) files[`.agents/skills/${name}/SKILL.md`] = "a\nb";

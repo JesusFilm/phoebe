@@ -1,9 +1,3 @@
-// Agent provider contract — how Phoebe invokes a coding-agent CLI and reads
-// its output stream. Ported from Sandcastle's AgentProvider design (Matt
-// Pocock, https://github.com/mattpocock/sandcastle — the design ancestor of
-// this engine), trimmed to what Phoebe uses: one print-mode run per work unit,
-// no session capture, no interactive mode.
-
 import type { ProviderName } from "../config-schema.ts";
 import type { AgentRunUsage } from "../contracts/unit-record.ts";
 

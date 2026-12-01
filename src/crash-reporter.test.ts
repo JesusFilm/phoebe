@@ -1,6 +1,3 @@
-// The crash reporter: what leaves the box and under which switch, the
-// envelope shape, the stack redaction, and the never-throws posture of a send.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   authHeader,
@@ -249,7 +246,6 @@ describe("createCrashReporter", () => {
 });
 
 describe("secrets never leave in a report", () => {
-  // Built at runtime so no credential-shaped literal sits in the source.
   const pat = `github_pat_${"x".repeat(30)}_${"y".repeat(40)}`;
   const opaque = "an-opaque-secret-value-123";
 

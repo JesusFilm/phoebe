@@ -1,7 +1,3 @@
-// What `phoebe init` scaffolded. Lives here rather than in src/init.ts so an
-// install tab can render the result of a scaffold without loading the
-// filesystem code that produced it (#527 §4).
-
 /** Init scaffold profile — which file set lands under the target dir. */
 export type InitProfile = "solo" | "workspace" | "tenant";
 

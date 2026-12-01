@@ -1,14 +1,3 @@
-// The way out of the transitive bundle (ADR 0005). Its implementer makes
-// lockfile fixes only and drops every row that needs more, under `## Dropped`
-// in the PR body or, when every row dropped and there is no PR, in a comment
-// on the issue. The detector reads those back for the rows to plan per
-// package from now on, where a manifest fix is allowed. Any drop counts but
-// one that was only too new.
-//
-// A bundle issue whose rows have all moved is parked under `phoebe:blocked`
-// with nobody to act on it, and while it stays open it holds those rows out
-// of the issues they moved to. The scan retires it (retire.ts).
-
 import { PHOEBE_BLOCKED_LABEL } from "../../src/blocked.ts";
 import type { MentioningIssue, MentioningPr } from "../../src/github-client.ts";
 import { parseDropped } from "../dependencies-work/dropped.ts";
@@ -16,10 +5,8 @@ import { parseMarker } from "../dependencies/fingerprint.ts";
 import type { ParkedIssue } from "../dependency-updates/parked.ts";
 import { isTransitiveBundleKey, movedKey, type Moved } from "./plan.ts";
 
-/** The manager a bundle key opens with; no manager name holds a colon. */
 const managerOf = (key: string) => key.slice(0, key.indexOf(":"));
 
-/** The transitive bundle key a body's marker carries, or null. */
 function transitiveKey(body: string): string | null {
   const key = parseMarker(body)?.key;
   return key !== undefined && isTransitiveBundleKey(key) ? key : null;

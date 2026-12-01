@@ -1,20 +1,3 @@
-// Unit history as the History tab reads it (#931, decided in #918 and #919).
-//
-// Arm-neutral, like tabs.ts. A deployment page hands the tab one
-// `HistoryReader`; a local install's asks the companion to exec `phoebe
-// history --json` in its container, and a remote's asks `GET /api/history`.
-// Both answer the same `HistoryPage` (#930), and both say "too old" the same
-// way, so the tab never knows which arm it is drawing.
-//
-// Every filter goes into the query. The tab never narrows a page it already
-// holds, because a page is the newest fifty of what matched and narrowing it
-// would hide every older unit the filter should have found.
-//
-// The rest is how one record reads: its cost, its tokens, its GitHub link.
-// Cost follows #919: dollars for API spend, dollars and "est." for Claude's
-// subscription estimate, a dash when nothing was reported, each with a line
-// that says which it is. API spend and an estimate are never added together.
-
 import type {
   AgentRunRecord,
   DesktopBridge,
@@ -33,10 +16,7 @@ import {
 import { RemoteRequestError } from "./remote-client.ts";
 
 /** What one ask for a page came to. */
-export type HistoryFetch =
-  | { kind: "page"; page: HistoryPage }
-  /** The deployment's engine predates unit history, so it has none to give. */
-  | { kind: "too-old" };
+export type HistoryFetch = { kind: "page"; page: HistoryPage } | { kind: "too-old" };
 
 /** How a deployment page reads its history. Rejects when the deployment could not be asked. */
 export type HistoryReader = (query: HistoryQuery) => Promise<HistoryFetch>;
@@ -119,8 +99,6 @@ export function filterChoices(choices: FilterChoices, filters: HistoryFilters): 
   return { kinds: [...kinds].sort(), models: [...models].sort() };
 }
 
-// ───────────────────────────── export ─────────────────────────────
-
 /** The export formats, as the tab's choice names them. */
 export const EXPORT_FORMATS: readonly { format: HistoryExportFormat; label: string }[] = [
   { format: "csv", label: "CSV" },
@@ -185,8 +163,6 @@ export const downloadFile: SaveFile = (file) => {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 };
 
-// ───────────────────────────── one record ─────────────────────────────
-
 /** How a cost reads: the figures by basis, or why there is none. */
 export type CostView =
   | { kind: "cost"; api: number | null; estimate: number | null }
@@ -245,7 +221,6 @@ export function unitTokens(record: HistoryRecord): {
   output: number | null;
   cacheRead: number | null;
   cacheWrite: number | null;
-  /** At least one run's usage is a lower bound. */
   partial: boolean;
 } {
   const sum = (pick: (run: AgentRunRecord) => number | null): number | null => {
@@ -265,7 +240,6 @@ export function unitTokens(record: HistoryRecord): {
   };
 }
 
-/** The issue or PR number a unit id names: `issue:88`, `pr:21`, or a bare `88`. */
 function numberedRef(id: string): { type: "issue" | "pr" | null; number: number } | null {
   const match = /^(?:(issue|pr):)?(\d+)$/.exec(id);
   if (match === null) return null;
@@ -318,8 +292,6 @@ export function retainedSince(page: Pick<HistoryPage, "retained">): string | nul
   return oldest;
 }
 
-// ───────────────────────────── summaries ─────────────────────────────
-
 /** Units that did not complete: unproductive, failed, timed out or abandoned. */
 export function unfinishedOf(outcomes: Record<UnitRecordOutcome, number>): number {
   return (
@@ -327,7 +299,6 @@ export function unfinishedOf(outcomes: Record<UnitRecordOutcome, number>): numbe
   );
 }
 
-/** The part of a summary window or a page's totals a cost reads off. */
 type Summed = {
   units: number;
   unitsWithoutCost: number;
@@ -356,8 +327,6 @@ export function summaryCost(summed: Summed): SummaryCostView {
 
 /** The line under "tokens only". */
 export const TOKENS_ONLY_NOTE = "None of these units reported a cost. Their tokens are counted.";
-
-// ───────────────────────────── needs a look ─────────────────────────────
 
 /** The outcomes the overview's "Needs a look" feed lists. */
 export const NOT_COMPLETED: readonly UnitRecordOutcome[] = [
@@ -409,8 +378,6 @@ export async function readNeedsALook(
   const fetched = await Promise.all(
     NOT_COMPLETED.map((outcome) => {
       const read = reader({ outcome, since, limit: FEED_SIZE });
-      // An engine older than the outcome rejects the filter. Only that read
-      // may fail quietly: the feed still lists the outcomes it knows.
       return outcome === "unproductive"
         ? read.catch((error: unknown): null => {
             if (rejectsOutcomeFilter(error)) return null;

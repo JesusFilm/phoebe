@@ -1,12 +1,3 @@
-// The unit record (#917, spec #923): one line of a pipeline's unit history,
-// written once per work unit that settled or was abandoned. The writer and its
-// rotation live in src/unit-record.ts; the shape lives here because the history
-// reaches readers that may not load an engine — `phoebe history`, the
-// deployment API, the console.
-//
-// Every line carries `v`. One rotated file can span an engine upgrade, so a
-// reader skips a version it does not know rather than misreading it.
-
 import type { UnitRef } from "./status-snapshot.ts";
 
 /** The record version every line written today carries. */

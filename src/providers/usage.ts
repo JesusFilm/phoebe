@@ -1,8 +1,3 @@
-// Reading usage out of a provider CLI's stream (#926, decisions in #917, field
-// research in #915). One meter per agent run, fed every raw stdout line, read
-// when the unit settles. Nothing raw is kept: a meter holds counters and the
-// handful of fields the unit record names, never a payload.
-
 import type { ProviderName } from "../config-schema.ts";
 import {
   OTHER_TOOL_CALLS,
@@ -78,7 +73,6 @@ function stringOrNull(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
-/** Sum one field across rows, or `null` when no row carries it. */
 function sumField(rows: readonly Json[], field: string): number | null {
   let total: number | null = null;
   for (const row of rows) {
@@ -88,11 +82,6 @@ function sumField(rows: readonly Json[], field: string): number | null {
   return total;
 }
 
-/**
- * What ended a Claude run. A clean run says why its last turn stopped
- * (`end_turn`); a run that ended in error says which error (`error_max_turns`),
- * which its `stop_reason` would hide.
- */
 function claudeStopReason(result: Json): string | null {
   const subtype = stringOrNull(result["subtype"]);
   if (subtype !== null && subtype !== "success") return subtype;
@@ -211,10 +200,6 @@ export function costBasisFor(
   return "subscription-estimate";
 }
 
-/**
- * The name a Cursor `tool_call` line's call goes by: a function call's own
- * name, else the key that holds the call (`readToolCall` reads as `read`).
- */
 function cursorToolName(toolCall: Json): string | null {
   const fn = asObject(toolCall["function"]);
   if (fn !== null) return stringOrNull(fn["name"]);
@@ -296,7 +281,6 @@ export function meterCursorUsage(): UsageMeter {
   };
 }
 
-/** The Codex item types that are tool calls; `agent_message`, `reasoning` and `error` are not. */
 const CODEX_TOOL_ITEMS = new Set([
   "command_execution",
   "file_change",

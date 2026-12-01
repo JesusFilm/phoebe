@@ -1,7 +1,3 @@
-// The remote arm's facts (map #690; #697, #699): machines by hostname and the
-// sort inside them, what each row says, the join between a record and a
-// folder here, and the add modal's parsing and wording.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   addFailureLine,

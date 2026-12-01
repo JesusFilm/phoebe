@@ -1,18 +1,3 @@
-// What the companion knows about a newer build of itself (#525 §3, §5).
-//
-// The companion is distributed on its own — a GitHub Release artifact or a
-// self-build — so it is the one piece of Phoebe that has to move itself. How it
-// moves is `electron-updater` against the releases the packaging stage attaches;
-// what it is allowed to move *to* is the relay's business, which is the rule
-// #525 §5 calls **follows the relay**.
-//
-// Everything here is a state rather than a verb, because nothing that costs
-// anything happens on its own: the check runs at launch, every four hours and
-// when the settings page asks, but the download waits for a click and the
-// install waits for the app to quit or for a restart the operator chose. A tool
-// that drives Docker on the operator's machine does not swap itself out while
-// they are watching.
-
 /**
  * Where an update stands, as the companion's main process knows it.
  *

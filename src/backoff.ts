@@ -1,12 +1,3 @@
-// Synchronous retry-with-backoff for the engine's child-process calls.
-//
-// The engine's transport seams (`gh` via github-client.ts, git via
-// git-model.ts) are deliberately synchronous — see
-// docs/research/engine-runtime-seam.md — so the sleep between attempts must be
-// synchronous too. The engine is a single-purpose daemon whose calls already
-// block on `execFileSync`, so blocking a further few seconds costs nothing it
-// was not already paying.
-
 export type SleepSync = (ms: number) => void;
 
 /** Block the thread for `ms` — `Atomics.wait` on a throwaway buffer, the one

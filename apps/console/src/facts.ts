@@ -1,5 +1,3 @@
-// Ages and spans, in the coarse words every tab prints them in.
-
 /**
  * An ISO instant as an age — `12 s`, `23 min`, `6 h`, `2 d`. Coarse on purpose:
  * a second-precise age on something two days old is noise that moves every

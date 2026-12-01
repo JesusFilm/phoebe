@@ -1,12 +1,3 @@
-// What a pipeline is doing, and whether it smells stuck — the two derived
-// answers every reader of a deployment shares.
-//
-// The derivation itself stays in src/pipeline-listing.ts, which is the one owner
-// of both (#501): `phoebe list` computes them for a tenant on disk, the
-// bootstrapper computes them for the whole fleet into `state/deployment.json`,
-// and a consumer of that file recomputes nothing. Only the vocabulary lives
-// here, where a renderer can load it.
-
 /** Where a pipeline line came from — see src/pipeline-listing.ts. */
 export type PipelineSource = "enumerated" | "stale" | "disk";
 

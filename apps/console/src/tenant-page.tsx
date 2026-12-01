@@ -1,14 +1,3 @@
-// One tenant's config, on a page of its own.
-//
-// A workspace root's config and a tenant's are different files saying different
-// things: the root names the engine and the fleet, a tenant says what one
-// repository's work looks like. So a tenant is not a section of the workspace's
-// config tab. It is somewhere to go, from the gear on its row in the rail or
-// from the list on the workspace's config tab, and the way back is on the page.
-//
-// The edits are `config set` runs on the workspace's install with the tenant
-// named, so the run, its refusal and its receipt are the install's.
-
 import { ArrowLeft, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import type {
@@ -32,14 +21,10 @@ export function TenantPage({
   report,
   onWorkspace,
 }: {
-  /** The workspace the tenant is a child of. */
   install: LocalInstall;
-  /** The tenant's folder. */
   tenant: string;
   bridge: DesktopBridge;
-  /** The last read main emitted for the workspace, or null before the first. */
   report: LocalReportEvent | null;
-  /** Back to the workspace's own config. */
   onWorkspace: () => void;
 }) {
   const { run, running, trouble, start, rebuild } = useInstallRun(bridge, install.dir);
@@ -77,7 +62,6 @@ export function TenantPage({
           <h2>Config</h2>
           {found === null ? (
             <p className="muted">
-              {/* A child the workspace lists is one whose read has not landed yet. */}
               {report === null || child !== undefined
                 ? "Reading the config…"
                 : "This workspace has no such tenant."}
@@ -126,17 +110,6 @@ export function TenantPage({
   );
 }
 
-/**
- * The warning a tenant's page opens on when the container cannot read its
- * `.env`, and the button that puts it right.
- *
- * The tenant itself never says this. It starts with no credentials and reports
- * a missing GitHub token or App key, which sends an operator to check a token
- * that is fine. So the page says the cause, where the operator is already
- * looking, and offers the one change that fixes it. What main did is kept on
- * screen after the read that follows it has cleared the warning: the fix is a
- * change to who may open a secrets file, and that should not vanish unsaid.
- */
 function EnvAccess({
   install,
   tenant,

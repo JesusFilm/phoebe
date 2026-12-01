@@ -1,6 +1,3 @@
-// Running the sources: all at once, each under its own deadline, a failure or
-// a throw a log line, and the union in the listed order with duplicates merged.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { Candidate } from "../candidate.ts";
 import { runSources, type SourceRun } from "./run.ts";

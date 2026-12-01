@@ -1,38 +1,3 @@
-// Open routed issues the scan no longer plans (ADR 0005, #898, #899). Filing
-// touches an open issue only through the bundle planned under its key. One
-// whose key is no longer planned would keep the routing label and its slot in
-// the cap, and hold its rows out of wherever they belong now. The scan
-// retires it: rewrites the body to list no rows, comments with the reason,
-// and closes it. A body with no rows vetoes only its own key and fingerprint,
-// so whatever still needs a fix is filed again.
-//
-// An issue's key stops being planned when:
-//
-//   - every row the transitive bundle listed was dropped by its implementer
-//     and moved to an issue of its own (moved.ts);
-//   - the tenant set `transitive: "individual"`, which plans no bundle;
-//   - nothing it listed is left to fix: the fix landed outside the issue's
-//     own PR, the advisories are under `minSeverity` now, or what is left has
-//     no fix and nobody to act on it.
-//
-// The first two are read from the tenant's config and from Phoebe's own
-// records, and the issue is retired on the scan that sees them. The third is
-// read from what the sources did not report, which is weaker evidence. It
-// counts only on a scan where every source saw everything it reads, and only
-// when the scan before agreed. A scan that could not see everything, or that
-// never got this far, breaks that run of two.
-//
-// The reason for each package goes into the body as well as the comment. The
-// body is saved first, so a comment or a close that fails leaves an issue the
-// next scan can still close with its explanation intact.
-//
-// An issue with a run or a PR in flight is never retired, and its labels are
-// read again just before the close in case a run claimed it mid-scan. Neither
-// is a per-package issue that still holds a row the plan files under another
-// key, which is a transitive package filed before the bundle existed. "Holds"
-// is filing's own test (filing.ts): the same package, workspace and target,
-// with every advisory the plan lists on it already on the issue.
-
 import type { MentioningIssue, MentioningPr } from "../../src/github-client.ts";
 import type { WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
 import { byText } from "../dependencies/candidate.ts";
@@ -73,7 +38,6 @@ export type Retired = {
   uncovered: Set<number>;
 };
 
-/** The manager and group of a bundle key; no manager name holds a colon. */
 function parts(key: string): { manager: string; group: string } {
   const at = key.indexOf(":");
   return { manager: key.slice(0, at), group: key.slice(at + 1) };
@@ -81,7 +45,6 @@ function parts(key: string): { manager: string; group: string } {
 
 const names = (packages: Iterable<string>) => [...new Set(packages)].sort(byText).map(code);
 
-/** Why an issue's key is no longer planned, and how sure the scan is. */
 type Why =
   | { kind: "emptied" }
   | { kind: "moved" }
@@ -89,7 +52,6 @@ type Why =
   | { kind: "nothing-left" };
 
 type Wording = {
-  /** Why it closed, package by package. The body and the comment both carry it. */
   explanation: string;
   reason: "completed" | "not planned";
   log: string;
@@ -124,11 +86,9 @@ function wording(
     };
   }
 
-  // One line per reason, each naming the packages it covers.
   const of = (test: (row: FiledRow) => boolean) => names(rows.filter(test).map((r) => r.package));
   const rowKey = (row: FiledRow) => movedKey(manager, row.package, row.target);
   const isMoved = (row: FiledRow) => input.moved.has(rowKey(row));
-  // Planned under another key without a drop: a critical, which has an issue of its own.
   const isElsewhere = (row: FiledRow) => !isMoved(row) && plannedRows.has(rowKey(row));
   const isFiled = (row: FiledRow) => isMoved(row) || isElsewhere(row);
   const isUnfixable = (row: FiledRow) =>
@@ -184,7 +144,6 @@ function wording(
   };
 }
 
-/** What a retired issue's body opens with: what the issue was. */
 function lead(key: string, rows: readonly FiledRow[]): string {
   const { manager } = parts(key);
   return isTransitiveBundleKey(key)
@@ -206,10 +165,8 @@ export function retireUncovered(
   ctx: Pick<WorkKindRunCtx, "github" | "log" | "clock">,
 ): Retired {
   const plannedKeys = new Set(input.plan.planned.map((p) => bundleKey(p.bundle)));
-  // A row left out of a full body is still planned: it waits for room.
   const planned = input.plan.planned.flatMap((p) => [...p.bundle.candidates, ...(p.leftOut ?? [])]);
   const plannedRows = new Set(planned.map((c) => movedKey(c.manager, c.package, c.target)));
-  // The advisories the plan lists on each row, by filing's identity for a row.
   const heldKey = (manager: string, pkg: string, workspace: string, target: string) =>
     JSON.stringify([manager, pkg, workspace, target]);
   const plannedAdvisories = new Map<string, string[][]>();
@@ -220,7 +177,6 @@ export function retireUncovered(
       c.advisories.map((a) => a.id),
     ]);
   }
-  /** Whether the issue's row keeps a planned row out of the bundle that plans it. */
   const holds = (manager: string, row: FiledRow) =>
     (plannedAdvisories.get(heldKey(manager, row.package, row.workspace, row.target)) ?? []).some(
       (ids) => ids.every((id) => row.advisories.includes(id)),
@@ -249,7 +205,6 @@ export function retireUncovered(
     const rows = readIssueRows(issue.body);
     let why: Why;
     if (rows.length === 0) {
-      // An earlier scan saved the retired body and failed before the close.
       if (marker.fingerprint !== RETIRED_FINGERPRINT) return issue;
       why = { kind: "emptied" };
     } else if (isTransitiveBundleKey(key)) {
@@ -258,13 +213,11 @@ export function retireUncovered(
         why = { kind: "moved" };
       } else why = { kind: "nothing-left" };
     } else {
-      // A row the plan files under another key, and this issue holds, is still its to fix.
       if (rows.some((row) => holds(manager, row))) return issue;
       why = { kind: "nothing-left" };
     }
 
     if (why.kind === "nothing-left") {
-      // Not counted, and what the scan before found is not carried over.
       if (!input.complete) {
         waiting += 1;
         return issue;
@@ -286,7 +239,6 @@ export function retireUncovered(
         : renderRetiredBody({ manager, group }, `${lead(key, rows)}\n\n${words.explanation}`);
     const reason = words?.reason ?? "completed";
     try {
-      // Read fresh: a run may have claimed the issue since the scan listed it.
       if (ctx.github.issueLabels(issue.number).includes(input.processingLabel)) {
         ctx.log(`${key}: #${issue.number} was claimed during the scan; left for its run.`);
         return issue;

@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// The setup steps with state behind them: a token checked, saved or not, and
-// a step ticked off by the run that saved its key.
 
 import { act } from "react";
 import type { ReactElement } from "react";
@@ -78,7 +76,6 @@ async function mount(element: ReactElement): Promise<HTMLElement> {
   return box;
 }
 
-/** Render the last mounted root again, as a parent handing down new props would. */
 async function rerender(element: ReactElement): Promise<void> {
   const root = roots[roots.length - 1]!;
   await act(async () => root.render(element));
@@ -122,7 +119,6 @@ function tokenField(box: HTMLElement): HTMLInputElement {
   return found;
 }
 
-/** Type into a controlled input the way React hears it. */
 async function type(input: HTMLInputElement, value: string): Promise<void> {
   const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!;
   await act(async () => {
@@ -406,7 +402,6 @@ describe("a saved secret", () => {
     expect(box.textContent).toContain("GH_TOKEN is in this install's .env.");
     const done = [...box.querySelectorAll("li.step.done h3")].map((h) => h.textContent ?? "");
     expect(done.some((text) => text.includes("Give Phoebe access to the repository"))).toBe(true);
-    // The provider step is still open: its key has not been saved.
     expect(box.querySelector('input[aria-label="Provider key"]')).not.toBeNull();
   });
 });

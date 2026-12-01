@@ -1,6 +1,3 @@
-// The options block: defaults for nothing at all, each field's validation,
-// and the refusal of an unknown key at every level.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   DEPENDENCY_UPDATES_OPTION_DEFAULTS,

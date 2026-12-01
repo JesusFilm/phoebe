@@ -1,15 +1,3 @@
-// What `phoebe bench select` prints (#939; spec #925, decisions #921): a pinned
-// suite of fixtures, each one an issue Phoebe already solved. The operator saves
-// it in the deployment directory, and `phoebe bench run` replays it later, so it
-// has to carry everything a replay reads. A replay reads nothing live.
-//
-// Here rather than beside the verb so the reader on the far side of a file —
-// `bench run`, a console, a script — shares one shape with the writer.
-//
-// `bench run` (#940, #941) writes the rest: one trial per line and the config
-// it ran with. It also reads one file the operator keeps, the bench config that
-// names the contenders. The report a run ends with is in ./bench-report.ts.
-
 import type { AgentRunRecord, UnitRecord } from "./unit-record.ts";
 
 /** One issue comment as it stood when the PR opened. */
@@ -79,8 +67,6 @@ export type BenchSuite = {
   skipped: BenchSkip[];
 };
 
-// --- bench run (#940) -------------------------------------------------------
-
 /**
  * One gate bench ran itself in the trial's worktree: `installCommand` before the
  * agent, `checkCommand` and `testCommand` after it. `exitCode` is `null` when
@@ -130,8 +116,6 @@ export type BenchWouldHave = {
   /** The text a `--body-file` (or `-F body=@file`) named, read when the call was made. */
   bodyFile?: string;
 };
-
-// --- the bench config (#941) ------------------------------------------------
 
 /**
  * One contender as the operator writes it in the bench config. Every field but

@@ -27,7 +27,6 @@ import {
 const A = tenant({ id: "/w/a", path: "/w/a", slug: "acme/a" });
 const B = tenant({ id: "/w/b", path: "/w/b", slug: "acme/b" });
 
-/** A pipeline of tenant A or B, working a unit unless told otherwise. */
 function pipeline(
   of: typeof A,
   name: string,
@@ -294,12 +293,10 @@ describe("the console's header", () => {
   test("opened from a tenant, speaks for that tenant and marks its tab", () => {
     const markup = view(busy, "acme/a");
 
-    // Only its own pipeline, and only its own warning.
     expect(markup).toMatch(/a:work<span class="console-unit">issue 497/);
     expect(markup).not.toContain("review 88");
     expect(markup).not.toContain('aria-label="1 error"');
     expect(markup).toContain('aria-label="1 warning"');
-    // Its tab is lit before it has printed a line.
     expect(markup).toMatch(/class="console-channel current active"/);
   });
 
@@ -332,7 +329,6 @@ describe("the console's cli tab", () => {
     expect(markup).toMatch(/class="console-channel current"[^>]*aria-pressed="true"[^>]*>cli</);
     expect(markup).toContain("What phoebe printed when the companion last ran a verb");
     expect(markup).toContain("Nothing has run on this install yet.");
-    // It is not the container's quiet: that sentence belongs to the other tabs.
     expect(markup).not.toContain("Waiting for the container");
   });
 

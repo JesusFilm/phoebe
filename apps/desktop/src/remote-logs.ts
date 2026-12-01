@@ -1,18 +1,3 @@
-// A remote's container output, followed for the console (map #690).
-//
-// The local arm follows `docker compose logs` (container-logs.ts). A remote
-// has no Docker here to ask, so this holds `GET /api/logs` open on the
-// deployment instead: the backlog it sends first, then a line per line, each
-// one already redacted on the deployment's side. The lines are kept here,
-// bounded the same way, so a window that opens the pane late joins with what
-// the deployment held rather than an empty box.
-//
-// Not the supervisor (remote-supervisor.ts). That one climbs a ladder because
-// the rail must never go blind; this one ends when its stream does, says so,
-// and waits for the pane to follow again — which the console does when the
-// record comes back to connected, exactly as it re-follows a local install
-// whose container came back.
-
 import { MAX_LOG_LINES } from "phoebe-agent/contracts";
 import type { RemoteLogLine, RemoteLogsEnded } from "phoebe-agent/contracts";
 import { REMOTE_ROUTES } from "phoebe-agent/contracts";
@@ -48,7 +33,6 @@ export type RemoteLogs = {
 type Following = {
   controller: AbortController;
   lines: string[];
-  /** Resolves with the backlog, for a pane that joins while it is still on its way. */
   ready: Promise<string[]>;
 };
 
@@ -82,8 +66,6 @@ export function createRemoteLogs(deps: RemoteLogsDeps): RemoteLogs {
     following.set(deploymentId, entry);
 
     const ended = (reason: string): void => {
-      // A stream `stop` already ended, or one replaced since, is not this one's
-      // to report.
       if (following.get(deploymentId) !== entry) return;
       following.delete(deploymentId);
       if (!settled) {
@@ -95,8 +77,6 @@ export function createRemoteLogs(deps: RemoteLogsDeps): RemoteLogs {
     };
 
     void (async () => {
-      // Fifteen seconds to establish, as the supervisor allows: the headers,
-      // then the backlog.
       const establish = setTimeout(() => controller.abort(), ESTABLISH_TIMEOUT_MS);
       establish.unref?.();
       let response: Response;
@@ -174,7 +154,6 @@ export function createRemoteLogs(deps: RemoteLogsDeps): RemoteLogs {
   function stop(deploymentId: string): void {
     const entry = following.get(deploymentId);
     if (entry === undefined) return;
-    // Forgotten before the abort, so the ending that follows is not reported.
     following.delete(deploymentId);
     entry.controller.abort();
   }
@@ -183,13 +162,11 @@ export function createRemoteLogs(deps: RemoteLogsDeps): RemoteLogs {
     follow,
     stop,
     stopAll: () => {
-      // Deleting while iterating a Map is defined: a removed key is not visited.
       for (const deploymentId of following.keys()) stop(deploymentId);
     },
   };
 }
 
-/** What a refused stream says: the deployment's own reason when it gave one. */
 async function refusalLine(response: Response): Promise<string> {
   if (response.status === 401) return "the session no longer works here — pair again";
   if (response.status === 403) return "needs read: this session cannot read the deployment";
@@ -199,8 +176,6 @@ async function refusalLine(response: Response): Promise<string> {
   try {
     const body = (await response.json()) as { error?: unknown };
     if (typeof body.error === "string") detail = ` ${body.error}`;
-  } catch {
-    // No body to quote.
-  }
+  } catch {}
   return `the deployment answered ${response.status}${detail}`;
 }

@@ -1,14 +1,3 @@
-// Tests for the consumer-facing config plumbing in ./load-config.ts:
-//
-//   - `applyEnvOverlay` overlays scalar `PHOEBE_*` keys, validates the enum and
-//     boolean ones, and leaves the input object untouched.
-//   - `resolveConfigPath` returns absolute paths and rejects missing files
-//     with a message that distinguishes an explicit --config from the default.
-//   - `loadUserConfig` accepts both `export default` and named `export const
-//     config` shapes and quotes the underlying error on failure.
-//
-// `defineConfig` moved to the bootstrapper — see bootstrap/define-config.test.ts.
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,8 +38,6 @@ describe("applyEnvOverlay", () => {
   });
 
   test("every catalogued string setting maps to the field at its path", () => {
-    // Read from the catalogue, not from a second list here: a new entry is
-    // covered the moment it lands (#530).
     const scalars = SETTINGS.filter((entry) => entry.overlay !== "none" && entry.type === "string");
     const env: NodeJS.ProcessEnv = {};
     for (const entry of scalars) env[entry.env] = `sentinel-${entry.env}`;
@@ -97,7 +84,6 @@ describe("applyEnvOverlay", () => {
         PHOEBE_FEATURE_BRANCH_CATCH_UP: "true",
       }).featureBranchCatchUp,
     ).toBe(true);
-    // A typo must not read as `false` and silently disable the catch-up.
     expect(() => applyEnvOverlay(baseUser(), { PHOEBE_FEATURE_BRANCH_CATCH_UP: "0" })).toThrow(
       /PHOEBE_FEATURE_BRANCH_CATCH_UP/,
     );
@@ -171,16 +157,12 @@ describe("resolveConfigPath + loadUserConfig", () => {
   });
 
   test("loadUserConfig re-reads an edited config when given a fresh reloadKey", async () => {
-    // The reconcile watch (#42) re-reads the mounted config *in-process* after an
-    // edit. Node's ESM cache is keyed by URL, so without the key the second read
-    // would hand back the first import and boot would relaunch onto stale config.
     const path = join(workDir, "reloaded.ts");
     writeFileSync(path, `export default { repoSlug: "org/before" };`, "utf8");
     expect((await loadUserConfig(path, { reloadKey: "v1" })).repoSlug).toBe("org/before");
 
     writeFileSync(path, `export default { repoSlug: "org/after" };`, "utf8");
     expect((await loadUserConfig(path, { reloadKey: "v2" })).repoSlug).toBe("org/after");
-    // Same key ⇒ the cached module, which is what makes a no-change poll free.
     expect((await loadUserConfig(path, { reloadKey: "v2" })).repoSlug).toBe("org/after");
   });
 

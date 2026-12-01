@@ -1,16 +1,3 @@
-// Runtime surface of `phoebe-agent/contracts` — the `import` condition of the
-// subpath export. Almost everything here is types, and types leave nothing
-// behind at runtime; what is left is the handful of pure constants a reader
-// needs to *check* something, written twice by hand, and one module of code,
-// the history export's mapping, which both entries re-export rather than copy.
-//
-// Twice, because Node will not type-strip a `.ts` file out of node_modules: an
-// installed consumer's `import { DEPLOYMENT_SCHEMA } from "phoebe-agent/contracts"`
-// resolves to this file and never to index.ts. The type condition points at the
-// `.ts`, so a type-checker reads the documented declaration and a runtime reads
-// this. src/contracts/deployment.test.ts and src/contracts/index.test.ts hold
-// the copies to the same value; bootstrap/index.mjs exists for the same reason.
-
 /** The `schema` integer `state/deployment.json` carries — see deployment.ts. */
 export const DEPLOYMENT_SCHEMA = 1;
 
@@ -109,8 +96,6 @@ export const MAX_LOG_LINES = 2000;
 /** How far back a log follow starts — see container-logs.ts. */
 export const LOG_TAIL_LINES = 200;
 
-// The history export's mapping (#992) is code, not a constant, so it is not
-// copied here: both entries re-export the one file.
 export {
   HISTORY_CSV_COLUMNS,
   HISTORY_EXPORT_FORMATS,

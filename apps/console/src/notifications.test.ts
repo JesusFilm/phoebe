@@ -1,7 +1,3 @@
-// The manners, stated. Every rule in #524 §5 and §6 is one assertion here, and
-// none of them needs a browser: the constructor is injected and the two
-// suppressions are arguments.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { AlertBody, AlertMessage } from "phoebe-agent/contracts";
 import { createNotifier, notificationFor, type Notifiable } from "./notifications.ts";
@@ -21,7 +17,6 @@ function alert(overrides: Partial<AlertMessage> = {}): AlertMessage {
   };
 }
 
-/** A `Notification` that records rather than shows. */
 function recorder() {
   const shown: { title: string; body: string; tag: string; silent: boolean }[] = [];
   const clicks: (() => void)[] = [];

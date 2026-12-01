@@ -1,8 +1,3 @@
-// The `checks` kind: fix PRs whose CI is red. A PR that is merely BEHIND gets
-// a catch-up merge first (CI may pass once caught up, no agent needed); a
-// catch-up that conflicts defers to the `conflicts` kind; otherwise the checks
-// agent runs, pushing what it committed or watermarking the failure.
-
 import type { PhoebeConfig } from "../config-schema.ts";
 import {
   checksFixFailureComment,
@@ -66,7 +61,6 @@ export function checksKind(config: PhoebeConfig): AnyWorkKindDefinition {
     async fetch(ctx) {
       const raw = await collectPrCandidates<ChecksCandidate>(ctx, async (info) => {
         if (isPrMergeConflicting(info.mergeable, info.mergeStateStatus)) return null;
-        // CI still settling reads as PENDING; retry briefly before deciding.
         for (let attempt = 0; attempt < CHECKS_PENDING_RETRY_COUNT; attempt++) {
           const checkItems = workflowRunsToCheckItems(ctx.github.commitCheckItems(info.headRefOid));
           const rollup = statusCheckRollupState(checkItems);
@@ -132,11 +126,6 @@ export function checksKind(config: PhoebeConfig): AnyWorkKindDefinition {
           `${pr.failingChecks.map((c) => c.name).join(", ")}.`,
       );
       ctx.origin.fetch();
-      // The PR's own base, not the default branch: a feature member is behind
-      // its feature branch, and merging `main` here would neither catch it up
-      // nor leave a diff its reviewer recognises (#392). The agent's baseline
-      // check runs against the same branch, so a test red on `main` but green
-      // on the feature branch still counts as this PR's breakage (#816).
       const base = baseBranchOf(pr, ctx);
 
       if (pr.mergeStateStatus === "BEHIND") {
@@ -164,10 +153,6 @@ export function checksKind(config: PhoebeConfig): AnyWorkKindDefinition {
           );
           return;
         }
-        // `failed` is the merge never starting, which is not a conflict: GitHub
-        // will not report the PR as conflicting, so the `conflicts` kind will
-        // not pick it up. Say so rather than claiming a handoff that will not
-        // happen.
         if (cleanResult === "failed") {
           ctx.log(`Could not start the catch-up merge for PR #${pr.prNumber} — skipping.`);
           return;

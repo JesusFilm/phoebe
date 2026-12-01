@@ -1,8 +1,3 @@
-// Tests for the bootstrapper's minimal engine-source reader. This is the only
-// piece of the mounted config the bootstrapper cares about — everything else is
-// the engine's concern — so the reader must extract exactly the `engine` field,
-// apply the documented defaults, and return nothing else.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   DEFAULT_ENGINE_REF,

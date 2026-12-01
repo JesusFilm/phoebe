@@ -1,36 +1,3 @@
-// The config-edit writer (#536; decision #503) — how `{ path, value }` becomes
-// one changed literal in the root `phoebe.config.ts`, or a refusal that says
-// exactly what to type instead.
-//
-// The deployment directory is bind-mounted `:ro`; the root config alone is
-// mounted read-write (templates/container/compose.yml). So this module writes
-// one file, in place on the same inode, and never creates, renames or deletes
-// anything beside it. Every other config in a workspace is the operator's, and
-// a refusal names the checkout to edit rather than reaching into it.
-//
-// Four rules shape the code below.
-//
-// **The splice is the mechanism.** The patch goes through
-// {@link editConfigSetFieldAt}, which replaces one node's bytes and leaves every
-// other byte — comments, formatting, the order of the keys — exactly as the
-// operator wrote them. Nothing here formats, prints, or round-trips a config.
-//
-// **Refusals are decided from the file and the environment, never from a
-// resolved config.** A writer that needed a config to resolve before it could
-// say whether a leaf was editable could never fix the config that broke. So the
-// closed set below is a path table plus the settings catalogue, both of which
-// answer for a workspace root and for a file that will not load.
-//
-// **Every refusal carries the manual edit.** The console proposes and the
-// operator applies; a refusal with a reason code and no instruction just moves
-// the puzzle. {@link instructionFor} builds one for every arm.
-//
-// **The ledger is the idempotency key, not an audit log.** `state/config-edits.json`
-// holds the edits this writer applied and the fingerprint it left behind. A
-// redelivered id returns the original receipt; an operator's own edit to the
-// file rolls the whole list off, because from that point the writer's record of
-// what it put there is no longer what the file says.
-
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -83,16 +50,6 @@ export function fingerprintOf(source: string): string {
   return `sha256:${createHash("sha256").update(source).digest("hex")}`;
 }
 
-// --- what may be edited -----------------------------------------------------
-
-/**
- * The catalogue entry addressed by a config path, tenant-level or per-kind.
- *
- * The per-kind arm asks two questions, because the catalogue answers per-kind
- * settings in two ways: a knob that exists at two depths carries a `kindField`
- * (`defaultProvider` / `provider`), while a knob that only ever existed per kind
- * is catalogued at its own dotted path (`kinds.issues.base`).
- */
 function settingFor(segments: readonly string[]): { entry: Setting; kind?: string } | null {
   const direct = SETTINGS.find((entry) => entry.path === segments.join("."));
   if (direct !== undefined) return { entry: direct };
@@ -105,7 +62,6 @@ function settingFor(segments: readonly string[]): { entry: Setting; kind?: strin
   return entry === undefined ? null : { entry, kind };
 }
 
-/** Every env name that would beat the file at this path, whatever its depth. */
 function envNamesAt(segments: readonly string[]): readonly string[] {
   const found = settingFor(segments);
   if (found === null) return [];
@@ -132,15 +88,10 @@ export function editabilityOf(
     return refuse(`"${path}" is not a config path`);
   }
   const segments = path.split(".");
-  // A leaf the caller was let into by name is past the closed set, and nothing
-  // else below applies to it: it is not a catalogued setting and has no env name.
   if (open.includes(path)) return { ok: true };
   for (const block of CLOSED_EDIT_BLOCKS) {
     if (segments[0] === block.prefix) return refuse(block.why);
   }
-  // A work kind's declaration is a module reference or an inline definition —
-  // code either way, and opaque to a splice. Its *settings* are literals, so the
-  // block is open exactly one level down and only at a catalogued knob.
   const at = segments.lastIndexOf("kinds");
   if (at !== -1 && segments.length !== at + 3) {
     return refuse(
@@ -167,14 +118,6 @@ export function editabilityOf(
   return { ok: true };
 }
 
-// --- the instruction --------------------------------------------------------
-
-/**
- * The dotted path as config source: `a.b.c` and `1` become `a: { b: { c: 1 } }`
- * — the nesting an operator retypes, not the path a console showed them. Keys
- * are quoted when they are not legal identifiers, which work-kind names may not
- * be (`my-kind`).
- */
 function nestedSource(segments: readonly string[], value: string): string {
   const key = (name: string): string =>
     /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : JSON.stringify(name);
@@ -216,8 +159,6 @@ export function instructionFor(opts: {
   }
 }
 
-// --- the ledger -------------------------------------------------------------
-
 /**
  * The ledger as it stands against the file's current fingerprint. Entries roll
  * off whole when the newest one no longer describes the file: the operator
@@ -239,7 +180,6 @@ export function liveLedger(raw: string | null, fingerprint: string): EditLedger 
   return { version: EDIT_LEDGER_VERSION, applied: entries };
 }
 
-/** The receipt a redelivered edit gets back: the original one, rebuilt from its entry. */
 function receiptOf(entry: EditLedgerEntry): EditReceipt {
   return {
     id: entry.id,
@@ -257,8 +197,6 @@ function receiptOf(entry: EditLedgerEntry): EditReceipt {
 export function lastEditIdOf(ledger: EditLedger): string | null {
   return ledger.applied.at(-1)?.id ?? null;
 }
-
-// --- the writer -------------------------------------------------------------
 
 /** Whether a patched config loads, as the running engine's own loader answers. */
 export type PatchValidator = (candidate: {
@@ -330,10 +268,6 @@ export async function applyConfigEdit(
   deps: ConfigEditDeps,
 ): Promise<EditReceipt> {
   const read = deps.readFile ?? ((path: string) => readFileSync(path, "utf8"));
-  // In place, never through a temp file and a rename: the root config is a
-  // single-file bind mount, and a rename would replace the inode the mount is
-  // pinned to — the container would keep the old file and the host would keep
-  // the new one.
   const write =
     deps.writeFile ?? ((path: string, content: string) => writeFileSync(path, content, "utf8"));
   const now = deps.now ?? Date.now;
@@ -406,10 +340,6 @@ export async function applyConfigEdit(
       `${deps.file} could not be written — ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  // The ledger follows the write, never leads it: a ledger entry for an edit
-  // that did not land would answer a redelivery with a receipt for a value the
-  // file does not hold. A ledger write that fails costs idempotency for one
-  // edit, which is the cheaper of the two failures.
   const ledgerPath = deps.ledgerPath;
   if (ledgerPath !== null) {
     try {

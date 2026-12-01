@@ -1,9 +1,3 @@
-// The `phoebe boot` source resolution. `boot` reads the mounted config, resolves
-// the engine source, and turns it into the path it execs. This pins the `local`
-// mount decision and which sources the crash-loop guard covers; the `github`
-// source is materialized separately (github-engine.ts) and tested there, and the
-// fallback policy itself lives in crash-loop.ts.
-
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,7 +54,6 @@ describe("resolveEngineEntry", () => {
 
   test("a mounted-but-empty volume (dir present, no src/cli.ts) also fails loudly", () => {
     const entry = join("/opt/phoebe-engine", "src", "cli.ts");
-    // Everything exists except the engine entry file — an empty/wrong mount.
     expect(() =>
       resolveEngineEntry(
         { source: "local" },
@@ -70,12 +63,9 @@ describe("resolveEngineEntry", () => {
   });
 });
 
-// --- which launches the crash-loop guard covers ------------------------------
-
 describe("isMovingBranch", () => {
   const SHA = "a".repeat(40);
   const repo = "JesusFilm/phoebe";
-  /** `git ls-remote <url> <ref>` output for a branch and for a tag. */
   const lsRemote = (refName: string) => () => `${SHA}\t${refName}\n`;
   const never = () => {
     throw new Error("ls-remote should not have been called");
@@ -92,8 +82,6 @@ describe("isMovingBranch", () => {
   });
 
   test("a pinned SHA is inert — and costs no network call to establish", () => {
-    // Pinning means pinning: an operator who named a commit gets that commit,
-    // crash-looping and all, rather than a silently different one.
     expect(isMovingBranch({ source: "github", ref: SHA, repo }, undefined, never)).toBe(false);
   });
 
@@ -112,7 +100,6 @@ describe("isMovingBranch", () => {
   });
 
   test("a remote that will not answer leaves the guard off rather than failing the launch", () => {
-    // Materializing is about to make the same call and raise the real error.
     expect(
       isMovingBranch({ source: "github", ref: "main", repo }, undefined, () => {
         throw new Error("could not resolve host github.com");
@@ -120,8 +107,6 @@ describe("isMovingBranch", () => {
     ).toBe(false);
   });
 });
-
-// --- GH_TOKEN → git credential helper at boot --------------------------------
 
 describe("setupGitCredentials", () => {
   test("runs unconditionally", () => {
@@ -135,8 +120,6 @@ describe("setupGitCredentials", () => {
   });
 
   test("runs even when supervisor holds no token", () => {
-    // This is the App-mode path: no GH_TOKEN in the supervisor env, but the
-    // helper must be wired so child processes can use their own minted token.
     const calls: string[][] = [];
     setupGitCredentials({
       gh: (args) => {
@@ -200,8 +183,6 @@ describe("tenantFingerprint", () => {
   });
 
   test("an absent .env and one that only carries GH_TOKEN differ", () => {
-    // Presence of the file — and of the token itself — is still counted; only
-    // the token's value is rotation-invisible.
     const { configPath, envPath } = setup();
     const absent = tenantFingerprint(configPath, envPath);
     writeFileSync(envPath, "GH_TOKEN=ghp_x\n");
@@ -212,7 +193,6 @@ describe("tenantFingerprint", () => {
 });
 
 describe("reconcile on a tenant whose root is a pointer (#663)", () => {
-  /** A config's one field, read as text so no module cache sits between two polls. */
   const field = (path: string, name: string): string | undefined =>
     new RegExp(`${name}: "([^"]*)"`).exec(readFileSync(path, "utf8"))?.[1];
 
@@ -250,7 +230,6 @@ describe("reconcile on a tenant whose root is a pointer (#663)", () => {
     expect(first.map((sample) => sample.tenant.configPath)).toEqual([governing]);
     const previous = new Map(first.map((sample) => [sample.tenant.id, sample.fingerprint]));
 
-    // Nothing moved: the same poll again is no change.
     expect(diffFleet(previous, await poll(root)).changed).toEqual([]);
 
     writeFileSync(governing, `export default { repoSlug: "acme/widget", disabled: true };\n`);
@@ -262,8 +241,6 @@ describe("reconcile on a tenant whose root is a pointer (#663)", () => {
     expect(readFileSync(pointer, "utf8")).toBe(pointerBefore);
   });
 });
-
-// --- minBootstrap floor ------------------------------------------------------
 
 describe("checkMinBootstrap", () => {
   const pkg = (minBootstrap: unknown) =>
@@ -351,7 +328,6 @@ describe("checkMinBootstrap", () => {
   });
 
   test("floor violated — minor version comparison is numeric, not lexicographic", () => {
-    // "0.9.0" > "0.10.0" lexicographically, but 9 < 10 numerically.
     expect(() =>
       checkMinBootstrap({
         launcherVersion: "0.9.0",
@@ -364,9 +340,6 @@ describe("checkMinBootstrap", () => {
 
 describe("tenantFingerprint — token removal (retention regression)", () => {
   test("removing the GH_TOKEN line moves the fingerprint — removal must relaunch", () => {
-    // A lease answer can deliver a new token but not an absence (null means
-    // "keep what you have"), so the only way a deleted PAT stops being used is
-    // the relaunch: the respawned child's scrubbed env genuinely lacks it.
     const dir = mkdtempSync(join(tmpdir(), "phoebe-fp-"));
     const configPath = join(dir, "phoebe.config.ts");
     const envPath = join(dir, ".env");
@@ -411,8 +384,7 @@ describe("pipelineArgv", () => {
         false,
         [],
       ),
-    ) //
-      .toEqual(["--pipeline", "intake"]);
+    ).toEqual(["--pipeline", "intake"]);
   });
 
   test("keeps `--config` for a relocated asset dir, ahead of the pipeline", () => {
@@ -427,8 +399,6 @@ describe("pipelineArgv", () => {
   });
 
   test("omits `--pipeline` for the implicit pipeline of an engine that cannot enumerate", () => {
-    // That checkout has no such flag and would exit on it before reading a
-    // config, so an engine downgrade must stay a no-op (#417).
     expect(
       pipelineArgv(
         pipeline("work", false),
@@ -436,8 +406,7 @@ describe("pipelineArgv", () => {
         false,
         ["--run-once"],
       ),
-    ) //
-      .toEqual(["--run-once"]);
+    ).toEqual(["--run-once"]);
   });
 });
 
@@ -470,7 +439,6 @@ describe("the deployment report's wiring", () => {
     expect(deploymentName({ arm: "solo", configDir: "/etc/phoebe", soloSlug: "acme/widget" })).toBe(
       "acme/widget",
     );
-    // No usable `repoSlug`: the directory name is better than nothing.
     expect(deploymentName({ arm: "solo", configDir: "/etc/phoebe", soloSlug: null })).toBe(
       "phoebe",
     );
@@ -516,7 +484,6 @@ describe("the deployment report's wiring", () => {
   test("the pipeline hook feeds the broker and the report from one poll", () => {
     const broker = createSlotBroker({ capacity: 1 });
     const seen: number[] = [];
-    // The cap line is operator-facing output; this test is not about it.
     const original = console.log;
     console.log = () => {};
     const log = { restore: () => (console.log = original) };
@@ -531,8 +498,6 @@ describe("the deployment report's wiring", () => {
       track({ pipelines: [pipeline], reshaped: true });
       expect(broker.capacity).toBe(1);
       expect(seen).toEqual([1]);
-      // Every poll re-derives the report, reshaped or not: nothing else fires
-      // when a pipeline goes quiet, which is what the wedged flag is about.
       track({ pipelines: [pipeline], reshaped: false });
       expect(seen).toEqual([1, 1]);
     } finally {
@@ -570,7 +535,6 @@ describe("trackPipelines", () => {
     siblingEnv: [],
   });
 
-  /** Swap `console.log` for a recorder: the cap line is operator-facing output. */
   function captureLog(): { lines: string[]; restore: () => void } {
     const lines: string[] = [];
     const original = console.log;
@@ -596,11 +560,9 @@ describe("trackPipelines", () => {
       const track = trackPipelines(broker, {});
       track({ pipelines: MATRIX, reshaped: true });
       expect(broker.capacity).toBe(4);
-      // Pipelines declaring 1, 1 and 4 derive 4, and the line says where from.
       expect(log.lines).toEqual([
         "[phoebe] boot: slot cap 4 — max(concurrency)=4 from acme/gadget:work; floorBudget=1",
       ]);
-      // A second reshape saying the same thing does not repeat itself.
       track({ pipelines: MATRIX, reshaped: true });
       expect(log.lines).toHaveLength(1);
     } finally {
@@ -656,8 +618,6 @@ describe("trackPipelines", () => {
         }),
       ];
 
-      // A hot `priority` edit: the pipeline set is the same shape, so the cap holds
-      // still while the queue reorders behind it.
       track({
         pipelines: [
           pipeline("acme/widget", "work", { concurrency: 8 }),
@@ -747,12 +707,7 @@ describe("workspacePipelineFingerprint", () => {
   });
 });
 
-// #420 asked every `[phoebe] boot:` line to name a pipeline `<slug>:<pipeline>`. Solo
-// got neither half of that: no slug to name it with, and no handlers to name it
-// in (#457). These pin both halves — the label a solo tenant resolves to, and the
-// two lines both arms now report a pipeline's death through.
 describe("solo's labelled pipeline lines", () => {
-  /** A pipeline of `tenant`, enough of one for a label. */
   function pipelineOf(tenant: DiscoveredTenant, name: string): SupervisedPipeline {
     return {
       id: `${tenant.id}#${name}`,
@@ -772,7 +727,6 @@ describe("solo's labelled pipeline lines", () => {
     };
   }
 
-  /** Swap `console.error` for a recorder: these lines are operator-facing output. */
   function captureError(): { lines: string[]; restore: () => void } {
     const lines: string[] = [];
     const original = console.error;
@@ -914,10 +868,8 @@ describe("crash reporting hooks (#474)", () => {
       exitCode: 1,
       pipeline: "work",
     });
-    // One pipeline's crash is not yet evidence against the commit.
     expect(recorded).toEqual([]);
 
-    // A healthy run reports nothing and reaches the guard.
     onRunEnd({
       engine,
       exit: { code: 0, signal: null },

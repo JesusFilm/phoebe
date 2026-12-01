@@ -1,28 +1,3 @@
-// Which verb a run actually runs (#527 §3, ADR 0001).
-//
-// Eight arms, in this process. No second Node, no `bin.mjs`, no stdout parsing:
-// main ships the same package as the renderer, so it calls the verb functions
-// directly and reads the typed outcome each one returns. That is the seam #552
-// reshaped the verbs to expose, and this file is its only consumer.
-//
-// Seven of the eight are a `run<Verb>` call. The eighth is `secret set`, and
-// it is the one verb with no engine function behind it on this arm: its two
-// writers are the companion's own (secret-write.ts), because where a local
-// secret goes depends on whether there is a container to put it in (#527 §8).
-//
-// **The local arm builds no envelope, and dials no relay.** Both write verbs
-// here run against this machine — the config file under the operator's own
-// hand, the secret through the container beside it — even when the same install
-// is paired with a relay (#526). Sealing a value to a deployment the companion
-// can reach across a filesystem, so that it could travel through a server, would
-// be work done to reach somewhere it is already standing.
-//
-// Two things every arm has in common. Each verb's io is the run's line sink, so
-// its output lands in the install tab rather than in whatever stream the
-// companion's own process happens to own. And each verb's cwd is the install's
-// directory — the companion never changes its own working directory, because one
-// `process.chdir` would make two installs running in parallel into a race.
-
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -56,7 +31,6 @@ import {
 import type { Dispatch, Killable } from "./verb-runs.ts";
 import { wslLocationOf, wslRunner, wslStdinSpawner } from "./wsl.ts";
 
-/** The config file that sits at the root of an install. */
 const CONFIG_FILE = "phoebe.config.ts";
 
 /**
@@ -87,27 +61,15 @@ export type DispatchDeps = {
 export function createDispatchVerb(deps: DispatchDeps): Dispatch {
   return async (request, { io, register }) => {
     const install = request.install;
-    // The deployment's files may sit in `.phoebe/` under the folder
-    // (deployment-dir.ts). Every verb but init works on that root; init
-    // scaffolds the folder itself, since it runs only where there is none.
     const root = deploymentDirOf(install).dir;
     const configPath = path.join(root, CONFIG_FILE);
-    // An install inside a WSL distro drives the distro's Docker, so every child
-    // a verb spawns runs in there (wsl.ts). The file-writing verbs — init,
-    // config set, upgrade, migrate, doctor — reach the folder as Windows shows it
-    // and need nothing.
     const wsl = wslLocationOf(install);
     const host = streamingRunner(io, register);
     const runner = wsl === null ? host : wslRunner(wsl, host);
-    // This machine's PATH says nothing about the distro's; its Compose answers
-    // for itself, and a distro with no Docker fails the run with its own words.
     const dockerInDistro = wsl === null ? {} : { dockerAvailable: true };
 
     switch (request.verb) {
       case "init": {
-        // A tenant's folder given a deployment of its own, beside the tenant
-        // (solo-beside-tenant.ts). Its own arm because it writes into `.phoebe/`
-        // and touches the tenant config, which a plain init never does.
         if (request.beside === "tenant") {
           const outcome = initSoloBesideTenant({
             install,
@@ -117,17 +79,10 @@ export function createDispatchVerb(deps: DispatchDeps): Dispatch {
           });
           return { verb: "init", outcome };
         }
-        // `init` prints nothing of its own (#552) and returns the file lists
-        // instead, so the run says what it is doing and then what it did. An
-        // install tab with an empty output box and a green tick reads as a button
-        // that did nothing.
         io.stdout(`[phoebe] init ${install}`);
         const outcome = runInit({
           targetDir: install,
           ...(request.profile !== undefined ? { profile: request.profile } : {}),
-          // The pin a scaffolded image installs is this companion's own version,
-          // which is the root package's (#521 §4). Left to its default, `init`
-          // would look for a `package.json` beside the bundle and find the app's.
           params: { cliVersion: __COMPANION_VERSION__ },
           deps: { packageRoot: packageRoot() },
         });
@@ -138,9 +93,6 @@ export function createDispatchVerb(deps: DispatchDeps): Dispatch {
       }
 
       case "start": {
-        // The `remote` block, read off the config the way the CLI reads it
-        // (map #690): its overlay joins the Compose argv, and on the host arm
-        // Serve is reconciled after the container is up.
         const remote = await hostRemote(root);
         const outcome = await runStart({
           build: request.build ?? false,
@@ -159,9 +111,6 @@ export function createDispatchVerb(deps: DispatchDeps): Dispatch {
       }
 
       case "pair": {
-        // The code travels in the outcome and in no line (verb-run.ts): the
-        // verb's own lines say "code minted", and the tab decides whether the
-        // person sees it or the companion spends it.
         io.stdout(`[phoebe] pair ${install}${request.operate === true ? " --operate" : ""}`);
         const remote = await hostRemote(root);
         const outcome = await runPair({
@@ -188,16 +137,6 @@ export function createDispatchVerb(deps: DispatchDeps): Dispatch {
       }
 
       case "upgrade": {
-        // The companion always passes a target, so upgrade's TTY picker is never
-        // reached (#527 §3). It asks no consent question either: the dep defaults
-        // to never asking, which is the right answer with no terminal.
-        // The latest launcher is looked up here, over HTTPS, and handed to
-        // upgrade as the answer its `npm view` would give (harness.ts): this
-        // process often has no npm to run. The incoming engine's migrations
-        // run as this machine's children, not the verb's default way: that
-        // spawns `process.execPath`, which here is the companion itself
-        // (engine-migrate.ts). Host-side even for an install inside WSL, like
-        // every other file the verb touches.
         const check = request.check ?? true;
         const target = request.target ?? "both";
         const asksRegistry = check || target !== "engine";
@@ -231,11 +170,6 @@ export function createDispatchVerb(deps: DispatchDeps): Dispatch {
       }
 
       case "config set": {
-        // The fingerprint the window was shown rides in the request (#527 §11), so
-        // an edit composed against a config a terminal has since changed is
-        // refused `stale` here exactly as it would be over a relay.
-        // On a workspace the edit may name a child; the child's folder has to
-        // be under the install, or the request is not this install's to make.
         const target =
           request.tenant === undefined ? configPath : tenantConfigPath(install, request.tenant);
         io.stdout(`[phoebe] config set ${request.path} in ${target}`);
@@ -246,11 +180,6 @@ export function createDispatchVerb(deps: DispatchDeps): Dispatch {
             value: request.value,
             fingerprint: request.fingerprint,
           },
-          // No ledger: the ledger answers a redelivered edit, and there is no
-          // delivery here to repeat. The volume one would live on is inside the
-          // container this edit deliberately does not go through. And the
-          // engine's source and repository are open here: this is the operator's
-          // own disk, and where the engine comes from is theirs to say.
           { ledgerPath: null, open: LOCAL_OPEN_PATHS },
         );
         io.stdout(
@@ -263,8 +192,6 @@ export function createDispatchVerb(deps: DispatchDeps): Dispatch {
       }
 
       case "secret set": {
-        // Nothing about the value is printed, here or below. What the operator
-        // watches is which writer took it and where it landed.
         const writer = secretWriterFor(await deps.installState(install));
         io.stdout(
           writer === "container"
@@ -310,11 +237,6 @@ export function createDispatchVerb(deps: DispatchDeps): Dispatch {
   };
 }
 
-/**
- * The `remote` block as a dep for the verbs that read it, or nothing. A block
- * that will not validate throws here, the way the CLI throws, so the run says
- * what is wrong with it rather than starting without a listener.
- */
 async function hostRemote(
   root: string,
 ): Promise<{ remote?: Awaited<ReturnType<typeof readHostRemote>> }> {
@@ -347,8 +269,6 @@ export function streamingRunner(io: VerbIo, register: (child: Killable) => void)
       const stream = spec.inheritStdio === true;
       let stdout = "";
       let stderr = "";
-      // Chunks arrive at the socket's convenience, not at line boundaries, so a
-      // partial last line is held back until the newline that completes it.
       let stdoutRest = "";
       let stderrRest = "";
 
@@ -372,7 +292,6 @@ export function streamingRunner(io: VerbIo, register: (child: Killable) => void)
     });
 }
 
-/** Emit every complete line in `buffered`; return the incomplete tail. */
 function emitLines(buffered: string, emit: (line: string) => void): string {
   const pieces = buffered.split("\n");
   const rest = pieces.pop() ?? "";
@@ -380,16 +299,6 @@ function emitLines(buffered: string, emit: (line: string) => void): string {
   return rest;
 }
 
-/**
- * A workspace child's config, for a `config set` that names the child. The
- * folder has to sit under the install and carry a config: a path that walks
- * out of the install, or names a folder with nothing to edit, is refused
- * before anything is read.
- *
- * The file answered is the one the child runs on. A child whose root is a
- * pointer keeps its settings in its asset directory (tenant-files.ts), and a
- * field written into the pointer would be a field nothing reads.
- */
 function tenantConfigPath(install: string, tenant: string): string {
   const inside = path.relative(install, tenant);
   if (inside === "" || inside.startsWith("..") || path.isAbsolute(inside)) {

@@ -1,39 +1,3 @@
-// What main knows about alerts (#524, map #497; the remote arm from map #690).
-//
-// Two arms end here, and main runs the one edge rule over both. A local
-// install's report comes off the read loop (#556) with no socket behind it, so
-// `connection` is null and only the three report-borne conditions apply. A
-// remote's report comes off its supervisor's stream (remote-supervisor.ts),
-// and the companion holds the clocks the relay used to: `connection` is the
-// derived reachability, `quietForMs` is measured from the last thing heard,
-// and `maybeReplaced` is whether the descriptor's id moved. One rule for both,
-// imported from `phoebe-agent/contracts`, which is the whole point of that file
-// being pure (#524 §3): two readers can never disagree about whether something
-// is wrong.
-//
-// **The first read of a subject seeds and says nothing** (#524 §3). A
-// companion that relaunches onto a fleet that was already wedged must not
-// re-fire everything; the seeding read records what it found as already
-// notified, so the next read only produces what has moved since. A local
-// install's notified map lives here for the process; a remote's is persisted on
-// its record (remotes.ts), so a relaunch dates darkness from real last contact,
-// re-fires nothing already notified, and can still clear what it raised.
-//
-// **Blocked is never evaluated** (#697). Blocked means unknown — the pairing
-// no longer works — so nothing is raised, nothing is cleared, and the badge
-// does not count it; the row's warning tone is the whole of it.
-//
-// **The raised set is per subject, not per edge.** The badge is the count of
-// subjects in any raised condition (#524 §4), so what is kept here is a set of
-// condition keys per subject and what is answered is how many of those sets
-// are non-empty. Three wedged pipelines on one deployment are one badge. A
-// subject is a **route** (#699): a deployment reachable as a folder on this
-// machine and as a remote is two subjects, counted twice while both see it.
-//
-// Nothing here touches Electron, and nothing here shows anything. Raising the
-// notification is the renderer's (#524 §2); setting the badge is main's, from
-// the count this answers.
-
 import { DEPLOYMENT_SCHEMA } from "phoebe-agent/contracts";
 import type {
   AlertMessage,
@@ -49,10 +13,6 @@ import type {
   ReportAlertFacts,
   StoredReport,
 } from "phoebe-agent/contracts";
-// The rule and its sentence, from the file itself rather than from the
-// package's entry. `index.mjs` is mirrored by hand and deliberately does not
-// carry these: a hand-written copy of the edge rule is the one thing #524 §3
-// exists to prevent, so both readers import this module directly.
 import { alertEdges, alertText, ALERT_SCHEMA } from "../../../src/contracts/alerts.ts";
 import { spendCrossingText, spendReleaseText } from "../../../src/contracts/spend.ts";
 
@@ -109,7 +69,6 @@ export type CompanionAlerts = {
   badge: () => number;
 };
 
-/** The conditions each subject has raised, by subject. */
 type Raised = Map<string, Set<string>>;
 
 /** Where the `url` on a remote's alert points: the remote route's page. */
@@ -119,10 +78,8 @@ export function remoteAlertUrl(deploymentId: string): string {
 
 export function createCompanionAlerts(options: CompanionAlertsOptions = {}): CompanionAlerts {
   const clock = options.clock ?? (() => new Date());
-  /** Last notified per install, keyed by directory — the local `alerts.json`. */
   const notified = new Map<string, NotifiedAlerts>();
   const raisedLocal: Raised = new Map();
-  /** Raised per remote route, keyed by deployment id. Rebuilt from the persisted map on first sight. */
   const raisedRemote: Raised = new Map();
 
   return {
@@ -131,8 +88,6 @@ export function createCompanionAlerts(options: CompanionAlertsOptions = {}): Com
         return { alerts: [], notified: input.notified, seeded: input.seeded };
       }
       const held: NotifiedAlerts = { ...input.notified };
-      // The persisted map says what was raised before this process started; the
-      // badge has to count it from the first evaluation, not from the next edge.
       if (!raisedRemote.has(input.deploymentId)) {
         for (const [key, entry] of Object.entries(held)) {
           mark(raisedRemote, input.deploymentId, key, entry.state);
@@ -198,8 +153,6 @@ export function createCompanionAlerts(options: CompanionAlertsOptions = {}): Com
         facts: {
           fingerprint: event.install,
           name: event.facts.name,
-          // Null is the local arm's whole difference (#524 §3): no socket, so
-          // no darkness to observe and no link to have been replaced.
           connection: null,
           quietForMs: null,
           quietSince: null,
@@ -243,7 +196,6 @@ export function createCompanionAlerts(options: CompanionAlertsOptions = {}): Com
   };
 }
 
-/** Record or drop one condition, and drop the subject once nothing is left. */
 function mark(raised: Raised, subject: string, key: string, state: "raised" | "cleared"): void {
   const conditions = raised.get(subject) ?? new Set<string>();
   if (state === "raised") conditions.add(key);
@@ -277,24 +229,16 @@ export function reportFactsOf(stored: StoredReport | null): ReportAlertFacts | n
 
   return {
     at: stored.receivedAt,
-    // The report carries no doctor section yet (#534 lands it). `unknown` is
-    // the word the rule has for "we could not ask", and it neither raises nor
-    // clears — which is the only honest reading of a section that is not there.
     doctor: "unknown",
     doctorDetail: "",
     pipelines: cellsOf(report).map((cell) => pipelineAlertFacts(cell, children.get(cell.id))),
   };
 }
 
-/** One cell and its child, in the vocabulary the rule reads. */
 function pipelineAlertFacts(cell: FleetCell, child: ChildLiveness | undefined): PipelineAlertFacts {
   const wedged = cell.wedged?.wedged === true;
   const crashLooping = child?.crashLooping === true;
   return {
-    // `acme-site/sentry`, the name #515 §9's own example uses — the tenant's
-    // display path and the pipeline within it, not the `<tenantId>#<pipeline>`
-    // key the report indexes by. It is what a person reads in the banner and
-    // what the notified state is keyed on, so it has to be the readable one.
     pipeline: pipelineName(cell),
     wedged,
     wedgedDetail: wedged ? wedgedDetail(cell) : "",
@@ -304,11 +248,6 @@ function pipelineAlertFacts(cell: FleetCell, child: ChildLiveness | undefined): 
   };
 }
 
-/**
- * The two spend conditions (#991), off the verdict the report already reached:
- * a warning limit reached, and a ceiling holding. A report from before spend
- * limits, or a cell no limit covers, is over nothing.
- */
 function spendAlertFacts(
   cell: FleetCell,
 ): Pick<
@@ -329,13 +268,11 @@ function spendAlertFacts(
   };
 }
 
-/** `acme-site/sentry`, falling back to the report's own key when unreadable. */
 function pipelineName(cell: FleetCell): string {
   const tenant = cell.tenant?.path ?? cell.tenant?.id ?? null;
   return tenant === null ? cell.id : `${tenant}/${cell.pipeline}`;
 }
 
-/** `no pass for 17 min`, or the unit's own word. Read on both edges (#515 §9). */
 function wedgedDetail(cell: FleetCell): string {
   const verdict = cell.wedged;
   if (verdict.wedged !== true) return "";
@@ -345,7 +282,6 @@ function wedgedDetail(cell: FleetCell): string {
   return "a unit is overdue";
 }
 
-/** Every enumerated cell the report lists. Anything else is not a pipeline. */
 function cellsOf(report: DeploymentReport): FleetCell[] {
   const fleet = report.fleet;
   if (!isRecord(fleet) || !Array.isArray(fleet.cells)) return [];
@@ -354,7 +290,6 @@ function cellsOf(report: DeploymentReport): FleetCell[] {
   );
 }
 
-/** The bootstrapper's children, which is where crash-looping is written down. */
 function childrenOf(report: DeploymentReport): ChildLiveness[] {
   const bootstrapper = report.bootstrapper;
   if (!isRecord(bootstrapper) || !Array.isArray(bootstrapper.children)) return [];

@@ -1,14 +1,3 @@
-// **Add a remote**: one modal, one field (map #690, #699). The field takes a
-// pairing link or a bare address; a link carries the code, an address alone
-// shows a code field. Plus the label this device will have in the deployment's
-// devices list. Pair again, from a blocked row or the page's session card, is
-// the same modal with the address and the label filled in; the new code's
-// scopes become the device's, which is how it gains or gives up `operate`.
-//
-// The companion reaches the deployment through this machine's Tailscale;
-// nothing sits in between. Main reads the descriptor and spends the code
-// (`remotes.pair`), so the token never passes through this window.
-
 import { useEffect, useState, type FormEvent } from "react";
 import type { DesktopBridge, LocalInstall, PairResult, RemoteRecord } from "phoebe-agent/contracts";
 import { normalizeCodeShape } from "./code-shape.ts";
@@ -40,22 +29,14 @@ export function AddRemote({
   onOpen,
 }: {
   bridge: DesktopBridge;
-  /** The label this device offers: the machine's name, or "this companion". */
   defaultLabel: string;
-  /** The address, for pair again. */
   prefill?: string;
-  /** The label the record already carries, for pair again. */
   prefillLabel?: string;
-  /** The records held before this pair, for saying where the row landed. */
   records: readonly RemoteRecord[];
-  /** The folder on this machine with a given deployment id, when there is one. */
   joinedInstallOf: (deploymentId: string) => LocalInstall | null;
-  /** Null until this machine's Tailscale has been asked. */
   tailscaleRunning: boolean | null;
-  /** A pair landed: the list has moved. */
   onPaired: (record: RemoteRecord) => void;
   onClose: () => void;
-  /** Open the new record's page. */
   onOpen: (deploymentId: string) => void;
 }) {
   const [input, setInput] = useState(prefill);

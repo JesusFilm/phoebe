@@ -1,7 +1,3 @@
-// Spend limits (#990): the `spend` block's validation, its env overlay, and the
-// evaluation the bootstrapper runs. The report's own wiring is
-// bootstrap/deployment-state.test.ts; this file is pure functions.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { SpendField } from "./contracts/spend.ts";
 import type { AgentRunRecord, UnitRecord } from "./contracts/unit-record.ts";
@@ -263,7 +259,6 @@ describe("evaluating a scope's limits", () => {
       unitAt(NOW - HOUR, [run({ costUsd: 5, costBasis: "api" })]),
     ]);
     expect(result.holds.map((hold) => hold.window)).toEqual(["24h", "7d"]);
-    // The usd hold lets go in 23 hours; the token one only in 24, so it binds.
     expect(result.holds.map((hold) => hold.releaseAt)).toEqual([
       "2026-05-05T23:00:00.000Z",
       "2026-05-06T00:00:00.000Z",
@@ -301,7 +296,6 @@ describe("estimating when a hold lets go", () => {
       unitAt(NOW - 10 * HOUR, [run({ costUsd: 3, costBasis: "api" })]),
       unitAt(NOW - 1 * HOUR, [run({ costUsd: 2, costBasis: "api" })]),
     ];
-    // $6 against $3: the $1 unit leaving takes it to $5, the $3 one to $2.
     expect(
       new Date(
         estimateRelease({

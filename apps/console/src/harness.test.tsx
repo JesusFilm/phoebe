@@ -34,7 +34,6 @@ import { workspaceChildren } from "./local-install.ts";
 import { ago, bridge, directory, install, localReport } from "./test-fixture.ts";
 import { rebuildRequests, runInSequence } from "./verb-run.ts";
 
-/** The provider row of a config's field facts: set to `value`, or left to the default. */
 function provider(value?: HarnessName): ConfigFieldFacts[] {
   return [
     {
@@ -169,7 +168,6 @@ describe("the rows a page draws", () => {
   test("before any check, the pins that came with the read are enough to list them", () => {
     const rows = harnessRows(null, event(), users);
 
-    // Codex is neither installed nor run by anyone, so it is not a row.
     expect(rows.map((row) => row.harness)).toEqual(["claude", "cursor"]);
     expect(rows[0]).toMatchObject({
       label: "Claude Code",
@@ -211,7 +209,6 @@ describe("the rows a page draws", () => {
       "pinned to 2026.07.23-e383d2b · the container does not have it",
     );
     expect(harnessStanding(cursor!)).toEqual({ text: "behind", tone: "warn" });
-    // The pin is the latest, and the container is not on it yet.
     expect(harnessStanding(claude!)).toEqual({ text: "needs rebuild", tone: "warn" });
     expect(harnessStanding({ ...claude!, running: "2.1.287" })).toEqual({
       text: "current",
@@ -278,7 +275,6 @@ describe("the section on screen", () => {
     expect(markup).toContain('aria-label="AI harness"');
     expect(markup).toContain("pinned to 2.1.287 · the container has 2.1.228 · latest 2.1.287");
     expect(markup).toContain("Runs acme/a, acme/c");
-    // The field offers the latest known, ready to press.
     expect(markup).toMatch(/aria-label="Version of Cursor agent"[^>]*value="2026.10.01-e373342"/);
     expect(markup).toContain("Check for updates");
   });
@@ -336,7 +332,6 @@ describe("the section on screen", () => {
     const markup = panel({ rows: harnessRows(null, event({ kind: "absent" }), users) });
 
     expect(markup).toContain("acme/a, acme/c run on it, and the container has no such CLI");
-    // In the test's rows there is no latest yet, so the button adds the newest.
     expect(markup).toContain(">Add latest<");
   });
 
@@ -345,7 +340,6 @@ describe("the section on screen", () => {
 
     expect(all.map((row) => row.harness)).toEqual(["claude", "cursor", "codex"]);
     expect(all[2]).toMatchObject({ pin: { kind: "absent" }, usedBy: [] });
-    // Nobody runs Codex and nothing installs it, so without the ask it is not a row.
     expect(harnessRows(null, event(), users).map((row) => row.harness)).toEqual([
       "claude",
       "cursor",
@@ -356,7 +350,6 @@ describe("the section on screen", () => {
     const markup = panel({ onRemove: () => undefined });
 
     expect(markup).toContain('title="Take Cursor agent out of the Dockerfile"');
-    // Nothing is removed without the question; the question is not asked of a harness that is not there.
     expect(markup).not.toContain("harness-confirm");
     const absent = panel({
       rows: harnessRows(null, event({ kind: "absent" }), users),
@@ -442,7 +435,6 @@ describe("the section on screen", () => {
 
     expect(markup).toContain("which every tenant in it shares");
     expect(markup).not.toContain("Cursor agent");
-    // Whose it runs is the page's own heading, so the row does not repeat it.
     expect(markup).not.toContain("Runs acme/a");
   });
 
@@ -467,7 +459,6 @@ describe("the section on screen", () => {
         />,
       ),
     ).toBe("");
-    // With pins on the read, it draws from them before any check has answered.
     expect(
       renderToStaticMarkup(
         <HarnessSection
@@ -490,7 +481,6 @@ describe("the rail, for a tenant whose provider the container cannot run", () =>
     expect(rows[0]!.problems).toEqual([
       { level: "warning", text: "its provider (claude) has no CLI in the container" },
     ]);
-    // Cursor is installed, so the tenant on the default has nothing to say.
     expect(rows[1]!.problems).toEqual([]);
   });
 
@@ -501,7 +491,6 @@ describe("the rail, for a tenant whose provider the container cannot run", () =>
 });
 
 describe("Phoebe's own versions", () => {
-  /** The engine rows of a root config's field facts. */
   function engineFields(ref: string | undefined, source: "github" | "local" = "github") {
     return [
       {
@@ -628,7 +617,6 @@ describe("Phoebe's own versions", () => {
         ok: false,
       }),
     ).toMatchObject({ ok: false, rebuild: false });
-    // A check moves nothing, and has its own line on the tab.
     expect(
       upgradeReading({
         kind: "checked",
@@ -754,7 +742,6 @@ describe("Phoebe's own versions", () => {
 });
 
 describe("a rebuild, as the runs it is", () => {
-  /** A bridge whose runs exit with the codes given, in order, and which records each start. */
   function sequenced(codes: number[], refuseAt = -1) {
     const started: VerbRunRequest[] = [];
     const listeners = new Set<(exit: RunExit) => void>();

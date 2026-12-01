@@ -1,13 +1,3 @@
-// `phoebe config set` — argument shape, value reading, and the `--validate`
-// half the bootstrapper spawns (#536).
-//
-// Contracts:
-//   * The path and the value are positional; every flag is named.
-//   * A value is JSON when it parses as JSON, and the string typed otherwise.
-//   * `--validate` answers against the real loader, for a tenant and for a root,
-//     and writes nothing either way.
-//   * A written receipt prints what landed; a refusal prints the manual edit.
-
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -109,7 +99,6 @@ describe("parseSetValue", () => {
     ["claude", "claude"],
     ["v1.2.3", "v1.2.3"],
     ["{}", "{}"],
-    // A list is a value a setting can be (#655).
     [`["renovate/"]`, ["renovate/"]],
     [`[]`, []],
     [`["renovate/", "dependabot/"]`, ["renovate/", "dependabot/"]],
@@ -247,8 +236,6 @@ describe("runConfigSet — the verb, with no argv and no stdout", () => {
     expect(first.state).toBe("written");
     expect(readFileSync(configPath, "utf8")).toContain(`prScope: ["renovate/"]`);
 
-    // The value now in the file is a literal the splice can read, so the next
-    // edit overwrites it rather than refusing it as computed.
     const second = await runConfigSet({
       configPath,
       path: "prScope",
@@ -327,7 +314,6 @@ describe("runConfigSet — the verb, with no argv and no stdout", () => {
       { configPath, id: "e1", path: "checkCommand", value: "pnpm run check" },
       { ledgerPath },
     );
-    // The same id again, against the file as the first edit left it.
     const second = await runConfigSet(
       {
         configPath,
@@ -354,8 +340,6 @@ describe("`phoebe config set` on a tenant whose root is a pointer (#663)", () =>
     const governing = join(dir, ".phoebe", "phoebe.config.ts");
     writeFileSync(governing, TENANT);
 
-    // The shell run keeps its ledger on the data volume; point that at the
-    // fixture, and catch the receipt the verb prints.
     const dataDir = process.env["PHOEBE_DATA_DIR"];
     const write = process.stdout.write.bind(process.stdout);
     const printed: string[] = [];

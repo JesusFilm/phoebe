@@ -1,26 +1,3 @@
-// Stray members (#448, ticket #487) — the members a retired feature leaves
-// wearing labels nothing will ever take off them.
-//
-// A feature ends in one of two ways: its integration PR merges, or the feature
-// is cancelled (the PR closed, or the parent issue closed behind it). Either way
-// the routing arm stops seeing the members underneath it, because
-// `resolveFeature` folds a retired feature into "no feature". Whatever label a
-// member was wearing at that moment — `readyLabel`, `researchLabel`,
-// `processingLabel`, `mergedLabel` — it is still wearing now, and no sweep is
-// coming for it. Four ways that happens:
-//
-//   • `mergedLabel` survives the integration PR it was waiting on.
-//   • A member sits in `processingLabel` with a PR the feature-closes sweep
-//     never saw, because it merged after the integration PR did.
-//   • A member sits in `processingLabel` with a PR that merged into a blocker's
-//     branch rather than the feature branch, so nothing closed it.
-//   • A cancelled feature strands every member in whatever state it was in.
-//
-// Phoebe repairs none of it. Each of the four looks identical from outside — an
-// open issue, a Phoebe label, a feature that has ended — and the repair differs
-// by what the operator meant, so this module reports and stops. `phoebe doctor`
-// runs it on demand; nothing runs it per cycle.
-
 import {
   MAX_FEATURE_ANCESTOR_DEPTH,
   resolveFeatureMembership,
@@ -79,12 +56,9 @@ export function strayHint(end: FeatureEnd, issueNumber: number, labels: readonly
  */
 export function scanStrayMembers(deps: {
   issues: readonly LabelledIssue[];
-  /** `readyLabel`, `researchLabel`, `processingLabel` and `mergedLabel`, in that order. */
   watched: readonly string[];
   membership: (issueNumber: number) => FeatureMembership;
 }): StrayMember[] {
-  // A tenant is free to point two of the four label fields at one name; the
-  // finding should say that name once.
   const watched = [...new Set(deps.watched)];
   const strays: StrayMember[] = [];
   for (const issue of deps.issues) {
@@ -152,11 +126,7 @@ export async function readMemberships(deps: {
 
   const memberships = new Map<number, FeatureMembership>();
   for (const issueNumber of deps.issueNumbers) {
-    // The floor: an issue whose walk somehow never settles is unaffiliated, not
-    // a finding. Overwritten by the real answer on the replay that gets one.
     memberships.set(issueNumber, { state: "none" });
-    // One node read per ancestor, plus the starting issue, plus the feature's
-    // integration PR, plus the replay that finally answers.
     for (let replay = 0; replay <= MAX_FEATURE_ANCESTOR_DEPTH + 2; replay++) {
       wanted = null;
       const membership = resolveFeatureMembership(issueNumber, reader, deps.walk);

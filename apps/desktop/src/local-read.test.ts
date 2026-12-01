@@ -1,12 +1,3 @@
-// The local read loop, driven with no Docker and no clock.
-//
-// Every seam the loop has is injected, which is the point of it having them: the
-// two clocks (Compose's event stream and the 15 s poll), the exec that reads a
-// report, and the facts the directory answers with. What is asserted here is the
-// behaviour the pages depend on — one event shape whatever happened, a stopped
-// install that carries directory facts and no report, and a poll that runs while
-// a container is up and not while it is down.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { InstallDirectoryFacts, LocalInstall, LocalReportEvent } from "phoebe-agent/contracts";
 import type { ContainerRead } from "./container-read.ts";
@@ -33,7 +24,6 @@ const DIRECTORY: InstallDirectoryFacts = {
   bootstrapperRunning: true,
 };
 
-/** A hand-wound clock: nothing fires until the test says how far time moved. */
 function timers() {
   const pending = new Map<number, { fn: () => void; due: number }>();
   let next = 1;
@@ -47,7 +37,6 @@ function timers() {
     clearTimer: (handle: unknown) => {
       pending.delete(handle as number);
     },
-    /** Run every timer due within `ms`, once. */
     advance(ms: number) {
       clock += ms;
       for (const [handle, timer] of Array.from(pending)) {
@@ -62,7 +51,6 @@ function timers() {
   };
 }
 
-/** A loop with stubs for every seam, and the handles a test needs to poke them. */
 function harness(
   options: {
     facts?: LocalInstall | null;
@@ -135,7 +123,6 @@ describe("the two clocks", () => {
     it.clock.advance(LOCAL_READ_INTERVAL_MS);
     await it.loop.refresh(DIR);
 
-    // The poll's read, plus the refresh the test used to wait for it.
     expect(it.reads.length).toBe(before + 2);
   });
 
@@ -201,8 +188,6 @@ describe("what one read emits", () => {
 
     const event = await it.loop.refresh(DIR);
 
-    // Never an exception and never a silence: the page has a tab to fill either
-    // way, and a loop that threw here would stop reading.
     expect(event.report).toBeNull();
     expect(event.reason).toBe("no such service: phoebe");
   });
@@ -252,8 +237,6 @@ describe("keeping up with the install list", () => {
   });
 
   test("a folder that has just been initialised gets the watcher it could not have", async () => {
-    // A not-initialised folder has no compose project, so its watcher was a
-    // no-op. `init` is the one transition with no Docker event behind it.
     const it = harness();
     it.loop.sync([install({ state: "not-initialised" })]);
     await it.loop.refresh(DIR);

@@ -1,22 +1,3 @@
-// The incoming engine's own migrations, run from the companion.
-//
-// `upgrade` moves the engine pin only after the checkout it is moving to has
-// run its `phoebe migrate` against the config (docs/upgrading.md), and the way
-// the verb does that by default is boot's way: materialize the checkout with
-// synchronous git, then spawnSync `process.execPath` on its cli.ts. Both halves
-// of that are wrong in this process. `process.execPath` is the companion itself,
-// so the child opens as an Electron app handed a TypeScript file, not as Node
-// running it, and main sits inside the synchronous spawn behind it with the
-// window frozen until that child dies. And the clone is the whole engine
-// repository, which is not a wait a window can take on its own thread.
-//
-// So the same two steps, the companion's way. Git goes through the run's
-// streaming runner: each line lands in the cli tab, and a cancel reaches the
-// child. The migrate child is told to run as Node (`ELECTRON_RUN_AS_NODE`);
-// Electron's Node is the engine's own major, so the checkout's raw TypeScript
-// runs there as it does in the container. The clone takes no history
-// (`--filter=blob:none`): a migrate needs one tree, not every one.
-
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -65,8 +46,6 @@ export async function runTargetMigrations(
   const authUrl = buildAuthenticatedRepoUrl(opts.source.repo, opts.token);
   const cleanUrl = buildAuthenticatedRepoUrl(opts.source.repo, undefined);
 
-  // The failure names the subcommand and nothing else: the clone and fetch
-  // argv carry the token.
   const git = async (verb: string, args: string[], stream: boolean): Promise<string> => {
     const result = await deps.run({ file: "git", args, inheritStdio: stream });
     if (result.code !== 0) {
@@ -81,8 +60,6 @@ export async function runTargetMigrations(
   if (!exists(path.join(dir, ".git"))) {
     await makeDir(dir);
     await git("clone", ["clone", "--filter=blob:none", authUrl, dir], true);
-    // Drop the token from the persisted remote, as boot does: the fetch below
-    // supplies it each time, so the checkout on disk never holds the secret.
     await git("remote", ["-C", dir, "remote", "set-url", "origin", cleanUrl], false);
   }
   await git("fetch", ["-C", dir, "fetch", "--force", "--tags", authUrl, opts.source.ref], true);

@@ -1,7 +1,3 @@
-// Workspace field reader (#83/#91): presence selects workspace mode; malformed
-// values fail loudly; omitted depth defaults to 1. The explicit `tenants` arm
-// (#128) is validated by the same shared validator the engine schema imports.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   DEFAULT_WORKSPACE_DEPTH,
@@ -69,15 +65,12 @@ describe("validateWorkspaceField — arm selection (#128)", () => {
     const explicit = validateWorkspaceField({ tenants: ["widget"] });
     expect(isExplicitWorkspace(walk)).toBe(false);
     expect(isExplicitWorkspace(explicit)).toBe(true);
-    // Narrowing is what every caller needs — assert it type-checks, not just runs.
     expect(isExplicitWorkspace(explicit) ? explicit.tenants : []).toEqual(["widget"]);
   });
 });
 
 describe("validateWorkspaceField — the tenants list (#128)", () => {
   test("declared order is preserved verbatim (no sort)", () => {
-    // Declared order is spawn/list/warn order — the explicit arm skips the slug
-    // sort the depth walk ends with, so the validator must never reorder.
     expect(validateWorkspaceField({ tenants: ["zeta", "alpha", "mid"] })).toEqual({
       tenants: ["zeta", "alpha", "mid"],
     });
@@ -118,10 +111,6 @@ describe("validateWorkspaceField — the tenants list (#128)", () => {
   });
 
   test("rejects an entry that contains the workspace root", () => {
-    // `../sibling` is a supported out-of-tree tenant; a bare `..` is the root's
-    // own parent, so supervising it means a child whose tree holds the fleet
-    // config — the same hazard as listing the root itself. Pure `..` chains are
-    // ancestors whatever the root turns out to be, so this needs no root path.
     for (const entry of ["..", "../..", "./.."]) {
       expect(() => validateWorkspaceField({ tenants: [entry] })).toThrow(/contains the workspace/i);
     }
@@ -134,7 +123,6 @@ describe("validateWorkspaceField — the tenants list (#128)", () => {
     expect(() => validateWorkspaceField({ tenants: ["/srv"] }, { root })).toThrow(
       /contains the workspace/i,
     );
-    // Same list, no root supplied: engine-side validation cannot see the clash.
     expect(validateWorkspaceField({ tenants: [root] })).toEqual({ tenants: [root] });
   });
 
@@ -152,8 +140,6 @@ describe("validateWorkspaceField — the tenants list (#128)", () => {
   });
 
   test("a known root catches a relative entry duplicating an absolute one", () => {
-    // Two spellings of one directory. Comparing the declared strings misses it;
-    // comparing what they resolve to does not.
     const root = "/srv/deploy";
     expect(() =>
       validateWorkspaceField({ tenants: ["widget", "/srv/deploy/widget"] }, { root }),
@@ -165,10 +151,7 @@ describe("validateWorkspaceField — the tenants list (#128)", () => {
 
   test("rejects a tenant nested inside another tenant", () => {
     expect(() => validateWorkspaceField({ tenants: ["apps", "apps/web"] })).toThrow(/nested/i);
-    // Order-independent: the outer dir listed second is the same clash.
     expect(() => validateWorkspaceField({ tenants: ["apps/web", "apps"] })).toThrow(/nested/i);
-    // A filesystem-root entry is absurd but must still nest-check correctly —
-    // naive `outer + sep` prefixing would compare against "//" and miss it.
     expect(() => validateWorkspaceField({ tenants: ["/", "/srv/x"] })).toThrow(/nested/i);
   });
 
@@ -191,8 +174,6 @@ describe("requireDepthArm — declared fleets validate but do not yet discover",
   });
 
   test("refuses the explicit arm rather than silently walking the tree", () => {
-    // The dangerous failure would be falling back to a walk: the operator asked
-    // for a declared fleet and would get an emergent one without being told.
     expect(() => requireDepthArm({ tenants: ["widget"] })).toThrow(
       ExplicitWorkspaceUnsupportedError,
     );

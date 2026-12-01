@@ -1,6 +1,3 @@
-// The two reads of `prScope` that the filter itself does not do (#655): one
-// kind's value off the ladder, and the union the shared listing needs.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { WorkKindsField } from "./config-schema.ts";
 import {
@@ -41,7 +38,6 @@ describe("admittedPrefixes", () => {
 describe("prScopeAdmits", () => {
   test("a prefix matches the way `branchPrefix` does — leading, not anywhere", () => {
     expect(prScopeAdmits(["renovate/"], "phoebe/", "fix/renovate/npm-vite")).toBe(false);
-    // Not a path component either: a prefix is a string, as it always was.
     expect(prScopeAdmits(["renov"], "phoebe/", "renovate/npm-vite")).toBe(true);
   });
 

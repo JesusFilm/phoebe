@@ -1,32 +1,3 @@
-// The `dependency-security` catalog kind (ADR 0003): the hourly detector. It
-// shares the sources, the filing and the marker with `dependency-updates` and
-// differs only in policy. Every advisory at or over the `minSeverity` of its
-// dependency type is filed (ADR 0005). A transitive package with a fix and no
-// critical rides in one bundle per manager, where the implementer makes
-// lockfile fixes only; a row it drops as needing more comes back per package
-// (moved.ts). A per-package ticket the implementer finds the tenant is not
-// affected by is dismissed, or parked when it is critical (verdict.ts). An
-// open routed issue the plan no longer covers is retired (retire.ts).
-// Everything else is one issue per package:
-//
-//   - with a fix released, a routed issue targeting that fix, labelled
-//     `dependencies`, `security` and the routing label, which the
-//     `dependencies` kind works;
-//   - with none, a tracking issue labelled `dependencies` and `security` alone.
-//     A pass refreshes it when an advisory comes or goes, and the pass that
-//     finds a fix rewrites it and adds the routing label. A transitive
-//     package gets one only for a critical.
-//
-// No maturity wait and no failure record: an advisory over the threshold is
-// filed as soon as a pass sees it and the open cap has room. A critical does
-// not wait for room (ADR 0005). The native source here skips
-// deps.dev, so a pass costs the rows, one OSV batch and the audits.
-//
-// It ships in the engine and registers only when a tenant declares it
-// (`path: "phoebe-agent/kinds/dependency-security"`). The kind never adds the
-// tenant's ready label: a pipeline running `issues` would take the ticket for
-// its own.
-
 import type { PhoebeConfig } from "../../src/config-schema.ts";
 import { addLabelCreatingIfMissing, type PhoebeLabel } from "../../src/labels.ts";
 import {
@@ -75,14 +46,6 @@ export type DependencySecurityGathered = { due: ScanUnit | null };
 /** Test seam: the sources behind the kind. */
 export type DependencySecurityDeps = { createSources?: CreateSources };
 
-/**
- * Keep the routing label in step with the issue. A tracking issue gains it on
- * the pass its fix appears: the refresh that rewrote its body from a tracking
- * one to a routed one. Only that pass, so a label a person took off later stays
- * off. A routed issue whose refresh leaves it with no fix loses the label, so
- * the `dependencies` kind cannot claim it. A failure is logged for a person to
- * handle by hand, as applyFiling logs one.
- */
 function routeFixedIssues(
   actions: readonly FilingAction[],
   issues: ReadonlyMap<number, { body: string; labels: readonly string[] }>,
@@ -145,8 +108,6 @@ export function createDependencySecurityKind(
     description: "A dependency bundle for Phoebe to update",
   };
   let lastScanAt: number | null = null;
-  // The issues the last scan found with nothing left to fix. Held in memory:
-  // after a restart the first scan retires none of them and the second does.
   let uncovered: ReadonlySet<number> = new Set();
 
   return defineWorkKind<DependencySecurityGathered, ScanUnit>({
@@ -179,11 +140,7 @@ export function createDependencySecurityKind(
     },
 
     async run(_unit, ctx) {
-      // Stamped before the sources start, as in dependency-updates: a failed
-      // scan waits for the next window too.
       lastScanAt = ctx.clock.now().getTime();
-      // Taken out at the start, so a scan that fails before it retires
-      // anything breaks the run of two that retirement asks for.
       const uncoveredBefore = uncovered;
       uncovered = new Set();
 
@@ -193,8 +150,6 @@ export function createDependencySecurityKind(
         throw new Error("every dependency source failed; nothing to file this window.");
       }
 
-      // What a transitive bundle's implementer dropped decides the plan, so
-      // the filed issues and PRs are read before it.
       const filed = readFiled(ctx);
       const bundleIssues =
         options.transitive === "bundle" ? transitiveBundleIssues(filed.issues) : [];
@@ -217,8 +172,6 @@ export function createDependencySecurityKind(
           `${plan.planned.length - routed} awaiting one.`,
       );
 
-      // A not-affected verdict is carried out before filing, so the rows of a
-      // ticket dismissed this scan are vetoed by it and not left as proposed.
       const criticalNow = new Map(
         plan.planned.map((p) => [
           bundleKey(p.bundle),
@@ -237,8 +190,6 @@ export function createDependencySecurityKind(
         ctx,
         criticalNow,
       );
-      // An issue the plan no longer covers is closed before filing, so its
-      // slot is free and its rows are not held on this scan.
       const retired = retireUncovered(
         judged,
         {
@@ -261,12 +212,7 @@ export function createDependencySecurityKind(
         cap: options.prConcurrentLimit === 0 ? null : options.prConcurrentLimit,
         holdsSlot: isSecurityKey,
       });
-      // A parked bundle whose rows changed, or whose drops were only too new,
-      // can pass with nobody acting. It is released before its refresh is
-      // saved, and one whose label would not come off is left out, for the
-      // next scan to refresh.
       const { actions } = releaseParked(decided, parked, ctx);
-      // Counted after filing's holds: a held row takes no room in the body.
       for (const a of actions) {
         if (a.action !== "create" && a.action !== "update" && a.action !== "leave") continue;
         const leftOut = transitiveRows(a.planned.leftOut ?? []).length;

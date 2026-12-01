@@ -49,7 +49,6 @@ const solo = install({
   containerVersion: "0.13.2",
 });
 
-/** The root config's field facts: an engine on `ref`, running `provider`. */
 function fields(ref: string, provider: HarnessName): ConfigFieldFacts[] {
   return [
     { path: "engine.source", scope: "deployment", type: "enum", state: "set", value: "github" },
@@ -112,7 +111,6 @@ const LAUNCHER: AvailableUpdate = { kind: "launcher", from: "0.13.2", to: "0.14.
 describe("what an install could move to", () => {
   test("is each installed harness the newest version has passed, from where it is now", () => {
     expect(availableUpdates(solo, event(), report())).toEqual([
-      // Nothing pinned, so where it is now is what the container has.
       CLAUDE,
       {
         kind: "harness",
@@ -139,7 +137,6 @@ describe("what an install could move to", () => {
       LAUNCHER,
       { kind: "engine", from: "v0.13.2", to: "v0.14.1" },
     ]);
-    // An engine that follows a branch is never behind a release.
     expect(availableUpdates(solo, event("main"), behind)).toEqual([LAUNCHER]);
   });
 
@@ -198,7 +195,6 @@ describe("the one line", () => {
     const mixed = noticeOf([target(), target({ status: "idle" }, [LAUNCHER], other)]);
 
     expect(mixed).toMatchObject({ action: "Update 1 install", manual: "1 needs a manual update" });
-    // With nothing the button could take, there is no button.
     expect(noticeOf([target({ status: "idle" }, [LAUNCHER])])).toMatchObject({
       title: "Update available for one",
       detail: "Phoebe launcher 0.13.2 → 0.14.1",
@@ -281,7 +277,6 @@ describe("the alert on screen", () => {
     expect(markup).toContain("Claude Code 2.1.269 → 2.1.288");
     expect(markup).toContain(">Update<");
     expect(markup).toContain('aria-label="Dismiss the update alert"');
-    // The list stays shut until the title is pressed.
     expect(markup).not.toContain("update-list");
     expect(markup).toContain('aria-expanded="false"');
   });
@@ -382,7 +377,6 @@ describe("taking the updates", () => {
       "pinning Cursor agent 2026.10.01-e373342",
       "putting Cursor agent 2026.10.01-e373342 into the running container",
     ]);
-    // It ends on a fresh check, without asking the network again.
     expect(harnessChecks).toEqual([{ dir: "/repos/one", lookUp: false }]);
     expect(takenReading(results, true)).toBe(
       "Claude Code 2.1.288 and Cursor agent 2026.10.01-e373342 are pinned in the Dockerfile and in the running container. " +
@@ -707,7 +701,6 @@ describe("tooling the commands need", () => {
     expect(toolsReading(solo, vpEvent, tools({ inDockerfile: true, inContainer: null }))).toEqual(
       [],
     );
-    // Nobody runs pnpm here, so its absence is nothing.
     expect(
       toolsReading(solo, vpEvent, tools({ inDockerfile: true, inContainer: true })).length,
     ).toBe(0);
@@ -779,7 +772,6 @@ describe("Claude Code not signed in", () => {
     expect(markup).toContain("claude setup-token");
     expect(markup).toContain('aria-label="Claude sign-in token"');
     expect(markup).toContain(">Set the token<");
-    // What the CLI said, verbatim, beside the reading of it.
     expect(markup).toContain("Not logged in · Please run /login");
   });
 

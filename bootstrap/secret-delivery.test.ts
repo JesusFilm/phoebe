@@ -1,6 +1,3 @@
-// A secret over the API (map #690): the same gate the shell applies, a set and
-// a clear that land, the blank refused, and the value absent from every line.
-
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

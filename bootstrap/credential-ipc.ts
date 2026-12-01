@@ -1,23 +1,3 @@
-// The supervisor's credential handler — caches and mints installation tokens
-// per tenant (#211). Symmetric to broker-ipc.ts (the slot broker adapter).
-//
-// Each engine child on the App arm sends a CREDENTIAL_REQUEST carrying its run
-// budget (run timeout + 10 min). The supervisor answers from its in-memory cache
-// when the cached token covers that budget, mints a fresh token when it does not,
-// and answers CREDENTIAL_BLOCKED when a mint fails — the child then skips that
-// cycle's work unit rather than proceeding on a credential it cannot renew.
-//
-// On the PAT arm `mint` is null and `readPatToken` re-reads the tenant's `.env`
-// at each request (#205): the handler answers with the token currently in the
-// file, so a rotated PAT reaches the running child at its next lease call site
-// — an assignment in place, not a drain-and-respawn. When the read yields
-// nothing and there is no mint fn, the answer is a null token (a no-op; the
-// child's existing GH_TOKEN stands).
-//
-// The cache is memory-only (one record per tenant) and is created outside the
-// per-child handler so it outlives child crashes — a respawned child reuses the
-// live token instead of minting again. Token values never appear in logs.
-
 import {
   CREDENTIAL_ANSWER,
   CREDENTIAL_BLOCKED,
@@ -93,22 +73,10 @@ export function attachCredentialHandler(opts: {
   child: CredentialChild;
   cache: CredentialCache;
   mint: MintFn | null;
-  /**
-   * Live PAT read (#205): returns the tenant's current explicit `GH_TOKEN`
-   * (its `.env` re-read at request time), or null when it carries none. A
-   * non-empty value answers immediately — an explicit token always wins over
-   * minting, mirroring `resolveCredentialArm` — so the arm is resolved per
-   * request from the same source of truth rather than frozen at spawn.
-   * Omitted ⇒ pre-#205 behaviour (mint or the null no-op).
-   */
   readPatToken?: () => string | null;
-  /** One-shot warning tracker shared at fleet level to survive child respawns. */
   warnedOverBudget: Set<string>;
-  /** Injectable clock for tests. */
   now?: () => number;
-  /** Injectable logger for tests. */
   warn?: (message: string) => void;
-  /** Injectable error logger for tests. */
   error?: (message: string) => void;
 }): void {
   const { tenantId, child, cache, mint } = opts;
@@ -123,9 +91,6 @@ export function attachCredentialHandler(opts: {
     if (typeof raw.budgetMs !== "number") return;
     const budgetMs = raw.budgetMs;
 
-    // PAT arm, resolved per request: an explicit token in the tenant's `.env`
-    // is handed over as-is — the live read is what makes a rotation land
-    // without a relaunch (#205). The value is never logged.
     const pat = opts.readPatToken?.() ?? null;
     if (isSet(pat)) {
       child.send?.({ type: CREDENTIAL_ANSWER, token: pat });
@@ -133,12 +98,10 @@ export function attachCredentialHandler(opts: {
     }
 
     if (!mint) {
-      // No explicit token and nothing to mint — the child keeps what it has.
       child.send?.({ type: CREDENTIAL_ANSWER, token: null });
       return;
     }
 
-    // App arm: answer from cache when it covers the full budget + margin.
     const nowMs = now();
     const cached = cache.get(tenantId);
     if (cached !== undefined && cached.expiresAtMs - nowMs >= budgetMs + CACHE_MARGIN_MS) {
@@ -146,7 +109,6 @@ export function attachCredentialHandler(opts: {
       return;
     }
 
-    // Mint a fresh token.
     let minted: { installationId: string; token: string; expiresAtMs: number };
     try {
       minted = await mint({ budgetMs });
@@ -162,10 +124,6 @@ export function attachCredentialHandler(opts: {
       expiresAtMs: minted.expiresAtMs,
     });
 
-    // Warn once per tenant when the budget exceeds the 60-minute token ceiling.
-    // The warning fires at mint time (where the real number arrives), not at
-    // boot — computing the budget there would duplicate the child's precedence
-    // logic and drift.
     if (budgetMs > TOKEN_LIFETIME_MS && !warnedOverBudget.has(tenantId)) {
       warnedOverBudget.add(tenantId);
       const remainingMs = minted.expiresAtMs - now();

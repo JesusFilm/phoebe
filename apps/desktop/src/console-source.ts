@@ -1,11 +1,3 @@
-// Where the window's renderer comes from.
-//
-// Two answers, and the flag on the command line picks between them, so the
-// companion reads no `.env` and no `NODE_ENV` to decide (#521 §8). `vp run dev`
-// in this directory passes `--dev` and the window points at the console's dev
-// server; anything else — including a packaged app — loads the built bundle over
-// the console scheme.
-
 import { CONSOLE_URL } from "./console-scheme.ts";
 
 /**

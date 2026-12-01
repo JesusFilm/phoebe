@@ -1,35 +1,3 @@
-// The settings catalogue (#530) — every `PHOEBE_*` setting in one registry,
-// under one precedence rule:
-//
-//   **env beats file at a path, and a more specific path beats what it would
-//   inherit.**
-//
-// That one sentence reproduces every ladder Phoebe had grown separately. The
-// old split between an "overlay" (scalars applied onto the config before
-// `resolveConfig`) and "runtime toggles" (ad-hoc `process.env` reads at the
-// point of use) was never two rules — it was one rule read from two places, and
-// an operator could not see which name belonged to which. Here a setting is a
-// config path plus one env name; the readers ask this module for the name, so
-// there is no second place to look.
-//
-// Three consequences worth stating, because they are the parts a reader trips on:
-//
-//   - **Env addresses tenant-level and kind-level paths only.** `PHOEBE_<FIELD>`
-//     sets the tenant leaf; `PHOEBE_<KIND>_<FIELD>` sets one kind's leaf and
-//     beats the kind's config block, which in turn beats the tenant leaf. Named
-//     pipelines are file-only: a pipeline's `pollIntervalMs` inherits from the
-//     tenant leaf `PHOEBE_POLL_INTERVAL_MS` sets, which is what it already did.
-//   - **Renames are permanent aliases**, not deprecations on a clock. The old
-//     names live in `.env` files — the one file neither `migrate` nor `upgrade`
-//     can edit — so a removal date would be a scheduled promise of breakage.
-//   - **Env sets leaves only.** Records keyed by operator-chosen names
-//     (`promptFiles`, `providerEnv`, `workOrder`) stay config-file territory.
-//
-// The catalogue is the contract; the derivation (camelCase path → upper snake)
-// is the convention new entries follow. `settings-catalogue.test.ts` fails the
-// build on a `PHOEBE_*` name that appears in the tree without being catalogued
-// here or listed below as a deployment fact.
-
 import { PROVIDER_NAMES, WORK_KIND_NAMES } from "./config-schema.ts";
 import { SPEND_LEVELS, SPEND_LIMIT_KEYS } from "./spend.ts";
 
@@ -146,7 +114,6 @@ function setting(entry: CatalogueEntry): Setting {
   };
 }
 
-/** One option of the bench kind, at `kinds.bench.<path>`, named `PHOEBE_BENCH_<FIELD>`. */
 function benchOption(path: string, field: string, type: SettingType): Setting {
   return setting({
     path: `kinds.bench.${path}`,
@@ -163,9 +130,6 @@ function benchOption(path: string, field: string, type: SettingType): Setting {
  * that protect the host.
  */
 export const SETTINGS: readonly Setting[] = [
-  // The tenant scalars: a string field, its derived name, nothing else to say.
-  // Every one is tenant identity or tenant policy an operator may want to point
-  // somewhere else for a single run.
   ...(
     [
       "repoSlug",
@@ -187,14 +151,11 @@ export const SETTINGS: readonly Setting[] = [
       "reviewsSuccessHeading",
     ] as const
   ).map((path) => setting({ path, reader: "engine", type: "string", overlay: "all" })),
-  // The three whose value is checked, not taken verbatim.
   setting({
     path: "prScope",
     reader: "engine",
     type: "enum",
     values: ["phoebe", "all"],
-    // The array form is file-only (#655): `PHOEBE_PR_SCOPE` and the per-kind
-    // `PHOEBE_<KIND>_PR_SCOPE` take the two enum values and nothing else.
     listAlternative: true,
     listPrefillFrom: "branchPrefix",
     kindField: "prScope",
@@ -213,10 +174,6 @@ export const SETTINGS: readonly Setting[] = [
     type: "boolean",
     overlay: "all",
   }),
-  // The provider trio. `model` and `effort` are global leaves meaning "for the
-  // active provider" — the value `defaultModels` / `defaultEfforts` fill per
-  // provider — which is what makes `PHOEBE_MODEL` and `PHOEBE_EFFORT` plain
-  // derived names instead of toggles standing outside the config shape.
   setting({
     path: "defaultProvider",
     aliases: ["PHOEBE_AGENT"],
@@ -255,9 +212,6 @@ export const SETTINGS: readonly Setting[] = [
     type: "integer",
     overlay: "none",
   }),
-  // A tenant leaf with no tenant field: a pipeline's own `pollIntervalMs` is the
-  // more specific path and outranks it, and a pipeline that declares nothing
-  // inherits from here.
   setting({
     path: "pollIntervalMs",
     reader: "engine",
@@ -265,9 +219,6 @@ export const SETTINGS: readonly Setting[] = [
     envOnly: true,
     overlay: "none",
   }),
-  // Env-only under the issues kind: an escape hatch for one run, never a thing a
-  // tenant writes down — a config pinning every issue to one base would break
-  // blocker stacking on the next issue that needs it.
   setting({
     path: "kinds.issues.base",
     env: "PHOEBE_BASE",
@@ -276,20 +227,11 @@ export const SETTINGS: readonly Setting[] = [
     envOnly: true,
     overlay: "none",
   }),
-  // The bench kind's options (#989). It is a catalog kind, so its block sits
-  // under a pipeline (`pipelines.<name>.kinds.bench`) and a dotted path's
-  // derived name would read `PHOEBE_KINDS_BENCH_*`. The names follow the
-  // per-kind convention instead, the one every other `PHOEBE_BENCH_*` name an
-  // operator sees already uses. The judge is two leaves because env sets leaves
-  // only; it is on once both resolve.
   benchOption("suite", "suite", "string"),
   benchOption("maxFixtures", "maxFixtures", "integer"),
   benchOption("repeat", "repeat", "integer"),
   { ...benchOption("judge.provider", "judgeProvider", "enum"), values: PROVIDER_NAMES },
   benchOption("judge.model", "judgeModel", "string"),
-  // The three host knobs, fields on the bootstrapper-only `deployment` block so
-  // an operator can reach them by editing one config rather than only through an
-  // env var set in a compose file they may not own.
   setting({
     path: "deployment.slotCap",
     aliases: ["PHOEBE_MAX_CONCURRENT_AGENTS"],
@@ -311,10 +253,6 @@ export const SETTINGS: readonly Setting[] = [
     type: "number",
     overlay: "none",
   }),
-  // The tenant's spend limits (#990). The bootstrapper evaluates them, against
-  // the limits the engine's enumeration prints after the overlay has written
-  // these onto the block. A pipeline's own `spend` block is file-only, like
-  // every other pipeline knob.
   ...SPEND_LEVELS.flatMap((level) =>
     SPEND_LIMIT_KEYS.map((key) =>
       setting({
@@ -503,7 +441,6 @@ export function catalogueEnvNames(kinds: readonly string[] = WORK_KIND_NAMES): r
   return names;
 }
 
-/** Wrap `items` into indented lines no wider than `width`. */
 function wrap(items: readonly string[], indent: string, width: number): string {
   const lines: string[] = [];
   let line = "";

@@ -1,10 +1,3 @@
-// Pipeline selection (#415): a `--pipeline <name>` flag plus the tenant's
-// `pipelines` block, flattened into the config shape every existing module
-// reads. The cases that matter are the ones a consumer can get wrong — a
-// partial order, a kind two pipelines both want, a cadence the environment tries to
-// override — plus the no-pipelines path, which has to behave exactly as it did
-// before this file existed.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   CONFIG_DEFAULTS,
@@ -33,7 +26,6 @@ function userConfig(overrides: Partial<PhoebeUserConfig> = {}): PhoebeUserConfig
 
 const EVERY_BUILT_IN = ["conflicts", "checks", "reviews", "issues", "research"];
 
-/** A minimal registrable kind — enough shape to be declared, never run here. */
 function inlineKind(name: string): AnyWorkKindDefinition {
   return {
     name,

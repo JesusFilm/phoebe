@@ -1,24 +1,3 @@
-// `tailscale serve` on the host arm (map #690, decided in #691 and #693; the
-// refuse-on-foreign-mapping rule from #706).
-//
-// The host's own Tailscale serves the loopback port the container publishes.
-// `phoebe start` reconciles that mapping after `up -d`, and `phoebe pair` runs
-// the same function before minting, so a pairing link never names a URL nobody
-// can open. The whole of it is argv spawns of the `tailscale` CLI plus two HTTPS
-// probes, and every step is injectable so the tests drive it with a fake CLI.
-//
-// **Three outcomes at the probe, and one rule before it.** The rule: a mapping
-// already on `httpsPort` that points anywhere other than this deployment's
-// loopback port is refused and named — on the owner's machine a blind
-// `serve --bg --https=443` replaced an unrelated proxy (#706). Then the probe of
-// the tailnet URL: unreachable, or 502/503/504 (a stale mapping to a dead
-// backend), means map it; our own descriptor means leave it; any other
-// responder means refuse and name it.
-//
-// **Stderr is classified, never stored or echoed.** `tailscale` prints the auth
-// key into some of its errors, and a `tskey-` in a log line is a credential in
-// a log line.
-
 import { accessSync, constants, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { DESCRIPTOR_PATH } from "./contracts/remote-protocol.ts";
@@ -102,8 +81,6 @@ export function parseTailscaleStatus(stdout: string): TailscaleStatus | null {
   const record = parsed as { BackendState?: unknown; Self?: { DNSName?: unknown } };
   const backendState = typeof record.BackendState === "string" ? record.BackendState : "unknown";
   const raw = record.Self?.DNSName;
-  // `host.<tailnet>.ts.net.`, with the trailing dot a DNS name carries and a
-  // URL does not.
   const dnsName = typeof raw === "string" && raw.length > 0 ? raw.replace(/\.$/, "") : null;
   return { backendState, dnsName };
 }
@@ -124,8 +101,6 @@ export function serveTargetOn(stdout: string, dnsName: string, httpsPort: number
   const web = (parsed as { Web?: Record<string, unknown> }).Web;
   if (typeof web !== "object" || web === null) return null;
   const key = `${dnsName}:${httpsPort}`;
-  // Case-insensitive on the host: Tailscale writes the DNS name as the admin
-  // console shows it, which can differ in case from `Self.DNSName`.
   const entry = Object.entries(web).find(([name]) => name.toLowerCase() === key.toLowerCase());
   if (entry === undefined) return null;
   const handlers = (entry[1] as { Handlers?: Record<string, { Proxy?: unknown }> }).Handlers;
@@ -133,7 +108,6 @@ export function serveTargetOn(stdout: string, dnsName: string, httpsPort: number
   return typeof root?.Proxy === "string" ? root.Proxy : null;
 }
 
-/** Is this process inside a WSL distro, where `tailscale.exe` is the Windows client? */
 function insideWsl(deps: ServeDeps): boolean {
   if ((deps.platform ?? process.platform) !== "linux") return false;
   const read = deps.readProcVersion ?? (() => readFileSync("/proc/version", "utf8"));
@@ -202,8 +176,6 @@ export async function probeDescriptor(url: string, fetchFn: typeof fetch): Promi
   } catch (error) {
     return { kind: "unreachable", detail: error instanceof Error ? error.message : String(error) };
   }
-  // 502 is Go's reverse proxy with a dead backend, 503 a proxy being closed,
-  // 504 one that timed out: a mapping to nothing, which is the unreachable case.
   if (response.status === 502 || response.status === 503 || response.status === 504) {
     return { kind: "unreachable", detail: `HTTP ${response.status} (a stale mapping)` };
   }
@@ -228,7 +200,6 @@ export async function probeDescriptor(url: string, fetchFn: typeof fetch): Promi
   return { kind: "descriptor", deploymentId: record.deploymentId, name: record.name };
 }
 
-/** One CLI call, with its failure classified rather than quoted. */
 async function tailscale(
   cli: TailscaleCli,
   args: readonly string[],
@@ -280,12 +251,6 @@ export async function inspectServe(
   opts: {
     port: number;
     httpsPort: number;
-    /**
-     * How long to wait for the container's listener before calling nothing
-     * there a refusal. Zero (the doctor's read) probes once; `phoebe start`
-     * reconciles the moment `up -d` returns and gives the bootstrapper its few
-     * seconds to load the config and listen.
-     */
     listenerWaitMs?: number;
   },
   deps: ServeDeps,
@@ -309,8 +274,6 @@ export async function inspectServe(
   if (parsed === null) {
     return { state: "refused", detail: "`tailscale status --json` did not print a status" };
   }
-  // A logged-out node has no DNS name either; reading the state first is what
-  // keeps that from being reported as "MagicDNS is off" (T3's misreport, #693).
   if (parsed.backendState !== "Running") {
     return {
       state: "refused",
@@ -326,8 +289,6 @@ export async function inspectServe(
   const url = tailnetUrl(parsed.dnsName, opts.httpsPort);
   const target = loopbackTarget(opts.port);
 
-  // The deployment's own descriptor, off the loopback port the overlay
-  // publishes. Nothing there means nothing to serve — after the wait, if any.
   const listenerDeadline = now() + (opts.listenerWaitMs ?? 0);
   let own = await probeDescriptor(target, deps.fetchFn);
   let waited = false;
@@ -348,8 +309,6 @@ export async function inspectServe(
     };
   }
 
-  // The rule before the probe (#706): a mapping on this port that points
-  // elsewhere is somebody else's, and `serve --bg` would silently replace it.
   const mappings = await tailscale(cli, ["serve", "status", "--json"], deps);
   if (mappings.ok) {
     const existing = serveTargetOn(mappings.stdout, parsed.dnsName, opts.httpsPort);
@@ -364,7 +323,6 @@ export async function inspectServe(
     }
   }
 
-  // The three outcomes.
   const seen = await probeDescriptor(url, deps.fetchFn);
   if (seen.kind === "descriptor") {
     if (seen.deploymentId === own.deploymentId) {
@@ -411,8 +369,6 @@ export async function reconcileServe(
   const mapped = await tailscale(cli, ["serve", "--bg", `--https=${opts.httpsPort}`, target], deps);
   if (!mapped.ok) return { state: "refused", detail: whyText(mapped.why, cli) };
 
-  // The certificate: ordered on the first handshake, so the first probe is the
-  // one that starts it, and the wait is for Let's Encrypt.
   const deadline = now() + CERTIFICATE_WAIT_MS;
   let noted = false;
   while (true) {

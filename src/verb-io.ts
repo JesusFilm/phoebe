@@ -1,12 +1,3 @@
-// The two bindings of a verb's line sinks that the engine itself provides.
-//
-// `VerbIo` is a contract type (#552): a host verb writes its progress through
-// it and never reaches `process.stdout`, so the same verb can stream into a
-// terminal, into a companion's `run:line` events, or into a test's array. The
-// bindings live here rather than in each verb module because the CLI layer
-// wants the same one six times over, and a verb module that named
-// `process.stdout` would fail the layering guard in host-verbs.test.ts.
-
 import type { VerbIo } from "./contracts/verb-io.ts";
 
 /**

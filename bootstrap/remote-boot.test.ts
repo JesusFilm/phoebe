@@ -1,7 +1,3 @@
-// The remote wiring (map #690): no block means an id and nothing else; a block
-// means a listener, the two drops, and a remote section that learns its URL
-// and its counts.
-
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -87,7 +83,6 @@ describe("prepareRemote", () => {
     await prepared.start(state, {});
     expect(state.noted).toEqual([]);
     expect(prepared.api()).toBeNull();
-    // Stable across a second prepare on the same volume.
     expect(prepareRemote(options).identity().deploymentId).toBe(prepared.identity().deploymentId);
   });
 

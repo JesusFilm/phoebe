@@ -38,13 +38,10 @@ export type GhPermissionClassification = {
 
 export type GhErrorClassification = GhRateLimitClassification | GhPermissionClassification;
 
-// Both REST and GraphQL rate-limit responses from the GitHub API contain this.
 const RATE_LIMIT_RE = /rate[\s_-]?limit/i;
 
-// What `gh` echoes when an installation token or PAT lacks the required grant.
 const PERMISSION_RE = /Resource not accessible by/i;
 
-// Ten-digit Unix epoch embedded in the error text (e.g. from a GraphQL extension).
 const EPOCH_RE = /(?<!\d)(\d{10})(?!\d)/;
 
 /**
@@ -92,19 +89,10 @@ export function describeGhError(c: GhErrorClassification): string {
   return parts.join(" — ");
 }
 
-// Server-side blips and network-level failures that a short retry genuinely
-// heals. Deliberately narrow: rate-limit (self-healing only at the hourly
-// reset) and permission (needs an operator) never match, and a child killed by
-// the spawn timeout carries no stderr at all, so a hung `gh` is never retried
-// into a triple-length hang.
 const TRANSIENT_RES = [
-  // gh's REST error line: "gh: <message> (HTTP 502)". 501 is excluded — "not
-  // implemented" does not heal.
   /HTTP 50[0234]\b/i,
   /\b(?:bad gateway|service unavailable|gateway time-?out|internal server error)\b/i,
-  // GraphQL's catch-all for a server-side failure or query timeout.
   /Something went wrong while executing your query/i,
-  // Go's net errors as gh surfaces them.
   /connection (?:reset|refused)/i,
   /i\/o timeout/i,
   /TLS handshake timeout/i,
@@ -158,22 +146,12 @@ function stderrText(error: unknown): string | null {
   return null;
 }
 
-/**
- * Infer the GitHub API rate-limit bucket from the `gh` argument list, falling
- * back to the stderr text when the args alone are ambiguous.
- *
- *   gh api graphql …  → graphql
- *   gh api <rest>     → core
- *   gh run …          → core  (REST Actions API)
- *   gh issue … / pr … → graphql  (gh uses GraphQL under the hood)
- */
 function inferResource(args: readonly string[], stderr: string): "graphql" | "core" | null {
   const sub = args[0];
   if (sub === "api" && args[1] === "graphql") return "graphql";
   if (sub === "api") return "core";
   if (sub === "run") return "core";
   if (sub === "issue" || sub === "pr") return "graphql";
-  // Last resort: the error text sometimes names the bucket explicitly.
   if (/graphql/i.test(stderr)) return "graphql";
   return null;
 }

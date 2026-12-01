@@ -100,7 +100,6 @@ describe("one config on the config tab", () => {
     expect(markup).toMatch(/class="config-view current" aria-pressed="true">Form</);
     expect(markup).toMatch(/class="config-view" aria-pressed="false">File</);
     expect(markup).toContain('aria-label="Repository in the root config"');
-    // The file's text and the by-hand form are the other view's.
     expect(markup).not.toContain("defineConfig");
     expect(markup).not.toContain("by hand");
   });
@@ -117,20 +116,16 @@ describe("one config on the config tab", () => {
   test("an enum is a choice among its values, drawn by the console rather than the browser", () => {
     const markup = space(FIELDS);
 
-    // Coss UI's select: a button showing the value, never a native <select>.
     expect(markup).toMatch(/<button[^>]*data-slot="select-trigger"[^>]*aria-label="prScope"/);
     expect(markup).toMatch(/data-slot="select-value"[^>]*>all</);
     expect(markup).not.toContain("<select");
-    // Unset, the trigger says so and what applies, not a value that reads as set.
     const unset = space([{ ...ROOT[1]!, state: "unset", value: undefined }]);
     expect(unset).toMatch(/data-slot="select-value"[^>]*>not set \(false\)</);
   });
 
   test("a field that also takes a list offers one more item than its values (#655)", () => {
     expect(choicesOf(FIELDS[2]!)).toEqual(["phoebe", "all", "prefixes"]);
-    // A field with no such flag offers only its values — no case names prScope.
     expect(choicesOf({ ...FIELDS[2]!, listAlternative: undefined })).toEqual(["phoebe", "all"]);
-    // Not picked, so the form draws no list box.
     expect(space([FIELDS[2]!])).not.toContain('aria-label="prScope prefixes"');
   });
 
@@ -144,12 +139,8 @@ describe("one config on the config tab", () => {
   });
 
   test("a fresh list starts from the prefix the companion read, not from nothing", () => {
-    // The file says "all", so there is no list yet: what the box opens with is
-    // the prefill, which is the literal default made visible before it is edited.
     expect(listDraftOf(FIELDS[2]!)).toBe("phoebe/");
-    // A config that states the empty list states it, and the box says so.
     expect(listDraftOf({ ...FIELDS[2]!, value: [] })).toBe("");
-    // No prefill read (a computed branchPrefix), so the box starts empty.
     expect(listDraftOf({ ...FIELDS[2]!, listPrefill: undefined })).toBe("");
   });
 
@@ -168,7 +159,6 @@ describe("one config on the config tab", () => {
     expect(draftChanged(listed, "prefixes", "renovate/,dependabot/ ,")).toBe(false);
     expect(draftChanged(listed, "prefixes", "renovate/")).toBe(true);
     expect(draftChanged(listed, "all", "renovate/, dependabot/")).toBe(true);
-    // Picking the list item over an enum value is a change, even before typing.
     expect(draftChanged(FIELDS[2]!, "prefixes", "phoebe/")).toBe(true);
     expect(draftChanged(FIELDS[2]!, "all", "")).toBe(false);
   });
@@ -184,12 +174,9 @@ describe("one config on the config tab", () => {
       },
     ]);
 
-    // A combobox whose input is the draft: what is typed is what is saved.
     expect(markup).toMatch(/<input[^>]*data-slot="combobox-input"[^>]*aria-label="model"/);
     expect(markup).toMatch(/data-slot="combobox-trigger"/);
-    // With nothing typed, the box shows what applies without it.
     expect(markup).toMatch(/aria-label="model"[^>]*placeholder="not set"/);
-    // A plain string setting stays a plain box.
     expect(space([FIELDS[0]!])).not.toContain("combobox");
   });
 
@@ -343,7 +330,6 @@ describe("what a row's draft saves as", () => {
   test("a list box saves a string array, trimmed, with blanks dropped (#655)", () => {
     expect(listOfDraft(" renovate/ , dependabot/ ")).toEqual(["renovate/", "dependabot/"]);
     expect(listOfDraft("renovate/,,")).toEqual(["renovate/"]);
-    // An empty box is an empty list, which is a value — not "nothing to save".
     expect(listOfDraft("   ")).toEqual([]);
   });
 

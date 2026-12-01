@@ -1,29 +1,3 @@
-// One supervisor per remote, in main (map #690, decided in #697): the thing
-// that holds a deployment's event stream open, reads the descriptor before
-// every open, and turns what it sees into the four reachability words.
-//
-// **Before every open, the descriptor.** It costs nothing and it is the only
-// way to tell the four endings apart: a 401 means `revoked` when the stored id
-// still answers and `replaced` when a different id does, and a protocol newer
-// than this companion's is `protocol` before any bearer is sent. Blocked
-// retries nothing and consumes no rung; the person pairs again.
-//
-// **The stream is the only source while connected.** Its first event is the
-// latest report, so no `GET /api/report` ever runs beside it. Sixty seconds of
-// silence on a stream that comments every 25 s means the socket is dead
-// whatever it claims, so the read is aborted at 60 s idle and the state turns
-// at the same moment.
-//
-// **Reconnect climbs a ladder**: 3, 4, 8, 16, 30 s, capped, with jitter. A
-// network-online event, a power resume or a window focus resets it and tries
-// now — not for blocked, which waits for the person. `src/backoff.ts` is not
-// reused: it sleeps with `Atomics.wait` for the engine's synchronous seams and
-// would stall main's event loop.
-//
-// The state derivation is apps/console/src/reachability.ts, pure and shared;
-// this file owns the stream, the timers and nothing else. Every seam is a
-// parameter, so the tests drive it with a fake fetch and a clock.
-
 import type { BlockedReason, Reachability, StoredReport } from "phoebe-agent/contracts";
 import { DESCRIPTOR_PATH, REMOTE_PROTOCOL, REMOTE_ROUTES } from "phoebe-agent/contracts";
 import {
@@ -126,7 +100,6 @@ export function createRemoteSupervisor(deps: SupervisorDeps): RemoteSupervisor {
     };
   };
 
-  /** Emit when the reading moved. */
   const settle = (): void => {
     const reading = derive();
     if (
@@ -145,7 +118,6 @@ export function createRemoteSupervisor(deps: SupervisorDeps): RemoteSupervisor {
     if (handle !== null) clearTimer(handle);
   };
 
-  /** A disconnected remote turns dark on its own at the 60 s mark. */
   const armDark = (): void => {
     clear(darkTimer);
     darkTimer = null;
@@ -223,7 +195,6 @@ export function createRemoteSupervisor(deps: SupervisorDeps): RemoteSupervisor {
     if (stopped || controller !== null) return;
     const mine = new AbortController();
     controller = mine;
-    // Fifteen seconds to establish: the descriptor, then the stream's headers.
     let establish: unknown = setTimer(() => mine.abort(), ESTABLISH_TIMEOUT_MS);
 
     const seen = await readDescriptor(mine.signal);
@@ -275,9 +246,7 @@ export function createRemoteSupervisor(deps: SupervisorDeps): RemoteSupervisor {
       try {
         const body = (await response.json()) as { reason?: unknown };
         if (body.reason === "expired") reason = "expired";
-      } catch {
-        // No body is an unknown bearer.
-      }
+      } catch {}
       failed({ kind: "unauthenticated", reason });
       return;
     }

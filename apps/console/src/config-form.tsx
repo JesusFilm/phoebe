@@ -1,18 +1,3 @@
-// One config, as the config tab shows it: a form first, the file behind it.
-//
-// The form is the settings the companion read out of the file
-// (apps/desktop/src/config-fields.ts), one row each, laid out the way the
-// project's own settings are above the tabs. Which rows depends on whose config
-// it is: a workspace root has the deployment's few, a tenant has its own, and a
-// solo install's one config has both, under a heading each. A row saves itself: `config set`
-// moves one leaf at a time, so a form with one Save for the lot would be a form
-// that could half-apply.
-//
-// The file view is the text as the folder holds it, with the form that names a
-// path by hand under it. That form reaches what this one does not list, a
-// pipeline's own settings or a kind's, and it is where a config that will not
-// parse is still readable.
-
 import { useState, type ReactNode } from "react";
 import type {
   ConfigEditValue,
@@ -70,16 +55,11 @@ export function ConfigSpace({
   install: LocalInstall;
   config: ConfigFile;
   running: boolean;
-  /** The receipt the last `config set` on this config answered with, if any. */
   receipt: EditReceipt | null;
   onStart: (request: VerbRunRequest) => void;
-  /** A workspace child's folder: edits go to its config rather than the root's. */
   tenant?: string;
-  /** What this config is called in the switch's label. */
   label: string;
-  /** The form that names a path by hand, drawn under the file's text. */
   file: ReactNode;
-  /** What a save that was not a `config set` came to, said under the form. */
   status?: ReactNode;
 }) {
   const [view, setView] = useState<ConfigView>(() => landingConfigView(config));
@@ -118,12 +98,9 @@ export function ConfigSpace({
               className="config-form"
               aria-label={`${group.heading} in ${label}`}
             >
-              {/* One kind of row needs no heading over it. */}
               {group.alone ? null : <h3 className="config-group">{group.heading}</h3>}
               {group.fields.map((field) => (
                 <ConfigFieldRow
-                  // Keyed on what the file says, so a row redraws on the value a
-                  // save landed rather than holding the draft that asked for it.
                   key={`${field.path}:${field.state}:${String(field.value)}`}
                   field={field}
                   running={running}
@@ -218,19 +195,10 @@ export type SavedValue = Exclude<ConfigEditValue, null>;
  */
 export const LIST_ITEM = "prefixes";
 
-/** Whether this row offers the list item at all — the catalogue's flag, nothing else. */
 function offersList(field: Pick<ConfigFieldFacts, "listAlternative">): boolean {
   return field.listAlternative === true;
 }
 
-/**
- * What a row's control holds, as text: the file's value, or nothing.
- *
- * A list is two different things depending on the row. Where the row offers the
- * list item, the select holds the item and the list itself lives in the box
- * beside it. Where it does not — a locked row over a list the console never
- * offers to change, like the fleet's tenants — the list is the text.
- */
 function draftOf(field: ConfigFieldFacts): string {
   if (Array.isArray(field.value)) {
     return offersList(field) ? LIST_ITEM : field.value.join(", ");
@@ -265,7 +233,6 @@ export function listDraftOf(field: ConfigFieldFacts): string {
   return (current ?? []).join(", ");
 }
 
-/** Whether two lists hold the same entries in the same order. */
 function sameList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((entry, index) => entry === b[index]);
 }
@@ -327,9 +294,6 @@ export function ConfigFieldRow({
 }) {
   const [draft, setDraft] = useState(() => draftOf(field));
   const [listDraft, setListDraft] = useState(() => listDraftOf(field));
-  // The list is picked, not typed, so its own box only speaks when the select
-  // is on it — and then it speaks instead of the select, whose value is the
-  // item name rather than anything the config would hold.
   const listing = offersList(field) && draft === LIST_ITEM;
   const value: ConfigEditValue = listing ? listOfDraft(listDraft) : valueOfDraft(field, draft);
   const changed = draftChanged(field, draft, listDraft);
@@ -432,15 +396,8 @@ export function ConfigFieldRow({
   );
 }
 
-/** The empty draft, as the select knows it: an item of its own, so unset stays pickable. */
 const UNSET = "";
 
-/**
- * A closed set of values, as Coss UI's select rather than the browser's own,
- * whose popup follows the OS and not the console's theme. An unset setting
- * offers what applies without it as the first item, so a form can say nothing
- * as deliberately as it says something.
- */
 function ChoiceControl({
   field,
   choices,
@@ -456,8 +413,6 @@ function ChoiceControl({
   running: boolean;
   onDraft: (draft: string) => void;
 }) {
-  // The unset item says it is unset, and what applies: a default of `false`
-  // must not read as one more `false` in the list.
   const unsetLabel = field.default === undefined ? "not set" : `not set (${fallback})`;
   const items = [
     ...(field.state === "unset" ? [{ value: UNSET, label: unsetLabel }] : []),
@@ -484,12 +439,6 @@ function ChoiceControl({
   );
 }
 
-/**
- * A text box that offers values before anything is typed, and takes whatever is
- * typed: Coss UI's combobox with the draft as its input. Picking an item fills
- * the box; the box is what is saved, so a value the list does not know is as
- * good as one it does.
- */
 function SuggestingControl({
   field,
   fallback,

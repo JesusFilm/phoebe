@@ -1,29 +1,3 @@
-// A **verb run** — one invocation of a host verb by the companion, with its
-// lines streamed and an exit carrying a structured outcome (#527 §2, glossary).
-//
-// Every host verb is one of these. There is no second shape for the quick ones:
-// `doctor` returns in a second and `upgrade` can take a minute, and a tab that
-// renders one of them differently from the other is a tab with two code paths
-// where the operator sees one box of output.
-//
-// Three rules the contract carries and main enforces:
-//
-//  - **One run per install, parallel across installs.** A second run on a busy
-//    install is refused `busy` rather than queued — a queue would let an
-//    operator stack `stop` behind `start` and watch the wrong one win.
-//  - **Runs never reject.** A verb that fails exits non-zero; the reason is a
-//    stderr line the operator already read. A rejection would put the failure
-//    somewhere other than the output they are watching.
-//  - **The buffer survives a reload.** Runs live in main, so reopening the
-//    window during an upgrade rejoins it mid-stream rather than showing nothing.
-//
-// A fourth rule holds for one argument only. **A secret value is a run argument
-// and nothing else** (#527 §7): it travels to main as in-memory structured-clone
-// data, is held for the run, and is gone when the run ends. Main never writes it
-// to `companion.json`, never logs it, and no `run:line` echoes it — which is
-// why `secret set` streams the writer's own sentences and never the value it
-// wrote. On the renderer's side the same rule is the field clearing on submit.
-
 import type { HostVerb, VerbOutcome } from "./host-verb.ts";
 import type { ConfigEditValue } from "./config-edit.ts";
 import type { InitProfile } from "./init-report.ts";
@@ -67,21 +41,12 @@ export const CANCELLABLE_VERBS: readonly HostVerb[] = ["start", "stop"];
  * `install` is the install's directory — its identity (#527 §12).
  */
 export type VerbRunRequest =
-  /**
-   * `beside: "tenant"` scaffolds into a `.phoebe` folder under one that is already
-   * a workspace child, carries the tenant config's settings onto the new one and
-   * points the tenant entry at the shared folder — a deployment of its own,
-   * beside the tenant it stays.
-   */
   | { install: string; verb: "init"; profile?: InitProfile; beside?: "tenant" }
   | { install: string; verb: "start"; build?: boolean }
   | { install: string; verb: "stop"; now?: boolean }
   | { install: string; verb: "upgrade"; check?: boolean; target?: UpgradeTarget; ref?: string }
   | { install: string; verb: "migrate"; check?: boolean }
   | { install: string; verb: "doctor" }
-  // Both arms of `config set` carry the fingerprint the caller was shown (#503,
-  // #527 §11). A local edit racing a hand edit in a terminal is refused `stale`
-  // exactly as a relayed one is; there is one writer and one check behind both.
   | {
       install: string;
       verb: "config set";
@@ -96,8 +61,6 @@ export type VerbRunRequest =
        */
       tenant?: string;
     }
-  // `value` is the secret itself. See the fourth rule above: it lives for the
-  // run and appears in no file, no log and no line.
   | {
       install: string;
       verb: "secret set";
@@ -106,9 +69,6 @@ export type VerbRunRequest =
       key: string;
       value: string;
     }
-  // The two session verbs (map #690). A pairing code is a run argument's
-  // mirror image: it is in the *outcome* and in no line, the way a secret is in
-  // the request and in no line.
   | { install: string; verb: "pair"; operate?: boolean }
   | { install: string; verb: "sessions"; revoke?: { id: string } | { all: true } };
 

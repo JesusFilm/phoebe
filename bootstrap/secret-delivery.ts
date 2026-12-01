@@ -1,25 +1,3 @@
-// A secret arriving over the deployment API (map #690; decided in #504, #514
-// and #694) — one plain-JSON body, the same gate `phoebe secret set` applies,
-// and the one place a value goes from the wire into the store.
-//
-// Serve's TLS is the wrapping. The relay's envelope died with the box key; what
-// reaches here is `{ tenant, key, value | null }` plus the `by` the listener
-// stamped from the session. The plaintext lives in one local variable between
-// the body and the store, and is never logged, never put in a receipt, and
-// never in an error message — a refusal says which key and why, and nothing
-// about what it held.
-//
-// **The request is validated before anything is written.** The tenant has to
-// exist, and the key has to be one that tenant may set — the same derived set
-// `phoebe secret set` checks, refused with the same sentence, because a console
-// and a shell disagreeing about what is settable would make one of them a lie.
-//
-// **The walk ends at `written` or `refused`** (#503). Not "in use": pickup is a
-// child relaunch the supervisor performs on its own clock, driven by the
-// pipeline fingerprint that counts the store. What an operator watches after a
-// receipt is the report — the inventory's provenance moving to `store`, and the
-// doctor run a successful write triggers.
-
 import { resolveSecretTarget, type SecretTarget } from "../src/secret-command.ts";
 import { clearSecret, offCatalogueRefusal, setSecret } from "../src/secret-store.ts";
 import type { SecretResponse } from "./remote-api.ts";
@@ -70,9 +48,6 @@ export async function deliverSecret(
   } catch (error) {
     return refused(tenantName, key, messageOf(error));
   }
-  // The same gate `phoebe secret set` applies, with the same sentence: the App
-  // credentials, the `PHOEBE_*` settings, the git identity, and anything no
-  // work kind declares.
   if (!target.settable.includes(key)) {
     return refused(tenantName, key, offCatalogueRefusal(key, target.settable));
   }
@@ -123,11 +98,6 @@ export async function deliverSecret(
   };
 }
 
-/**
- * Tenant resolution as `phoebe secret` does it — a workspace root demands a
- * named tenant, a solo deployment is its own — so a device cannot reach a
- * tenant the CLI would refuse to.
- */
 function defaultResolveTarget(deps: SecretDeliveryDeps): (tenant: string) => Promise<SecretTarget> {
   return (tenant) =>
     resolveSecretTarget({

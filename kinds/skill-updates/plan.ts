@@ -1,12 +1,4 @@
-// The pure half of the `skill-updates` kind (#877): which ref a source moves to
-// next, how the lock's entries group into sources, the marker a PR carries, and
-// what to do given the PRs already on a source's branch. No git, no GitHub.
-
 import type { SkillLock, SkillLockEntry } from "../../src/skill-lock.ts";
-
-// ---------------------------------------------------------------------------
-// Sources
-// ---------------------------------------------------------------------------
 
 /**
  * How a source is pinned. `tag` moves along semver tags; `commit` follows a
@@ -48,7 +40,6 @@ export function isCommitSha(ref: string): boolean {
   return COMMIT_SHA_RE.test(ref);
 }
 
-/** The commit an entry is locked at: its `commit`, else its `ref` when that is a SHA. */
 function lockedAt(entry: SkillLockEntry): string | undefined {
   if (entry.commit) return entry.commit;
   return entry.ref !== undefined && isCommitSha(entry.ref) ? entry.ref : undefined;
@@ -113,10 +104,6 @@ export function groupSources(lock: SkillLock, ignore: readonly string[]): SkillS
   return sources;
 }
 
-// ---------------------------------------------------------------------------
-// Which ref next
-// ---------------------------------------------------------------------------
-
 /**
  * The tags a tag-pinned source would move through from `current`, in order:
  * the newest release of the current major when one is newer, then the newest
@@ -177,10 +164,6 @@ export function matureCommit(
   return null;
 }
 
-// ---------------------------------------------------------------------------
-// The marker
-// ---------------------------------------------------------------------------
-
 export type SkillMarker = { source: string; ref: string };
 
 const MARKER_RE = /<!--\s*phoebe-skills\s+source=(\S+)\s+ref=(\S+)\s*-->/g;
@@ -216,10 +199,6 @@ export function sourceBranch(branchPrefix: string, source: string): string {
     .replace(/^-+|-+$/g, "");
   return `${branchPrefix}skill-updates/${slug}`;
 }
-
-// ---------------------------------------------------------------------------
-// What to do
-// ---------------------------------------------------------------------------
 
 /** A PR on a source's branch, as the scan reads it. */
 export type SourcePr = {

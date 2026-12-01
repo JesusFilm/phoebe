@@ -1,20 +1,3 @@
-// Unit history across every deployment the console knows (#933, decided in
-// #918 and #919): the totals the rail's stats button shows on hover, and what
-// the fleet stats page draws.
-//
-// Totals come from each deployment's report, which carries its history summary
-// (#929). The console adds those summaries up and never recomputes one. A
-// deployment whose report has no summary runs an engine from before unit
-// history: it is listed as too old and left out of the totals, because
-// counting it as zero would say it ran nothing.
-//
-// What a summary cannot answer — the most expensive units, the split by model,
-// the units on each day — is read on demand: every record in the window, page
-// by page, from each deployment that reports history.
-//
-// API spend and the subscription estimate stay apart everywhere here. One is
-// money a key was billed, the other a list price nobody paid.
-
 import type {
   HistoryRecord,
   HistoryWindow,
@@ -41,9 +24,7 @@ export type StatsArm = { kind: "local"; dir: string } | { kind: "remote"; deploy
 /** What one deployment's report says about its unit history. */
 export type StatsHistory =
   | { kind: "summary"; windows: Record<StatsRange, HistoryWindow>; asOf: string }
-  /** A report this console reads, from an engine that predates unit history. */
   | { kind: "too-old" }
-  /** No report this console can read, so nothing is known either way. */
   | { kind: "unknown"; why: string };
 
 /** One deployment as the stats see it. */
@@ -210,12 +191,9 @@ export function leftOutNote(history: Exclude<StatsHistory, { kind: "summary" }>)
     : `not counted: ${history.why}`;
 }
 
-// ───────────────────────── records, on demand ─────────────────────────
-
 /** The most records read from one deployment for one window. */
 export const RECORD_CAP = 1000;
 
-/** The largest page the history read serves. */
 const PAGE_LIMIT = 200;
 
 /** What reading one deployment's window came to. */

@@ -1,9 +1,3 @@
-// Declared keys (#425): what a kind may name, and what happens when the pipeline
-// cannot read one. The cases that matter are the two refusals validation owes
-// (a reserved key, an `agentEnv` its `requiredEnv` does not cover) and the two
-// postures the presence check has — fatal at boot, silent-but-off when a kind
-// is switched on later.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   assertDeclaredEnvPresent,

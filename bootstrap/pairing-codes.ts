@@ -1,18 +1,3 @@
-// Pairing codes (map #690, decided in #695): what a host verb mints and a device
-// spends for a session.
-//
-// Twelve characters of Crockford base32 — digits and letters with I, L, O and U
-// left out — 60 bits, shown as `XXXX-XXXX-XXXX` and normalised on redeem
-// (uppercase, dashes and spaces stripped, I and L read as 1, O as 0). Five
-// minutes to live. Single use: the redeem deletes the pending entry before it
-// checks anything else, so a failed attempt never gets a second one. At most
-// eight pending at once.
-//
-// The code itself exists in the root process that minted it and on the device
-// that typed it. What crosses into the bootstrapper is `{ nonce, hash, scopes,
-// expiresAt }` through the mint drop (mint-drop.ts); what the bootstrapper
-// keeps is this in-memory map of hashes, which a relaunch empties.
-
 import { createHash, randomBytes } from "node:crypto";
 import type { RemoteScope } from "../src/contracts/remote-protocol.ts";
 import { CROCKFORD_ALPHABET } from "./deployment-id.ts";
@@ -90,7 +75,6 @@ export type PendingCodes = {
 export function createPendingCodes(max: number = MAX_PENDING_CODES): PendingCodes {
   const pending = new Map<string, PendingCode>();
 
-  /** Swept on every touch: a code nobody spent is gone at five minutes. */
   const sweep = (now: number): void => {
     for (const [hash, code] of pending) {
       if (Date.parse(code.expiresAt) <= now) pending.delete(hash);

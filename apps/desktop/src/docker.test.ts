@@ -1,16 +1,11 @@
-// The Docker check: three answers, three sentences.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { CommandRunner } from "../../../src/deployment-compose.ts";
 import { probeDocker } from "./docker.ts";
 
-/** A PATH with nothing executable on it — the binary check finds no docker. */
 const NO_PATH = "";
 
-/** A machine where `docker` is on PATH, without one having to be installed. */
 const ON_PATH = { pathEnv: "/usr/bin", access: () => undefined };
 
-/** Answers each `docker …` probe from a table, keyed by the first argument. */
 function docker(answers: Record<string, { code: number; stdout?: string }>): CommandRunner {
   return (spec) => {
     const answer = answers[spec.args[0] ?? ""];
@@ -29,8 +24,6 @@ describe("probing docker", () => {
   });
 
   test("reads the Compose version and the daemon separately", async () => {
-    // Three facts, because they need three different sentences: install Docker,
-    // start Docker, and neither.
     const environment = await probeDocker({
       ...ON_PATH,
       runner: docker({

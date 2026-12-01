@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-// The stats button and the fleet stats page (#933): the button beside the
-// gear, the card that opens only after a 500 ms hover and survives the pointer
-// crossing onto it, the click that opens the page, a deployment too old to
-// report history listed as such, and the most expensive units opening the
-// drawer.
 
 import { act } from "react";
 import type { ReactElement } from "react";
@@ -93,7 +88,6 @@ const TOO_OLD: StatsDeployment = {
   spend: NO_SPEND,
 };
 
-/** REPORTING with a tenant warning limit over the week and a pipeline ceiling over the day that holds. */
 const LIMITED: StatsDeployment = {
   ...REPORTING,
   spend: spendViewOf(
@@ -184,7 +178,6 @@ describe("the stats button", () => {
     expect(card()).not.toBeNull();
     expect(button.getAttribute("aria-expanded")).toBe("true");
 
-    // Off the button and onto the card, inside the close delay.
     act(() => pointer(button, "mouseout", null));
     act(() => {
       vi.advanceTimersByTime(HOVER_CLOSE_MS - 50);
@@ -195,7 +188,6 @@ describe("the stats button", () => {
     });
     expect(card()).not.toBeNull();
 
-    // Off the card: gone 300 ms later, not before.
     act(() => pointer(card()!, "mouseout", null));
     act(() => {
       vi.advanceTimersByTime(HOVER_CLOSE_MS - 1);
@@ -261,7 +253,6 @@ describe("the stats button", () => {
   });
 });
 
-/** A reader per deployment, by key, each remembering what it was asked. */
 function readers(answers: Record<string, HistoryFetch | Error>): {
   readerOf: (arm: StatsArm) => HistoryReader | null;
   asked: { arm: string; query: HistoryQuery }[];
@@ -317,7 +308,6 @@ describe("the fleet stats page", () => {
     expect(rows[1]).toContain("partner-site");
     expect(rows[1]).toContain("too old to report history, so not counted");
 
-    // Only the deployment that reports history is asked, from the window's start.
     expect(asked).toEqual([{ arm: REPORTING.key, query: { since: ago(7 * 86_400), limit: 200 } }]);
     expect(box.textContent).toContain("Units per day");
 
@@ -374,7 +364,6 @@ describe("the fleet stats page", () => {
       [...box.querySelectorAll(".spend-limits tbody tr")].map((row) =>
         [...row.querySelectorAll("td")].map((td) => td.textContent),
       );
-    // The week: the tenant's warning limit beside the week's API spend.
     expect(cells()).toEqual([
       [
         "youtube-studio",
@@ -395,7 +384,6 @@ describe("the fleet stats page", () => {
       [...box.querySelectorAll("button")].some((b) => /resume/i.test(b.textContent ?? "")),
     ).toBe(false);
 
-    // The day: the pipeline's ceiling, reached, beside the day's API spend.
     const day = [...box.querySelectorAll("button")].find((b) => b.textContent === "Last 24 hours")!;
     await act(async () => day.click());
     expect(cells()).toEqual([
@@ -426,7 +414,6 @@ describe("the fleet stats page", () => {
 
 describe("in the companion", () => {
   beforeEach(() => {
-    // jsdom has no media queries; the app asks one for the system's dark mode.
     window.matchMedia = ((query: string) => ({
       matches: false,
       media: query,
@@ -473,7 +460,6 @@ describe("in the companion", () => {
     await act(async () => entry.click());
     expect(box.querySelector(".fleet-stats")).toBeNull();
 
-    // And the button brings it back, though the hash never moved.
     await act(async () => {
       box.querySelector<HTMLButtonElement>('[aria-label="Stats"]')!.click();
     });

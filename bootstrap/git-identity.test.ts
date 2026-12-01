@@ -1,8 +1,3 @@
-// Tests for the bootstrapper-only `gitIdentity` reader (#199): absent ⇒ null,
-// both halves required, email shape checked, and the two env shapers — the
-// four-var overlay the fleet layers between the deployment base and a tenant's
-// `.env`, and the gap-fill solo applies to the ambient container env.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   gitIdentityEnv,
@@ -94,7 +89,6 @@ describe("soloIdentityEnv", () => {
       { PATH: "/usr/bin", GIT_AUTHOR_NAME: "Operator", GIT_COMMITTER_NAME: "Operator" },
       identity,
     );
-    // The env said who; it wins. It said nothing about the address; config fills it.
     expect(env?.GIT_AUTHOR_NAME).toBe("Operator");
     expect(env?.GIT_COMMITTER_NAME).toBe("Operator");
     expect(env?.GIT_AUTHOR_EMAIL).toBe("phoebe@acme.dev");

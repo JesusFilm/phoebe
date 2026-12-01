@@ -1,23 +1,3 @@
-// The remote arm, in main (map #690): the records, the bearers, one supervisor
-// per record, the alert rule over each, and the handful of requests the window
-// asks main to make with the bearer added. Everything Electron is a parameter
-// — `userData`, `safeStorage`, the broadcast — so the whole arm runs under
-// test with a fake fetch and a temp directory.
-//
-// **The bearer never crosses the bridge.** `pair` answers the record; `request`
-// adds the bearer in here; nothing on the window's side ever holds one.
-//
-// **Pair reads the descriptor before it spends a code**, so a wrong link costs
-// nothing, and the four failures a person can hit each map to one line of
-// wording in the console: nothing answered (`unreachable`, or `tailscale-off`
-// when this machine's Tailscale is down), something that is not a Phoebe
-// deployment (`not-phoebe`), a code the deployment did not accept
-// (`code-rejected`), a deployment newer than this companion (`protocol`).
-//
-// **Keyed on `deploymentId`** (#699): a pair whose descriptor names a held id
-// replaces that record's bearer and keeps its label, last report and notified
-// map — "pair again" — and restarts its supervisor.
-
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type {
@@ -108,7 +88,6 @@ export type RemoteArm = {
 type Live = {
   supervisor: RemoteSupervisor;
   reading: SupervisorReading;
-  /** The dark clock: re-evaluates the alert rule once the five-minute mark passes. */
   darkTimer: unknown;
 };
 
@@ -160,7 +139,6 @@ export async function createRemoteArm(deps: RemoteArmDeps): Promise<RemoteArm> {
 
   const emitChanged = (): void => deps.emit.changed(list());
 
-  /** Run the rule over one record and persist what it hands back. */
   const evaluate = (deploymentId: string): void => {
     const stored = store.get(deploymentId);
     const entry = live.get(deploymentId);
@@ -177,8 +155,6 @@ export async function createRemoteArm(deps: RemoteArmDeps): Promise<RemoteArm> {
     });
     store.patch(deploymentId, { notified: outcome.notified, seeded: outcome.seeded });
     for (const alert of outcome.alerts) deps.emit.alert(alert);
-    // A remote that is not connected is on its way to the five-minute mark; the
-    // rule has to be asked again when it gets there, since nothing else fires.
     clearDark(entry);
     if (entry.reading.reachability !== "connected" && entry.reading.reachability !== "blocked") {
       const heard = stored.lastHeardAt === null ? null : Date.parse(stored.lastHeardAt);
@@ -254,8 +230,6 @@ export async function createRemoteArm(deps: RemoteArmDeps): Promise<RemoteArm> {
   };
 
   const retire = (deploymentId: string): void => {
-    // A record going, or being paired again, takes its log stream with it:
-    // the next follow opens on the new bearer.
     logs.stop(deploymentId);
     const entry = live.get(deploymentId);
     if (entry === undefined) return;
@@ -264,7 +238,6 @@ export async function createRemoteArm(deps: RemoteArmDeps): Promise<RemoteArm> {
     live.delete(deploymentId);
   };
 
-  /** One request with the bearer, or a transport refusal. */
   const call = async (
     stored: StoredRemote,
     passthrough: RemotePassthrough,
@@ -324,7 +297,6 @@ export async function createRemoteArm(deps: RemoteArmDeps): Promise<RemoteArm> {
           detail: `${input.url} is not an address a deployment answers on.`,
         };
       }
-      // The descriptor first, before a code is spent.
       let seen: Response;
       try {
         seen = await deps.fetchFn(`${url}${DESCRIPTOR_PATH}`, {
@@ -408,17 +380,10 @@ export async function createRemoteArm(deps: RemoteArmDeps): Promise<RemoteArm> {
       }
       const deploymentId = descriptor["deploymentId"];
       if (existing !== null) {
-        // Pair again replaces this device's session, so the old one must not
-        // outlive it on the deployment: a device that paired again to give up
-        // operate would otherwise still hold it there. Best effort, with the
-        // bearer the vault still holds; the deployment expires it on its own
-        // when this does not land.
         retire(deploymentId);
         try {
           await call(existing, { method: "DELETE", path: REMOTE_ROUTES.session });
-        } catch {
-          // Unreachable now: the new session is what counts from here.
-        }
+        } catch {}
       }
       await vault.write(deploymentId, body["token"]);
       const record: StoredRemote =
@@ -436,8 +401,6 @@ export async function createRemoteArm(deps: RemoteArmDeps): Promise<RemoteArm> {
               pairedAt: new Date(now()).toISOString(),
             })
           : {
-              // Pair again: the bearer moved, the label, the last report and the
-              // notified map stay (#699).
               ...existing,
               url,
               name: descriptor["name"],
@@ -449,15 +412,12 @@ export async function createRemoteArm(deps: RemoteArmDeps): Promise<RemoteArm> {
               pairedAt: new Date(now()).toISOString(),
             };
       store.put(record);
-      // This session's id, for the devices list's own-row mark. Best effort.
       try {
         const self = await call(record, { method: "GET", path: REMOTE_ROUTES.session });
         const id = (self.body as { id?: unknown } | null)?.id;
         if (self.status === 200 && typeof id === "string")
           store.patch(deploymentId, { sessionId: id });
-      } catch {
-        // The supervisor will say what is wrong; the id is a nicety.
-      }
+      } catch {}
       log(`[phoebe] paired with ${record.name} at ${url}${existing === null ? "" : " (again)"}.`);
       supervise(store.get(deploymentId)!);
       emitChanged();
@@ -476,10 +436,7 @@ export async function createRemoteArm(deps: RemoteArmDeps): Promise<RemoteArm> {
       retire(deploymentId);
       try {
         await call(stored, { method: "DELETE", path: REMOTE_ROUTES.session });
-      } catch {
-        // A deployment that cannot be reached is signed out of on this side
-        // regardless; its row goes, and the session expires on its own.
-      }
+      } catch {}
       await vault.clear(deploymentId);
       store.remove(deploymentId);
       deps.alerts.forgetRemote(deploymentId);
@@ -530,9 +487,6 @@ export async function createRemoteArm(deps: RemoteArmDeps): Promise<RemoteArm> {
     async followLogs(deploymentId) {
       const stored = held(deploymentId);
       const bearer = await vault.read(deploymentId);
-      // A sign-out or forget that began while the keyring answered has retired
-      // this record's supervisor and stopped its logs already; a stream opened
-      // now would outlive the record it belongs to.
       if (!live.has(deploymentId)) {
         throw new BridgeRefusal({
           code: "refused",
@@ -555,14 +509,12 @@ export async function createRemoteArm(deps: RemoteArmDeps): Promise<RemoteArm> {
     },
 
     stop() {
-      // Deleting from a Map mid-iteration is defined; the walk carries on.
       for (const deploymentId of live.keys()) retire(deploymentId);
       logs.stopAll();
     },
   };
 }
 
-/** The body as JSON, or null when it is not. */
 async function bodyOf(response: Response): Promise<unknown> {
   try {
     const text = await response.text();
@@ -572,7 +524,6 @@ async function bodyOf(response: Response): Promise<unknown> {
   }
 }
 
-/** The deployment's name off a report, when the report carries one. */
 function nameOf(report: StoredReport): string | null {
   const identity = (report.report as { identity?: { name?: unknown } } | null)?.identity;
   return typeof identity?.name === "string" ? identity.name : null;

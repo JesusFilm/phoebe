@@ -1,7 +1,3 @@
-// The issue body: every candidate with its versions, publish date and the
-// reason it was selected, then changelog and advisory links, then the marker.
-// The same bundle renders the same bytes whatever order it arrives in.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { Candidate } from "./candidate.ts";
 import { bundleKey, fingerprint, parseMarker } from "./fingerprint.ts";
@@ -119,8 +115,6 @@ describe("renderIssueBody", () => {
     expect(body).toContain("minor update past the 2-day maturity wait");
   });
 
-  // Review on #771: nothing a package source supplied may become markup in
-  // the body the implementer agent reads.
   test("a hostile repository URL leaves no HTML comment but the marker", () => {
     const body = renderIssueBody({
       manager: "npm",
@@ -206,9 +200,6 @@ describe("renderIssueTitle", () => {
   });
 });
 
-// A closed issue's rows are its veto (#861), so filing reads back what the
-// renderers wrote: each package, workspace and target, and the advisories
-// listed against the package.
 describe("readIssueRows", () => {
   test("reads every row of a rendered body back, with its package's advisories", () => {
     expect(readIssueRows(renderIssueBody(bundle))).toEqual([

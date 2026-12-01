@@ -1,20 +1,3 @@
-// Manual observer runs (#937, spec #924, decisions #920 and #916): an operator
-// asks for one, and the observer's pipeline runs it on its next pass rather
-// than when `every` says.
-//
-// Two doors, one handler. `phoebe observe` asks through a file drop under
-// `state/`, the way `phoebe sessions revoke` does (file-drop.ts), and returns on
-// the ack. `POST /api/observe` calls the same handler from the listener. Either
-// way the bootstrapper settles on a tenant and forwards the ask to that
-// tenant's observer pipeline as a parent-to-child IPC message
-// (src/manual-run.ts), which ends the child's idle wait.
-//
-// Nothing is queued. The handler refuses, with the reason, when the fleet is
-// stopped, when no tenant (or not the named one) declares the observer, when a
-// spend ceiling holds that pipeline (#990), when a run is already in flight there, or when that pipeline's child is not up to
-// hear the ask. Which pipeline runs the observer is the enumeration's `kinds`;
-// whether a run is in flight is the pipeline's last snapshot in the report.
-
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { DeploymentReport, FleetCell } from "../src/contracts/deployment.ts";
@@ -57,9 +40,7 @@ function describe(error: unknown): string {
 }
 
 export function createObserveDispatcher(deps: {
-  /** The fleet hold, if any (fleet-hold.ts). */
   stopped: () => FleetStop | null;
-  /** The report as last built, for the live cells and their snapshots. */
   report: () => DeploymentReport | null;
   now?: () => number;
   log?: (line: string) => void;
@@ -68,7 +49,6 @@ export function createObserveDispatcher(deps: {
   const log = deps.log ?? (() => {});
   const entries = new Map<string, Entry>();
 
-  /** How a cell's tenant is named: its slug, else the repo its engine reports, else its dir. */
   const nameOf = (entry: Entry, cell: FleetCell | undefined): string =>
     entry.pipeline.tenant.slug ?? cell?.snapshot?.tenant ?? entry.pipeline.tenant.dir;
 
@@ -77,9 +57,6 @@ export function createObserveDispatcher(deps: {
       if (!pipeline.pipeline.kinds.includes(OBSERVER_KIND)) return;
       const entry: Entry = { pipeline, child };
       entries.set(pipeline.id, entry);
-      // Kept with no child after an exit, so a pipeline mid-respawn is "not
-      // running" rather than "not declared". A pipeline that is gone for good
-      // drops out of the report's cells, and `request` reads only those.
       child.on("exit", () => {
         if (entries.get(pipeline.id) === entry) entry.child = null;
       });
@@ -101,8 +78,6 @@ export function createObserveDispatcher(deps: {
 
       const report = deps.report();
       const cells = new Map((report?.fleet.cells ?? []).map((cell) => [cell.id, cell]));
-      // One observer pipeline per tenant: the kind refuses to share a pipeline,
-      // and the first a tenant declares is the one its registration names.
       const byTenant = new Map<string, { entry: Entry; cell: FleetCell | undefined }>();
       for (const entry of entries.values()) {
         const cell = cells.get(entry.pipeline.id);
@@ -136,8 +111,6 @@ export function createObserveDispatcher(deps: {
       }
 
       const { entry, cell } = byTenant.get(tenant)!;
-      // A held observer counts toward its limits like any other pipeline, so a
-      // manual run is refused under the same ceiling its schedule is (#990).
       const hold = cell?.spend?.hold ?? null;
       if (hold !== null) {
         return refused(
@@ -237,7 +210,6 @@ export function watchObserveDrop(opts: {
   try {
     (opts.mkdir ?? ((path: string) => mkdirSync(path, { recursive: true })))(dir);
   } catch (error) {
-    // Never a reason not to boot: `phoebe observe` then finds no answer and says so.
     opts.log?.(
       `[phoebe] boot: could not make ${dir} — ${describe(error)}. phoebe observe will go unanswered.`,
     );

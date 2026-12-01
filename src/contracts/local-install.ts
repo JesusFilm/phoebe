@@ -1,15 +1,3 @@
-// A **local install** — a repository folder on this machine the companion drives
-// through Docker Compose (#522 §1, glossary). The remote arm's noun is a
-// deployment and it arrives through the relay; this is the other arm, and the
-// two are different enough to deserve different words.
-//
-// What is stored and what is derived is the whole design here (#527 §12). An
-// install's identity is its absolute directory, and the companion's file keeps
-// that and the moment it was added. Everything else on this type — whether the
-// folder is initialised, whether its container is up — is read fresh on every
-// list, because a fact written into a file is a fact that goes stale the moment
-// the operator runs `docker stop` in a terminal.
-
 /**
  * What a local install is doing, in the three words Compose can actually answer
  * (#522 §7). The relay's connected / dark / unseen verdicts do not exist here:

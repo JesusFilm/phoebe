@@ -105,8 +105,6 @@ describe("runAgent", () => {
     expect(result).toEqual({ exitCode: 3, resultText: "partial answer" });
   });
 
-  // An agent line opens with the engine's own bracket for its pipeline, and the
-  // provider takes a bracket of its own, last (#686).
   test("with a tenant and no unit, the line is the pipeline bracket then the provider", async () => {
     const fake = makeFakeChild();
     const claudeTextLine = JSON.stringify({
@@ -144,8 +142,6 @@ describe("runAgent", () => {
     ]);
   });
 
-  // With several units in flight in one pipeline (#423), the tenant and the provider
-  // no longer say which run a line came from. The unit does.
   test("with a unit, its bracket sits between the pipeline's and the provider's", async () => {
     const fake = makeFakeChild();
     const claudeTextLine = JSON.stringify({
@@ -180,9 +176,6 @@ describe("runAgent", () => {
     ]);
   });
 
-  // A caller that knows the tenant and nothing else — nothing in the engine is one
-  // today. The bracket takes the engine's own defaults rather than printing an
-  // empty segment: the slug names the deployment, and the pipeline is `work`.
   test("with a tenant alone, the bracket defaults the deployment and the pipeline", async () => {
     const fake = makeFakeChild();
     const claudeTextLine = JSON.stringify({

@@ -1,5 +1,3 @@
-// Advisory registration hints for `phoebe init --tenant` (#142).
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";

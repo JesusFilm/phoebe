@@ -1,14 +1,3 @@
-// What the pnpm, npm and yarn rows share. A project is a directory holding a
-// package.json and a lockfile, and its manager is the one `packageManager`
-// names, else the one whose lockfile is there. The manifests say which
-// dependencies are direct and of what type; the manager's tool says which
-// version the lockfile resolved each to. Every listing runs off the lockfile,
-// because a detector's checkout is read-only and nothing installs into it.
-//
-// All three managers audit against the same GitHub advisory database, in three
-// output shapes, normalised here to the candidate's advisory with its GHSA id,
-// the id OSV reports these advisories under, so the two union by id.
-
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SEVERITIES, type DepType, type Severity } from "../candidate.ts";
@@ -40,7 +29,6 @@ export type NpmManager = "pnpm" | "npm" | "yarn";
 /** Renovate's manager for every package.json, whichever tool installs it. */
 export const NPM_MANAGER = "npm";
 
-/** Lockfiles in the order that settles a directory holding more than one. */
 const LOCKFILES: readonly (readonly [string, NpmManager])[] = [
   ["pnpm-lock.yaml", "pnpm"],
   ["yarn.lock", "yarn"],
@@ -55,7 +43,6 @@ const SECTIONS: readonly (readonly [string, DepType])[] = [
   ["peerDependencies", "peer"],
 ];
 
-/** A version a registry serves, as opposed to `link:../..` or a git ref. */
 const VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?$/;
 
 /** `dir/package.json`, or `package.json` for the checkout's own root. */
@@ -72,7 +59,6 @@ function readJson(path: string): Json | null {
   }
 }
 
-/** The manager a project directory belongs to, or null when it is not one. */
 function managerOf(dir: string): NpmManager | null {
   const manifest = readJson(join(dir, "package.json"));
   if (manifest === null) return null;
@@ -98,7 +84,6 @@ export function declaresWorkspaces(checkout: string, root: string): boolean {
   return Array.isArray(workspaces) || isRecord(workspaces);
 }
 
-/** One manifest's package name and declared dependencies. */
 type Declared = {
   name: string | undefined;
   dependencies: { name: string; package: string; depType: DepType }[];
@@ -202,9 +187,7 @@ export function parseJsonLines(output: ToolOutput): RowResult<unknown[]> {
     if (!line.startsWith("{")) continue;
     try {
       values.push(JSON.parse(line) as unknown);
-    } catch {
-      // A progress line or a warning, not a record.
-    }
+    } catch {}
   }
   return { ok: true, value: values };
 }
@@ -235,10 +218,6 @@ export function detectProjects(
   });
 }
 
-// ---------------------------------------------------------------------------
-// Advisories
-
-/** The GHSA id, which is what OSV lists these advisories under. */
 function ghsaId(record: Json, urlKey: string, idKey?: string): string | null {
   const id = idKey !== undefined ? record[idKey] : undefined;
   if (typeof id === "string" && id.startsWith("GHSA-")) return id;
@@ -247,7 +226,6 @@ function ghsaId(record: Json, urlKey: string, idKey?: string): string | null {
   return /\/(GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4})\b/.exec(url)?.[1] ?? null;
 }
 
-/** npm's severity words, `info` included, as the contract's. */
 function severity(value: unknown): Severity {
   if (typeof value !== "string") return UNRATED_SEVERITY;
   const word = value.toLowerCase();
@@ -255,12 +233,6 @@ function severity(value: unknown): Severity {
   return (SEVERITIES as readonly string[]).includes(word) ? (word as Severity) : UNRATED_SEVERITY;
 }
 
-/**
- * Every package on a finding's paths but the last, which is the package
- * itself. pnpm opens each path with the importer (`.`, `apps__web`), yarn
- * classic with the direct dependency; the native source keeps only names the
- * project lists, so the importer drops out there.
- */
 function pathAncestors(paths: unknown): string[] | undefined {
   if (!Array.isArray(paths)) return undefined;
   const names = paths
@@ -304,11 +276,6 @@ export function addNpmAdvisory(set: FindingSet, advisory: unknown): void {
   }
 }
 
-/**
- * Every package npm's report says is vulnerable through `name`: the closure
- * of `effects`, which names the packages that depend on a vulnerable one.
- * npm marks each of them vulnerable in turn, up to the direct dependency.
- */
 function effectsClosure(vulnerabilities: Json, name: string): string[] {
   const seen = new Set<string>();
   const queue = [name];
@@ -347,7 +314,6 @@ export function addNpmAuditReport(
     const via = Array.isArray(entry["via"]) ? entry["via"] : [];
     const ancestors = effectsClosure(vulnerabilities, name);
     for (const source of via) {
-      // A string names another vulnerable package this one depends on.
       if (!isRecord(source) || str(source, "name") !== name) continue;
       const id = ghsaId(source, "url");
       const range = str(source, "range");

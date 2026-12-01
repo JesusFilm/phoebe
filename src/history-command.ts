@@ -1,15 +1,3 @@
-// `phoebe history` (#930, decided in #918): the unit records a deployment
-// holds, newest first, as a table or as the `HistoryPage` `GET /api/history`
-// returns.
-//
-// **Either side of the wall, like `status`.** Inside the container it reads
-// the deployment report for the cells, then each cell's history files
-// directly, so it answers while the bootstrapper is down. On the host it execs
-// itself in the running container with the same flags, stdio passed through.
-//
-// `--json` prints the page `queryHistory` built, the same object the route
-// serializes, so a local console and a remote one read one shape.
-
 import type { DeploymentReport } from "./contracts/deployment.ts";
 import type {
   HistoryPage,
@@ -88,7 +76,6 @@ export type ParsedHistoryArgs = {
   query: RawHistoryQuery;
 };
 
-/** Flags that take a value and land in the query as they are. */
 const QUERY_FLAGS = [
   "cell",
   "kind",
@@ -222,8 +209,6 @@ export function narrowSources(
   return sources.filter((source) => wanted.has(source.cell));
 }
 
-// ───────────────────────────── the table ─────────────────────────────
-
 function dollars(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
@@ -348,8 +333,6 @@ export function formatHistoryPage(page: HistoryPage, now: number): string {
   return lines.join("\n");
 }
 
-// ───────────────────────────── the verb ─────────────────────────────
-
 type HistoryIo = {
   stdout: (text: string) => void;
   stderr: (line: string) => void;
@@ -370,7 +353,6 @@ function historyIo(deps: HistoryDeps | undefined): HistoryIo {
   };
 }
 
-/** The in-container arm's read: the report names the cells, the files hold the records. */
 function containerHistory(
   parsed: ParsedHistoryArgs,
   deps: HistoryDeps | undefined,

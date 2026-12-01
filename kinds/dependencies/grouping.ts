@@ -1,8 +1,3 @@
-// Grouping (ADR 0003): candidates become bundles, and each bundle becomes one
-// issue. A bundle's `group` names it across cycles, so it is built from what
-// stays put while versions move — a package, a scope, a workspace — and never
-// from a version.
-
 import { byText, compareCandidates, repositoryWebUrl, type Candidate } from "./candidate.ts";
 
 export const STRATEGIES = [
@@ -40,20 +35,10 @@ export function patternRegExp(pattern: string): RegExp {
   return new RegExp(`^${literal.join(".*")}$`);
 }
 
-/** An npm scope — `@mui` for `@mui/material` — or null for an unscoped name. */
 function npmScope(name: string): string | null {
   return /^(@[^/]+)\//.exec(name)?.[1] ?? null;
 }
 
-/**
- * Components of the relation graph over one manager's candidates: two
- * packages are related when they share an npm scope, either declares the
- * other a peer, or both name the same source repository. Each component is
- * named by its smallest scope, else its smallest package name. A scoped
- * family keeps its name while members come and go; an unscoped one renames,
- * and so files a new bundle, when the member that names it drops out or a
- * scoped member joins.
- */
 function relationGroups(candidates: readonly Candidate[]): Map<Candidate, string> {
   const parent = new Map<string, string>();
   const find = (name: string): string => {

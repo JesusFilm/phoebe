@@ -1,25 +1,3 @@
-// Open an install's folder, or a terminal in it, on this machine.
-//
-// The rail's right-click offers both (context-menu.ts). The folder is the OS's
-// own file manager on the path, which Electron's `shell.openPath` does on every
-// platform, a WSL install's `\\wsl.localhost\…` path included: Explorer serves
-// that host like any other share. The terminal has no such one call, so each
-// platform gets its own command, and a WSL install's is a shell inside the
-// distro at the folder's Linux path, as every `docker` the companion spawns for
-// one runs there (wsl.ts).
-//
-// On Windows a new console window is `start`'s to open, and `start` is a
-// `cmd.exe` builtin: whatever is on its line, `cmd.exe` parses first, and a
-// folder called `foo&calc` would run `calc`. So the folder never goes on that
-// line. A folder on this machine is the working directory the window inherits;
-// a folder inside a distro has to be named to `wsl.exe --cd`, so it goes in
-// quotes, which `cmd.exe` honours, and a path holding a character that quotes
-// do not cover is refused rather than passed.
-//
-// Linux has no one terminal: `$TERMINAL` is the convention where an operator
-// set one, `x-terminal-emulator` the Debian family's alternative, and the rest
-// are the common ones, tried in turn until one stays up.
-
 import { spawn as nodeSpawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { BridgeRefusal } from "./channels.ts";
@@ -41,14 +19,8 @@ export type TerminalCommand = {
   verbatim?: true;
 };
 
-/** What a WSL distro may be called: letters, digits, dot, dash, underscore. */
 const DISTRO_NAME = /^[A-Za-z0-9._-]+$/;
 
-/**
- * What a quoted Linux path cannot carry onto a `cmd.exe` line: the quote that
- * would end it, the percent sign `cmd.exe` expands even inside quotes, and a
- * control character.
- */
 const UNQUOTABLE = /["%\p{Cc}]/u;
 
 /**
@@ -63,20 +35,10 @@ export function terminalCommands(
 ): TerminalCommand[] {
   switch (platform) {
     case "win32": {
-      // `start` opens a new console window, which Windows 11 draws in the
-      // operator's default terminal. The empty title is `start`'s own syntax:
-      // it reads its first quoted argument as the title, and Node quotes an
-      // empty string as `""`, so what follows is not taken for one.
       const wsl = wslLocationOf(dir);
       if (wsl === null) {
-        // The window inherits the working directory, so the folder is never
-        // on the line `cmd.exe` parses.
         return [{ file: "cmd.exe", args: ["/c", "start", "", "cmd.exe"], cwd: dir }];
       }
-      // `cmd.exe` cannot sit in a UNC folder, so the shell opens inside the
-      // distro at the path the distro knows. `wsl.exe` reads quotes on `-d`
-      // as part of the name, so the distro goes bare and is checked instead;
-      // the path goes quoted, as `--cd` accepts.
       if (!DISTRO_NAME.test(wsl.distro)) {
         throw new BridgeRefusal({
           code: "refused",
@@ -209,8 +171,6 @@ export async function openTerminal(
 ): Promise<void> {
   const platform = deps.platform ?? process.platform;
   const exists = deps.exists ?? existsSync;
-  // A folder that is gone, or a distro that is not running, fails here with
-  // its name rather than in a window that closes before it can be read.
   if (!exists(dir)) {
     throw new BridgeRefusal({
       code: "refused",

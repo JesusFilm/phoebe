@@ -1,8 +1,3 @@
-// PR mode's git half (#936, spec #924): one edit run per proposal in a fresh
-// worktree, then code reads the diff, checks it against the allowlist, and
-// either pushes a branch and opens the PR or hands back what the issue the
-// proposal becomes should say.
-
 import {
   cpSync,
   existsSync,
@@ -45,7 +40,6 @@ export const BENCH_HINT =
   "that runs the `bench` kind then replays its suite with this PR's prompts and settings " +
   "beside the default branch's, and comments the comparison here.\n";
 
-/** Every file under `dir`, relative to it. */
 function filesUnder(dir: string): string[] {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
   return readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -62,12 +56,6 @@ function tracked(tree: string, commit: string, path: string): boolean {
   }
 }
 
-/**
- * Copy the governing config and prompts from the runtime root into the tree,
- * at the paths a repository would track them, wherever it does not. The edit
- * run then changes the live files rather than writing new ones from nothing,
- * and the diff an issue carries applies where they live.
- */
 function seedGoverningFiles(tree: string, base: string, runtimeRoot: string): string[] {
   const candidates = [
     GOVERNING_CONFIG,
@@ -109,13 +97,11 @@ function findingText(finding: Finding): string {
 export async function proposeByPr(opts: {
   ctx: WorkKindRunCtx;
   finding: Finding;
-  /** Unique within the run: names the worktree and the finding file. */
   slot: number;
   branch: string;
   title: string;
   body: string;
   runtimeRoot: string;
-  /** Renders the evidence the edit run reads beside the finding. */
   evidence: string;
 }): Promise<EditOutcome> {
   const { ctx, finding } = opts;
@@ -163,7 +149,6 @@ export async function proposeByPr(opts: {
       },
     });
 
-    // Whatever the run committed becomes changes over `start`, read whole.
     git(["reset", "--quiet", "--soft", start], tree);
     git(["add", "--all"], tree);
     const changed = git(["diff", "--cached", "--name-only", "--no-renames", "-z", start], tree)
@@ -188,7 +173,6 @@ export async function proposeByPr(opts: {
       };
     }
 
-    // The PR carries the edit alone: back onto the base, the seeds unstaged.
     git(["reset", "--quiet", "--soft", base], tree);
     if (seeded.length > 0) git(["reset", "--quiet", "--", ...seeded], tree);
     git(["commit", "--quiet", "--no-verify", "-m", `Phoebe: ${opts.title}`], tree);

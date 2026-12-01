@@ -1,20 +1,4 @@
 // @ts-check
-// Unit history as a file (#992, decided in #979): the CSV columns and the JSON
-// Lines shape that `phoebe history --export` and the console's History tab
-// both write, so the two produce the same file for the same records.
-//
-// A `.mjs` rather than a `.ts`, because the console loads it at runtime
-// through `phoebe-agent/contracts`, whose `import` condition is index.mjs, and
-// Node will not type-strip a `.ts` under node_modules. Both index.ts and
-// index.mjs re-export this one file, so there is one implementation; the JSDoc
-// is what types the re-export.
-//
-// CSV is one row per unit, its usage summed across its agent runs. A token
-// count no run reported is an empty cell, never a 0. API spend and Claude's
-// subscription estimate are separate columns and never added together: one is
-// money a key was billed, the other a list price nobody paid. `detail` and
-// `branch` stay out, since they hold free text; JSON Lines keeps every field,
-// one full `HistoryRecord` per line.
 
 /** @import { HistoryRecord } from "./history.ts" */
 
@@ -53,7 +37,6 @@ export const HISTORY_CSV_COLUMNS = /** @type {const} */ ([
 ]);
 
 /**
- * One CSV field, quoted when it holds a comma, a quote or a line break.
  * @param {string} value
  * @returns {string}
  */
@@ -62,7 +45,6 @@ function csvField(value) {
 }
 
 /**
- * A sum over the runs that reported a figure, or `null` when none did.
  * @param {readonly (number | null)[]} values
  * @returns {number | null}
  */
@@ -76,8 +58,6 @@ function sumReported(values) {
 }
 
 /**
- * A number as a cell: empty for `null`. Rounded to a millionth, so summed
- * floats read `0.3`, not `0.30000000000000004`.
  * @param {number | null} value
  * @returns {string}
  */
@@ -86,8 +66,6 @@ function numberCell(value) {
 }
 
 /**
- * The unit's pull request on GitHub, or empty when it has none or its tenant
- * is not `owner/repo`.
  * @param {HistoryRecord} record
  * @returns {string}
  */

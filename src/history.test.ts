@@ -1,8 +1,3 @@
-// The history read (#930): one query over the unit history files, tested
-// against real files in a temporary state directory — order, filters, paging,
-// the limit's cap, how far back a rotated history reaches, and the lines a
-// reader skips.
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,7 +77,6 @@ function stateDir(): string {
   return dir;
 }
 
-/** Write one cell's history: `current` to `units.jsonl`, `rotated` to `units.1.jsonl`. */
 function cell(
   base: string,
   name: string,
@@ -156,7 +150,6 @@ describe("queryHistory", () => {
     const records = Array.from({ length: 5 }, (_, i) =>
       unitRecord({ unit: { kind: "issues", id: String(i + 1) }, startedAt: at(i) }),
     );
-    // Two units that started in the same millisecond still have an order.
     records.push(unitRecord({ unit: { kind: "reviews", id: "9" }, startedAt: at(2) }));
     const sources = [cell(base, "work", records)];
 

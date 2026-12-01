@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-// "Run observer" in the History tab's header (#938): shown only with a tenant
-// that declares the observer, a confirm with 14d filled in, the ask it sends,
-// disabled with the start time while a run is in flight, each refusal's reason,
-// "too old", the tab asking again when the run settles, and the drawer's `#N`
-// links.
 
 import { act } from "react";
 import type { ReactElement } from "react";
@@ -149,7 +144,6 @@ describe("the button", () => {
     expect(box.querySelector('[role="status"]')?.textContent).toContain(
       "Observer run started for JesusFilm/youtube-studio",
     );
-    // Held down until the report shows the run, with the moment of the ask.
     expect(button(box)!.disabled).toBe(true);
     expect(button(box)!.title).toContain(new Date(NOW).toLocaleString());
   });

@@ -1,31 +1,3 @@
-// The **deployment report** — the whole object one deployment hands a console
-// (#501, map #497). Not "snapshot" (that is `status.json`), not "state" (that is
-// the directory), not "status" (that is the CLI verb).
-//
-// One deployment keeps one of these, as one fixed-size file on the data volume
-// (`state/deployment.json`), rewritten atomically whenever any section moves.
-// It is the single read model: `phoebe status` reads that file, the relay sender
-// ships that file, and the companion renders what the relay forwarded. "The same
-// model with no relay" is the same bytes.
-//
-// Two rules give the file its shape.
-//
-// **Derivation lives here.** A pipeline's state and its `wedged?` verdict are
-// computed by the bootstrapper, from the one owner of that logic
-// (src/pipeline-listing.ts), and written down. A consumer renders; it never
-// recomputes, so a CLI and a web console cannot disagree about what a pipeline
-// is doing. The raw `status.json` rides alongside for detail, not for arithmetic.
-//
-// **Fixed size.** Every section is a bounded set of current facts — never a log,
-// never a history. What happened before now is the engine's stdout, which the
-// host collects; nothing here grows with time or with uptime (#73). The unit
-// history summary (#929) is counts and sums over fixed windows, not the records
-// themselves, so it keeps to the rule.
-//
-// `schema` is the integer a reader checks before trusting the rest. It moves
-// when a field's meaning changes in a way an older reader would misread; adding
-// an optional field does not move it.
-
 import type { CredentialArm } from "./credential-arm.ts";
 import type { ConfigEditValue } from "./config-edit.ts";
 import type { DoctorSection } from "./doctor.ts";

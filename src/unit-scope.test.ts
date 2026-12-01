@@ -1,9 +1,3 @@
-// Per-unit naming (#423): the encoding that turns a kind-owned ref into a
-// directory and a lease owner. The properties that matter are safety (nothing a
-// ref can say escapes its segment) and injectivity (two refs never land on one
-// path), so most of this file is about refs a kind author would not think to
-// write.
-
 import { describe, expect, test } from "vite-plus/test";
 import { encodeUnitRef, unitDir, unitOwner } from "./unit-scope.ts";
 
@@ -18,8 +12,6 @@ describe("encodeUnitRef", () => {
     expect(encodeUnitRef("issue:88")).toBe("issue%3A88");
   });
 
-  // The two characters the acceptance names. `/` must not become a path
-  // separator, and `%` must be encoded or the mapping is not injective.
   test("a ref carrying / and % round-trips to one flat segment", () => {
     expect(encodeUnitRef("feed/2026%mix")).toBe("feed%2F2026%25mix");
     expect(encodeUnitRef("feed/2026%mix")).not.toContain("/");
@@ -30,9 +22,6 @@ describe("encodeUnitRef", () => {
     expect(new Set(refs.map(encodeUnitRef)).size).toBe(refs.length);
   });
 
-  // A ref is a kind's own string and a kind is trusted as the tenant, but
-  // trusted is not the same as careful: a ref built from a branch name or a
-  // channel title should not be able to name a directory outside its own.
   test("nothing a ref can say climbs out of its segment", () => {
     expect(encodeUnitRef("../../etc/passwd")).toBe("..%2F..%2Fetc%2Fpasswd");
     expect(encodeUnitRef("a\nb")).toBe("a%0Ab");
@@ -63,8 +52,6 @@ describe("unitOwner", () => {
     expect(unitOwner("work", { kind: "issues", id: "issue:88" })).toBe("work#issues:issue%3A88");
   });
 
-  // The reason string is parsed back off a porcelain listing by splitting on
-  // whitespace, so an owner that contained a space would truncate.
   test("an owner is whitespace-free whatever the ref said", () => {
     const owner = unitOwner("work", { kind: "slack", id: "thread 7 in #general" });
     expect(owner).not.toMatch(/\s/);

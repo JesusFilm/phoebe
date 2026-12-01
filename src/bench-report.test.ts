@@ -1,6 +1,3 @@
-// The bench report (#941): trials in, one row per contender out, as JSON and as
-// the terminal table. Pure, so the trials here are written by hand.
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -201,10 +198,8 @@ describe("buildBenchReport", () => {
     expect(claude!.medianTokens).toBe((6500 + 100) / 2);
     expect(claude!.apiCostUsd).toBe(0.5);
     expect(claude!.subscriptionEstimateUsd).toBe(1.25);
-    // A provider that reports no cost has none, rather than a zero.
     expect(codex!.apiCostUsd).toBeNull();
     expect(codex!.subscriptionEstimateUsd).toBeNull();
-    // The timed-out trial reported no tokens, so the median is the one that did.
     expect(codex!.medianTokens).toBe(50);
   });
 
@@ -482,8 +477,6 @@ describe("pieces", () => {
         `Saved runs, newest last: ${RUN_CONFIG.runId}.`,
       );
       expect(() => readBenchReport(join(root, "none"), "x")).toThrow(/no saved runs/);
-      // A report saved before the judge or baselines existed reads as one
-      // without a judge, with no baselines and no unstable fixture.
       const { judge: _judge, baselines: _baselines, unstable: _unstable, ...older } = report;
       writeFileSync(
         join(root, RUN_CONFIG.runId, REPORT_FILE),

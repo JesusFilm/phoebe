@@ -1,10 +1,3 @@
-// The work-kind registry (#348 Q7): one map the engine walks, assembled at
-// boot from the five built-in factories plus whatever custom kinds the tenant
-// declared. After assembly the engine cannot tell built-in from custom — that
-// invariant is the map's whole contract. `WORK_KIND_NAMES` stays the primitive
-// in config-schema.ts (the import-cycle reason its comment documents); the
-// assertion below pins registry keys ≡ names.
-
 import {
   WORK_KIND_NAMES,
   workKindOverride,
@@ -67,16 +60,8 @@ export function buildRegistry(
   customs: readonly LoadedCustomKind[] = [],
 ): WorkKindRegistry {
   const registry = new Map<string, RegisteredWorkKind>();
-  // The keys a kind may not declare that only the config knows (#425): every
-  // provider API key this tenant names. The rest of the reserved set is fixed
-  // and lives in declared-env.ts.
   const providerKeys = Object.values(config.providerEnv);
 
-  // A kind block's `promptFile` re-points whichever definition lands under that
-  // name (#415), so the knob means the same thing for a custom kind as for a
-  // built-in. Built-ins reach the same value through `config.promptFiles`,
-  // which pipeline selection has already folded the block into; re-applying it here
-  // is a no-op for them and the only path for a custom kind.
   const withDeclaredPrompt = (
     name: string,
     definition: AnyWorkKindDefinition,
@@ -123,10 +108,6 @@ export function buildRegistry(
     });
   }
 
-  // Every kind in this registry derives `PHOEBE_<KIND>_<FIELD>` names (#530).
-  // A custom kind named `default` would derive `PHOEBE_DEFAULT_PROVIDER`, which
-  // already addresses the tenant leaf — one name meaning two things depending on
-  // which reader asked. A boot error, because the ambiguity has no safe arm.
   assertNoEnvNameCollisions([...registry.keys()]);
 
   return registry;

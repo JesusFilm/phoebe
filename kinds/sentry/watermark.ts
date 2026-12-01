@@ -1,10 +1,3 @@
-// The house watermark and the regression rule (#471). GitHub is the record:
-// every issue the kind files carries an HTML marker naming the Sentry group,
-// one search per cycle reads them all back across every state, and the
-// linked issues' `state_reason` and `closed_at` decide whether a group is
-// filed, skipped, or filed again as a regression. No database, no writes to
-// Sentry.
-
 /** The word the cycle's one GitHub search looks for. */
 export const MARKER_TEXT = "phoebe-sentry";
 
@@ -56,13 +49,9 @@ export function decideGroup(filed: readonly FiledIssue[], lastSeen: string): Gro
   if (filed.some((issue) => issue.stateReason === "not_planned")) {
     return { action: "skip", reason: SKIP_NOT_PLANNED };
   }
-  // A close as duplicate is a person saying the crash lives on another issue;
-  // that issue is the record now, and a new one here would duplicate it again.
   if (filed.some((issue) => issue.stateReason === "duplicate")) {
     return { action: "skip", reason: SKIP_DUPLICATE };
   }
-  // Every linked issue is closed and none was a decision to drop it: the newest
-  // close is the fix whose survival the group's last sighting judges.
   const newest = [...filed].sort(
     (a, b) => Date.parse(b.closedAt ?? "") - Date.parse(a.closedAt ?? ""),
   )[0]!;

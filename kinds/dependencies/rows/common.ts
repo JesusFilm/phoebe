@@ -1,7 +1,3 @@
-// What every row family shares: reading the tools' JSON, walking the checkout
-// for projects, collecting audit findings, and reading the SemVer ranges npm
-// and Cargo advisories are written in.
-
 import { readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { Advisory } from "../candidate.ts";
@@ -110,7 +106,6 @@ export async function detectRoots(
     const probed = await probe(root);
     if (!probed.ok) {
       unavailable.push(probed);
-      // Missing is missing everywhere; a pinned version that will not fetch is per project.
       if (probed.missing) break;
       continue;
     }
@@ -196,9 +191,6 @@ export class FindingSet {
     return [...this.byKey.values()];
   }
 }
-
-// ---------------------------------------------------------------------------
-// SemVer ranges
 
 type Comparator = { op: string; version: string };
 

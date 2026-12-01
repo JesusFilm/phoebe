@@ -1,11 +1,3 @@
-// One exec into the running container from the host, answered as a typed
-// outcome (map #690). `phoebe pair` and `phoebe sessions` are host verbs whose
-// work happens inside the container — the mint drop and the sessions file are
-// both on the far side of the wall — so each runs its in-container half with
-// `--json` through Compose, reads the outcome off stdout, and prints it in its
-// own words. The same thin exec `phoebe status` is, with the output read
-// rather than passed through.
-
 import type { ResolvedRemote } from "./config-schema.ts";
 import {
   composeFailureError,

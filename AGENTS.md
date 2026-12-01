@@ -68,6 +68,33 @@ Three things it does not touch:
 - Quoted material — log output, error text, upstream wording, anything you are
   reproducing rather than writing.
 
+## No comments
+
+Source carries no comments. Agents copy what they find, so a comment that
+explains a workaround teaches the next agent to write the workaround. Fix the
+code the comment would excuse: rename it, extract it, give it a type, or test
+it. The `phoebe/no-comments` lint rule
+([`scripts/lint/no-comments.ts`](scripts/lint/no-comments.ts)) runs in
+`vp check` and `vp run -r lint`, so `vp run ready` and CI fail on any comment
+in TS/JS source that is not one of these:
+
+1. A license header at the top of a file.
+2. A tool directive: `eslint-disable*` or `oxlint-disable*` naming its rules,
+   `@ts-expect-error` with a reason (never `@ts-ignore`), `prettier-ignore`,
+   `/// <reference>`, `@vite-ignore`, `@__PURE__`, `c8`/`v8`/`istanbul ignore`,
+   `@jsxImportSource`, `@vitest-environment`, `@ts-check`, `gitleaks:allow`, and
+   JSDoc blocks of only type tags (`@type`, `@param {…}`, `@typedef`) in a JS
+   file.
+3. A `/** … */` doc comment directly before an exported declaration, or before
+   a non-private member of an exported class, interface, type or enum.
+4. A comment with an `http(s)://` link to the vendor doc, upstream issue or RFC
+   that puts the constraint outside this repo.
+
+A TODO with no link, commented-out code, section banners and narration all
+fail. A suppression of a rule that guards correctness gets fixed, not kept.
+`templates/` is out of scope: `phoebe init` copies it into consumers' repos,
+where its comments are the product's docs.
+
 ## Every PR carries a changeset
 
 The `changeset` CI check fails any PR that touches `phoebe-agent` without a

@@ -1,28 +1,3 @@
-// The **effective config** — every setting that changes a tenant's behaviour,
-// with its value and where that value came from (#502, #513; map #497).
-//
-// Not "resolved config": `resolveConfig` is the narrower engine-facing step that
-// fills defaults and drops the bootstrapper's fields. This is the whole picture,
-// annotated, and it is what an operator sees when they run `phoebe config` and
-// what section 5 of the deployment report embeds.
-//
-// The tree mirrors the config — global leaves, then `pipelines.<name>`, then
-// `kinds.<kind>` — so a path in this object is a path in `phoebe.config.ts`.
-// A node is a **leaf** when its `source` member is a string; anything else is a
-// branch holding more nodes. Branch keys are pipeline and kind names, and a
-// branch's own members are always objects, so that test never misfires on a
-// pipeline someone called `source`.
-//
-// Two things deliberately do not live in the tree:
-//
-//   - **Secrets.** {@link EnvPresence} reports that a variable is set and where
-//     it was set, never what it holds. Write-only is the whole point: an
-//     operator confirms `ANTHROPIC_API_KEY` reached the container without the
-//     key leaving it.
-//   - **Advice.** {@link TenantEffectiveConfig.warnings} summarises the
-//     deprecated aliases in use so a console need not walk the tree to find
-//     them. The leaf's `source: "alias"` stays the truth; the warning is an index.
-
 /**
  * Where a leaf's winning value came from.
  *

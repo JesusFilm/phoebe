@@ -1,6 +1,3 @@
-// Tests for the bootstrapper-only `configDir` reader (#98): default when
-// absent, accept a relative asset subdir, reject absolute / `..` / empty.
-
 import { describe, expect, test } from "vite-plus/test";
 import { DEFAULT_TENANT_CONFIG_DIR, readConfigDir } from "./config-dir.ts";
 

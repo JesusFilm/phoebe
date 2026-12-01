@@ -1,15 +1,3 @@
-// Which installs have a verb run in flight, as the rail needs to know it.
-//
-// A run's lines and exit name the run, not the install (verb-run.ts), and the
-// rail draws installs. This is the map between them: a run id to the install it
-// is on, learned when the rail starts one itself or when a line arrives for a
-// run it has not seen, and forgotten at the exit. An install with any run on
-// the map is busy — its shortcuts give way to a spinner until the exit.
-//
-// `pending` covers the moment between asking main to start a run and being
-// told its id: the click has happened, and a rail that waited for the id
-// before spinning would flicker once on every fast refusal.
-
 export type RunActivity = {
   /** Run id → the install it runs on. */
   runs: ReadonlyMap<string, string>;

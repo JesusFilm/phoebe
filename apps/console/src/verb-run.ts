@@ -1,11 +1,3 @@
-// One install's verb run, as a page holds it.
-//
-// The run is main's, so a page reads it rather than owning it. Reading on mount
-// is what makes a reload rejoin a run in flight (#527 §13), and every page that
-// starts runs on an install does the same three things: read the current one,
-// apply the lines and the exit as they arrive, and say why when main refuses to
-// start one.
-
 import { useEffect, useRef, useState } from "react";
 import type { DesktopBridge, EditReceipt, VerbRun, VerbRunRequest } from "phoebe-agent/contracts";
 import { applyRunExit, applyRunLine } from "./local-install.ts";
@@ -29,8 +21,6 @@ export type InstallRun = {
 export function useInstallRun(bridge: DesktopBridge, dir: string): InstallRun {
   const [run, setRun] = useState<VerbRun | null>(null);
   const [trouble, setTrouble] = useState<string | null>(null);
-  // The run this page holds, for the subscription below to compare against
-  // without being torn down each time a line lands.
   const held = useRef<string | null>(null);
   held.current = run?.runId ?? null;
 
@@ -48,11 +38,6 @@ export function useInstallRun(bridge: DesktopBridge, dir: string): InstallRun {
   }, [bridge, dir]);
 
   useEffect(() => {
-    // A line for a run this page does not hold is a run started somewhere
-    // else: the rail's shortcuts, another page, an alert. Lines carry no
-    // install, so main is asked what this install is running, once per run id,
-    // and the answer is adopted when it is that run. What main hands back has
-    // every line so far, so nothing printed before the adoption is lost.
     const asked = new Set<string>();
     let live = true;
     const adopt = (runId: string): void => {
@@ -80,10 +65,6 @@ export function useInstallRun(bridge: DesktopBridge, dir: string): InstallRun {
     };
   }, [bridge, dir]);
 
-  // A run that ended may have changed what the folder holds: a config edit, an
-  // upgrade, an init. Main reads the install again and sends what it found down
-  // the same stream every other read arrives on, so a form shows the value that
-  // landed and sends the next edit against the file as it now is, not as it was.
   const ended = run?.exit === undefined ? null : run.runId;
   useEffect(() => {
     if (ended === null) return;
@@ -94,8 +75,6 @@ export function useInstallRun(bridge: DesktopBridge, dir: string): InstallRun {
     setTrouble(null);
     bridge.runs.start(request).then(
       (runId) => {
-        // A fresh record rather than a refetch: the first lines may already be
-        // on their way, and applying them to a stale run would drop them.
         setRun({
           runId,
           install: dir,
@@ -166,8 +145,6 @@ export function exitOf(bridge: DesktopBridge, dir: string, runId: string): Promi
       off();
       resolve(exit.code);
     });
-    // The exit may have come and gone before this subscription existed; main
-    // still holds the install's last run, so ask it once.
     void bridge.runs.current(dir).then(
       (current) => {
         if (current !== null && current.runId === runId && current.exit !== undefined) {

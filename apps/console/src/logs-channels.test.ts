@@ -26,16 +26,11 @@ describe("which channel a line is on", () => {
     expect(channelOf(LINES[2] as string)).toBe("JesusFilm/phoebe:research");
   });
 
-  // The agent opens with its pipeline's bracket (#686), so its lines, stderr
-  // included, land on the channel the engine's do.
   test("an agent's lines are its pipeline's channel, stderr and all", () => {
     expect(channelOf(LINES[3] as string)).toBe("JesusFilm/phoebe:work");
     expect(channelOf(LINES[4] as string)).toBe("JesusFilm/phoebe:work");
   });
 
-  // The deployment's name is read off the front of the bracket and left out of
-  // the channel. A directory name may hold a colon, and a solo deployment's name
-  // is its own slug, so the parse anchors on the slug from the right.
   test("whatever the deployment is called, the channel is the slug and the pipeline", () => {
     expect(channelOf("[ops:east:JesusFilm/phoebe:work][issue 7] started")).toBe(
       "JesusFilm/phoebe:work",
@@ -59,7 +54,6 @@ describe("which channel a line is on", () => {
   });
 });
 
-/** The channels those lines arrived on, as logs.ts collects them. */
 const SEEN = new Set(LINES.map(channelOf));
 
 describe("the tabs", () => {
@@ -87,10 +81,6 @@ describe("the tabs", () => {
     expect(channelsIn(new Set())).toEqual([ALL_CHANNEL]);
   });
 
-  // The tabs are the channels seen, handed over by logs.ts, and not a read of
-  // the lines held: a channel whose lines are all gone — cleared, or dropped by
-  // the bound — keeps its tab, which is where the operator asks what it is
-  // saying now.
   test("are the channels seen, whether or not a line of theirs is still held", () => {
     expect(channelsIn(new Set([BOOT_CHANNEL, "acme/a:work"]))).toEqual([
       ALL_CHANNEL,
@@ -160,7 +150,6 @@ describe("the cli tab", () => {
 
   test("is not a tab until one has, and no container line belongs to it", () => {
     expect(channelsIn(seen)).not.toContain(CLI_CHANNEL);
-    // A container that prints the word is still the container's line.
     expect(channelOf("cli")).toBe(BOOT_CHANNEL);
     expect(channelLabel(CLI_CHANNEL)).toBe("cli");
   });

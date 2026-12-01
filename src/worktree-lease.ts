@@ -1,30 +1,3 @@
-// The worktree lease (#418) — how two engine processes on one tenant stay off
-// each other's trees.
-//
-// Before pipelines, one process owned `worktrees/` outright and
-// `prepareWorktree` could clear any tree it found: a stale directory was
-// always its own. With a second process working the same clone that stops
-// being true, and the old teardown's recursive-delete fallback would take a
-// sibling's live tree out from under a running agent.
-//
-// The lease is `git worktree lock` with a reason this module writes and reads:
-//
-//     pipeline=<name>#<kind>:<ref> pid=<n>
-//
-// git enforces it for us — a locked tree refuses `worktree remove --force`
-// without a second `-f`, and `worktree prune` skips it — so the lease is one
-// mechanism, not a lock plus a convention. `pid=` is diagnostic: it names the
-// process in a log line and nothing reads it back.
-//
-// The owner is read at two grains, which is the whole design. A *unit* holds
-// the lease, so a sibling unit of the same pipeline finding the tree busy skips its
-// cycle instead of tearing down a live agent's tree (#423). A *pipeline* breaks
-// the lease at boot, since a killed engine leaves its trees locked and only the
-// pipeline that took them may clear them. `leaseHolder` answers the first question
-// and `leasePipeline` the second, off the one reason string. The unit segment's
-// composition lives in unit-scope.ts, which is also where the two per-unit
-// directories get their names.
-
 /** One row of `git worktree list --porcelain`, reduced to what the lease cares about. */
 export type WorktreeEntry = {
   dir: string;

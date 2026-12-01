@@ -1,6 +1,3 @@
-// The bench judge's pieces (#942). The judge run itself is driven end to end in
-// src/bench-run.test.ts, with a fake judge.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   issueDocument,

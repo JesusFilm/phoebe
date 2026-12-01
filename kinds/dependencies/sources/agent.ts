@@ -1,23 +1,3 @@
-// The agent fallback source (ADR 0003, "The agent enumerates"): for manifests
-// no native row claimed, a read-only agent run lists the direct dependencies
-// and what is newer, and writes them to a file in scratch. The engine reads
-// that file the way the Sentry kind reads `triage.json`: the agent hands back
-// data, never files anything, and every record is checked against the
-// candidate contract before policy or grouping sees it. A record that fails
-// the check is dropped and counted; a run that leaves no file is a failed
-// source.
-//
-// The run uses the calling kind's prompt, so a detector declares
-// DEPENDENCY_DETECT_PROMPT_FILE as its `promptFile` and a consumer overrides
-// it on the kind block like any other prompt. The agent gets no token beyond
-// what the kind's `agentEnv` already grants.
-//
-// Two fields are not taken from the agent (#860). The size of the move comes
-// from `current` and `target`, worked out the way the native rows do it, and
-// a manifest with no dev and prod split is always `prod`. Both fields feed a
-// bundle's key or its maturity wait, so a model that answers differently from
-// one scan to the next would otherwise file the same bump twice.
-
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { WorkKindRunCtx } from "../../../src/work-kinds/definition.ts";
@@ -51,7 +31,6 @@ export const CLAIMED_FILE = "agent-claimed-manifests.json";
 /** The file the prompt tells the agent to write. */
 export const CANDIDATES_FILE = "agent-candidates.json";
 
-/** How many drop reasons one log line names before it just counts. */
 const REASONS_LOGGED = 3;
 
 /** The part of a kind's run context this source reaches. */
@@ -77,7 +56,6 @@ function text(record: Record<string, unknown>, key: string): Checked<string> {
   return { ok: true, value: value.trim() };
 }
 
-/** An absent or null field is left out; anything else must be a string. */
 function optionalText(record: Record<string, unknown>, key: string): Checked<string | undefined> {
   const value = record[key];
   if (value === undefined || value === null) return { ok: true, value: undefined };
@@ -108,7 +86,6 @@ function advisory(value: unknown): Checked<Advisory> {
   if (!id.ok) return { ok: false, problem: `advisory ${id.problem}` };
   const severity = oneOf(value, "severity", SEVERITIES);
   if (!severity.ok) return { ok: false, problem: `advisory ${severity.problem}` };
-  // No fixedIn reads as no fix released, which keeps the maturity wait in place.
   const fixedIn = optionalText(value, "fixedIn");
   if (!fixedIn.ok) return { ok: false, problem: `advisory ${fixedIn.problem}` };
   return {
@@ -117,7 +94,6 @@ function advisory(value: unknown): Checked<Advisory> {
   };
 }
 
-// An image digest or a commit SHA: a move between two of these names no version.
 const DIGEST_RE = /^(?:sha256:[0-9a-f]{64}|[0-9a-f]{40})$/i;
 
 /**
@@ -130,10 +106,8 @@ export function agentUpdateType(current: string, target: string): UpdateType {
   return moveOf(current, target);
 }
 
-// Managers whose manifests declare no dev and prod sections.
 const UNSPLIT_MANAGERS = new Set(["docker", "docker-compose", "dockerfile", "github-actions"]);
 
-// Dockerfiles and compose files, CI workflow files, and scripts, by path.
 const UNSPLIT_PATHS = [
   /(?:^|\/)(?:Dockerfile|Containerfile)(?:[.-][^/]*)?$/i,
   /\.(?:dockerfile|containerfile)$/i,
@@ -300,8 +274,6 @@ export async function runAgentSource(
         `(${shown}${more > 0 ? `; ${more} more` : ""}).`,
     );
   }
-  // A record that failed the check may have been a finding, so the answer is
-  // partial. One left to the native row that claims its manifest is not.
   return parsed.malformed > 0
     ? { ok: true, candidates: parsed.candidates, partial: true }
     : { ok: true, candidates: parsed.candidates };

@@ -1,8 +1,3 @@
-// The `sentry` kind's options block (#471/#472/#473): eleven root fields beside
-// `path` and the tuning knobs, validated once at registration so a bad block
-// fails the pipeline list at enumeration rather than a unit mid-cycle. Only
-// the token is env; everything else lives here.
-
 import { normalizeCollectorUrl } from "../../src/sentry-protocol.ts";
 
 export const COLLECTORS = ["sentry", "glitchtip"] as const;
@@ -165,8 +160,7 @@ export function resolveSentryOptions(raw: unknown, at: string): SentryKindOption
     environments:
       block["environments"] === undefined
         ? SENTRY_OPTION_DEFAULTS.environments
-        : // Empty is a value here, not a mistake: it turns the filter off.
-          stringList(at, "environments", block["environments"], { allowEmpty: true }),
+        : stringList(at, "environments", block["environments"], { allowEmpty: true }),
     levels:
       block["levels"] === undefined
         ? SENTRY_OPTION_DEFAULTS.levels

@@ -1,14 +1,3 @@
-// `phoebe stop` — drain the deployment from the host (#186).
-//
-// Host-side operator command (family: upgrade, doctor). Resolves the deployment
-// from cwd, drives `docker compose stop` against container/compose.yml with a
-// grace matching the fleet supervisor's drain timeout, streams Compose output,
-// and checks afterwards whether the container was SIGKILLed mid-run.
-//
-// A config carrying a `deployment` block takes the other arm instead (#261):
-// `deployment.stopCommand` runs literally via /bin/sh and every compose-specific
-// step here is skipped. See src/deployment-command.ts.
-
 import type { DeploymentCommands, ResolvedRemote } from "./config-schema.ts";
 import type { StopOutcome } from "./contracts/stop-outcome.ts";
 import type { VerbIo } from "./contracts/verb-io.ts";
@@ -35,9 +24,6 @@ import {
 } from "./deployment-compose.ts";
 import { PROCESS_IO, SILENT_IO } from "./verb-io.ts";
 
-// The outcome union lives in `phoebe-agent/contracts` (#528) so a console
-// can name a stop's result without loading the driver below. Re-exported here
-// so every existing reader goes on importing it off this module.
 export type { StopOutcome };
 
 /** Short grace for `phoebe stop --now` — abandon the in-flight unit promptly. */
@@ -87,19 +73,7 @@ type StopDeps = {
   dockerAvailable?: boolean;
   inContainer?: boolean;
   exists?: (path: string) => boolean;
-  /**
-   * Literal lifecycle commands from the config (#261). Present ⇒ the compose
-   * driver is bypassed entirely. Named apart from the `deployment` local below,
-   * which is the resolved *Compose* deployment. {@link runStopCli} reads it off
-   * the config; `runStop` only ever consults the dep, which is what keeps it
-   * filesystem-free.
-   */
   deploymentCommands?: DeploymentCommands;
-  /**
-   * The `remote` block, resolved (map #690): its arm's overlay joins the Compose
-   * argv, so a sidecar is stopped with the service it shares a namespace with.
-   * {@link runStopCli} reads it off the config; `runStop` only consults the dep.
-   */
   remote?: ResolvedRemote;
   io?: Partial<VerbIo>;
 };
@@ -133,15 +107,10 @@ export async function runStop(opts: { now: boolean; deps?: StopDeps }): Promise<
   const cwd = opts.deps?.cwd ?? process.cwd();
   const io: VerbIo = { ...SILENT_IO, ...opts.deps?.io };
 
-  // The guard is runtime-general: stop is a host action in every topology, so
-  // it fires before the branch below (#189).
   assertHostLifecycle("stop", opts.deps?.inContainer);
 
   const deploymentCommands = opts.deps?.deploymentCommands;
   if (deploymentCommands !== undefined) {
-    // `--now` without a `stopNowCommand` is the plain stop command: the operator
-    // has said their runtime has one way down, so honour the flag by running it
-    // rather than refusing.
     const nowCommand = opts.now ? deploymentCommands.stopNowCommand : undefined;
     await runLifecycleStep({
       field: nowCommand !== undefined ? "stopNowCommand" : "stopCommand",
@@ -207,8 +176,6 @@ export async function runStop(opts: { now: boolean; deps?: StopDeps }): Promise<
   });
   if (stopResult.code !== 0) throw composeFailureError(stopResult, "stop");
 
-  // Re-probe: Compose exits 0 whether the container drained or was SIGKILLed
-  // after the grace. A unit that never finished must not look like a clean stop.
   const afterPipelines = await composePs(deployment, opts.deps?.runner, remote);
   const after = findPhoebeService(afterPipelines);
   if (after !== undefined && wasKilledAfterGrace(after)) {
@@ -242,9 +209,6 @@ export async function runStopCli(argv: readonly string[], deps?: StopDeps): Prom
     process.stdout.write(STOP_HELP_TEXT);
     return;
   }
-  // Reading the config is the CLI's job, not `runStop`'s: the run function stays
-  // injectable-only so tests never touch a config file. A caller that already
-  // has the block passes it through deps and no config is read.
   const cwd = deps?.cwd ?? process.cwd();
   const deploymentCommands = await resolveDeploymentCommands({
     command: "stop",
@@ -253,8 +217,6 @@ export async function runStopCli(argv: readonly string[], deps?: StopDeps): Prom
     provided: deps?.deploymentCommands,
   });
   const remote = deps?.remote ?? (await readHostRemote(cwd));
-  // The CLI layer is where a line becomes terminal output: `runStop` is handed
-  // the sinks, never `process.stdout` (#552).
   const outcome = await runStop({
     now: parsed.now,
     deps: {

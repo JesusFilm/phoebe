@@ -1,48 +1,14 @@
-// Whether the container's Claude Code can run at all: is it signed in?
-//
-// The claude provider runs under a subscription token (`providerEnv.claude`
-// naming `CLAUDE_CODE_OAUTH_TOKEN`, docs/claude-subscription-auth.md) or an API
-// key. When the token is missing, has expired, or the subscription behind it
-// has lapsed, the CLI says so on its stderr and exits, every unit fails, and
-// the one place that says why is a line in the container's log:
-//
-//   [phoebe:acme/repo:work][issues issue:716][claude] Not logged in · Please run /login
-//
-// So the log is what this reads. The tail is enough: what matters is whether
-// the most recent thing Claude Code said on an install is a refusal to run,
-// and whether anything it said after that went better.
-//
-// Signing in is `claude setup-token`, run by a person in a terminal: it opens
-// the browser, waits for the sign-in, and prints a long-lived token. That is
-// Anthropic's flow and this does not reimplement it. The companion opens the
-// terminal with the command in it, and takes the token back as a secret.
-
 import type { ClaudeAuthFacts, ClaudeAuthState } from "phoebe-agent/contracts";
 
-/**
- * The tags the engine puts on an agent's own output. Since #686 that is the
- * pipeline's bracket, the unit's, then `[claude]` (`[claude:stderr]` on the
- * error stream): `[<deployment>:owner/repo:work][issues issue:716][claude]`.
- * The pipeline bracket is read from the right, because a deployment's name may
- * hold a colon or be a slug itself.
- *
- * Before that the agent had a bracket of its own, `[owner/repo:work:claude]`
- * with the unit after it, and before #675 without the pipeline. A tail can
- * still hold those lines from an older engine, so they read the same. The slug
- * is what the facts are keyed by every way: two pipelines on one tenant share
- * the one Claude token, so they share an auth state.
- */
 const CLAUDE_TAG =
   /^\[[^\]]+:([^\]:/]+\/[^\]:/]+):[^\]:]+\](?:\[[^\] ]+ [^\]]+\])?\[claude(?::stderr)?\]/;
 const OLD_CLAUDE_TAG = /^\[([^\]:]+\/[^\]:]+)(?::[^\]:]+)?:claude(?::stderr)?\]/;
 
-/** The slug a line of Claude's output is on, and what it said, or null for anyone else's line. */
 function claudeLine(line: string): { slug: string; said: string } | null {
   const tag = CLAUDE_TAG.exec(line);
   if (tag !== null) return { slug: tag[1]!, said: line.slice(tag[0].length).trim() };
   const old = OLD_CLAUDE_TAG.exec(line);
   if (old === null) return null;
-  // The old shape put the unit's bracket after the agent's.
   const said = line
     .slice(old[0].length)
     .replace(/^\[[^\]]*\]\s*/, "")
@@ -50,7 +16,6 @@ function claudeLine(line: string): { slug: string; said: string } | null {
   return { slug: old[1]!, said };
 }
 
-/** What the CLI says for each way of not being able to run, most specific first. */
 const REFUSALS: { state: ClaudeAuthState; pattern: RegExp }[] = [
   {
     state: "subscription-lapsed",
@@ -85,7 +50,6 @@ export function readClaudeAuth(lines: readonly string[]): ClaudeAuthFacts[] {
       byTenant.set(slug, { state: refusal.state, text: said, recovered: false });
     } else {
       const held = byTenant.get(slug);
-      // Something Claude said after the refusal that is not one: it is running.
       if (held !== undefined && said !== "") held.recovered = true;
     }
   }
@@ -105,7 +69,6 @@ export function claudeLoginCommand(
 ): { file: string; args: readonly string[] } | null {
   switch (platform) {
     case "win32":
-      // A new console window that stays open, so the token can be read off it.
       return {
         file: "cmd.exe",
         args: ["/c", "start", '"Sign in to Claude"', "cmd.exe", "/k", "claude setup-token"],

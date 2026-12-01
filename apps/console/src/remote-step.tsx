@@ -1,16 +1,3 @@
-// The **Remote** step on a local install's install tab, and the Devices panel
-// a local install with a `remote` block carries (map #690; #695, #696, #699).
-//
-// No `remote` block: say what to add to `phoebe.config.ts`, and that it is a
-// boot-time, local file edit. With one: name the arm and the address, and once
-// the install runs offer the two mints. **Pair this companion** runs `phoebe
-// pair --operate`, takes the code off the run's outcome and spends it itself
-// through `remotes.pair`; the person never sees it, and the host's section
-// appears on the rail. **Link for another device** runs `phoebe pair` and
-// shows the link, the code in large type, copy buttons, a QR of the link, the
-// scope and until when. The run's lines say "code minted" and never carry it
-// (verb-run.ts): what is drawn here is the outcome, and only when asked for.
-
 import { useEffect, useRef, useState } from "react";
 import type {
   DesktopBridge,
@@ -82,21 +69,17 @@ export function RemoteStep({
   run: VerbRun | null;
   running: boolean;
   onStart: (request: VerbRunRequest) => void;
-  /** The paired record with this install's deployment id, when there is one. */
   joined: RemoteRecord | null;
   defaultLabel: string;
   onOpenRemote: (record: RemoteRecord) => void;
   onPaired: (record: RemoteRecord) => void;
 }) {
   const block = remoteBlockOf(install, report);
-  // Which mint the last press was: the one this companion spends, or the one
-  // shown for another device. Held here, since the run itself cannot say.
   const [intent, setIntent] = useState<"self" | "link" | null>(null);
   const [selfResult, setSelfResult] = useState<PairResult | null>(null);
   const spent = useRef<string | null>(null);
   const outcome = pairOutcomeOf(run);
 
-  // The companion spends the code the moment the run that minted it ends.
   useEffect(() => {
     if (intent !== "self" || outcome === null || run === null) return;
     if (spent.current === run.runId) return;
@@ -262,8 +245,6 @@ export function MintCard({ outcome }: { outcome: PairOutcome }) {
           <div
             role="img"
             aria-label="QR code of the pairing link"
-            // The SVG is this module's own output over the link, with nothing
-            // from anywhere else in it.
             dangerouslySetInnerHTML={{ __html: qrSvg(matrix) }}
           />
           <p className="muted small">scan from a phone</p>

@@ -1,43 +1,3 @@
-// The **alert** — the message the relay sends out when a deployment or one of
-// its pipelines crosses into or out of a named condition (#515, amended by #524
-// §1, map #497).
-//
-// This file is the whole edge rule, and it is a pure function because two
-// readers run it and neither can import the other's code: the relay evaluates
-// it over the links it holds and the reports they pushed (relay/alerts.ts), and
-// the companion's main process runs the same rule over a local install's
-// report, where there is no relay and no notion of darkness (#524 §3). One
-// rule, so a desktop notification and a webhook post can never disagree about
-// whether something is wrong.
-//
-// **An alert is a transition, not a record** (#515 §6). There is no list, no
-// acknowledge and no history: the fleet row already says what is true now, and
-// what this file computes is the moment the answer changed. The caller keeps
-// the last state it notified per (deployment, condition) and hands it back in;
-// everything else falls out of comparing that against the facts.
-//
-// Three rules shape the comparison, and each exists because of a 3 a.m. page
-// nobody should get.
-//
-// **Unseen is silent.** A link with no completed handshake behind it is setup
-// in progress, not an incident (#515 §3).
-//
-// **Darkness waits five minutes.** The console says "dark" at the 60 s mark
-// because that is when the companion stops believing the socket; the alert
-// waits until {@link ALERT_DARK_AFTER_MS}, so a container restart or a flapping
-// uplink never wakes anyone (#515 §4).
-//
-// **A dark deployment's other conditions are frozen.** Its reports are stale,
-// so every report-borne condition (`wedged`, `crash-looping`, `doctor-fail`
-// and the two spend conditions) holds at its last notified state — no raise
-// and, more to the point, no clear — until it reconnects and reports, at which
-// moment each is re-evaluated against fresh facts (#515 §11).
-//
-// A condition can also be **silent** for a duller reason: there is nothing to
-// read. No report means no verdict on the report-borne conditions, and a
-// doctor run that timed out says `unknown`, which is not a pass.
-
-/** Where a reader with a socket holds a deployment. A local read has none, and says null. */
 type RelayConnectionState = "connected" | "disconnected" | "dark" | "unseen";
 
 /** The `schema` integer every alert body carries. Versioned like the report. */
@@ -194,12 +154,6 @@ export type AlertEdge = {
   detail: string;
 };
 
-/**
- * What the rule concluded about one condition. `silent` is not a third state of
- * the world — it is the rule declining to have an opinion, which leaves the
- * caller's last notified state exactly where it was. A clear carries no `since`
- * because the only moment a caller can date it to is now.
- */
 type Observation =
   | { state: "raised"; since: string; detail: string }
   | { state: "cleared"; detail: string }
@@ -207,7 +161,6 @@ type Observation =
 
 const SILENT: Observation = { state: "silent" };
 
-/** The conditions that belong to a pipeline rather than a deployment. */
 const PIPELINE_CONDITIONS = ["wedged", "crash-looping", "spend-warning", "spend-ceiling"] as const;
 
 /**
@@ -223,16 +176,8 @@ const PIPELINE_CONDITIONS = ["wedged", "crash-looping", "spend-warning", "spend-
  */
 export function alertEdges(input: {
   facts: DeploymentAlertFacts;
-  /** What the caller last sent for this deployment. `{}` for a new one. */
   notified: NotifiedAlerts;
-  /** ISO 8601. The rule takes the clock as an argument rather than reading one. */
   now: string;
-  /**
-   * The dark debounce, a parameter only so a test can watch five minutes pass
-   * in five milliseconds. Production has one threshold and it is
-   * {@link ALERT_DARK_AFTER_MS}; there is no way to set it from outside the
-   * process.
-   */
   darkAfterMs?: number;
 }): AlertEdge[] {
   const { facts, notified } = input;
@@ -247,15 +192,12 @@ export function alertEdges(input: {
     const key = alertKeyOf(condition, pipeline);
     const last = notified[key];
     if (last !== undefined && last.state === observation.state) return;
-    // Nothing was ever raised, so there is nothing to clear.
     if (last === undefined && observation.state === "cleared") return;
     edges.push({
       key,
       condition,
       state: observation.state,
       pipeline,
-      // A raise dates from when the condition started; a clear dates from now,
-      // the only moment the caller knows it has stopped.
       since: observation.state === "raised" ? observation.since : input.now,
       detail: observation.detail,
     });
@@ -264,8 +206,6 @@ export function alertEdges(input: {
   consider("dark", null, darkness(facts, input.darkAfterMs ?? ALERT_DARK_AFTER_MS));
   consider("replaced", null, replacement(facts));
 
-  // The ones that read a report, and the states that freeze them: unseen,
-  // dark, or no report to read.
   if (facts.connection === "dark" || facts.connection === "unseen") return edges;
   const report = facts.report;
   if (report === null) return edges;
@@ -277,9 +217,6 @@ export function alertEdges(input: {
     consider("spend-warning", pipeline.pipeline, spendWarning(pipeline, report.at));
     consider("spend-ceiling", pipeline.pipeline, spendCeiling(pipeline, report.at));
   }
-  // A pipeline that has left the report — a tenant removed, a pipeline renamed
-  // — is not wedged, not crash-looping and not over any limit. Clearing it is both honest and the
-  // only thing that keeps the notified state from growing forever.
   for (const key of Object.keys(notified)) {
     const gone = departed(key, report.pipelines);
     if (gone === null) continue;
@@ -292,7 +229,6 @@ export function alertEdges(input: {
   return edges;
 }
 
-/** Dark: five minutes unheard, cleared by the next completed handshake. */
 function darkness(facts: ConnectionAlertFacts, darkAfterMs: number): Observation {
   if (facts.connection === null || facts.connection === "unseen") return SILENT;
   if (facts.connection === "connected") return { state: "cleared", detail: "connected" };
@@ -304,13 +240,6 @@ function darkness(facts: ConnectionAlertFacts, darkAfterMs: number): Observation
   };
 }
 
-/**
- * Replaced: a newer link has taken a dark link's name, which is what a wiped
- * data volume looks like from the relay (#505 §5). The clear is the other
- * reading coming true — the old deployment turned up again, so it was never
- * replaced. Forgetting it clears nothing, because forgetting drops its entries
- * altogether (#515 §5).
- */
 function replacement(facts: ConnectionAlertFacts): Observation {
   if (facts.connection === null || facts.connection === "unseen") return SILENT;
   if (!facts.maybeReplaced) {
@@ -323,7 +252,6 @@ function replacement(facts: ConnectionAlertFacts): Observation {
   };
 }
 
-/** Doctor-fail: one condition per deployment, on the report's overall verdict. */
 function doctorFailure(report: ReportAlertFacts): Observation {
   if (report.doctor === "unknown") return SILENT;
   return report.doctor === "fail"
@@ -355,11 +283,6 @@ function spendCeiling(pipeline: PipelineAlertFacts, at: string): Observation {
     : { state: "cleared", detail: pipeline.spendCeilingDetail };
 }
 
-/**
- * A notified key whose pipeline the report no longer mentions, split back into
- * its condition and its pipeline. Null for every key that is not a per-pipeline
- * condition and for every pipeline that is still there.
- */
 function departed(
   key: string,
   pipelines: readonly PipelineAlertFacts[],
@@ -374,10 +297,6 @@ function departed(
   return null;
 }
 
-/**
- * `5 min`, `3 h`, `2 d` — the coarse words the console uses for a duration,
- * so a week unreachable reads as `7 d` and not `10080 min`. Never `0 min`.
- */
 function coarseDurationOf(ms: number): string {
   const minutes = Math.max(Math.floor(ms / 60_000), 1);
   if (minutes < 60) return `${minutes} min`;
@@ -433,7 +352,6 @@ export type AlertBody = AlertMessage | AlertTestMessage;
 export function alertMessage(input: {
   edge: AlertEdge;
   deployment: { name: string; fingerprint: string };
-  /** The console's origin, e.g. `https://relay.example`. */
   consoleOrigin: string;
 }): AlertMessage {
   const { edge, deployment } = input;
@@ -487,10 +405,6 @@ export function alertUrl(consoleOrigin: string, fingerprint: string): string {
   return `${trimSlash(consoleOrigin)}/#/d/${fingerprint}`;
 }
 
-/**
- * How each condition reads in a sentence. `doctor-fail`, `replaced` and the
- * two spend conditions cannot be their own adjective, so they get one.
- */
 const CONDITION_WORD: Record<AlertCondition, string> = {
   dark: "dark",
   wedged: "wedged",
@@ -501,7 +415,6 @@ const CONDITION_WORD: Record<AlertCondition, string> = {
   "spend-ceiling": "held by a spend ceiling",
 };
 
-/** `acme-site/sentry` → `sentry`: the pipeline's own name in a sentence. */
 function leafOf(pipeline: string): string {
   const slash = pipeline.lastIndexOf("/");
   return slash === -1 ? pipeline : pipeline.slice(slash + 1);

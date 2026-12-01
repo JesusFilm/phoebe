@@ -1,27 +1,3 @@
-// The integration PR's `Closes` section (#341, ticket #380): the honest record
-// of which issues a feature branch has actually absorbed.
-//
-// GitHub only honours a closing keyword on a PR that targets the *default*
-// branch, so a member PR merging into `<branchPrefix>feature-<M>` closes
-// nothing, and the integration PR Phoebe opened carries no keywords of its own.
-// Left alone, the whole set of member issues stays open until somebody closes a
-// dozen tickets by hand. So Phoebe writes the keywords onto the one PR that does
-// reach the default branch, and GitHub closes the set at the moment the work
-// lands — not before.
-//
-// Two rules the shape here exists to keep:
-//
-//   • **On merge, not on open.** A member PR opened and then abandoned put no
-//     work on the branch. Only merged members earn a line.
-//   • **Only ever append, inside markers.** The sweep re-runs every cycle, so a
-//     rebuild would fight a human editing the same body, and a short read of the
-//     merged list would silently drop lines. Existing lines are never removed.
-//
-// The same enumeration answers a second question (#449, ticket #486): which of
-// those members is still owed the swap from `processingLabel` to `mergedLabel`.
-// It lives here because it reads the same merged-member list — one sweep owns
-// both, so a member's label and its `Closes` line stay in lockstep.
-
 import type { BranchRef, PrNumber } from "./branded.ts";
 import { isLandedMember, parseIssueNumberFromBranch } from "./orchestrator.ts";
 
@@ -34,10 +10,6 @@ export type MergedMemberPr = {
 export const CLOSES_SECTION_START = "<!-- phoebe:closes:start -->";
 export const CLOSES_SECTION_END = "<!-- phoebe:closes:end -->";
 
-/**
- * The note above the lines, so a human reading the integration PR knows who
- * owns the block and that editing inside it is a losing fight.
- */
 const SECTION_NOTE =
   "Phoebe adds a line here as each member PR merges into this branch. " +
   "Edit around the block, not inside it.";
@@ -57,13 +29,6 @@ export function memberIssueNumber(pr: MergedMemberPr): number | null {
   return parseIssueNumberFromBranch(pr.headRefName);
 }
 
-/**
- * The issues `text` already carries a `Closes` line for, in the order they
- * appear. Trailing blanks count as part of the line — a human typing the two
- * spaces of a Markdown hard break onto `Closes #418` still means it, and a line
- * that fails to match here reads as unlisted, which is how the sweep would come
- * to write a second line for an issue the body already closes.
- */
 function listedIssueNumbers(text: string): number[] {
   return [...text.matchAll(/^Closes #(\d+)[ \t\r]*$/gm)].map((match) => Number(match[1]));
 }

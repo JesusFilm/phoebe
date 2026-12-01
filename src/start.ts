@@ -1,15 +1,3 @@
-// `phoebe start` — bring the deployment up from the host (#187).
-//
-// Host-side operator command (family: upgrade, doctor, stop). Resolves the
-// deployment from cwd, drives `docker compose up -d` against
-// container/compose.yml (optional `--build`), then briefly re-probes so a
-// container that exits seconds later is reported as a failure rather than a
-// silent success. Returns to the prompt and points at how to follow the logs.
-//
-// A config carrying a `deployment` block takes the other arm instead (#261):
-// `deployment.startCommand` runs literally via /bin/sh and every compose-specific
-// step here is skipped. See src/deployment-command.ts.
-
 import type { DeploymentCommands, ResolvedRemote } from "./config-schema.ts";
 import type { ServeOutcome, StartOutcome } from "./contracts/start-outcome.ts";
 import type { VerbIo } from "./contracts/verb-io.ts";
@@ -37,9 +25,6 @@ import { defaultCommandRunner } from "./deployment-compose.ts";
 import { reconcileServe, type ServeDeps } from "./tailscale-serve.ts";
 import { PROCESS_IO, SILENT_IO } from "./verb-io.ts";
 
-// The outcome union now lives in `phoebe-agent/contracts` (#552) so a console
-// can name a start's result without loading the driver below. Re-exported here
-// so every existing reader goes on importing it off this module.
 export type { ServeOutcome, StartOutcome };
 
 /**
@@ -101,26 +86,10 @@ type StartDeps = {
   dockerAvailable?: boolean;
   inContainer?: boolean;
   exists?: (path: string) => boolean;
-  /** Injectable settle wait — tests skip the real delay. */
   waitMs?: (ms: number) => Promise<void>;
-  /**
-   * Literal lifecycle commands from the config (#261). Present ⇒ the compose
-   * driver is bypassed entirely. Named apart from the `deployment` local below,
-   * which is the resolved *Compose* deployment. {@link runStartCli} reads it off
-   * the config; `runStart` only ever consults the dep, which is what keeps it
-   * filesystem-free.
-   */
   deploymentCommands?: DeploymentCommands;
-  /**
-   * The `remote` block, resolved (map #690). Present, its arm's overlay joins
-   * the Compose argv and on the host arm `PHOEBE_REMOTE_PORT` is exported and
-   * Serve is reconciled after the container is up. {@link runStartCli} reads
-   * it off the config; `runStart` only ever consults the dep.
-   */
   remote?: ResolvedRemote;
-  /** Reconciles Serve on the host arm. Defaults to the real CLI and probes. */
   serve?: (opts: { port: number; httpsPort: number }) => Promise<ServeOutcome>;
-  /** The environment Compose runs under. Defaults to this process's. */
   env?: NodeJS.ProcessEnv;
   io?: Partial<VerbIo>;
 };
@@ -184,8 +153,6 @@ export async function serveAfterStart(opts: {
       ? `[phoebe] Reachable on the tailnet at ${outcome.url}`
       : `[phoebe] Mapped on the tailnet at ${outcome.url} (certificate still being issued)`,
   );
-  // The deployment's own report carries the URL from here (bootstrap reads the
-  // file this writes), which is what `phoebe pair` and the companion show.
   const handed = await runCompose({
     deployment: opts.deployment,
     args: ["exec", "-T", PHOEBE_SERVICE, "phoebe", "remote-url", outcome.url],
@@ -203,8 +170,6 @@ export async function serveAfterStart(opts: {
   return outcome;
 }
 
-// Relative hints from the deployment directory — the same paths resolveDeployment
-// uses. Absolute paths in the success line are noisy for operators.
 const COMPOSE_HINT = "container/compose.yml";
 const DEPLOYMENT_ENV_HINT = ".env";
 
@@ -222,16 +187,11 @@ export async function runStart(opts: { build: boolean; deps?: StartDeps }): Prom
   const io: VerbIo = { ...SILENT_IO, ...opts.deps?.io };
   const waitMs = opts.deps?.waitMs ?? defaultWaitMs;
 
-  // The guard is runtime-general: start is a host action in every topology, so
-  // it fires before the branch below (#189).
   assertHostLifecycle("start", opts.deps?.inContainer);
 
   const deploymentCommands = opts.deps?.deploymentCommands;
   if (deploymentCommands !== undefined) {
     if (opts.build) {
-      // Not an error — the operator asked for the deployment's own start command
-      // and got it. But silently swallowing --build would let them believe a
-      // rebuild happened.
       io.stderr(
         "[phoebe] --build is a no-op with a `deployment` block — there is no image to " +
           "rebuild here. Encode the rebuild in `deployment.startCommand` or run it separately.",
@@ -272,15 +232,10 @@ export async function runStart(opts: { build: boolean; deps?: StartDeps }): Prom
   const before = findPhoebeService(beforePipelines);
   if (before !== undefined && isContainerRunning(before)) {
     io.stdout("[phoebe] Already running.");
-    // Serve is reconciled on every start, running or not: a mapping that went
-    // stale under a running container is still the operator's next question.
     const serve = await serveAfterStart(serveDeps);
     return { kind: "already-running", ...(serve !== undefined ? { serve } : {}) };
   }
 
-  // `--remove-orphans` always: a sidecar that outlives an arm flip is a
-  // service the current overlay set no longer names, and this is what removes
-  // it rather than leaving it to run beside the new arm (#691).
   const upArgs = opts.build
     ? (["up", "-d", "--build", "--remove-orphans"] as const)
     : (["up", "-d", "--remove-orphans"] as const);
@@ -304,8 +259,6 @@ export async function runStart(opts: { build: boolean; deps?: StartDeps }): Prom
   });
   if (upResult.code !== 0) throw composeFailureError(upResult, "up");
 
-  // `up -d` returns once the container is created. A config Phoebe rejects or a
-  // missing engine ref makes boot exit seconds later — wait, then re-probe.
   await waitMs(START_SETTLE_MS);
 
   const afterPipelines = await composePs(deployment, opts.deps?.runner, remote, opts.deps?.env);
@@ -333,10 +286,6 @@ export async function runStartCli(argv: readonly string[], deps?: StartDeps): Pr
     process.stdout.write(START_HELP_TEXT);
     return;
   }
-  // Reading the config is the CLI's job, not `runStart`'s: the run function
-  // stays injectable-only so tests never touch a config file. A caller that
-  // already has the block (the tests, a future embedder) passes it through deps
-  // and no config is read.
   const cwd = deps?.cwd ?? process.cwd();
   const deploymentCommands = await resolveDeploymentCommands({
     command: "start",
@@ -344,11 +293,7 @@ export async function runStartCli(argv: readonly string[], deps?: StartDeps): Pr
     inContainer: deps?.inContainer,
     provided: deps?.deploymentCommands,
   });
-  // The `remote` block, read at the moment the verb runs (map #690): boot-time,
-  // so the file is its truth and nothing caches it.
   const remote = deps?.remote ?? (await readHostRemote(cwd));
-  // The CLI layer is where a line becomes terminal output: `runStart` is handed
-  // the sinks, never `process.stdout` (#552).
   const outcome = await runStart({
     build: parsed.build,
     deps: {
@@ -361,7 +306,6 @@ export async function runStartCli(argv: readonly string[], deps?: StartDeps): Pr
   if (outcome.kind === "exited-immediately") {
     process.exitCode = 1;
   }
-  // A refused Serve is a start that did not deliver what the block asked for.
   if (outcome.kind !== "exited-immediately" && outcome.serve?.state === "refused") {
     process.exitCode = 1;
   }

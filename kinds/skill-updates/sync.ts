@@ -1,14 +1,3 @@
-// The deterministic sync of the `skill-updates` kind (#877): copy each locked
-// skill's folder from an upstream checkout over the vendored copy, rewrite its
-// lock entry, and say what happened. No agent and no network: the upstream is
-// already checked out (./upstream.ts).
-//
-// Vendored skills sit in `.agents/skills/<name>/` beside the lock, as the
-// `skills` CLI puts them. Upstream, each sits where its entry's `skillPath`
-// says. A skill whose `skillPath` is gone upstream is looked for by folder
-// name: one hit is a move, and `skillPath` follows it; two or more are skipped
-// and reported; none is a removal, reported and left alone.
-
 import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import {
@@ -56,10 +45,6 @@ export function readLockAt(repoDir: string, lockPath: string): SkillLock {
   return parseSkillLock(readFileSync(join(repoDir, lockPath), "utf8"), lockPath);
 }
 
-/**
- * Where skill `name` sits upstream now: its locked `skillPath` when that is
- * still a `SKILL.md`, otherwise the one path its folder name turns up at.
- */
 function locate(
   upstream: Upstream,
   name: string,

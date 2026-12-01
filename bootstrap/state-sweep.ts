@@ -1,22 +1,3 @@
-// The supervisor's half of the stale-state sweep (#411/#426).
-//
-// The sweep itself lives in the engine (`<entry> sweep-state --config <tenant
-// config> --json`), for the same reason enumeration does: what a pipeline owns on
-// disk is the engine's business, pinned to the engine ref, and the bootstrapper
-// is not upgraded for it. This module is the call and nothing more — the
-// bootstrapper still deletes no disk itself, which is what keeps a bad launcher
-// release unable to destroy a tenant's data.
-//
-// Its posture is the point:
-//
-//   - **Never load-bearing.** A sweep that fails is a log line. The supervisor
-//     spawns exactly as if it had never run, so reclaiming stale state can never
-//     cost availability.
-//   - **No probe.** Enumeration has one because a checkout that cannot enumerate
-//     changes what the supervisor *spawns*; a checkout with no `sweep-state`
-//     subcommand changes nothing at all. The failure and the absence take the
-//     same path — one warning, carry on.
-
 import { diagnosis, engineCommandFor, lastJsonLine, type EngineCommand } from "./pipelines.ts";
 
 /**
@@ -59,13 +40,11 @@ export type StateSweeper = {
   sweep: (target: SweepTarget) => StateSweepOutcome;
 };
 
-/** Count the entries of an array-shaped member, or 0 when it is not one. */
 function countOf(payload: Record<string, unknown>, key: string): number {
   const value = payload[key];
   return Array.isArray(value) ? value.length : 0;
 }
 
-/** The protected tier, keeping only entries carrying the three fields it needs. */
 function parseKept(payload: Record<string, unknown>): ProtectedItem[] {
   const kept = payload["kept"];
   if (!Array.isArray(kept)) return [];

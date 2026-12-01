@@ -1,13 +1,8 @@
-// What the observer writes on GitHub and in its unit record (#934). Code
-// writes every word a person reads outside the finding's own prose, and every
-// marker, so neither can be left out or forged by the grouping run.
-
 import type { FlaggedUnit } from "./evidence.ts";
 import { ALLOWLIST_TEXT } from "./edit.ts";
 import { CATEGORY_TEXT, type Finding, type Omission } from "./findings.ts";
 import { renderFindingMarker, renderUnitsMarker } from "./proposals.ts";
 
-/** The heading the problem text sits under in every proposal body. */
 const PROBLEM_HEADING = "## What keeps going wrong";
 
 /** The most characters of a unit's `detail` an evidence line quotes. */
@@ -206,12 +201,10 @@ export type EditAttemptNote =
 /** The most characters of a suggested diff an issue quotes. */
 export const DIFF_MAX = 40_000;
 
-/** Break only the markers this kind reads, so a quoted diff stays applicable. */
 function defangMarkers(text: string): string {
   return text.replace(/<!--(\s*phoebe-observer)/g, "&lt;!--$1");
 }
 
-/** A fenced block longer than any backtick run inside it. */
 function fenced(text: string, lang: string): string {
   const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
   const fence = "`".repeat(Math.max(3, longest + 1));

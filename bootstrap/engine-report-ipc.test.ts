@@ -1,6 +1,3 @@
-// The supervisor side of the engine's report rail (#532): a child's pass,
-// status and record messages reach the deployment state, and nothing else does.
-
 import { describe, expect, test } from "vite-plus/test";
 import { REPORT_PASS, REPORT_RECORD, REPORT_STATUS } from "../src/report-client.ts";
 import { SLOT_ACQUIRE } from "../src/slot-client.ts";
@@ -105,11 +102,9 @@ describe("attachEngineReports", () => {
     };
 
     child.emitMessage({ type: REPORT_RECORD, record });
-    // An older engine's bare announcement, and a version this bootstrapper cannot read.
     child.emitMessage({ type: REPORT_RECORD });
     child.emitMessage({ type: REPORT_RECORD, record: { ...record, v: 2 } });
     expect(forwarded).toEqual([record]);
-    // The summary still moves for every one of them: the file is what it reads.
     expect(seen).toHaveLength(3);
   });
 

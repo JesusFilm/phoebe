@@ -1,8 +1,3 @@
-// PR mode end to end against real git (#936): an origin holding the files that
-// steer Phoebe, the hub clone the engine works from, and a runtime root with
-// the governing config. GitHub is the stub; the agent is a fake that groups on
-// the first call and edits the worktree it is handed on every call after.
-
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -89,7 +84,6 @@ const ORIGIN_FILES: Record<string, string> = {
 
 const GOVERNING_CONFIG = 'export default { installCommand: "npm ci" };\n';
 
-/** An origin with the files above, the hub clone, and a runtime root with the live config. */
 function fixture() {
   const base = mkdtempSync(join(root, "fx-"));
   const seed = join(base, "seed");
@@ -107,7 +101,6 @@ function fixture() {
   git(base, ["clone", "--quiet", origin, repoDir]);
   write(runtimeRoot, {
     "phoebe.config.ts": GOVERNING_CONFIG,
-    // Tracked at the same path in origin, so never seeded.
     "prompts/issues-prompt.md": "# Issues\n\nDo the work.\n",
   });
   return { origin, dataBase, runtimeRoot, repoDir };
@@ -143,7 +136,6 @@ const RECORDS = ["issue:1", "issue:2", "issue:3", "issue:4", "issue:5", "issue:6
 
 type FindingSpec = { category: string; target: string; title: string; units: string[] };
 
-/** What the fake edit run does to the tree for a finding, keyed by its target. */
 type Edits = Record<string, Record<string, string>>;
 
 function harness(opts: {
@@ -280,7 +272,6 @@ function harness(opts: {
     labels,
     comments,
     agentCalls,
-    /** The paths a pushed branch changes against main, on origin. */
     changedOn: (branch: string) =>
       git(fx.origin, ["diff", "--name-only", "main", branch]).trim().split("\n"),
     branches: () =>
@@ -345,14 +336,12 @@ describe("PR mode", () => {
       { target: "pr #59", label: "phoebe:observer" },
     ]);
     expect(h.labels.some((entry) => entry.label === "ready-for-agent")).toBe(false);
-    // Only the PR that edits a prompt suggests a bench, and nothing adds the label.
     expect(h.prs.map((pr) => pr.body.includes(BENCH_HINT))).toEqual([false, true, false]);
     expect(h.prs[1]!.body).toContain("add the `phoebe:bench` label");
     expect(h.labels.some((entry) => entry.label === "phoebe:bench")).toBe(false);
     expect(result).toEqual({
       summary: "3 proposals filed (#57, #58, #59); coverage work none, intake 6d",
     });
-    // The edit worktrees are gone from the hub.
     expect(git(h.fx.repoDir, ["worktree", "list"]).trim().split("\n")).toHaveLength(1);
   });
 
@@ -411,7 +400,6 @@ describe("PR mode", () => {
       },
     });
     await h.run();
-    // The edit run was handed the live config to change, not a blank file.
     expect(h.agentCalls[1]!.args["SEEDED_PATHS"]).toBe("`phoebe.config.ts`");
     expect(h.prs).toEqual([]);
     expect(h.branches()).toEqual([]);

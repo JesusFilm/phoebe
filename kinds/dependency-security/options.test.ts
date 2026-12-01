@@ -1,6 +1,3 @@
-// The options block: the defaults an empty block gets, and the errors a bad
-// field raises, each naming its config path.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   DEPENDENCY_SECURITY_OPTION_DEFAULTS,

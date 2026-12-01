@@ -1,7 +1,3 @@
-// The fleet's unit history as the stats button and page add it up (#933):
-// which deployments count, what a too-old one reads as, cost kept apart by
-// basis, and the records read on demand for what a summary cannot answer.
-
 import type { HistoryQuery, HistoryWindow } from "phoebe-agent/contracts";
 import { describe, expect, test } from "vite-plus/test";
 import {

@@ -1,9 +1,3 @@
-// From the sources' union to the bundles this kind files (ADR 0003): drop the
-// bootstrapper pin unless the tenant asked for it (#832), the override entries,
-// the ignored packages and the releases still ageing, keep one target per
-// release line, set aside the bumps the implementer already failed, and
-// group the rest. Pure: the clock and the failure record come in as values.
-
 import { parseDropped } from "../dependencies-work/dropped.ts";
 import { withoutBootstrapperPin } from "../dependencies/bootstrapper.ts";
 import { byText, compareCandidates, type Candidate } from "../dependencies/candidate.ts";
@@ -50,12 +44,6 @@ export function readFailures(records: readonly DroppedRecord[]): Failures {
   return failures;
 }
 
-/**
- * Of several proposals for one occurrence, the highest target per release
- * line: one for the majors and one for everything smaller. A source may offer
- * both the newest release and the one that fixes an advisory; once both are
- * mature the newest wins, and while it ages the fix ships alone.
- */
 function newestPerLine(candidates: readonly Candidate[]): Candidate[] {
   const best = new Map<string, Candidate>();
   for (const c of candidates) {
@@ -79,12 +67,6 @@ function newestPerLine(candidates: readonly Candidate[]): Candidate[] {
   return candidates.filter((c) => keep.has(c));
 }
 
-/**
- * Production dependencies and development ones grouped by their own
- * strategies. A strategy's group is prefixed with the side it came from, so
- * `all` for both stays two bundles; an override group and a major's own group
- * are left as they are, so a pattern a tenant named collects both sides.
- */
 function groupBySide(
   candidates: readonly Candidate[],
   options: DependencyUpdatesOptions,
@@ -148,8 +130,6 @@ export function planBundles(
   const kept = declared.filter((c) => !ignores.some((re) => re.test(c.package)));
   const ignored = declared.length - kept.length;
 
-  // Only an advisory under the threshold lets its fix skip the wait here; one
-  // at or over it belongs to dependency-security.
   const mature = kept.filter((c) =>
     isMature(
       {

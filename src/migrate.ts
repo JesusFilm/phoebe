@@ -1,19 +1,3 @@
-// `phoebe migrate` — apply structured, idempotent, per-directory migrations.
-//
-// The spine:
-//   Migration interface  — detect (is this applicable?), describe, apply.
-//   Staged writes        — apply returns a map; the runner flushes it after the
-//                          call returns, so a throw in apply leaves nothing on
-//                          disk. Per-migration atomicity.
-//   Pre-image journal    — flush point captures { dir, migrationId, relPath,
-//                          before } (before=null for new files). Held in memory.
-//   Post-apply validation— runs after each flush; on failure, reverts all writes
-//                          from that migration in-place on the same inode.
-//   Report               — applied / not-applicable / failed / manual, with
-//                          not-applicable collapsed to a trailing count.
-//   Engine SHA           — from git HEAD on this checkout, not engine.ref.
-//   Uncommitted listing  — only paths from the journal (pre-existing dirt excluded).
-
 import {
   closeSync,
   existsSync,
@@ -47,13 +31,6 @@ import {
   type WorkspaceEnumeration,
 } from "./tenant-commands.ts";
 
-// ----------------------------------------------------------------- types
-
-// The reports now live in `phoebe-agent/contracts` (#552) so a console can
-// render a migration run without loading the registry below, which reads and
-// rewrites configs on disk. Re-exported here so every existing reader goes on
-// importing them off this module. The `Migration` interface stays: it is
-// behaviour — detect, describe, apply — and it names a git runner.
 export type {
   FleetMigrateReport,
   JournalEntry,
@@ -149,9 +126,6 @@ export type RunMigrateOptions = {
   check?: boolean;
 };
 
-// ----------------------------------------------------------------- helpers
-
-/** The engine directory: one level up from `src/`. */
 function engineDir(): string {
   return fileURLToPath(new URL("../", import.meta.url));
 }
@@ -175,16 +149,10 @@ function makeReadFile(dir: string): (relPath: string) => string | null {
   };
 }
 
-/** Write `content` to `abs` in-place (same inode, no rename-over). */
 function writeInPlace(abs: string, content: string): void {
   writeFileSync(abs, content);
 }
 
-/**
- * Create `abs` and write `content`, failing with EEXIST if the path already
- * exists. Used for create-if-absent entries (before=null) so that a file
- * appearing after detect but before the flush is not silently overwritten.
- */
 function writeNoClobber(abs: string, content: string): void {
   const fd = openSync(abs, "wx");
   try {
@@ -194,12 +162,6 @@ function writeNoClobber(abs: string, content: string): void {
   }
 }
 
-/**
- * The `loadConfig` a migration's {@link Migration.verify} is handed. Source
- * text that is not on disk — the pre-migration config, say — is loaded through
- * a throwaway sibling of the real config so its relative imports resolve the
- * same way, created no-clobber and removed again whatever happens.
- */
 function makeVerifyLoader(
   configPath: string,
   counter: number,
@@ -218,14 +180,10 @@ function makeVerifyLoader(
     } finally {
       try {
         unlinkSync(abs);
-      } catch {
-        // best-effort: a scratch file we cannot remove is not worth failing over
-      }
+      } catch {}
     }
   };
 }
-
-// ----------------------------------------------------------------- runner
 
 export type MigrateDirectoryOptions = {
   dir: string;
@@ -263,7 +221,6 @@ export async function migrateDirectory(opts: MigrateDirectoryOptions): Promise<M
       continue;
     }
 
-    // detect
     let data: unknown;
     try {
       data = migration.detect(opts.dir, readFile);
@@ -287,7 +244,6 @@ export async function migrateDirectory(opts: MigrateDirectoryOptions): Promise<M
       continue;
     }
 
-    // check mode: report applicable and skip all writes
     if (opts.check) {
       results.push({
         id: migration.id,
@@ -298,7 +254,6 @@ export async function migrateDirectory(opts: MigrateDirectoryOptions): Promise<M
       continue;
     }
 
-    // stage writes (may throw — nothing flushed yet)
     let staged: Record<string, string> | ConfigRefusal;
     try {
       staged = migration.apply(opts.dir, data, readFile);
@@ -312,8 +267,6 @@ export async function migrateDirectory(opts: MigrateDirectoryOptions): Promise<M
       continue;
     }
 
-    // Config migrations return a ConfigRefusal when the config is too dynamic
-    // to rewrite safely. Report manual and leave the deployment unmodified.
     if (isConfigRefusal(staged)) {
       results.push({
         id: migration.id,
@@ -324,15 +277,12 @@ export async function migrateDirectory(opts: MigrateDirectoryOptions): Promise<M
       continue;
     }
 
-    // flush: capture pre-images, then write all
     const entries: JournalEntry[] = [];
     try {
       for (const [relPath, content] of Object.entries(staged)) {
         const abs = join(opts.dir, relPath);
         const before = existsSync(abs) ? readFileSync(abs, "utf8") : null;
         mkdirSync(dirname(abs), { recursive: true });
-        // Use no-clobber create for new files so that a file appearing after
-        // detect (TOCTOU) fails with EEXIST rather than silently overwriting.
         if (before === null) {
           writeNoClobber(abs, content);
         } else {
@@ -341,21 +291,16 @@ export async function migrateDirectory(opts: MigrateDirectoryOptions): Promise<M
         entries.push({ dir: opts.dir, migrationId: migration.id, relPath, before });
       }
     } catch (err) {
-      // Revert entries written so far and record the failure.
       for (const entry of entries) {
         const abs = join(entry.dir, entry.relPath);
         if (entry.before === null) {
           try {
             unlinkSync(abs);
-          } catch {
-            // best-effort
-          }
+          } catch {}
         } else {
           try {
             writeInPlace(abs, entry.before);
-          } catch {
-            // best-effort
-          }
+          } catch {}
         }
       }
       results.push({
@@ -367,7 +312,6 @@ export async function migrateDirectory(opts: MigrateDirectoryOptions): Promise<M
       continue;
     }
 
-    // post-apply validation — only a validation failure triggers revert
     counter += 1;
     let failureLabel = "validation";
     try {
@@ -382,21 +326,16 @@ export async function migrateDirectory(opts: MigrateDirectoryOptions): Promise<M
         });
       }
     } catch (err) {
-      // Revert all writes from this migration in-place
       for (const entry of entries) {
         const abs = join(entry.dir, entry.relPath);
         if (entry.before === null) {
           try {
             unlinkSync(abs);
-          } catch {
-            // best-effort
-          }
+          } catch {}
         } else {
           try {
             writeInPlace(abs, entry.before);
-          } catch {
-            // best-effort
-          }
+          } catch {}
         }
       }
       results.push({
@@ -420,8 +359,6 @@ export async function migrateDirectory(opts: MigrateDirectoryOptions): Promise<M
   const ok = results.every((r) => r.state !== "failed");
   return { sha, dir: opts.dir, results, journal, ok };
 }
-
-// ----------------------------------------------------------------- fleet walk
 
 function isTreeDirty(dir: string, git: GitRunner): boolean {
   try {
@@ -488,7 +425,6 @@ export async function runMigrate(opts: RunMigrateOptions): Promise<FleetMigrateR
     userConfig.workspace !== undefined ? "workspace-root" : "solo-root";
   const rootSlug: string | null = userConfig.repoSlug ?? null;
 
-  // Migrate root first — no dirty-tree gate for root
   const rootReport = await migrateDirectory({
     dir,
     role: rootRole,
@@ -499,7 +435,6 @@ export async function runMigrate(opts: RunMigrateOptions): Promise<FleetMigrateR
     check,
   });
 
-  // Mirror the tenant preexisting-invalid check for the root
   const rootNothingApplied = rootReport.results.every((r) => r.state === "not-applicable");
   let rootPreexistingInvalid: boolean | undefined;
   if (rootNothingApplied) {
@@ -550,7 +485,6 @@ export async function runMigrate(opts: RunMigrateOptions): Promise<FleetMigrateR
         check,
       });
 
-      // When no migrations applied, check whether the config was already broken
       let preexistingInvalid = false;
       const nothingApplied = report.results.every((r) => r.state === "not-applicable");
       if (nothingApplied) {
@@ -572,8 +506,6 @@ export async function runMigrate(opts: RunMigrateOptions): Promise<FleetMigrateR
 
   return { rootReport, rootRole, rootSlug, rootPreexistingInvalid, tenantEntries };
 }
-
-// ----------------------------------------------------------------- formatter
 
 const STATE_MARK: Record<Exclude<MigrationState, "not-applicable">, string> = {
   applied: "✓",
@@ -604,7 +536,6 @@ export function formatMigrateReport(report: MigrateReport): string {
     lines.push(`  ${STATE_MARK[result.state]} ${result.id.padEnd(28)} ${result.detail}`);
   }
 
-  // Summary line collapsing not-applicable
   const parts: string[] = [];
   if (applicable > 0) parts.push(`${String(applicable)} applicable`);
   if (applied > 0) parts.push(`${String(applied)} applied`);
@@ -613,14 +544,12 @@ export function formatMigrateReport(report: MigrateReport): string {
   if (notApplicable > 0) parts.push(`${String(notApplicable)} not applicable`);
   if (parts.length > 0) lines.push(parts.join(", "));
 
-  // Dependent-migration caveat — only when ≥1 migration is applicable (check mode)
   if (applicable > 0) {
     lines.push(
       "Note: a migration depending on an earlier applicable one may appear not-applicable here.",
     );
   }
 
-  // Uncommitted listing — only paths from the journal (pre-existing dirt excluded)
   if (report.journal.length > 0) {
     const paths = report.journal.map((e) => e.relPath);
     lines.push("");
@@ -651,7 +580,6 @@ export function formatFleetMigrateReport(report: FleetMigrateReport): string {
   const shaLabel = sha !== null ? sha.slice(0, 12) : "(non-repo checkout)";
   const lines: string[] = [`[phoebe] migrate — ${shaLabel}`];
 
-  // Root section
   lines.push("");
   lines.push(`root (${report.rootReport.dir}):`);
   let applicable = 0,
@@ -678,7 +606,6 @@ export function formatFleetMigrateReport(report: FleetMigrateReport): string {
   if (notApplicable > 0) rootParts.push(`${String(notApplicable)} not applicable`);
   if (rootParts.length > 0) lines.push(`  ${rootParts.join(", ")}`);
 
-  // Tenant section
   if (report.tenantEntries.length > 0) {
     lines.push("");
     lines.push("tenants:");
@@ -701,7 +628,6 @@ export function formatFleetMigrateReport(report: FleetMigrateReport): string {
     }
   }
 
-  // Dependent-migration caveat — only when ≥1 migration is applicable (check mode)
   const anyApplicable =
     report.rootReport.results.some((r) => r.state === "applicable") ||
     report.tenantEntries.some((e) => e.report?.results.some((r) => r.state === "applicable"));
@@ -712,7 +638,6 @@ export function formatFleetMigrateReport(report: FleetMigrateReport): string {
     );
   }
 
-  // Uncommitted listing — grouped by repository directory
   const allEntries: JournalEntry[] = [
     ...report.rootReport.journal,
     ...report.tenantEntries.flatMap((e) => e.report?.journal ?? []),
@@ -740,8 +665,6 @@ export function formatFleetMigrateReport(report: FleetMigrateReport): string {
 
   return lines.join("\n");
 }
-
-// ----------------------------------------------------------------- JSON envelope
 
 export type MigrateJsonMigration = {
   id: string;
@@ -795,10 +718,6 @@ export type MigrateJson = {
   ok: boolean;
 };
 
-// Maps a verdict to the tri-state `validation` field. `up-to-date` reads as
-// `true` only because the caller confirmed the config validates — runMigrate
-// probes a tenant with nothing applicable before settling on that verdict. Callers
-// that cannot make that claim must not route through here (see the root below).
 function entryValidation(verdict: TenantVerdict): boolean | null {
   if (verdict === "migrated" || verdict === "up-to-date") return true;
   if (verdict === "invalid") return false;
@@ -833,8 +752,6 @@ export function buildMigrateJson(
     slug: fleet.rootSlug ?? null,
     role: fleet.rootRole,
     verdict: rootVerdict,
-    // migrated → post-apply validation passed; preexisting check performed → use normal logic;
-    // up-to-date without preexisting check → emit null (validation was not performed)
     validation:
       rootVerdict === "migrated"
         ? true
@@ -903,8 +820,6 @@ export function buildMigrateJson(
   };
 }
 
-// ----------------------------------------------------------------- CLI
-
 export type ParsedMigrateArgs = {
   configPath: string | undefined;
   help: boolean;
@@ -938,7 +853,6 @@ export function parseMigrateArgs(argv: readonly string[]): ParsedMigrateArgs {
       i += config.consumed - 1;
       continue;
     }
-    // --dir and --only are intentionally not accepted (see #179)
     if (arg.startsWith("-")) {
       throw new Error(
         `Unknown flag \`${arg}\` for \`phoebe migrate\`. See \`phoebe migrate --help\`.`,
@@ -981,12 +895,6 @@ Exit code: 0 when the root migrated and validated; 1 when any migration failed.
   With --check: 1 when ≥1 migration is applicable, 0 when none.
 `;
 
-/**
- * A migration's `apply` or `verify` throwing is one of Phoebe's own faults
- * (#474). The runner records it as a `failed` row and exits 1 rather than
- * throwing, so the report is made here, one event per failed row across the
- * root and every child, naming the migration and what it said.
- */
 async function reportFailedMigrations(
   configPath: string,
   fleet: FleetMigrateReport,
@@ -1034,13 +942,11 @@ export async function runMigrateCli(argv: readonly string[]): Promise<void> {
   }
 
   if (parsed.check) {
-    // Exit 1 when ≥1 migration is applicable across the entire fleet
     const anyApplicable =
       fleet.rootReport.results.some((r) => r.state === "applicable") ||
       fleet.tenantEntries.some((e) => e.report?.results.some((r) => r.state === "applicable"));
     if (anyApplicable) process.exitCode = 1;
   } else {
-    // Exit code reflects the root alone
     if (!fleet.rootReport.ok) {
       process.exitCode = 1;
     }

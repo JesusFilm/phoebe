@@ -1,7 +1,3 @@
-// The OTLP sender (#993), against a fake collector on a real socket: one POST
-// per record, one retry on the statuses the spec names, counts in the report,
-// and nothing on disk.
-
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -63,7 +59,6 @@ const record: UnitRecord = {
 type Seen = { method: string; url: string; headers: IncomingMessage["headers"]; body: string };
 type Answer = (response: ServerResponse) => void;
 
-/** A collector that answers each request with the next scripted reply, then 200. */
 async function fakeCollector(answers: Answer[] = []): Promise<{ url: string; seen: Seen[] }> {
   const seen: Seen[] = [];
   const server = createServer((request, response) => {

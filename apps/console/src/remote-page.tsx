@@ -1,20 +1,3 @@
-// A remote route's page: the same six tabs a local install has, fed by the
-// record's last report, with the connection card saying how the facts got
-// here and the Devices panel under it (map #690; #696, #697, #699).
-//
-// No install tab: there is no folder here to init, and the container cannot
-// be brought up from inside itself. What there is instead is the session — its
-// scopes and expiry, sign out — the fleet's Stop and Start, which drain and
-// relaunch every pipeline with the container up (the one stop a device can
-// undo), and the three writes the API takes, each through the remote client
-// with the bearer added in main. A `read` session sees every control disabled
-// with "needs operate"; a refused receipt renders as it does locally. The
-// console button in the title opens the deployment's own output, as a local
-// install's does (console-view.tsx).
-//
-// Dark, blocked and reconnecting put one line above the tabs and grey the last
-// report under it: the page keeps what it last knew rather than hiding it.
-
 import { useEffect, useState, type FormEvent } from "react";
 import { TerminalSquare } from "lucide-react";
 import type {
@@ -62,15 +45,12 @@ export function RemotePage({
   bridge: DesktopBridge;
   tab: DeploymentTab;
   now: Date;
-  /** The folder on this machine with the same deployment id, when there is one. */
   joined: LocalInstall | null;
   onTab: (tab: DeploymentTab) => void;
   onPairAgain: (record: RemoteRecord) => void;
   onSignOut: (record: RemoteRecord) => void;
   onForget: (record: RemoteRecord) => void;
-  /** Open the local route of a joined deployment. */
   onOpenLocal: (install: LocalInstall) => void;
-  /** The console (console-view.tsx): the deployment's output over the API. Without it there is no button. */
   onConsole?: () => void;
 }) {
   const row = remoteRow(record, now);
@@ -307,9 +287,7 @@ export function RemoteFleet({
 }: {
   client: ReturnType<typeof createRemoteClient>;
   operate: boolean;
-  /** The report's own word on it: who stopped the fleet, or null while it runs. */
   stopped: FleetStop | null;
-  /** The report is not current: nothing here is a fact to act on. */
   frozen: boolean;
   now: Date;
 }) {
@@ -379,7 +357,6 @@ export function RemoteFleet({
   );
 }
 
-/** The Devices panel on a remote route: read over the API, revoked over it. */
 function RemoteDevices({
   record,
   client,
@@ -397,7 +374,6 @@ function RemoteDevices({
   counts: { active: number; expired: number } | null;
   blocked: boolean;
   onSignOut: () => void;
-  /** `DELETE /api/sessions/:id`, with the bearer added in main. */
   revoke: (sessionId: string) => Promise<RevokeOutcome>;
 }) {
   const [rows, setRows] = useState<SessionRow[] | null>(null);
@@ -413,7 +389,6 @@ function RemoteDevices({
         setTrouble(null);
       },
       (error: unknown) => {
-        // A read session may not list; the panel says so and shows nothing.
         setRows([]);
         setTrouble(requestTrouble(error));
       },
@@ -425,8 +400,6 @@ function RemoteDevices({
       return;
     }
     read();
-    // The client is rebuilt per render; the list is read per record and tone.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [record.deploymentId, record.reachability, operate, blocked]);
 
   return (
@@ -475,7 +448,6 @@ export function revokeLine(outcome: RevokeOutcome): string | null {
   }
 }
 
-/** One field of the root config, changed over the API (#503). */
 function RemoteConfigEdit({
   client,
   config,
@@ -553,7 +525,6 @@ function RemoteConfigEdit({
   );
 }
 
-/** One secret, set or cleared over the API. The value is in the body and nowhere else. */
 function RemoteSecretForm({
   client,
   operate,
@@ -580,8 +551,6 @@ function RemoteSecretForm({
         setTrouble(requestTrouble(error));
       },
     );
-    // Emptied now: the request has the value, and a box still holding a token
-    // is a box that can be read over a shoulder.
     setValue("");
   }
   return (
@@ -653,7 +622,6 @@ function RemoteSecretForm({
   );
 }
 
-/** Run doctor over the API. The press asks; the report answers. */
 function RemoteRunDoctor({
   client,
   operate,

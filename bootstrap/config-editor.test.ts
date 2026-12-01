@@ -1,14 +1,3 @@
-// The bootstrapper's config-edit pen (#536).
-//
-// Contracts:
-//   * Validation is spawned against the materialized checkout, with the root
-//     config's path, and its JSON verdict decides the write.
-//   * An edit before any engine has been materialized is refused, not written.
-//   * A checkout that cannot answer is a refusal carrying its diagnosis.
-//   * `lastEditId` reads the ledger against the file as it stands now.
-//   * `liveEdits` is the same read, whole, for the report's own section — minus
-//     the fingerprint the ledger keeps for itself.
-
 import { describe, expect, test } from "vite-plus/test";
 import { createConfigEditor } from "./config-editor.ts";
 import { configEditLedgerPath, fingerprintOf } from "../src/config-edit.ts";
@@ -137,7 +126,6 @@ describe("createConfigEditor", () => {
     await editor.apply(edit());
     expect(editor.lastEditId()).toBe("e1");
 
-    // The operator edits the file themselves: the ledger no longer describes it.
     disk.set(ROOT, `${disk.get(ROOT)!}\n// mine\n`);
     expect(editor.lastEditId()).toBeNull();
     expect(disk.has(LEDGER)).toBe(true);
@@ -166,8 +154,6 @@ describe("createConfigEditor", () => {
     await editor.apply(edit());
     expect(editor.liveEdits()).toHaveLength(1);
 
-    // The operator edited or committed: from here the writer's list is history
-    // rather than "edits not yet in a commit".
     disk.set(ROOT, `${disk.get(ROOT)!}\n// mine\n`);
     expect(editor.liveEdits()).toEqual([]);
   });

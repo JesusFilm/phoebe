@@ -1,6 +1,3 @@
-// The report's config section (#535): who is asked, how often, what a failure
-// looks like, and what stops the section growing with the fleet.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { TenantEffectiveConfig } from "../src/contracts/effective-config.ts";
 import {
@@ -19,7 +16,6 @@ const TARGET = {
   cwd: "/tenants/widget",
 };
 
-/** A `phoebe config --json` payload for one tenant, as the engine prints it. */
 function payload(tenant: string, version = 1): string {
   return `${JSON.stringify({
     version,
@@ -35,7 +31,6 @@ function payload(tenant: string, version = 1): string {
   })}\n`;
 }
 
-/** A collector over a scripted engine, with the calls it made recorded. */
 function collectorOver(
   results: (args: readonly string[]) => EngineCommandResult,
   fingerprint: () => string | null = () => "fp",
@@ -138,8 +133,6 @@ describe("createConfigCollector", () => {
   });
 
   test("`config` exiting 1 because the tenant's own config is broken still yields its row", () => {
-    // `phoebe config` exits non-zero when every tenant errored, and for a
-    // one-tenant question that is exactly the row worth reading.
     const { collector } = collectorOver(() => ({
       status: 1,
       stdout: `${JSON.stringify({
@@ -228,7 +221,6 @@ describe("createRootConfigSource", () => {
   });
 });
 
-/** A row of roughly the size a real tenant's tree costs. */
 function bigRow(name: string, leaves = 200): TenantEffectiveConfig {
   const fields: Record<string, unknown> = {};
   for (let i = 0; i < leaves; i++) {

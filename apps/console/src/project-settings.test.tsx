@@ -20,7 +20,6 @@ describe("a project's own settings", () => {
     expect(markup).toContain(">Location</label>");
     expect(markup).toContain('placeholder="youtube-studio"');
     expect(markup).toContain('value=""');
-    // Nothing typed yet, so nothing to save.
     expect(markup).toMatch(/<button type="submit"[^>]*disabled=""[^>]*>Save<\/button>/);
     expect(markup).toMatch(/<input[^>]*readonly=""[^>]*value="\/repos\/youtube-studio"/i);
     expect(markup).toContain(">Change…</button>");

@@ -1,13 +1,3 @@
-// The **deployment API** a paired client speaks to one deployment over Tailscale
-// (map #690; decided in #694 and #698). Pure constants and types, so the
-// companion's renderer and a future mobile client can load them from
-// `phoebe-agent/contracts`; the server is bootstrap/remote-api.ts.
-//
-// One integer, `REMOTE_PROTOCOL`, numbers the whole surface. It moves only for a
-// change an older client would misread; adding a field an old client ignores
-// does not move it. The companion reads it off the open descriptor before it
-// spends a code, and treats a newer one as `blocked: protocol`.
-
 import type { DeploymentArm } from "./deployment.ts";
 
 /** The protocol this build speaks. Mirrored by hand in index.mjs. */
@@ -29,46 +19,19 @@ export const API_SOCKET_PATH = "/var/run/phoebe/api.sock";
  * fetch is how a path drifts; importing it is how it does not.
  */
 export const REMOTE_ROUTES = {
-  /** GET, open — the descriptor. */
   descriptor: DESCRIPTOR_PATH,
-  /** POST, open — spend a pairing code for a session. */
   pair: "/api/pair",
-  /** GET, read — `{ report, builtAt }`. */
   report: "/api/report",
-  /** GET, read — the event stream. */
   events: "/api/events",
-  /** GET, read — this session. DELETE, read — sign out (idempotent, 204). */
   session: "/api/session",
-  /** GET, operate — every session. `DELETE /api/sessions/:id`, operate — revoke one. */
   sessions: "/api/sessions",
-  /** POST, operate — one config edit. */
   configSet: "/api/config-set",
-  /** POST, operate — run doctor. */
   doctorRun: "/api/doctor-run",
-  /** POST, operate — set or clear a tenant secret. */
   secrets: "/api/secrets",
-  /**
-   * GET, read — the container's output as server-sent events: a `backlog`
-   * event with the lines the deployment holds, then one `line` per line as it
-   * is printed, a comment every 25 s. Every line has the deployment's secrets
-   * redacted before it leaves.
-   */
   logs: "/api/logs",
-  /**
-   * GET, read — one page of unit history (#930): a `HistoryPage` for the
-   * filters in the query string (`cell`, `kind`, `outcome`, `provider`,
-   * `model`, `since`, `before`, `limit`).
-   */
   history: "/api/history",
-  /** POST, operate — drain every pipeline and hold the fleet down. */
   fleetStop: "/api/fleet/stop",
-  /** POST, operate — release the hold and bring the fleet back up. */
   fleetStart: "/api/fleet/start",
-  /**
-   * POST, operate — start an observer run now (#937). The body is
-   * `{ tenant?, lookback? }`, the answer an {@link ObserveResponse}. A
-   * deployment from before the route answers 404, so it moves no protocol.
-   */
   observe: "/api/observe",
 } as const;
 

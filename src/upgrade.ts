@@ -1,29 +1,3 @@
-// `phoebe upgrade` — move the deployment forward deliberately.
-//
-// Two movable parts, decoupled by design: the **engine** (the git ref named in
-// the deployment root's `phoebe.config.ts`, which `phoebe boot` materializes and
-// runs) and the **npm bootstrapper** (`phoebe-agent`, the thin launcher). They
-// share one number line — release tag `vX.Y.Z` ⇔ `phoebe-agent@X.Y.Z` — so one
-// command can advance either or both.
-//
-// The engine half is a surgical rewrite of `engine.ref` in the root config. That
-// is the sanctioned carve-out from #127's "Phoebe never writes the root config":
-// an operator-initiated CLI verb is different in kind from the engine mutating
-// its own instructions. The rewrite is strict-literal only — anything fancier
-// than `ref: "<string>"` in a one-level `engine: { ... }` block is refused
-// loudly with the exact edit printed, never guessed at. The write is in-place
-// (same inode), because `compose.yml` bind-mounts the config as a single file
-// and a rename-over would leave the container watching the old inode forever
-// (docs/upgrading.md). Applying the new ref is the running reconcile loop's job;
-// this command only moves the pin.
-//
-// The npm half runs `npm install -g` on a host; inside the container the
-// launcher is baked into the image, so it prints the rebuild step instead of
-// performing an install that the next image build would silently discard.
-//
-// `--check` is the narrow scriptable probe (stable JSON, exit 1 when behind) —
-// deliberately separate from `phoebe doctor`, the broad health panel.
-
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -53,10 +27,6 @@ import { defaultGit, type GitRunner } from "./git-model.ts";
 import { loadUserConfig, resolveConfigPath } from "./load-config.ts";
 import { PROCESS_IO, SILENT_IO } from "./verb-io.ts";
 
-// The outcomes now live in `phoebe-agent/contracts` (#552) so a console can
-// render an upgrade without loading the half that rewrites a config in place
-// and shells out to git and npm. Re-exported here so every existing reader goes
-// on importing them off this module.
 export type { UpgradeCheckReport, UpgradeHalfOutcome, UpgradeOutcome, UpgradeTarget };
 
 export type ParsedUpgradeArgs = {
@@ -137,8 +107,6 @@ export function parseUpgradeArgs(argv: readonly string[]): ParsedUpgradeArgs {
   return { ref, target, check, json, help, configPath };
 }
 
-// ------------------------------------------------------------------ versions
-
 const RELEASE_TAG = /^v(\d+)\.(\d+)\.(\d+)$/;
 
 /**
@@ -193,8 +161,6 @@ export function classifyRef(ref: string): RefKind {
   return releaseVersion(ref) !== null ? "release-tag" : "other";
 }
 
-// ------------------------------------------------------------- config rewrite
-
 export type RewriteResult =
   | { ok: true; content: string; previousRef: string | null }
   | { ok: false; reason: string };
@@ -218,36 +184,11 @@ export function redactToken(message: string, token: string | undefined): string 
 const ENGINE_BLOCK = /\bengine\s*:\s*\{([^{}]*)\}/g;
 const REF_LITERAL = /(\bref\s*:\s*)(['"])((?:[^'"\\])*)\2/g;
 const GITHUB_SOURCE = /(\bsource\s*:\s*(['"])github\2)/;
-/** The closing of a top-level `const config = { ... };`. */
 const OBJECT_CLOSING = /^\};/gm;
-/** The closing of a top-level `defineConfig({ ... });`. */
 const CALL_CLOSING = /^\}\);/gm;
 
-/**
- * `engine` sitting in a property position: a bare key (`engine:`), a quoted one
- * (`"engine":`), or a computed one (`["engine"]:`). The last two bind an engine
- * that ENGINE_BLOCK cannot see, so they still have to refuse — the bare word in
- * a sentence does not, and a config's comments talk about the engine constantly.
- *
- * The leading `[{,\n]` (or start of file) is load-bearing: it anchors "engine"
- * to a key position so a string literal that merely contains the text
- * `engine:` — e.g. `const note = "engine:";` — cannot match. Inside that
- * string, "engine" is preceded by the opening quote, not by an object-key
- * delimiter, so the match never starts.
- */
 const ENGINE_PROPERTY = /(?:^|[{,\n])\s*\[?\s*(['"`]?)engine\1\s*\]?\s*:/;
 
-/**
- * Replace every character inside a `//` or block comment with a space, leaving
- * newlines and every other offset where it was. Quote-aware, because configs
- * are full of `https://` inside string literals and blanking from there to the
- * end of the line would swallow real code.
- *
- * A scanner, not a parser: a regex literal or a nested template expression can
- * desync it. The one caller only asks whether an `engine` is bound somewhere it
- * cannot read, so a desync lands on one side or the other of a refuse-or-insert
- * choice this function is already making by hand.
- */
 function blankComments(source: string): string {
   const out = source.split("");
   let i = 0;
@@ -302,9 +243,6 @@ export function rewriteEngineRef(content: string, newRef: string): RewriteResult
   if (blocks.length === 1) {
     const block = blocks[0]!;
     const inner = block[1]!;
-    // The inner group ends one character before the block's closing `}` —
-    // splice by index rather than string replace, so a ref or config containing
-    // `$`-sequences can never corrupt the rewrite.
     const innerStart = block.index! + block[0].length - 1 - inner.length;
     const splice = (rewrittenInner: string): string =>
       content.slice(0, innerStart) + rewrittenInner + content.slice(innerStart + inner.length);
@@ -329,8 +267,6 @@ export function rewriteEngineRef(content: string, newRef: string): RewriteResult
       );
       return { ok: true, content: splice(rewrittenInner), previousRef };
     }
-    // `{ source: "github" }` with no ref (default `main`): insert one after the
-    // literal source so the block stays in the scaffolded shape.
     if (!GITHUB_SOURCE.test(inner)) {
       return { ok: false, reason: '`engine.source` is not a plain `"github"` literal' };
     }
@@ -341,15 +277,9 @@ export function rewriteEngineRef(content: string, newRef: string): RewriteResult
     return { ok: true, content: splice(rewrittenInner), previousRef: null };
   }
 
-  // No engine block at all — the config runs the default (`main`). Insert a
-  // whole one, but only into a shape whose top-level object is unambiguous.
   if (ENGINE_PROPERTY.test(blankComments(content))) {
     return { ok: false, reason: "`engine` is present but not a plain `engine: { ... }` block" };
   }
-  // Two shapes close a top-level config unambiguously: the scaffolded
-  // `const config = { ... };` and the documented `defineConfig({ ... });`.
-  // Exactly one closing of exactly one shape, or this refuses — a file
-  // carrying both is as ambiguous as one carrying two of either.
   const objectClosings = content.match(OBJECT_CLOSING)?.length ?? 0;
   const callClosings = content.match(CALL_CLOSING)?.length ?? 0;
   if (objectClosings + callClosings !== 1) {
@@ -361,8 +291,6 @@ export function rewriteEngineRef(content: string, newRef: string): RewriteResult
   );
   return { ok: true, content: inserted, previousRef: null };
 }
-
-// ------------------------------------------------------------------ npm half
 
 /** Runs `npm` with the given argv and returns stdout. Injectable for tests. */
 export type NpmRunner = (args: readonly string[], opts?: { timeout?: number }) => string;
@@ -399,8 +327,6 @@ export function latestCliVersion(npm: NpmRunner = defaultNpm): string | null {
     return null;
   }
 }
-
-// -------------------------------------------- container/Dockerfile launcher pin
 
 const ARG_PHOEBE_VERSION_RE = /^ARG[ \t]+PHOEBE_AGENT_VERSION=(\d+\.\d+\.\d+)[ \t]*$/m;
 const ARG_PHOEBE_VERSION_GLOBAL_RE = /^ARG[ \t]+PHOEBE_AGENT_VERSION=(\d+\.\d+\.\d+)[ \t]*$/gm;
@@ -449,15 +375,12 @@ export function dockerfileEditInstruction(newVersion: string): string {
   return `ARG PHOEBE_AGENT_VERSION=${newVersion}`;
 }
 
-// ---------------------------------------------------------------- check mode
-
 /** Fold the two halves into the `--check` verdict. Pure, for tests. */
 export function buildCheckReport(fields: {
   source: ResolvedEngineSource;
   latestTag: string | null;
   installedCli: string | null;
   latestCli: string | null;
-  /** Pin read from container/Dockerfile; null when no container/ present (host deployment). */
   dockerfilePin?: DockerfilePin | null;
 }): UpgradeCheckReport {
   const { source, latestTag } = fields;
@@ -475,9 +398,6 @@ export function buildCheckReport(fields: {
     engine = { source: "github", ref: source.ref, latest: latestTag, tracking, behind };
   }
 
-  // Determine the effective CLI version: the Dockerfile pin when the deployment
-  // is container-based (the npm-global version does not run there), or the
-  // npm-global version for host deployments.
   let cliInstalled: string | null;
   let cliSource: "dockerfile" | undefined;
   if (fields.dockerfilePin?.kind === "pinned") {
@@ -491,9 +411,6 @@ export function buildCheckReport(fields: {
     cliSource = undefined;
   }
 
-  // Ordering, not string inequality: an installed CLI *newer* than the
-  // registry's latest (a prerelease install, a dist-tag rollback) is not
-  // "behind". Non-X.Y.Z versions fall back to inequality.
   let cliBehind: boolean | null = null;
   if (cliInstalled !== null && fields.latestCli !== null) {
     const installedVersion = releaseVersion(`v${cliInstalled}`);
@@ -516,8 +433,6 @@ export function buildCheckReport(fields: {
     ok: engine.behind !== true && cliBehind !== true,
   };
 }
-
-// -------------------------------------------------------------------- runner
 
 /**
  * Numbered TTY picker for a bare `phoebe upgrade`. Enter defaults to engine —
@@ -573,12 +488,6 @@ Rollback is the same command with the previous ref (printed on every upgrade).
 Pinned refs never auto-roll-back — pinning means pinning (docs/upgrading.md).
 `;
 
-/**
- * Every seam the two halves reach the world through, resolved. `runUpgrade`
- * builds one of these from {@link UpgradeDeps} and hands it down; neither half
- * defaults anything itself, so neither half can reach a real stream or a real
- * npm by forgetting to.
- */
 type UpgradeSeams = {
   git: GitRunner;
   npm: NpmRunner;
@@ -652,22 +561,10 @@ export type RunUpgradeOptions = {
   deps?: UpgradeDeps;
 };
 
-/**
- * Base directory for engine checkouts — mirrors the knob `phoebe boot` and
- * `bin.mjs` use, so upgrade shares the same persistent clone and the materialize
- * step is a cheap fetch into an existing repo on subsequent runs.
- */
 function defaultEngineBaseDir(): string {
   return process.env["PHOEBE_ENGINE_DIR"] ?? join(tmpdir(), "phoebe-agent");
 }
 
-/**
- * Materialize the target engine checkout, probe for `src/migrations/index.ts`,
- * and spawn that checkout's own `phoebe migrate --config <configPath>` when the
- * index is present. Inherited stdio lets the operator see the migration report
- * verbatim; upgrade parses nothing. Returns the exit code, or null (skipped —
- * no migrations index in this checkout).
- */
 function defaultRunMigrations(opts: {
   source: GithubSource;
   configPath: string;
@@ -710,9 +607,6 @@ export async function runUpgrade(opts: RunUpgradeOptions): Promise<UpgradeOutcom
   const io: VerbIo = { ...SILENT_IO, ...opts.deps?.io };
   const token = opts.deps?.token;
 
-  // Compute the Dockerfile path from the config path (or default) without calling
-  // resolveConfigPath yet — it throws for absent configs, but `phoebe upgrade --cli`
-  // on a host with no config.ts must still work. We just check existence ourselves.
   const configFilename = opts.configPath ?? "phoebe.config.ts";
   const deploymentRoot = dirname(
     isAbsolute(configFilename) ? configFilename : join(cwd, configFilename),
@@ -732,8 +626,6 @@ export async function runUpgrade(opts: RunUpgradeOptions): Promise<UpgradeOutcom
     writeDockerfile:
       opts.deps?.writeDockerfile ?? ((content) => writeFileSync(dockerfilePath, content, "utf8")),
     isInContainer: opts.deps?.isInContainer ?? isInsideContainer,
-    // Bound once the consent question has had its chance to write the block,
-    // so a "yes" given on this very run covers this run's own failure.
     reportFault:
       opts.deps?.reportFault ??
       ((stage, error) => {
@@ -741,9 +633,6 @@ export async function runUpgrade(opts: RunUpgradeOptions): Promise<UpgradeOutcom
       }),
   };
 
-  // The root config is loaded lazily: only `--check` and the engine half need
-  // it. A host that carries nothing but the npm launcher must still be able to
-  // run `phoebe upgrade --cli`.
   let cached: { configPath: string; source: ResolvedEngineSource } | undefined;
   const engineConfig = async (): Promise<{ configPath: string; source: ResolvedEngineSource }> => {
     if (cached === undefined) {
@@ -770,8 +659,6 @@ export async function runUpgrade(opts: RunUpgradeOptions): Promise<UpgradeOutcom
     return { kind: "checked", report, ok: report.ok };
   }
 
-  // Resolve the target half(s). An explicit non-release ref narrows to
-  // engine-only — the npm package has no version for a branch or SHA.
   const refKind = opts.ref !== undefined ? classifyRef(opts.ref) : "release-tag";
   let target = opts.target;
   if (opts.ref !== undefined && refKind !== "release-tag") {
@@ -790,8 +677,6 @@ export async function runUpgrade(opts: RunUpgradeOptions): Promise<UpgradeOutcom
     );
   }
 
-  // Both halves share one resolved release version so "--both" cannot straddle.
-  // A cli-only bare upgrade takes npm's latest instead — no config needed.
   let releaseTag: string | null = null;
   if (opts.ref !== undefined && refKind === "release-tag") {
     releaseTag = opts.ref;
@@ -822,8 +707,6 @@ export async function runUpgrade(opts: RunUpgradeOptions): Promise<UpgradeOutcom
   }
   if (target === "cli" || target === "both") {
     if (engine?.kind === "refused") {
-      // The whole point of `--both` is landing both halves on one version; a
-      // refused engine rewrite must not leave the deployment straddling two.
       io.stderr("cli: skipped — the engine half was refused, so the CLI stays where it is.");
       cli = { kind: "skipped", reason: "engine-refused" };
     } else {
@@ -852,8 +735,6 @@ export async function runUpgradeCli(argv: readonly string[]): Promise<void> {
     return;
   }
 
-  // Asking a person is the CLI's job. A non-release ref narrows to the engine
-  // inside the verb, so it is not an ambiguity worth a prompt.
   let target = parsed.target;
   const refIsRelease = parsed.ref === undefined || classifyRef(parsed.ref) === "release-tag";
   if (!parsed.check && target === undefined && refIsRelease) {
@@ -883,8 +764,6 @@ export async function runUpgradeCli(argv: readonly string[]): Promise<void> {
     const body = parsed.json ? JSON.stringify(outcome.report) : formatCheckReport(outcome.report);
     process.stdout.write(`${body}\n`);
   }
-  // One place decides the exit code: a half that refused, or a probe that found
-  // the deployment behind.
   if (!outcome.ok) process.exitCode = 1;
 }
 
@@ -954,10 +833,6 @@ export async function upgradeEngineHalf(opts: {
     return { kind: "unchanged", reason: "already-current" };
   }
 
-  // Validate-then-commit: a typo'd tag or branch must fail here, before a
-  // working deployment's pin is touched. A full SHA cannot be seen by
-  // ls-remote unless it is a tip, so it is taken on trust — the fetch-by-name
-  // path handles reachable SHAs and a bad one fails visibly at materialize.
   if (opts.refKind !== "sha") {
     const url = buildAuthenticatedRepoUrl(source.repo, opts.token);
     let rows;
@@ -982,15 +857,7 @@ export async function upgradeEngineHalf(opts: {
     );
   }
 
-  // Materialize the target engine ref and run its own migrations before the pin
-  // moves. The target's CLI is spawned with inherited stdio so the operator sees
-  // its report verbatim; upgrade parses nothing. A nonzero exit aborts the flip —
-  // a broken upgrade must not land. A target with no src/migrations/index.ts
-  // skips the step (null return) and proceeds. Per-child failures are reflected in
-  // migrate's exit code, not ours: they exit 0 and allow the flip.
   const migrateExitCode = await io.runMigrations({
-    // The target ref, not the config's current pin: the whole point is running
-    // the *incoming* checkout's migrate so the facility self-upgrades.
     source: { ...(source as GithubSource), ref },
     configPath,
     token: opts.token,
@@ -1018,8 +885,6 @@ export async function upgradeEngineHalf(opts: {
     io.reportFault("flip", new Error(`refused to rewrite engine.ref — ${result.reason}`));
     return { kind: "refused", stage: "flip" };
   }
-  // In-place write on the same inode, deliberately not write-temp-then-rename:
-  // the container bind-mounts this file, and a new inode is invisible to it.
   writeFileSync(configPath, result.content);
 
   const previous = result.previousRef ?? "main (default)";
@@ -1058,7 +923,6 @@ export function upgradeCliHalf(opts: {
     return { kind: "unchanged", reason: "baked-into-image" };
   }
 
-  // Release tag vX.Y.Z ⇔ phoebe-agent@X.Y.Z — one number line.
   const registryLatest = latestCliVersion(io.npm);
   const desired = opts.releaseTag !== null ? opts.releaseTag.slice(1) : registryLatest;
   if (desired === null) {
@@ -1070,8 +934,6 @@ export function upgradeCliHalf(opts: {
 
   const dockerfileContent = io.readDockerfile();
   if (dockerfileContent !== null) {
-    // Container deployment — the launcher pin lives in container/Dockerfile, not in
-    // the global npm prefix. Rewrite the ARG line and print the rebuild step.
     const pin = readDockerfilePin(dockerfileContent);
     if (pin.kind === "unpinned") {
       io.stdout(
@@ -1106,7 +968,6 @@ export function upgradeCliHalf(opts: {
     return { kind: "moved", from: result.previousVersion, to: desired };
   }
 
-  // Host deployment — no container/Dockerfile. Install into the global npm prefix.
   if (registryLatest !== null && desired !== registryLatest && opts.releaseTag !== null) {
     io.stderr(
       `cli: note — npm's latest is ${registryLatest}, but ${desired} was requested; installing ${desired}.`,

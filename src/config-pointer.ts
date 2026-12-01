@@ -1,19 +1,3 @@
-// Following a pointer config from a host verb (#663).
-//
-// A tenant's root `phoebe.config.ts` may be a pointer: it declares `configDir`
-// and no `repoSlug`, and the config the tenant runs on is the one in that
-// directory (`governingConfigPath`, bootstrap/tenants.ts). Boot learns this
-// during discovery. A verb run by hand in the tenant's own directory — `phoebe
-// config`, `phoebe config set`, `phoebe secret`, `phoebe pipelines` — never
-// goes through discovery: it resolves `./phoebe.config.ts` and stops. Without
-// this it would print the pointer's one field as the tenant's whole config, and
-// `config set` would write a setting into the file nothing reads.
-//
-// The engine itself does not call this. Its prompt paths resolve against its
-// working directory, so a run from the pointer's directory cannot be turned
-// into a run on the governing config by swapping the path; it refuses instead
-// and names where to run from (`assertNotConfigPointer`, src/cli.ts).
-
 import { governingConfigFor } from "../bootstrap/tenants.ts";
 import { loadUserConfig } from "./load-config.ts";
 

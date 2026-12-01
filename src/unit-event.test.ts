@@ -1,6 +1,3 @@
-// Observability tests (#73): tagged line grammar, the fixed-size status
-// snapshot fold, and the emit chokepoint (log + snapshot refresh).
-
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -104,8 +101,6 @@ describe("applyUnitEvent", () => {
     expect(applyUnitEvent(started, event({ event: "completed" })).currentUnits).toEqual([]);
   });
 
-  // The whole difference concurrency makes to the fold: one unit settling must
-  // not blank the siblings still running beside it (#422).
   test("one unit settling leaves its siblings in flight", () => {
     const first = applyUnitEvent(base, event({ event: "started" }));
     const second = applyUnitEvent(
@@ -138,14 +133,12 @@ describe("applyUnitEvent", () => {
     const failed = applyUnitEvent(base, event({ event: "failed", detail: "push rejected" }));
     const s = applyUnitEvent(failed, event({ event: "skipped", detail: "leased by intake" }));
     expect(s.currentUnits).toEqual([]);
-    // The prior error stands; a deferred unit is not a new one.
     expect(s.lastError).toBe("push rejected");
   });
 
   test("waiting-for-slot is set by the wait and cleared only by the start", () => {
     const waiting = applyUnitEvent(base, event({ event: "waiting-for-slot" }));
     expect(waiting.waitingForSlot).toBe(true);
-    // A sibling finishing says nothing about whether this pass got its slot.
     const sibling = applyUnitEvent(
       waiting,
       event({ event: "completed", unit: { kind: "issues", id: "43" } }),
@@ -173,13 +166,9 @@ describe("writeStatus (atomic)", () => {
     writeStatus(path, snapshot);
 
     expect(readStatus(path)).toEqual(snapshot);
-    // The temp file was renamed over the target, not left as debris — a reader
-    // never sees a half-written file (the whole point of the temp+rename).
     expect(readdirSync(join(dir, "state"))).toEqual(["status.json"]);
   });
 
-  // #928: an engine before the provider fields wrote units without them, and
-  // the next boot reads that file to record what it abandoned.
   test("a unit an older engine wrote reads back with a null provider, model and effort", () => {
     const path = join(dir, "status.json");
     writeFileSync(
@@ -295,11 +284,6 @@ describe("createEmitUnitEvent", () => {
   });
 });
 
-// #670: the snapshot outlives the process that wrote it, and a unit only
-// leaves it on its own settling event. A child killed mid-unit never emits one.
-// On this repo's own deployment a `conflicts` unit sat in `currentUnits` for
-// three weeks, across every relaunch, and the report called the pipeline wedged
-// the whole time — including minutes after a fresh boot with nothing running.
 describe("forgetInherited", () => {
   const abandoned: StatusSnapshot = {
     tenant: "acme/widget",
@@ -325,7 +309,6 @@ describe("forgetInherited", () => {
     const inherited = forgetInherited(abandoned, BOOT);
     expect(inherited?.next.currentUnits).toEqual([]);
     expect(inherited?.abandoned).toEqual(abandoned.currentUnits);
-    // The write is an event like any other: a reader sees the file moved.
     expect(inherited?.next.updatedAt).toBe(BOOT);
   });
 
@@ -338,9 +321,6 @@ describe("forgetInherited", () => {
   });
 
   test("a slot wait a dead pass left behind is cleared too", () => {
-    // Only `started` clears the flag, so a pass that drained while parked on
-    // the broker leaves it set — and a set flag suppresses the `no pass` clause
-    // that would notice the next child's loop stopping.
     const parked = { ...abandoned, currentUnits: [], waitingForSlot: true };
     const inherited = forgetInherited(parked, BOOT);
     expect(inherited?.next.waitingForSlot).toBe(false);
@@ -422,9 +402,6 @@ describe("createForgetInherited", () => {
     ]);
   });
 
-  // #928: the abandoned unit reaches the history, once, and only after the
-  // snapshot no longer claims it — so a boot that could not drop it leaves it
-  // for the next boot instead of recording it twice.
   test("each abandoned unit is handed over for its record once the snapshot is written", () => {
     const units = [
       {
@@ -519,16 +496,11 @@ describe("createForgetInherited", () => {
     expect(h.lines).toEqual([
       "[fleet:acme/widget:work] could not clear inherited state from status.json — Error: EROFS",
     ]);
-    // Nothing was written, so nothing is reported or recorded as if it had been.
     expect(h.reported).toEqual([]);
     expect(h.recorded).toEqual([]);
   });
 });
 
-// The acceptance case for the per-pipeline snapshot (#418): two engine
-// processes on one tenant, each with its own current unit, and neither able to
-// blank the other's. Against a real directory, because the collision the split
-// prevents is a filesystem one.
 describe("two pipelines on one tenant", () => {
   let stateDir: string;
   beforeEach(() => {
@@ -553,7 +525,6 @@ describe("two pipelines on one tenant", () => {
 
     work({ unit: { kind: "issues", id: "7" }, event: "started" });
     intake({ unit: { kind: "triage", id: "88" }, event: "started" });
-    // The event that used to blank a shared file's current unit.
     intake({ unit: { kind: "triage", id: "88" }, event: "completed" });
 
     expect(readStatus(statusPathFor(stateDir, "work"))).toMatchObject({

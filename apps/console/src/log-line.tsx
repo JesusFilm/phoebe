@@ -1,12 +1,3 @@
-// One log line on the console, drawn on its theme (console-themes.ts).
-//
-// The engine tags every line with where it came from (logs-channels.ts), and
-// the tags are what a reader scans for, so each is coloured by its role: the
-// bootstrapper's `[phoebe]`, a pipeline's `[<deployment>:owner/repo:pipeline]`,
-// the unit it is on `[issue 497]`, the agent that wrote it `[claude]`, and a
-// `:stderr` suffix on that. The message after the tags is drawn as it came, with any
-// ANSI colour an agent put in it (ansi.ts) shown in the theme's palette.
-
 import type { CSSProperties } from "react";
 import { parseAnsi, type AnsiSegment, type AnsiStyle } from "./ansi.ts";
 import { type AnsiPalette } from "./console-themes.ts";
@@ -19,7 +10,6 @@ export type Tag = {
 };
 
 const BOOT_TAG = /^\[phoebe\]/;
-// `<kind> <ref>`: the space is what tells a unit from a provider.
 const UNIT_TAG = /^\[[^\] ]+ [^\]]+\]/;
 const PROVIDER_TAG = /^\[[^\] ]+\]/;
 
@@ -34,15 +24,12 @@ export function splitTags(line: string): { tags: Tag[]; rest: string } {
     return true;
   };
   if (take(PIPELINE_TAG.exec(rest), "pipeline")) {
-    // A pipeline line may say which unit it is on behalf of, and an agent's line
-    // then names the agent, last (#686).
     take(UNIT_TAG.exec(rest), "unit");
     if (take(PROVIDER_TAG.exec(rest), "agent")) {
       const provider = tags[tags.length - 1]!;
       if (provider.text.endsWith(":stderr]")) provider.role = "stderr";
     }
   } else {
-    // The bootstrapper's lines carry one tag.
     take(BOOT_TAG.exec(rest), "boot");
   }
   return { tags, rest };

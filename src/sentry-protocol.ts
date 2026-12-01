@@ -1,10 +1,3 @@
-// The Sentry wire shapes two engine parts share (#470/#474): the `sentry`
-// catalog kind reads a project through the web API, and the crash reporter
-// posts Phoebe's own faults to a project through the envelope endpoint. Both
-// start from the same two facts — where the collector is, and how a DSN names
-// a project — so those live here once, dependency-free. GlitchTip speaks the
-// same protocol on both sides; Bugsink only on ingest.
-
 /** A DSN, taken apart: `https://<publicKey>@<host>[/<path>]/<projectId>`. */
 export type ParsedDsn = {
   /** `https:` or `http:`. */
@@ -19,12 +12,6 @@ export type ParsedDsn = {
   envelopeUrl: string;
 };
 
-/**
- * Is this host one the machine itself answers? A self-hosted collector on the
- * developer's own box is the one place plain HTTP is tolerable: nothing
- * leaves the host. Everywhere else a token or an envelope crosses a network,
- * and only TLS may carry it.
- */
 function isLoopbackHost(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
 }

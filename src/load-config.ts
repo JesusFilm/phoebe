@@ -1,16 +1,3 @@
-// Consumer-facing config plumbing: `loadUserConfig` (dynamic TS import via
-// native Node type-stripping) and `applyEnvOverlay`, which evaluates the one
-// precedence rule for every tenant leaf the settings catalogue marks as
-// config-built. The names come from the catalogue (src/settings-catalogue.ts),
-// not from a list here — there is one contract and one place it is written.
-// The `defineConfig` typing helper lives in the bootstrapper
-// (bootstrap/define-config.ts), the published package surface.
-//
-// The Phoebe CLI (src/cli.ts) chains these: load the user's config, overlay
-// env vars, then `resolveConfig` fills the shipped defaults. Kept separate from
-// `config-schema.ts` so the schema stays a pure data contract and only the CLI
-// path pulls in Node's fs/url runtime.
-
 import { pathToFileURL } from "node:url";
 import { existsSync } from "node:fs";
 import { isAbsolute, resolve as resolvePath } from "node:path";
@@ -23,17 +10,6 @@ import {
   type SettingRead,
 } from "./settings-catalogue.ts";
 
-/**
- * The tenant leaves the overlay writes onto the config as it is built — the
- * `overlay: "all" | "canonical"` half of the settings catalogue (#530). Every
- * other catalogued setting is read by the module that owns its ladder, because
- * a kind block sits between the kind-level env name and the tenant leaf and
- * only that module can put it there.
- *
- * Keeping the names in the catalogue rather than in a list here is what makes
- * one grep answer "what can env set?" — this module no longer holds a second,
- * quietly divergent copy of the contract.
- */
 const OVERLAY_SETTINGS = SETTINGS.filter((entry) => entry.overlay !== "none");
 
 /**
@@ -57,11 +33,6 @@ export function applyEnvOverlay(user: PhoebeUserConfig, env: NodeJS.ProcessEnv):
   return overlaid;
 }
 
-/**
- * Write `value` at a dotted path, copying every object on the way down so the
- * file's own config is never mutated. A dotted overlay path is a leaf inside a
- * tenant block (`spend.ceiling.usd24h`); everything beside it is kept.
- */
 function writeAt(target: Record<string, unknown>, path: string, value: unknown): void {
   const segments = path.split(".");
   let node = target;
@@ -77,7 +48,6 @@ function writeAt(target: Record<string, unknown>, path: string, value: unknown):
   node[segments[segments.length - 1]!] = value;
 }
 
-/** One env value as the field at this path holds it, or a throw naming the var. */
 function coerce(entry: Setting, read: SettingRead): string | boolean | number {
   const { via, value } = read;
   if (entry.type === "number") {

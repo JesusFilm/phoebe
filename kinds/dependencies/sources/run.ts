@@ -1,8 +1,3 @@
-// Running a detector's sources (ADR 0003): every configured source at once,
-// each under its own deadline, unioned in the order the detector lists them.
-// A source that fails or runs out of time is a log line, and the others'
-// results stand.
-
 import { unionCandidates, type Candidate } from "../candidate.ts";
 import type { SourceResult } from "./source.ts";
 
@@ -28,7 +23,6 @@ function minutes(ms: number): string {
   return Number.isInteger(m) ? `${m}m` : `${ms}ms`;
 }
 
-/** One source under its deadline. Never throws: a throw is a failed source. */
 async function runOne(source: SourceRun, outer: AbortSignal): Promise<SourceResult> {
   const deadline = new AbortController();
   const signal = AbortSignal.any([outer, deadline.signal]);

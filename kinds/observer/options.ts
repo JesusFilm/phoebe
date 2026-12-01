@@ -1,7 +1,3 @@
-// The `observer` kind's options block (#934), validated once at registration so
-// a bad block fails the pipeline list rather than a run. Every field has a
-// default, so an empty block is a working kind that never runs on its own.
-
 import {
   everyMs,
   everyPeriod,

@@ -1,11 +1,3 @@
-// The origin hub is a seam, not logic — every method forwards to `git-model`,
-// which has its own tests against a real repo. `commitsBehind` is the exception
-// worth pinning here: it composes a revision range, and a range composed the
-// wrong way round still returns a plausible number. Reversed, the feature-branch
-// catch-up (#382) would fire on a branch that is *ahead* of the default branch
-// and ignore one that has fallen behind it — the exact failure it exists to
-// prevent, reported as success.
-
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -53,14 +45,10 @@ function commit(message: string): void {
 }
 
 beforeAll(() => {
-  // `<dataBase>/<repoSlug>/repo` is where `derivePaths` puts the private clone,
-  // so building the hub against this root gives it the real directory layout.
   root = mkdtempSync(join(tmpdir(), "phoebe-origin-hub-"));
   repoDir = join(root, "acme", "widget", "repo");
   execFileSync("git", ["init", "-b", "main", repoDir], { encoding: "utf8" });
   commit("seed");
-  // The remote-tracking refs are written directly rather than fetched: no live
-  // transport runs in this suite (see src/git-model.test.ts's header).
   git(repoDir, "update-ref", "refs/remotes/origin/main", "HEAD");
   git(repoDir, "update-ref", `refs/remotes/origin/${FEATURE}`, "HEAD");
   commit("one");
@@ -101,8 +89,6 @@ describe("commitsBehind", () => {
   });
 });
 
-// The fetch prunes (#1010), so a PR merged with its branch deleted leaves no
-// remote-tracking ref. The PR workflow reads that as "gone", not as a crash.
 describe("branchHeadOnOrigin", () => {
   test("reads the head of a branch origin has", () => {
     const h = hub();
@@ -128,10 +114,6 @@ describe("branchHeadOnOrigin", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// The boot-time lease break (#418)
-// ---------------------------------------------------------------------------
-
 describe("breakOwnLeases", () => {
   let mine: string;
   let theirs: string;
@@ -154,8 +136,6 @@ describe("breakOwnLeases", () => {
     h.lockWorktree(theirs, formatLeaseReason({ owner: "intake#slack:msg%3A8", pid: 222 }));
   });
 
-  // A lease outlives the process that took it, so a boot has to clear its own
-  // unconditionally — otherwise a killed engine locks its trees forever.
   test("a pipeline breaks its own leases and leaves every other one alone", () => {
     const h = hub();
     const { broken, heldByOthers } = breakOwnLeases(h, "work");

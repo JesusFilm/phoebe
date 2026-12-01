@@ -1,45 +1,3 @@
-// `phoebe bench run <suite>` (#940, #941; spec #925, decisions #921): replay
-// every fixture in a suite with every contender, `repeat` times each, offline,
-// record each trial under `bench/<runId>/`, and end with a report.
-//
-// The contenders come from a bench config the operator keeps. Each sets any of
-// `provider`, `model`, `effort` and `promptFile`; the tenant's `issues`
-// settings fill the rest. With no bench config the one contender is the
-// tenant's own settings.
-//
-// Before any trial, every fixture's baseline (#988) runs, `concurrency` at a
-// time: the merged PR's head, checked out of the hub clone into a tree of its
-// own, through `installCommand`, `checkCommand` and `testCommand` with no agent.
-// A fixture whose baseline fails is unstable for the run, and none of its
-// trials run: a result nobody can score is not worth the agent's money.
-//
-// A trial is one contender replaying one fixture once:
-//
-//   1. A fresh repository holding the history up to `baseSha`, fetched from the
-//      hub clone, with no remote. Nothing the agent pushes can go anywhere, and
-//      the merged PR it is being compared against is not in it.
-//   2. A trial-scoped HOME with nothing in it but a git identity, and a `gh` on
-//      PATH that serves the issue from the suite's snapshot and records every
-//      write as "would have" (src/bench-gh-shim.ts).
-//   3. `installCommand`, then the agent under the tenant's `issues` run budget,
-//      with an environment that holds no GitHub credential. Provider keys pass
-//      as they do in production.
-//   4. When the agent left commits: `checkCommand`, then `testCommand`, run by
-//      bench itself so a result never depends on what the agent claimed. The
-//      first failure stops the gates. No commits is "no change" and no gates.
-//   5. One line in `trials.jsonl` — a unit record under the `bench` pipeline,
-//      plus the fixture, contender, repeat, gates, diff and would-have writes —
-//      and the patch, when there are commits. Then the trial's tree goes.
-//   6. When the bench config names a judge and the trial left commits, one
-//      judge run compares the patch with the merged PR (src/bench-judge.ts),
-//      after the trial's clock has stopped. Its verdict and usage go on the
-//      line's `judgement`, apart from the contender's own.
-//
-// Nothing here writes to a pipeline's `units.jsonl` and nothing reaches
-// GitHub: the engine's push and PR code never runs. "Offline" means exactly
-// that, cut off from GitHub. Trials keep outbound network, which the provider
-// API and the package registry need.
-
 import { execSync, spawn } from "node:child_process";
 import {
   appendFileSync,
@@ -134,7 +92,6 @@ export const DEFAULT_GH_SHIM_PATH = join(import.meta.dirname, "bench-gh-shim.ts"
 /** A gate's ceiling, the one production gives `installCommand`. */
 export const GATE_TIMEOUT_MS = 600_000;
 
-/** Prompt `!` expansions get the same ceiling production gives them. */
 const PROMPT_SHELL_TIMEOUT_MS = 600_000;
 
 /** Env names that carry a GitHub credential. None reaches a trial. */
@@ -148,7 +105,6 @@ export function isGitHubCredentialKey(key: string): boolean {
   );
 }
 
-/** Env names that point git at a config or credential helper other than the trial's. */
 function isGitConfigInjection(key: string): boolean {
   return (
     key === "GIT_ASKPASS" ||
@@ -173,7 +129,6 @@ export function benchRoot(config: Pick<PhoebeConfig, "paths">): string {
   return join(dirname(config.paths.stateDir), BENCH_DIR);
 }
 
-/** What `newRunId` writes; `bench/` also holds suite files and anything else an operator saves. */
 const RUN_ID_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
 
 /** A run id that sorts by start time: `2026-11-25T12-00-00-000Z`. */
@@ -203,7 +158,6 @@ const isText = (value: unknown): boolean => typeof value === "string";
 const isSha = (value: unknown): boolean =>
   typeof value === "string" && /^[0-9a-f]{7,64}$/i.test(value);
 
-/** What is wrong with a fixture, in the fields a trial and the shim read; `null` when nothing is. */
 function fixtureProblem(fixture: unknown): string | null {
   const f = fixture as Partial<BenchFixture> | null;
   if (f === null || typeof f !== "object") return "not an object";
@@ -330,7 +284,6 @@ export type BenchRunDeps = {
   engineCommit?: string | null;
 };
 
-/** What every trial of a run shares, resolved once. */
 type RunPlan = {
   runId: string;
   runDir: string;
@@ -338,19 +291,16 @@ type RunPlan = {
   env: NodeJS.ProcessEnv;
   runTimeoutMs: number;
   engineCommit: string | null;
-  /** `null` when the bench config names no judge. */
   judge: BenchJudge | null;
 };
 
 /** A contender with the prompt template it renders. */
 export type ResolvedContender = { contender: BenchContender; template: string };
 
-/** One trial's settings: the run's, and its contender's. */
 type TrialPlan = RunPlan & ResolvedContender;
 
 type TrialDirs = { root: string; repo: string; home: string; bin: string; gh: string };
 
-/** Interrupted mid-trial: the trial is dropped, not recorded. */
 class TrialInterrupted extends Error {}
 
 function shellQuote(text: string): string {
@@ -391,7 +341,6 @@ function trialOverlay(
   };
 }
 
-/** The env prompt `!` expansions run under: production's, minus GitHub, in the trial. */
 function trialPromptShellEnv(
   parentEnv: NodeJS.ProcessEnv,
   config: PhoebeConfig,
@@ -401,11 +350,6 @@ function trialPromptShellEnv(
   return { ...env, ...trialOverlay(dirs, env["PATH"]) };
 }
 
-/**
- * The env the gates run under: production's `installCommand` env (no GitHub
- * credential, no provider key) with the shim first on PATH. HOME stays the
- * image's, so the package manager's store is shared across trials.
- */
 function trialGateEnv(
   parentEnv: NodeJS.ProcessEnv,
   config: PhoebeConfig,
@@ -437,7 +381,6 @@ function gitIdentity(git: GitRunner, repoDir: string): { name: string; email: st
   };
 }
 
-/** Fetch the fixture's PR head and the default branch into the hub when it lacks `sha`. */
 function ensureInHub(
   git: GitRunner,
   config: PhoebeConfig,
@@ -448,9 +391,7 @@ function ensureInHub(
   try {
     git(["cat-file", "-e", `${sha}^{commit}`], { cwd: hub, stdio: "ignore" });
     return;
-  } catch {
-    // Not there: fetch it below.
-  }
+  } catch {}
   git(
     [
       "fetch",
@@ -464,17 +405,11 @@ function ensureInHub(
   );
 }
 
-/**
- * A fresh repository at `root/repo` holding the history up to `sha` and
- * nothing else. `init` and a fetch by commit rather than a clone: a clone would
- * carry the hub's refs and objects past `sha`, and a remote to push to.
- */
 function freshRepo(opts: {
   git: GitRunner;
   config: PhoebeConfig;
   dir: string;
   sha: string;
-  /** The branch checked out at `sha`; detached when absent. */
   branch?: string;
 }): void {
   const { git, config, dir, sha } = opts;
@@ -499,10 +434,6 @@ function sandboxDirs(root: string): TrialDirs {
   };
 }
 
-/**
- * Lay out one trial: its repository at `baseSha` with no remote, its HOME, and
- * the `gh` shim with the fixture's snapshot.
- */
 function prepareTrial(opts: {
   plan: TrialPlan;
   fixture: BenchFixture;
@@ -526,7 +457,6 @@ function prepareTrial(opts: {
   return dirs;
 }
 
-/** The HOME with a git identity, and the `gh` shim serving the fixture's snapshot. */
 function prepareSandbox(opts: {
   config: PhoebeConfig;
   fixture: BenchFixture;
@@ -554,8 +484,6 @@ function prepareSandbox(opts: {
   );
 }
 
-// --- baselines (#988) -------------------------------------------------------
-
 /**
  * A fixture's baseline: check the merged PR's head (`pr.headSha`) out of the
  * hub clone into a fresh tree under `dir`, and run `installCommand`,
@@ -570,7 +498,6 @@ function prepareSandbox(opts: {
  * flight, which then has no exit code.
  */
 export async function runBaseline(opts: {
-  /** The tenant config as the `issues` pipeline sees it. */
   config: PhoebeConfig;
   env: NodeJS.ProcessEnv;
   fixture: BenchFixture;
@@ -689,10 +616,6 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message.split("\n")[0]! : String(error);
 }
 
-/**
- * Run one trial and return its line, or `null` when the interrupt landed while
- * it was in flight. Its tree is gone either way.
- */
 async function runTrial(opts: {
   plan: TrialPlan;
   fixture: BenchFixture;
@@ -863,9 +786,6 @@ async function runTrial(opts: {
           }),
           commits,
         );
-        // One tree diff, not a patch series: a merge commit the agent made to
-        // resolve a conflict has no patch of its own, and git writes the file
-        // itself so its size is not bounded by a buffer.
         const patchPath = join(PATCHES_DIR, `${trialId}.patch`);
         git(
           [
@@ -980,9 +900,6 @@ export function issuesPipelineConfig(config: PhoebeConfig): PhoebeConfig {
   return selectPipeline(config, owner?.[0] ?? DEFAULT_PIPELINE_NAME);
 }
 
-// --- contenders -------------------------------------------------------------
-
-/** What a contender's name may be: it lands in trial ids and patch file names. */
 const CONTENDER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 const CONTENDER_FIELDS = new Set(["name", "provider", "model", "effort", "promptFile"]);
@@ -1072,13 +989,6 @@ const PROVIDER_SETTING = settingAt("defaultProvider");
 const MODEL_SETTING = settingAt("model");
 const EFFORT_SETTING = settingAt("effort");
 
-/**
- * The env a contender's provider, model and effort resolve under: the tenant's,
- * with each field the contender sets written as the `issues` kind's own env
- * setting. That is the top rung of the production ladder, so a set field wins
- * and an unset one resolves exactly as the tenant's `issues` units would —
- * including the guard that keeps one provider's model away from another's CLI.
- */
 function contenderSelectionEnv(
   env: NodeJS.ProcessEnv,
   spec: Pick<BenchContenderSpec, "provider" | "model" | "effort">,
@@ -1164,13 +1074,6 @@ export function assertContenderKeys(opts: {
   );
 }
 
-// --- the run ----------------------------------------------------------------
-
-/**
- * Every fixture's baseline, `concurrency` at a time, before any trial. A
- * fixture whose baseline fails is unstable for this run. One the interrupt cut
- * short is neither: the run is stopping, and no trial of it will start.
- */
 async function runBaselines(opts: {
   config: PhoebeConfig;
   env: NodeJS.ProcessEnv;
@@ -1264,10 +1167,8 @@ export async function runBench(opts: {
   suite: BenchSuite;
   suitePath: string;
   runtimeRoot: string;
-  /** Where a contender's `promptFile` resolves from; the runtime root by default. */
   deploymentDir?: string;
   benchConfig?: BenchConfig | null;
-  /** The bench config file as the operator named it, for the record. */
   benchConfigPath?: string | null;
   concurrency?: number;
   signal?: AbortSignal;

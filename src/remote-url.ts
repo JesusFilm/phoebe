@@ -1,14 +1,3 @@
-// Where a deployment learns its own tailnet URL on the host arm (map #690,
-// decided in #694).
-//
-// On the sidecar arm the bootstrapper asks LocalAPI over the shared socket and
-// needs nobody's help. On the host arm the container has no Tailscale of its
-// own, and the machine's DNS name is known only to the host side — so `phoebe
-// start` and `phoebe pair` write the URL they reconciled Serve for into one
-// small file under `state/` on the data volume, through an exec into the
-// container as uid 10001, and the bootstrapper reads it. Named volumes have no
-// host path, which is why the hand-off is an exec rather than a write.
-
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isInsideContainer } from "./execution-gate.ts";

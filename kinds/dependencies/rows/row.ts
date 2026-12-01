@@ -1,16 +1,3 @@
-// The native source's rows (ADR 0003): one row per package manager, each
-// listing a project's direct dependencies with that manager's own tooling. A
-// row never asks what is newer. The native source takes what a row lists to
-// deps.dev for newer versions and publish dates and to OSV for advisories, and
-// unions the manager's own audit, where a row has one, into OSV's answer.
-//
-// A row whose tool is missing claims nothing, so its manifests fall to the
-// agent fallback rather than going unlisted.
-//
-// GitHub Actions is the exception: deps.dev has no Actions system and OSV
-// matches Actions advisories only by commit, so that row is a CandidateRow,
-// asking GitHub what is newer and OSV what is vulnerable itself.
-
 import { byText, type Advisory, type Candidate, type DepType } from "../candidate.ts";
 import type { DepsDevSystem } from "../registry/deps-dev.ts";
 import type { OsvEcosystem } from "../registry/osv.ts";

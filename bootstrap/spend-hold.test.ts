@@ -1,6 +1,3 @@
-// The spend hold's sending half (#990): what each pipeline is told, and when.
-// The verdicts themselves are bootstrap/deployment-state.test.ts.
-
 import { EventEmitter } from "node:events";
 import { describe, expect, test } from "vite-plus/test";
 import type { SpendHold } from "../src/contracts/spend.ts";

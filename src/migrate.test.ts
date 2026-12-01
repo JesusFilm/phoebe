@@ -1,17 +1,3 @@
-// `phoebe migrate` contracts:
-//   * parseMigrateArgs rejects --dir and --only; accepts --config and --help.
-//   * migrateDirectory: not-applicable when detect returns null; applied when detect
-//     returns non-null and apply + validation succeed; failed (no file written)
-//     when apply throws; failed + reverted when post-apply validation fails;
-//     a failed migration does not halt remaining migrations in the directory.
-//   * idempotence: detect → apply (flush) → detect returns null, for every
-//     registered migration.
-//   * formatMigrateReport: applies listed individually, not-applicable collapsed
-//     to trailing count, uncommitted listing only includes journal paths.
-//   * Pre-existing dirt absent from uncommitted listing.
-//   * Migration.verify: throwing reverts the write and reports failed; its
-//     loadConfig reads the file on disk and, given source text, a scratch sibling.
-
 import {
   chmodSync,
   closeSync,
@@ -45,8 +31,6 @@ import {
 } from "./migrate.ts";
 import type { WorkspaceEnumeration } from "./tenant-commands.ts";
 
-// ----------------------------------------------------------------- fixtures
-
 const MINIMAL_CONFIG = `export const config = {
   repoSlug: "acme/test",
   repoUrl: "https://github.com/acme/test.git",
@@ -73,7 +57,6 @@ function scaffoldDeployment(dir: string, extra?: Record<string, string>): string
   return configPath;
 }
 
-/** A migration that always applies, writing one file. */
 function makeApplyingMigration(id: string, relPath: string, content: string): Migration {
   return {
     id,
@@ -91,7 +74,6 @@ function makeApplyingMigration(id: string, relPath: string, content: string): Mi
   };
 }
 
-/** A migration that never applies. */
 function makeNonApplyingMigration(id: string): Migration {
   return {
     id,
@@ -109,7 +91,6 @@ function makeNonApplyingMigration(id: string): Migration {
   };
 }
 
-/** A migration whose apply() always throws. */
 function makeThrowingMigration(id: string): Migration {
   return {
     id,
@@ -126,8 +107,6 @@ function makeThrowingMigration(id: string): Migration {
     },
   };
 }
-
-// ----------------------------------------------------------------- parseMigrateArgs
 
 describe("parseMigrateArgs", () => {
   test("empty argv produces defaults", () => {
@@ -174,8 +153,6 @@ describe("parseMigrateArgs", () => {
   test("--config without a value throws", () => {
     expect(() => parseMigrateArgs(["--config"])).toThrow(/requires a path/);
     expect(() => parseMigrateArgs(["-c"])).toThrow(/requires a path/);
-    // Shared with every other `--config` parser (#460): the next flag is not
-    // the path, so `--check` is not swallowed as one.
     expect(() => parseMigrateArgs(["--config", "--check"])).toThrow(/requires a path/);
   });
 
@@ -195,8 +172,6 @@ describe("parseMigrateArgs", () => {
     expect(() => parseMigrateArgs(["something"])).toThrow(/Unexpected argument/);
   });
 });
-
-// ----------------------------------------------------------------- migrateDirectory
 
 describe("migrateDirectory", () => {
   test("no migrations → empty results, ok=true", async () => {
@@ -284,9 +259,7 @@ describe("migrateDirectory", () => {
     const exploder = report.results.find((r) => r.id === "exploder")!;
     expect(exploder.state).toBe("failed");
     expect(exploder.detail).toMatch(/apply threw.*apply exploded/);
-    // No file from the failing migration
     expect(report.journal.find((e) => e.migrationId === "exploder")).toBeUndefined();
-    // Remaining migration still ran
     const after = report.results.find((r) => r.id === "after")!;
     expect(after.state).toBe("applied");
     expect(report.ok).toBe(false);
@@ -307,14 +280,11 @@ describe("migrateDirectory", () => {
         if (n === 1) throw new Error("config invalid after migration");
       },
     });
-    // bad-valid migration was reverted
     expect(existsSync(join(dir, "prompts/bad.md"))).toBe(false);
     const badResult = report.results.find((r) => r.id === "bad-valid")!;
     expect(badResult.state).toBe("failed");
     expect(badResult.detail).toMatch(/validation failed \(reverted\)/);
-    // Not in the journal
     expect(report.journal.find((e) => e.migrationId === "bad-valid")).toBeUndefined();
-    // after2 still ran and was journaled
     const afterResult = report.results.find((r) => r.id === "after2")!;
     expect(afterResult.state).toBe("applied");
     expect(report.journal.find((e) => e.migrationId === "after2")).toBeDefined();
@@ -346,16 +316,13 @@ describe("migrateDirectory", () => {
       migrations: [workspaceMigration],
       validateFn: async () => {},
     });
-    // The workspace migration produces no result entry (silently skipped)
     expect(report.results).toHaveLength(0);
     expect(existsSync(join(dir, "some-file.txt"))).toBe(false);
   });
 
   test("pre-existing dirty file not claimed by journal", async () => {
     const dir = makeTempDir();
-    // Write a file that exists before migration runs
     const configPath = scaffoldDeployment(dir, { "prompts/pre-existing.md": "old content\n" });
-    // Migration targets a different path
     const report = await migrateDirectory({
       dir,
       role: "solo-root",
@@ -408,20 +375,15 @@ describe("migrateDirectory", () => {
       migrations: [],
       validateFn: async () => {},
     });
-    // sha is either a 40-char hex string or null — never undefined
     expect(report.sha === null || /^[0-9a-f]{40}$/.test(report.sha)).toBe(true);
   });
 });
-
-// ----------------------------------------------------------------- migrateDirectory flush-loop gaps (#248)
 
 describe("migrateDirectory — flush-loop gaps", () => {
   test("mid-flush write failure reverts already-written entries, records failed, continues to next migration", async () => {
     const dir = makeTempDir();
     const configPath = scaffoldDeployment(dir);
 
-    // 'first.md' will be written OK; 'locked/second.md' will fail because
-    // locked/ is read-only — simulating any mid-flush I/O error.
     const lockedDir = join(dir, "locked");
     mkdirSync(lockedDir, { recursive: true });
     chmodSync(lockedDir, 0o555);
@@ -462,10 +424,8 @@ describe("migrateDirectory — flush-loop gaps", () => {
       expect(ffResult.state).toBe("failed");
       expect(ffResult.detail).toMatch(/flush failed/);
 
-      // first.md was written then reverted (deleted, since before was null)
       expect(existsSync(join(dir, "first.md"))).toBe(false);
 
-      // next migration still ran and applied
       const afterResult = report.results.find((r) => r.id === "after-flush-fail")!;
       expect(afterResult.state).toBe("applied");
 
@@ -509,9 +469,7 @@ describe("migrateDirectory — flush-loop gaps", () => {
         enumerateFn: fakeEnumerate([makeTenant(childDir)]),
       });
 
-      // Root is unaffected
       expect(fleet.rootReport.ok).toBe(true);
-      // Tenant records failed verdict
       const entry = fleet.tenantEntries[0]!;
       expect(entry.verdict).toBe("failed");
       expect(entry.report?.ok).toBe(false);
@@ -521,8 +479,6 @@ describe("migrateDirectory — flush-loop gaps", () => {
   });
 
   test("create-if-absent TOCTOU: openSync wx fails when file appears, migration records failed not clobbered", async () => {
-    // Verify the primitive: openSync with 'wx' (used when before=null) throws
-    // EEXIST if the file exists, preventing an overwrite.
     const dir = makeTempDir();
     const abs = join(dir, "target.md");
     writeFileSync(abs, "operator content\n");
@@ -532,14 +488,10 @@ describe("migrateDirectory — flush-loop gaps", () => {
       closeSync(fd);
     }).toThrow(/EEXIST/);
 
-    // Operator file unchanged
     expect(readFileSync(abs, "utf8")).toBe("operator content\n");
   });
 
   test("create-if-absent: before=null write failure records failed and does not leave partial writes", async () => {
-    // When before=null and writeNoClobber throws (e.g. EACCES on a read-only
-    // directory, or EEXIST in the actual TOCTOU race), the same catch path runs:
-    // the migration is recorded as failed and no partial writes remain.
     const dir = makeTempDir();
     const configPath = scaffoldDeployment(dir);
 
@@ -574,7 +526,6 @@ describe("migrateDirectory — flush-loop gaps", () => {
       const result = report.results[0]!;
       expect(result.state).toBe("failed");
       expect(result.detail).toMatch(/flush failed/);
-      // Target file was not created
       expect(existsSync(join(dir, "prompts", "target.md"))).toBe(false);
       expect(report.ok).toBe(false);
     } finally {
@@ -582,8 +533,6 @@ describe("migrateDirectory — flush-loop gaps", () => {
     }
   });
 });
-
-// ----------------------------------------------------------------- migrateDirectory check mode
 
 describe("migrateDirectory check mode", () => {
   test("applicable migration reports 'applicable' state and writes nothing", async () => {
@@ -667,8 +616,6 @@ describe("migrateDirectory check mode", () => {
   });
 });
 
-// ----------------------------------------------------------------- formatMigrateReport
-
 describe("formatMigrateReport", () => {
   const BASE: MigrateReport = {
     sha: "abc123def456789012345678901234567890abcd",
@@ -730,7 +677,6 @@ describe("formatMigrateReport", () => {
     const out = formatMigrateReport(report);
     expect(out).toContain("1 applied, 2 not applicable");
     expect(out).not.toContain("not-applicable");
-    // Individual not-applicable rows should not appear
     expect(out).not.toMatch(/✓ a\b/);
     expect(out).not.toMatch(/✓ b\b/);
   });
@@ -789,8 +735,6 @@ describe("formatMigrateReport", () => {
   });
 });
 
-// ----------------------------------------------------------------- m001 idempotence
-
 describe("m001 researchPromptMigration: detect → apply → detect returns null", () => {
   test("detect returns non-null when file absent, null after apply writes it", () => {
     const dir = makeTempDir();
@@ -802,22 +746,18 @@ describe("m001 researchPromptMigration: detect → apply → detect returns null
       }
     };
 
-    // 1. detect: file absent → applicable
     const data = researchPromptMigration.detect(dir, readFile);
     expect(data).not.toBeNull();
 
-    // 2. apply: get staged writes
     const staged = researchPromptMigration.apply(dir, data, readFile) as Record<string, string>;
     expect(staged).toHaveProperty("prompts/research-prompt.md");
     const content = staged["prompts/research-prompt.md"]!;
     expect(typeof content).toBe("string");
     expect(content.length).toBeGreaterThan(0);
 
-    // flush the staged write
     mkdirSync(join(dir, "prompts"), { recursive: true });
     writeFileSync(join(dir, "prompts/research-prompt.md"), content);
 
-    // 3. detect again → not-applicable (null)
     const dataAfter = researchPromptMigration.detect(dir, readFile);
     expect(dataAfter).toBeNull();
   });
@@ -849,9 +789,6 @@ describe("m001 researchPromptMigration: detect → apply → detect returns null
   });
 });
 
-// ----------------------------------------------------------------- ConfigRefusal → manual state
-
-/** A migration whose apply() returns a ConfigRefusal. */
 function makeRefusingMigration(id: string): Migration {
   return {
     id,
@@ -868,8 +805,6 @@ function makeRefusingMigration(id: string): Migration {
     },
   };
 }
-
-// ----------------------------------------------------------------- fleet walk helpers
 
 const WORKSPACE_CONFIG = `export const config = {
   repoSlug: "acme/root",
@@ -914,7 +849,6 @@ function fakeEnumerate(
   });
 }
 
-/** Migration that only applies when role is "tenant". */
 function makeTenantMigration(id: string, relPath: string, content: string): Migration {
   return {
     id,
@@ -946,9 +880,7 @@ describe("migrateDirectory — ConfigRefusal", () => {
     const result = report.results[0]!;
     expect(result.state).toBe("manual");
     expect(result.detail).toContain("add the field manually");
-    // The journal is empty — no files were written
     expect(report.journal).toHaveLength(0);
-    // ok=true: manual is not a failure
     expect(report.ok).toBe(true);
   });
 
@@ -998,7 +930,6 @@ describe("migrateDirectory — ConfigRefusal", () => {
   });
 });
 
-/** Migration that only applies when role is "workspace-root". */
 function makeWorkspaceRootMigration(id: string, relPath: string, content: string): Migration {
   return {
     id,
@@ -1015,8 +946,6 @@ function makeWorkspaceRootMigration(id: string, relPath: string, content: string
     },
   };
 }
-
-// ----------------------------------------------------------------- runMigrate
 
 describe("runMigrate: solo-root", () => {
   test("returns empty tenantEntries for a solo deployment", async () => {
@@ -1044,7 +973,6 @@ describe("runMigrate: solo-root", () => {
   });
 
   test("invalid root with no applicable migrations → rootPreexistingInvalid=true", async () => {
-    // Regression: must not silently report validation=true for an invalid root
     const dir = makeTempDir();
     const configPath = scaffoldDeployment(dir);
     const fleet = await runMigrate({
@@ -1055,7 +983,6 @@ describe("runMigrate: solo-root", () => {
       },
     });
     expect(fleet.rootPreexistingInvalid).toBe(true);
-    // JSON envelope must reflect the invalid verdict and false validation
     const json = buildMigrateJson(fleet, { mode: "apply" });
     expect(json.root.verdict).toBe("invalid");
     expect(json.root.validation).toBe(false);
@@ -1146,9 +1073,7 @@ describe("runMigrate: workspace-root fleet walk", () => {
       enumerateFn: fakeEnumerate([makeTenant(childDir)]),
     });
 
-    // Root gets the migration
     expect(fleet.rootReport.results.find((r) => r.id === "r001")?.state).toBe("applied");
-    // Tenant has empty results (role filter skips it entirely)
     const entry = fleet.tenantEntries[0]!;
     expect(entry.verdict).toBe("up-to-date");
     expect(entry.report?.results).toHaveLength(0);
@@ -1222,9 +1147,7 @@ describe("runMigrate: workspace-root fleet walk", () => {
       enumerateFn: fakeEnumerate([makeTenant(childDir)]),
     });
 
-    // Root is fine
     expect(fleet.rootReport.ok).toBe(true);
-    // Tenant has failed verdict
     const entry = fleet.tenantEntries[0]!;
     expect(entry.verdict).toBe("failed");
     expect(entry.report?.ok).toBe(false);
@@ -1241,7 +1164,6 @@ describe("runMigrate: workspace-root fleet walk", () => {
       configPath,
       migrations: [migration],
       validateFn: async (cp, n) => {
-        // Fail the first validation call against the tenant's configPath
         if (cp !== configPath && n === 1) throw new Error("tenant validation broken");
       },
       isDirtyFn: () => false,
@@ -1250,7 +1172,6 @@ describe("runMigrate: workspace-root fleet walk", () => {
 
     const entry = fleet.tenantEntries[0]!;
     expect(entry.verdict).toBe("reverted");
-    // File should be reverted (deleted since it didn't exist before)
     expect(existsSync(join(childDir, "prompts/revert-me.md"))).toBe(false);
   });
 
@@ -1297,8 +1218,6 @@ describe("runMigrate: workspace-root fleet walk", () => {
   });
 });
 
-// ----------------------------------------------------------------- workspace-root validation regression (#354)
-
 const WORKSPACE_ROOT_ONLY_CONFIG = `export const config = {
   workspace: { depth: 1 },
 };
@@ -1323,8 +1242,6 @@ describe("runMigrate: workspace-root without tenant fields (#354)", () => {
     const fleet = await runMigrate({
       configPath,
       migrations: [rootMigration],
-      // validateFn mirrors the fixed validateUserConfig: passes for workspace-root configs.
-      // Before the fix this would throw ("missing required field(s): repoSlug…") and revert.
       validateFn: async () => {
         validateUserConfig({ workspace: { depth: 1 } } as PhoebeUserConfig);
       },
@@ -1343,7 +1260,6 @@ describe("runMigrate: workspace-root without tenant fields (#354)", () => {
     const fleet = await runMigrate({
       configPath,
       migrations: [],
-      // Same fixed validator: workspace-root passes without tenant fields.
       validateFn: async () => {
         validateUserConfig({ workspace: { depth: 1 } } as PhoebeUserConfig);
       },
@@ -1354,8 +1270,6 @@ describe("runMigrate: workspace-root without tenant fields (#354)", () => {
     expect(fleet.rootPreexistingInvalid).toBe(false);
   });
 });
-
-// ----------------------------------------------------------------- formatFleetMigrateReport
 
 describe("formatFleetMigrateReport", () => {
   function makeFleetReport(overrides?: Partial<FleetMigrateReport>): FleetMigrateReport {
@@ -1523,8 +1437,6 @@ describe("formatFleetMigrateReport", () => {
   });
 });
 
-// ----------------------------------------------------------------- runMigrate check mode
-
 describe("runMigrate check mode", () => {
   test("solo-root check: applicable migration reports applicable, nothing written", async () => {
     const dir = makeTempDir();
@@ -1585,13 +1497,10 @@ describe("runMigrate check mode", () => {
   });
 });
 
-// ----------------------------------------------------------------- full-stack integration
-
 describe("migrateDirectory with real research prompt migration", () => {
   test("solo deployment missing research-prompt.md gets it scaffolded", async () => {
     const dir = makeTempDir();
     const configPath = scaffoldDeployment(dir);
-    // prompts/ directory exists but research-prompt.md does not
     mkdirSync(join(dir, "prompts"), { recursive: true });
 
     const report = await migrateDirectory({
@@ -1632,8 +1541,6 @@ describe("migrateDirectory with real research prompt migration", () => {
   });
 });
 
-// ----------------------------------------------------------------- m002 idempotence
-
 const CONFIG_WITH_EXPLICIT_WORK_ORDER = `export const config = {
   repoSlug: "acme/test",
   repoUrl: "https://github.com/acme/test.git",
@@ -1657,25 +1564,20 @@ describe("m002 addResearchToWorkOrderMigration: detect → apply → detect retu
       }
     };
 
-    // 1. detect: applicable
     const data = addResearchToWorkOrderMigration.detect(dir, readFile);
     expect(data).not.toBeNull();
 
-    // 2. apply: get staged writes (not a refusal)
     const result = addResearchToWorkOrderMigration.apply(dir, data, readFile);
     expect(isConfigRefusal(result)).toBe(false);
     const staged = result as Record<string, string>;
     expect(staged).toHaveProperty("phoebe.config.ts");
     const newContent = staged["phoebe.config.ts"]!;
     expect(newContent).toContain('"research"');
-    // Surrounding content is preserved
     expect(newContent).toContain("repoSlug");
     expect(newContent).toContain('"conflicts"');
 
-    // flush
     writeFileSync(join(dir, "phoebe.config.ts"), newContent);
 
-    // 3. detect again → null (not-applicable)
     expect(addResearchToWorkOrderMigration.detect(dir, readFile)).toBeNull();
   });
 
@@ -1715,7 +1617,6 @@ describe("m002 addResearchToWorkOrderMigration: detect → apply → detect retu
   });
 
   test("apply returns ConfigRefusal for dynamic workOrder", () => {
-    // Config with a computed workOrder (spread) — cannot be rewritten automatically
     const dynamicContent = MINIMAL_CONFIG.replace(
       "};",
       '  workOrder: [...BASE_ORDER, "checks"],\n};',
@@ -1797,14 +1698,11 @@ describe("m002 addResearchToWorkOrderMigration: detect → apply → detect retu
 
     expect(report.results[0]!.state).toBe("manual");
     expect(report.results[0]!.detail).toContain("research");
-    // Config is left unmodified on disk
     expect(readFileSync(configPath, "utf8")).toBe(dynamicContent);
     expect(report.journal).toHaveLength(0);
     expect(report.ok).toBe(true);
   });
 });
-
-// ----------------------------------------------------------------- parseMigrateArgs --json
 
 describe("parseMigrateArgs --json", () => {
   test("--json sets json flag", () => {
@@ -1821,8 +1719,6 @@ describe("parseMigrateArgs --json", () => {
     expect(result.check).toBe(true);
   });
 });
-
-// ----------------------------------------------------------------- buildMigrateJson
 
 describe("buildMigrateJson", () => {
   function makeBaseFleet(overrides?: Partial<FleetMigrateReport>): FleetMigrateReport {
@@ -2011,7 +1907,6 @@ describe("buildMigrateJson", () => {
         journal: [],
         ok: true,
       },
-      // rootPreexistingInvalid absent: validation was not performed
     });
     const json = buildMigrateJson(fleet, { mode: "apply" });
     expect(json.root.verdict).toBe("up-to-date");
@@ -2049,8 +1944,6 @@ describe("buildMigrateJson", () => {
     expect(json.root.validation).toBeNull();
   });
 
-  // A tenant that is up-to-date *was* probed, so it keeps validation=true. The
-  // root and tenants must not be collapsed into one rule.
   test("up-to-date tenant keeps validation=true while up-to-date root reports null", () => {
     const fleet = makeBaseFleet({
       rootRole: "workspace-root",
@@ -2082,7 +1975,6 @@ describe("buildMigrateJson", () => {
   });
 
   test("root.validation=false when rootPreexistingInvalid=true (invalid root, no applicable migrations)", () => {
-    // Regression: invalid root with no applicable migrations must not emit validation=true
     const fleet = makeBaseFleet({
       rootPreexistingInvalid: true,
       rootReport: {
@@ -2242,12 +2134,6 @@ describe("buildMigrateJson", () => {
   });
 });
 
-// ----------------------------------------------------------------- m005 end-to-end
-
-// The one place the whole path runs for real: real files, the runner's own
-// load-and-validate, and m005's `verify` loading both the migrated config and
-// the source it replaced. Everything above stubs `validateFn`.
-
 const TENANT_CONFIG_WITH_WORK_FIELDS = `export const config = {
   repoSlug: "acme/test",
   repoUrl: "https://github.com/acme/test.git",
@@ -2305,7 +2191,6 @@ describe("m005 pipelinesWorkBlockMigration end-to-end", () => {
     expect(migrated).toContain(`  repoSlug: "acme/test",`);
     expect(migrated).not.toContain("workOrder");
 
-    // No scratch file from `verify` survives the run.
     expect(readdirSync(dir).filter((name) => name.startsWith("."))).toEqual([]);
 
     const second = await migrateDirectory({
@@ -2409,7 +2294,6 @@ describe("Migration.verify", () => {
     expect(report.results[0]!.state).toBe("applied");
     expect(onDisk?.repoSlug).toBe("acme/altered");
     expect(fromSource?.repoSlug).toBe("acme/test");
-    // The scratch sibling is gone again.
     expect(readdirSync(dir).filter((name) => name.startsWith("."))).toEqual([]);
   });
 });

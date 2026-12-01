@@ -1,9 +1,3 @@
-// Co-author credit for issue-derived work (#198): the human who filed the issue
-// gets a `Co-authored-by:` trailer on the commits Phoebe produces for it, using
-// the `<id>+<login>@users.noreply.github.com` address GitHub links back to the
-// account. Pure resolution over injected lookups; the git side lives in
-// `git-model.ts` (`appendTrailerToCommits`) and the wiring in `main.ts`.
-
 export type GitHubUser = { login: string; id: number; type: string };
 
 export type CoAuthorLookups = {

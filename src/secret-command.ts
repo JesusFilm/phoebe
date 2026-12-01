@@ -1,30 +1,3 @@
-// `phoebe secret` — set, clear and list a tenant's secrets (#504; map #497).
-//
-// The local half of write-only secrets. One verb serves both callers, as #503
-// decided: an operator types it in the container, and the console arm (#506)
-// will call the same functions with the sender's email as `by` once a relay
-// exists to carry an envelope.
-//
-// **The value arrives on stdin and nowhere else.** A value on the command line
-// lands in shell history and in `/proc/<pid>/cmdline`, which a sibling tenant
-// sharing uid 10001 can read — the one place this design would leak where the
-// `.env` does not. So `set` takes a key and reads the value from the pipe, and
-// nothing in this file ever puts a value in a log line, an error message or the
-// ledger.
-//
-// **What may be set is derived, never listed** (`settableSecretKeys`): the union
-// of what the tenant's scheduled kinds declare, `GH_TOKEN`, and the vars
-// `providerEnv` names. An off-catalogue key is refused with the fallback —
-// declare it in a work kind, or edit the `.env` — and the App credentials are
-// refused outright, because their blast radius spans the App's whole
-// installation set and the store is tenant scope only.
-//
-// **A successful set triggers a doctor run** (#507 §6). Setting a key is the
-// moment an operator wants "did it work" answered, and doctor is the thing that
-// answers it: the `declared-env` check reads the same env the child will hold,
-// and the `token` check says which credential the tenant is running on.
-// `--no-doctor` skips it for a scripted rotation of many keys.
-
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseDotenv } from "../bootstrap/engine-child-env.ts";
@@ -168,8 +141,6 @@ export function parseSecretArgs(argv: readonly string[]): ParsedSecretArgs {
   };
 }
 
-// --- which tenant -----------------------------------------------------------
-
 /** The one tenant a `phoebe secret` run acts on, with everywhere its env comes from. */
 export type SecretTarget = {
   slug: string;
@@ -185,7 +156,6 @@ function readSlug(user: Record<string, unknown>): string | null {
   return typeof declared === "string" && declared.trim().length > 0 ? declared.trim() : null;
 }
 
-/** Where a tenant's `.env` lives — beside its config unless `configDir` moved it. */
 function envPathFor(configPath: string, user: Record<string, unknown>): string {
   try {
     return join(dirname(configPath), readConfigDir(user), TENANT_ENV_FILE);
@@ -194,12 +164,6 @@ function envPathFor(configPath: string, user: Record<string, unknown>): string {
   }
 }
 
-/**
- * What this tenant may set. The scan loads the tenant's kind modules, so a kind
- * that will not load takes its declared keys with it — the settable set is then
- * `GH_TOKEN` plus the provider names, and the refusal an operator gets names the
- * fallback rather than pretending the key does not exist.
- */
 async function settableFor(
   user: Record<string, unknown>,
   configPath: string,
@@ -270,8 +234,6 @@ export async function resolveSecretTarget(opts: {
   };
 }
 
-// --- the value on stdin -----------------------------------------------------
-
 /**
  * The value, read to the end of stdin with one trailing newline stripped — so
  * `printf %s` and `echo` both land the same value, and a secret that genuinely
@@ -293,8 +255,6 @@ export async function readSecretValue(stdin: NodeJS.ReadStream = process.stdin):
     .toString("utf8")
     .replace(/\r?\n$/, "");
 }
-
-// --- listing ----------------------------------------------------------------
 
 /**
  * What `phoebe secret ls` prints, and what section 6 of the deployment report
@@ -365,8 +325,6 @@ export function formatSecretListing(slug: string, listings: readonly SecretListi
   return `${lines.join("\n")}\n`;
 }
 
-// --- the verb ---------------------------------------------------------------
-
 /** Where output goes, so the tests never write to the real stdout. */
 export type SecretIo = {
   out: (text: string) => void;
@@ -390,7 +348,6 @@ export async function runSecretCli(
     processEnv?: NodeJS.ProcessEnv;
     cwd?: string;
     stdin?: NodeJS.ReadStream;
-    /** Injected so a test never spawns doctor. */
     runDoctorFor?: (
       configDir: string,
       env: NodeJS.ProcessEnv,
@@ -405,8 +362,6 @@ export async function runSecretCli(
   }
   const processEnv = deps.processEnv ?? process.env;
   const cwd = deps.cwd ?? process.cwd();
-  // A pointer names the config that declares this tenant's slug and kinds
-  // (#663), which is where its settable keys and its state directory come from.
   const configPath = await followConfigPointer(resolveConfigPath(parsed.configPath, cwd));
   const dataBase = resolveDataBase(processEnv);
   const target = await resolveSecretTarget({
@@ -462,16 +417,12 @@ export async function runSecretCli(
   );
 
   if (parsed.noDoctor) return;
-  // The receipt ends at `written` (#503): this run says whether the deployment
-  // is healthy *now*, not whether the child has picked the value up. The
-  // supervisor's own relaunch and its lease are what deliver it.
   const runDoctorFor = deps.runDoctorFor ?? defaultRunDoctor;
   const verdict = await runDoctorFor(dirname(configPath), processEnv);
   io.out(verdict.text);
   return { doctorOk: verdict.ok };
 }
 
-/** The real doctor run, imported lazily so `phoebe secret ls` never loads it. */
 async function defaultRunDoctor(
   configDir: string,
   env: NodeJS.ProcessEnv,

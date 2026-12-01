@@ -1,6 +1,3 @@
-// The one thing in the scheme handler that is a boundary rather than plumbing:
-// which files a page loaded from `phoebe://console/` can reach.
-
 import { describe, expect, test } from "vite-plus/test";
 import { consoleFileFor, CONSOLE_URL } from "./console-scheme.ts";
 
@@ -25,9 +22,6 @@ describe("a request on the console scheme", () => {
   });
 
   test("refuses a climb the URL parser did not already fold away", () => {
-    // A whole segment of dots the parser removes itself; an encoded slash keeps
-    // the climb in one segment, so it survives as far as the decode. That is the
-    // case the containment check exists for.
     expect(consoleFileFor("phoebe://console/assets/%2e%2e%2f%2e%2e%2fid_rsa", BUNDLE)).toBeNull();
     expect(consoleFileFor("phoebe://console/%2e%2e%2f.env", BUNDLE)).toBeNull();
   });

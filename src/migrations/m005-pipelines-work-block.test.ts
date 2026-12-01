@@ -1,19 +1,3 @@
-// m005 — pipelines-work-block migration unit tests.
-//
-// Contract:
-//   detect: null when the config is absent or carries none of the three fields.
-//   detect: non-null when any of workOrder / workKinds / promptFiles is present.
-//   apply: moves all three into `pipelines.work`, folding each promptFiles key
-//          onto the kind that reads it, and leaves every other byte alone.
-//   apply: ConfigRefusal, config untouched, when a moved value is computed or
-//          holds a spread.
-//   idempotence: apply → detect returns null.
-//   verify: passes when the pipeline still resolves the same, throws when it does not.
-//   role filter: tenant only.
-//
-// The end-to-end pass through `migrateDirectory` — real files, real load, real
-// verification — lives in migrate.test.ts.
-
 import { describe, expect, test } from "vite-plus/test";
 import { isConfigRefusal } from "../config-handle.ts";
 import type { MigrationVerifyContext } from "../migrate.ts";
@@ -25,7 +9,6 @@ function withConfig(content: string) {
   return (relPath: string): string | null => (relPath === CONFIG_PATH ? content : null);
 }
 
-/** A config in the templates form, with `extra` spliced into the object. */
 function config(extra = ""): string {
   return [
     `import type { PhoebeUserConfig } from "phoebe-agent";`,
@@ -62,7 +45,6 @@ const ALL_THREE = config(
   ].join("\n"),
 );
 
-/** Run detect + apply, asserting the migration applied rather than refused. */
 function migrate(content: string): string {
   const data = m.detect("/dir", withConfig(content));
   expect(data).not.toBeNull();
@@ -187,7 +169,6 @@ describe("m005 verify", () => {
     testCommand: "npm test",
   };
 
-  /** Drive verify with two in-memory configs standing in for before and after. */
   async function runVerify(before: object, after: object): Promise<void> {
     await m.verify!({
       dir: "/dir",

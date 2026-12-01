@@ -1,18 +1,3 @@
-// The `dependencies` catalog kind (ADR 0003): the implementer half of the
-// dependency feature. The two detector kinds file one issue per bundle under
-// the `phoebe:dependencies` label; this kind works those issues one at a time
-// with its own prompt, applying the bumps the body lists, fixing what breaks,
-// and opening the PR.
-//
-// It is the `research` shape (one `issueProducerKind` call: a label, a prompt
-// and the words) declared the `sentry` way: shipped under `kinds/`, registered
-// only when a tenant names `phoebe-agent/kinds/dependencies-work`, its prompt an
-// absolute path into the engine checkout.
-//
-// It lists its own label and nothing else, and never adds the tenant's
-// `readyLabel`: a pipeline running `issues` beside this one would take the
-// ticket for its own.
-
 import { join } from "node:path";
 import type { PhoebeConfig } from "../../src/config-schema.ts";
 import type { AnyWorkKindDefinition } from "../../src/work-kinds/definition.ts";
@@ -75,8 +60,6 @@ export function createDependenciesKind(options: DependenciesKindOptions): AnyWor
     verb: "Updating dependencies for",
     unitLabel: options.label,
     listIssues: (ctx) => ctx.github.listLabeledIssues(options.label),
-    // The issue's marker, so the detector can match a PR the engine opened to
-    // the bundle it came from. The agent copies it into a PR it opens itself.
     prBodyTrailer: (issue) => {
       const marker = parseMarker(issue.body);
       return marker === null ? null : renderMarker(marker);

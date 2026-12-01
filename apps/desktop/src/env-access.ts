@@ -1,25 +1,3 @@
-// Can the container read a tenant's `.env`?
-//
-// A workspace's container runs as an unprivileged user, uid 10001
-// (templates/container/Dockerfile), and reads each tenant's `.env` through the
-// read-only mount of the workspace folder. A `.env` an operator made the usual
-// way is mode 0600 and theirs alone, so the container cannot open it. Nothing
-// says so: the supervisor finds no `GH_TOKEN`, hands the engine child nothing,
-// and the child, having no token, takes itself for the GitHub App arm and
-// reports the App's keys missing. The message names a credential arm; the
-// cause is a mode bit.
-//
-// The companion is on the host, where the file's owner, mode and ACL are plain
-// to read. So it asks, once per read of the install, for every tenant at once,
-// and says which files the container cannot open. And it can fix one: read
-// access for that one user and no other, which is how a secrets file should be
-// shared with a container. A machine with no ACL tools gets the wider `o+r`,
-// and the answer says which of the two was done.
-//
-// Only a Linux filesystem has anything to ask. A folder on Windows's own disk
-// reaches the container through Docker Desktop, which serves every file
-// readable; there the answer is nothing, and nothing is warned about.
-
 import type { TenantEnvFacts } from "phoebe-agent/contracts";
 import { defaultCommandRunner, type CommandRunner } from "../../../src/deployment-compose.ts";
 import { wslLocationOf, wslRunner } from "./wsl.ts";
@@ -27,11 +5,6 @@ import { wslLocationOf, wslRunner } from "./wsl.ts";
 /** The user every tenant's engine child runs as inside the container. */
 export const CONTAINER_UID = 10001;
 
-/**
- * One line per file: `<index>|<uid> <gid> <mode>|<acl entries for the container user>`,
- * or `<index>|missing`. `getfacl` may not be installed, and then says nothing.
- * An ACL entry the mask has cut down to nothing is not counted.
- */
 const PROBE =
   'i=0; for f in "$@"; do ' +
   'if [ -e "$f" ]; then ' +
@@ -41,7 +14,6 @@ const PROBE =
   'else echo "$i|missing"; fi; ' +
   "i=$((i+1)); done";
 
-/** Give the container's user read access, and say which way it was given. */
 const GRANT =
   `if setfacl -m u:${CONTAINER_UID}:r "$1" 2>/dev/null; then echo acl; ` +
   'elif chmod o+r "$1"; then echo mode; else echo failed; fi';
@@ -93,10 +65,7 @@ export async function probeEnvAccess(
       const access = accessOf(line);
       if (file !== undefined && access !== null && line.trim() !== "") answers.set(file, access);
     }
-  } catch {
-    // A distro that is not running, a host with no `sh`: there is nothing to
-    // say about these files, which is not the same as something being wrong.
-  }
+  } catch {}
   return answers;
 }
 
@@ -119,10 +88,6 @@ export async function grantEnvAccess(
   }
 }
 
-/**
- * `sh`, where the install's files are: inside the distro for a WSL folder, on
- * this machine for a Linux or macOS one. Null on Windows's own filesystem.
- */
 function shellFor(
   installDir: string,
   deps: EnvAccessDeps,

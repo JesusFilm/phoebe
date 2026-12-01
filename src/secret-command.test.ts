@@ -1,7 +1,3 @@
-// `phoebe secret` (#504): the argv that must never hold a value, the stdin that
-// must, the refusal an off-catalogue key gets, and the doctor run a successful
-// set triggers.
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +14,6 @@ import {
 } from "./secret-command.ts";
 import { readSecretEdits, readSecretStore, setSecret } from "./secret-store.ts";
 
-/** A pipe carrying `text`, as the shell hands one over. */
 function pipe(text: string): NodeJS.ReadStream {
   const stream = Readable.from([Buffer.from(text)]) as unknown as NodeJS.ReadStream;
   stream.isTTY = false;
@@ -201,7 +196,6 @@ describe("set, clear, ls", () => {
     expect(readSecretEdits(stateDir())).toHaveLength(1);
     expect(io.text()).not.toContain("sk-live");
     expect(io.text()).toContain("wrote ANTHROPIC_API_KEY");
-    // The set is the moment an operator wants "did it work" answered (#507 §6).
     expect(doctorRuns).toEqual([root]);
   });
 

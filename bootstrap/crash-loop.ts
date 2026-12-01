@@ -1,32 +1,3 @@
-// Crash-loop fallback for `phoebe boot` — the guard on a bad engine ref.
-//
-// The reconcile watch (reconcile.ts) will happily follow the tracked branch onto
-// any commit someone pushes, including one that dies on startup. Without a guard
-// that is an unattended container crash-looping on an unattended repo. So boot
-// keeps a small record of which engine commits actually *ran*: a SHA that dies
-// fast, repeatedly, is quarantined, and boot pins back to the last SHA that ran
-// healthily until the tracked branch moves past the bad one.
-//
-// This module is that record and the decisions over it — pure folds plus a JSON
-// file — so the whole ladder (first crash → threshold → fallback → recovery) is
-// tested without spawning an engine. The wiring (when a run ends, what to
-// materialize, what to log) lives in boot.ts; the loop that calls it is
-// supervise-fleet.ts.
-//
-// The record is deployment-global: one guard about one engine SHA for the whole
-// fleet (#60). It lives beside the shared engine checkout on the `phoebe-engine`
-// volume (`/data/engine`, default), *outside* the per-tenant `/data/repos/<owner>/<repo>`
-// namespace (#62) — the crash-loop guard judges the engine, not any tenant. It
-// survives the container restart the crash itself causes, which is its whole
-// point.
-//
-// Only a github source with a moving branch is guarded. A local mount has no
-// commit to pin, and a pinned ref means pinning — boot must not silently serve
-// different code than the operator asked for (see boot.ts's eligibility check).
-//
-// This is the only crash-loop policy there is: the engine's own self-update and
-// the shell supervisor that mirrored a copy of these decisions are gone (#44).
-
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -89,13 +60,7 @@ export type RunOutcome = {
 };
 
 /** What a finished run proved about the commit it was running. */
-export type RunVerdict =
-  /** The commit works — it lived past the healthy window, or finished its own work. */
-  | "healthy"
-  /** The commit dies on startup: the thing the fallback exists to catch. */
-  | "crash"
-  /** Nothing was proved, so the record must not move. */
-  | "inconclusive";
+export type RunVerdict = "healthy" | "crash" | "inconclusive";
 
 /**
  * Judge a finished run. The three-way answer matters: a run that neither proved
@@ -105,15 +70,9 @@ export type RunVerdict =
  * good.
  */
 export function judgeRun(run: RunOutcome, healthyMs: number = HEALTHY_RUN_MS): RunVerdict {
-  // Living past the window proves the commit boots, however the run then ended.
   if (run.elapsedMs >= healthyMs) return "healthy";
-  // Boot pulled the plug before the window was up: no verdict either way.
   if (run.requestedStop) return "inconclusive";
-  // Exiting 0 unprompted means the engine finished what it was asked to do
-  // (`--run-once`), which it could only do by booting.
   if (run.exitCode === 0) return "healthy";
-  // A signal from outside — an OOM kill, a `docker kill` — says nothing about
-  // the code either.
   if (run.exitCode === null) return "inconclusive";
   return "crash";
 }
@@ -145,9 +104,6 @@ export function recordRun(
     }
     case "crash": {
       if (state.failingSha === run.sha) return { ...state, failureCount: state.failureCount + 1 };
-      // The fallback crashing too does not exonerate the commit it is standing
-      // in for: the quarantine has to hold until the tracked ref moves past the
-      // bad SHA, so a crash of some other commit must not overwrite it.
       if (state.failingSha !== null && state.failureCount >= threshold) return state;
       return { lastGoodSha: state.lastGoodSha, failingSha: run.sha, failureCount: 1 };
     }
@@ -247,11 +203,8 @@ export type CrashGuardEvent =
       failureCount: number;
       threshold: number;
     }
-  /** A run proved its commit; it is now the fallback target. */
   | { kind: "last-good"; sha: string }
-  /** This launch is pinned to `lastGoodSha` instead of the tracked ref's tip. */
   | { kind: "fallback"; quarantinedSha: string; lastGoodSha: string; failureCount: number }
-  /** The fallback crashed too. The quarantine holds; boot is out of options. */
   | {
       kind: "fallback-crashed";
       sha: string;
@@ -259,7 +212,6 @@ export type CrashGuardEvent =
       exitCode: number | null;
       elapsedMs: number;
     }
-  /** The tracked ref moved past the quarantined commit; the pin lapses. */
   | { kind: "recovered"; quarantinedSha: string; sha: string }
   | { kind: "persist-failed"; path: string; error: unknown };
 
@@ -301,7 +253,6 @@ export type CrashGuard = {
 };
 
 export function createCrashGuard(deps: {
-  /** The record's path, resolved from the mounted config at boot. */
   statePath: string;
   onEvent?: (event: CrashGuardEvent) => void;
   threshold?: number;
@@ -318,8 +269,6 @@ export function createCrashGuard(deps: {
     try {
       writeCrashLoopState(deps.statePath, next);
     } catch (error) {
-      // In-memory bookkeeping still guards this container's life; only the
-      // across-restart half is lost.
       emit({ kind: "persist-failed", path: deps.statePath, error });
     }
   };
@@ -337,9 +286,6 @@ export function createCrashGuard(deps: {
         return pin;
       }
       if (state.failingSha !== null && state.failingSha !== targetSha) {
-        // The tracked ref has moved on, so whatever we knew about the old commit
-        // is history. Dropping it here (rather than leaving it for the next
-        // crash to overwrite) is what makes the fallback lapse exactly once.
         const quarantinedSha = state.failingSha;
         const wasQuarantined = state.failureCount >= threshold;
         persist({ lastGoodSha: state.lastGoodSha, failingSha: null, failureCount: 0 });
@@ -363,8 +309,6 @@ export function createCrashGuard(deps: {
         before.failingSha !== run.sha &&
         before.failureCount >= threshold
       ) {
-        // A crash the quarantine swallowed — this is the fallback itself dying,
-        // which reads very differently in a log to the tracked ref dying.
         emit({
           kind: "fallback-crashed",
           sha: run.sha,

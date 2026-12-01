@@ -1,21 +1,3 @@
-// The engine's side of the concurrency broker (#59) — the client half of the
-// supervisor's slot semaphore (bootstrap/slot-broker.ts).
-//
-// In a multi-tenant deployment the supervisor spawns each engine child with an
-// IPC channel and brokers a global cap on concurrently-executing work units.
-// After an engine has selected a workable unit it requests a slot, blocks until
-// the supervisor grants one, executes the whole unit (worktree + install +
-// agent + test + push) holding the slot, and releases it when the unit finishes
-// — release bracketed by the same `try/finally` that owns worktree cleanup, so
-// timeout, error, and normal completion share one leak-free release path (#72).
-// One slot per admitted unit, so a pipeline running several at once holds several.
-//
-// A standalone engine — dev / local-mount / `--run-once`, spawned without an IPC
-// channel — has no supervisor to ask and is already serialized to one unit, so
-// it runs *unbrokered*: `createSlotClient` returns null and the loop proceeds
-// exactly as it does today. The channel's presence is the only thing that
-// distinguishes the two, so the same engine binary works in both worlds.
-
 /** Message types on the supervisor↔child IPC channel. */
 export const SLOT_ACQUIRE = "phoebe:slot:acquire";
 export const SLOT_GRANTED = "phoebe:slot:granted";
@@ -102,13 +84,10 @@ function isGrant(message: unknown): boolean {
 export function createSlotClient(proc: ParentChannel): SlotClient | null {
   if (typeof proc.send !== "function" || proc.connected === false) return null;
   const send = proc.send.bind(proc);
-  /** Acquires the supervisor has not answered yet, oldest first. */
   const pending: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
   let listening = false;
 
   const onMessage = (message: unknown): void => {
-    // A grant with nothing pending is not ours to hold: drop it rather than
-    // banking permission the loop never asked for.
     if (!isGrant(message)) return;
     pending.shift()?.resolve();
     if (pending.length === 0) detach();

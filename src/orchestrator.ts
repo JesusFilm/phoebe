@@ -1,6 +1,3 @@
-// Pure selection + base-resolution logic for Phoebe's orchestrator.
-// Kept separate from main.ts so it can be unit-tested without Docker/gh.
-
 import { asBranchRef, asSha, type BranchRef, type PrNumber, type Sha } from "./branded.ts";
 import {
   REVIEWS_FAILURE_HEADING,
@@ -128,10 +125,6 @@ export function resolveWorktreeBase(
 
   const feature = featureOf?.(issue.number) ?? null;
 
-  // Where this issue starts when nothing is holding it: the feature branch for a
-  // member (#379), the default branch for everyone else. Also where a member
-  // lands once its blocker is done, since a resolved blocker leaves no stack to
-  // join.
   const ownBase = (): BaseResolution =>
     feature
       ? {
@@ -151,15 +144,7 @@ export function resolveWorktreeBase(
     }
     const blockerFeature = featureOf?.(blockerIssueNumber) ?? null;
 
-    // A dependency that crosses a feature's boundary cannot be stacked: the two
-    // branches are bound for different places, so basing either on the other
-    // would strand its work on the wrong side (#383). Both sides therefore wait
-    // — the idle log names the blocker.
     if (feature?.issueNumber !== blockerFeature?.issueNumber) {
-      // Unless the outside blocker is already done: its work is on the default
-      // branch, and the catch-up (#382) carries it onto the feature branch. A
-      // blocker *inside* a feature is never done in this sense — its work
-      // reaches the default branch only when the whole feature does.
       if (blockerFeature === null && (state.hasMergedPr || state.blockerCompleted)) {
         return ownBase();
       }
@@ -172,10 +157,6 @@ export function resolveWorktreeBase(
         stacked: true,
         blockerIssueNumber,
         blockerPrNumber: state.openPrNumber,
-        // Carried so the member's stack is floored on the feature branch rather
-        // than the default one: the bottom layer is the blocker's PR, which
-        // already targets the feature branch, and the fallback when the Stacks
-        // API cannot express the stack must not retarget off it (#376).
         ...(feature
           ? { featureIssueNumber: feature.issueNumber, featureIssueTitle: feature.title }
           : {}),
@@ -186,8 +167,6 @@ export function resolveWorktreeBase(
       return ownBase();
     }
 
-    // Work that landed outside `branchPrefix` leaves no Phoebe PR to find; a
-    // blocker issue closed as completed is the signal that it is done anyway.
     if (state.blockerCompleted) {
       return ownBase();
     }
@@ -275,13 +254,6 @@ export function selectIssue(
   processingLabel?: string,
   resolveFeatureFor?: FeatureLookup,
 ): { issue: Issue; resolution: BaseResolution } | null {
-  // Quarantined issues/research tickets (#75) are skipped for work until a human
-  // clears the label or the issue is edited (the auto-un-stick sweep). Blocked
-  // tickets (`phoebe:blocked`, #817) are skipped until a human removes that label.
-  // Already-claimed issues (carrying processingLabel) are skipped so the engine
-  // never double-picks an issue that another run is already working (#365), and
-  // landed members (carrying mergedLabel) so a member whose work is done is never
-  // handed out a second time (#485).
   const eligible = issues.filter(
     (issue) =>
       !issue.labels.includes(PHOEBE_QUARANTINE_LABEL) &&
@@ -388,12 +360,6 @@ export function shouldSkipWatermarkConflictFix(opts: {
 
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/**
- * Built per call rather than once at module load: `config` is installed by the
- * CLI *after* this module is imported (src/cli.ts imports the engine
- * statically), so reading `branchPrefix` at import time would throw before the
- * install ever happened.
- */
 const issueBranchRe = (): RegExp =>
   new RegExp(`^${escapeRegExp(config.branchPrefix)}issue-(\\d+)$`);
 
@@ -437,17 +403,9 @@ export function isPrInScope(
   if (pr.labels.includes(scopeConfig.prOptOutLabel)) {
     return false;
   }
-  // Poison-unit quarantine (#75): a unit that timed out K times is labelled and
-  // skipped for *work* (still inspected for auto-un-stick elsewhere). Reuses the
-  // existing opt-out filter mechanism; the label is a Phoebe-owned constant.
   if (pr.labels.includes(PHOEBE_QUARANTINE_LABEL)) {
     return false;
   }
-  // Two different questions, and only the first moves with `prScope`. Whether
-  // the branch is *admitted* is the scope's business; whether it is *Phoebe's
-  // own* — which is what the draft rule below turns on — stays `branchPrefix`
-  // and nothing else, so admitting another bot's prefix never reclassifies its
-  // drafts as Phoebe's (#655).
   const isPhoebe = pr.headRefName.startsWith(scopeConfig.branchPrefix);
   if (!prScopeAdmits(scopeConfig.prScope, scopeConfig.branchPrefix, pr.headRefName)) {
     return false;
@@ -849,9 +807,6 @@ export function hasNewNonPhoebeReviewActivity(opts: {
       if (comment.authorLogin === opts.phoebeLogin) {
         continue;
       }
-      // `authorLogin` and the comment's are both nullable, and two missing
-      // authors are two different nobodies — a ghost reviewer's comment on a
-      // ghost-authored PR is still feedback someone left.
       if (opts.authorLogin != null && comment.authorLogin === opts.authorLogin) {
         continue;
       }
@@ -906,11 +861,6 @@ export function buildReviewsHandledComment(opts: {
   return marker;
 }
 
-// The closed set lives in config-schema.ts (the `workKinds` field is keyed by
-// it, #300); re-exported here because the orchestrator is its historical home
-// and the module the engine reads it from. Since #303 it names only the five
-// *built-in* kinds — the registry (src/work-kinds/registry.ts) is the full,
-// per-tenant set.
 export { WORK_KIND_NAMES, type WorkKindName };
 
 /** Untagged: the engine prints it through its own tagged channel (#418). */
@@ -1014,13 +964,9 @@ export function buildInitialPrBody(opts: {
   issueNumber: number;
   commitCount: number;
   stacked?: StackedOn;
-  /** Appended last, after the commit count: a kind's own marker, say. */
   trailer?: string;
 }): string {
   const parts = [`Closes #${opts.issueNumber}`, "", "Automated PR from Phoebe.", ""];
-  // A neutral note only: whether the do-not-merge warning applies is decided
-  // after creation (native stacking may take the ordering problem over), so the
-  // warning travels as a comment on the fallback path, never in the body.
   if (opts.stacked) {
     parts.push(
       `Stacked on PR #${opts.stacked.blockerPrNumber} (blocked by #${opts.stacked.blockerIssueNumber}).`,

@@ -1,6 +1,3 @@
-// The credential leases a spawned doctor is handed (#507 §5): what crosses the
-// process boundary, and what a malformed value must not do to a run.
-
 import { describe, expect, test } from "vite-plus/test";
 import { DOCTOR_LEASE_ENV, encodeDoctorLeases, parseDoctorLeases } from "./doctor-lease.ts";
 

@@ -1,12 +1,3 @@
-// What each setting is called and what it does, in the words the config form
-// shows beside its control (config-form.tsx).
-//
-// The companion hands the form the settings as facts: a path, a type, what the
-// file says. This is the other half, the part written for a person: a name the
-// way the project settings say "Display name" rather than `label`, and one
-// sentence on what the setting decides. A path this table does not know is shown
-// as itself, so a setting the catalogue gains before this does is still a row.
-
 export type SettingCopy = {
   /** The name a person reads, over the path. */
   label: string;
@@ -15,7 +6,6 @@ export type SettingCopy = {
 };
 
 export const SETTING_COPY: Readonly<Record<string, SettingCopy>> = {
-  // ── the repository
   repoSlug: {
     label: "Repository",
     description: "The GitHub owner/repo Phoebe works, passed to every gh call.",
@@ -32,7 +22,6 @@ export const SETTING_COPY: Readonly<Record<string, SettingCopy>> = {
     label: "Branch prefix",
     description: "What every branch Phoebe pushes starts with; an issue's is <prefix>issue-<n>.",
   },
-  // ── the labels
   readyLabel: {
     label: "Ready label",
     description: "Only issues wearing this label are picked up as work.",
@@ -57,7 +46,6 @@ export const SETTING_COPY: Readonly<Record<string, SettingCopy>> = {
     label: "Hands-off label",
     description: "Pull requests wearing this label are left out of every scan.",
   },
-  // ── the commands
   installCommand: {
     label: "Install command",
     description: "Installs dependencies in each worktree before the agent runs.",
@@ -74,7 +62,6 @@ export const SETTING_COPY: Readonly<Record<string, SettingCopy>> = {
     label: "Ready command",
     description: "The all-in-one gate the agent runs before it pushes.",
   },
-  // ── how issues are read
   blockedByPattern: {
     label: "Blocked-by pattern",
     description:
@@ -90,7 +77,6 @@ export const SETTING_COPY: Readonly<Record<string, SettingCopy>> = {
     description:
       "The heading the reviews agent puts on its summary comment. Phoebe finds the summary by it, so it has to be unique.",
   },
-  // ── which pull requests are in scope
   prScope: {
     label: "Pull request scope",
     description:
@@ -106,7 +92,6 @@ export const SETTING_COPY: Readonly<Record<string, SettingCopy>> = {
     description:
       "Whether the conflicts kind keeps a live feature branch up to date with the default branch.",
   },
-  // ── the agent
   defaultProvider: {
     label: "Provider",
     description: "Which agent CLI does the work: claude (the default), cursor or codex.",
@@ -128,7 +113,6 @@ export const SETTING_COPY: Readonly<Record<string, SettingCopy>> = {
     label: "Unproductive runs before quarantine",
     description: "How many runs in a row may end with nothing to show before a unit is set aside.",
   },
-  // ── the deployment
   "engine.source": {
     label: "Engine source",
     description:

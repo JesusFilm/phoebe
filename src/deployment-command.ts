@@ -1,12 +1,3 @@
-// The literal-command lifecycle path (#189/#261) — the second arm of `phoebe
-// start` / `phoebe stop`, taken when the config carries a `deployment` block.
-//
-// Where deployment-compose.ts knows the scaffolded Compose layout, this module
-// knows nothing about the runtime: it reads the operator's literal strings off
-// the config and hands them to `/bin/sh -c`. Exit code 0 is success, anything
-// else is a failure — the only contract that holds across podman, systemd, and
-// a hand-rolled compose invocation alike.
-
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -32,7 +23,6 @@ export const LIFECYCLE_SHELL = "/bin/sh";
 /** Which config string a lifecycle step is running. */
 export type LifecycleField = "startCommand" | "stopCommand" | "stopNowCommand";
 
-/** Present participle for the announce line, so the field is the only argument. */
 const LIFECYCLE_VERB: Record<LifecycleField, string> = {
   startCommand: "Starting",
   stopCommand: "Stopping",
@@ -118,11 +108,6 @@ export async function runLifecycleStep(opts: {
   if (result.code !== 0) throw lifecycleFailureError(opts.field, opts.command, result);
 }
 
-/**
- * Failure for a non-zero literal command. Names the config field so the
- * operator knows which string to fix; there is no captured output to quote
- * (stdio was inherited, so they have already seen it).
- */
 function lifecycleFailureError(
   field: LifecycleField,
   command: string,

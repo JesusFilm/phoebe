@@ -1,10 +1,3 @@
-// Pipeline enumeration (#417): the answer the bootstrapper gets when it asks a
-// materialized engine checkout which pipelines a tenant declares. The cases that
-// matter are the fingerprint's two halves — what must move it (a cadence edit,
-// a kind gained) and what must never (the hot `disabled` and `priority` knobs
-// at any depth) — plus the paths where enumeration is the first thing to fail:
-// a kind two pipelines both claim, and a custom kind module that will not load.
-
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,7 +20,6 @@ function userConfig(overrides: Partial<PhoebeUserConfig> = {}): PhoebeUserConfig
   };
 }
 
-/** Enumerate a user config the way the subcommand does, minus the file I/O. */
 async function enumerate(overrides: Partial<PhoebeUserConfig> = {}, configDir = process.cwd()) {
   return await enumeratePipelines(
     resolveConfig(userConfig(overrides), { dataBase: "/tmp/phoebe-test" }),
@@ -35,7 +27,6 @@ async function enumerate(overrides: Partial<PhoebeUserConfig> = {}, configDir = 
   );
 }
 
-/** A kind module on disk, as a tenant declares it: `nudge: "./nudge.ts"`. */
 function kindModule(source: string): { dir: string; path: string } {
   const dir = mkdtempSync(join(tmpdir(), "phoebe-enumerate-"));
   const path = join(dir, "nudge.ts");
@@ -100,7 +91,6 @@ describe("enumeratePipelines", () => {
     expect(after.map((pipeline) => pipeline.fingerprint)).toEqual(
       before.map((pipeline) => pipeline.fingerprint),
     );
-    // The knobs still arrive — hot means "act without relaunching", not "hide".
     expect(after[1]).toMatchObject({ name: "intake", disabled: true, priority: 5 });
   });
 
@@ -196,7 +186,6 @@ describe("enumeratePipelines", () => {
       },
     });
     expect(pipelines.map((pipeline) => [pipeline.name, pipeline.kinds])).toEqual([
-      // `work` also owns the built-ins no pipeline claimed.
       ["work", ["conflicts", "issues", "research"]],
       ["intake", ["reviews"]],
     ]);

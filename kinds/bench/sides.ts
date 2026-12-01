@@ -1,16 +1,3 @@
-// The two sides a bench compares (#989): what the default branch runs the
-// `issues` kind with, and what the PR head would. Each side is a prompt, read
-// as text through git, and the `issues` provider, model and effort, read by
-// evaluating that commit's governing config in a child process.
-//
-// Paths. The deployment reads its config and prompts from its runtime root,
-// and the repository may track them somewhere else (the dogfood's live in
-// `.phoebe/`, its prompts one level up). A runtime-root path is looked for in
-// the repository under two prefixes, in order: where the runtime root sits in
-// its own git work tree, when it is in one, and the repository root, the
-// layout the observer's PR proposals assume. A side whose tree tracks none of
-// them has nothing a PR could change, so it takes the deployment's own.
-
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
@@ -24,7 +11,6 @@ import { SKILLS_DIR } from "../../src/skill-lock.ts";
 /** The child script that evaluates one config. */
 export const READ_SETTINGS_SCRIPT = join(import.meta.dirname, "read-settings.ts");
 
-/** How long one config evaluation may take before it is killed. */
 const SETTINGS_TIMEOUT_MS = 120_000;
 
 /** What the child hands back: the `issues` settings a tree's config resolves to. */
@@ -154,7 +140,6 @@ export function unmeasuredPaths(changed: readonly string[]): string[] {
   );
 }
 
-/** A runtime-root-relative path under a repository prefix, or `null` when it leaves the repository. */
 function underPrefix(prefix: string, path: string): string | null {
   if (isAbsolute(path)) return null;
   const joined = posix.normalize(posix.join(prefix, path.split(sep).join("/")));
@@ -164,16 +149,12 @@ function underPrefix(prefix: string, path: string): string | null {
 
 export function resolveSides(opts: {
   git: GitRunner;
-  /** The hub clone: every commit both sides name is in it. */
   hub: string;
   runtimeRoot: string;
-  /** The deployment's config file, relative to the runtime root. */
   configFile: string;
-  /** The deployment's `issues` prompt, as its config names it. */
   promptFile: string;
   mainSha: string;
   prSha: string;
-  /** Somewhere to export trees into; emptied of them before this returns. */
   scratch: string;
   env: NodeJS.ProcessEnv;
   providerEnv: PhoebeConfig["providerEnv"];
@@ -205,7 +186,6 @@ export function resolveSides(opts: {
   }
   const prefixes = [...new Set([gitPrefix, ""].filter((p): p is string => p !== null))];
 
-  /** The first repository path a runtime-root path has at `sha`, or `null`. */
   const repoPathAt = (sha: string, path: string): string | null => {
     for (const prefix of prefixes) {
       const candidate = underPrefix(prefix, path);
@@ -214,7 +194,6 @@ export function resolveSides(opts: {
     return null;
   };
 
-  /** Export `sha`'s tree without a `.git` that leads back to the hub. */
   const exportTree = (sha: string, dir: string): void => {
     mkdirSync(dir, { recursive: true });
     const tar = `${dir}.tar`;
@@ -247,8 +226,6 @@ export function resolveSides(opts: {
         );
       }
       const settings = parseTreeSettings(result.stdout, `${configPath} at ${sha.slice(0, 12)}`);
-      // The prompt path is reported as a path in the tree, so it can be read
-      // through git; anything outside the tree is the deployment's own disk.
       const rel = relative(tree, settings.promptFile);
       return {
         ...settings,
@@ -266,7 +243,6 @@ export function resolveSides(opts: {
   const configPath =
     repoPathAt(opts.mainSha, opts.configFile) ?? repoPathAt(opts.prSha, opts.configFile);
 
-  /** One side, before the fallbacks the other side supplies. */
   const sideAt = (
     sha: string,
     label: string,
@@ -300,8 +276,6 @@ export function resolveSides(opts: {
   };
   const pr = sideAt(opts.prSha, "pr");
   if (pr.prompt === null && pr.outside !== null) {
-    // A PR's config naming a file on the deployment's own disk is not read: the
-    // label vouches for the PR's code, not for what it may point a trial at.
     opts.log(`the PR's config names a prompt outside its tree (${pr.outside}); main's is used.`);
   }
   return {

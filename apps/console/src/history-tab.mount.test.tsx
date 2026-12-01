@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-// The History tab with a reader behind it (#931): the list newest first as the
-// page holds it, each filter sent as a query rather than applied to the page,
-// a row opening the drawer, each kind of cost with its line, "show more", a
-// deployment too old to serve history, and an export that walks every page
-// under the active filters (#992).
 
 import { act } from "react";
 import type { ReactElement } from "react";
@@ -42,7 +37,6 @@ async function mount(element: ReactElement): Promise<HTMLElement> {
   return box;
 }
 
-/** A reader that answers each ask with the next fetch, and remembers what it was asked. */
 function reader(...answers: (HistoryFetch | Error)[]): {
   read: HistoryReader;
   asked: HistoryQuery[];
@@ -239,7 +233,6 @@ describe("the drawer", () => {
 
 describe("export", () => {
   test("walks every page under the active filters, shows progress, then saves the file and its count", async () => {
-    // The tab's own pages come back at once; each export page waits to be let go.
     const asked: HistoryQuery[] = [];
     const held: Array<(fetch: HistoryFetch) => void> = [];
     const drawn: HistoryFetch = {
@@ -295,7 +288,6 @@ describe("export", () => {
     );
     expect(box.textContent).toContain("Saved 3 units as CSV.");
     expect(exportButton.disabled).toBe(false);
-    // The drawn list is the tab's own: the export added nothing to it.
     expect(rows(box)).toHaveLength(1);
   });
 

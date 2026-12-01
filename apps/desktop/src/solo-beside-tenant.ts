@@ -1,33 +1,3 @@
-// A tenant's folder given a deployment of its own, beside the tenant config it
-// already carries.
-//
-// A folder that is a workspace child has `phoebe.config.ts` and nothing to run
-// it with: the container is the workspace root's. It can also be a deployment
-// in its own right, the way this repository is: the deployment's files sit in
-// `.phoebe/` under the folder.
-//
-// Two deployments must not mean two configs. This used to copy the tenant's
-// top-level settings onto the scaffolded config and leave both files standing,
-// and the two drifted from the first edit: the copy had no pipelines, no kind
-// tuning, nothing nested, and nothing compared them afterwards. So the config
-// moves instead (#663). The tenant's `phoebe.config.ts` goes into `.phoebe/`
-// whole, where the new deployment reads it, and the root is left a pointer that
-// sends the workspace to the same file (docs/configuration.md → One config for a
-// repo deployed two ways).
-//
-// A move is refused where it would break the tenant, and the old copy is made
-// in its place, with a line saying why and what is left to do by hand:
-//
-//   - `.phoebe/phoebe.config.ts` was already there. It is somebody's.
-//   - The config names a file relative to itself. One directory down, the same
-//     words name a different file.
-//   - It already names a `configDir` that is not `.phoebe`.
-//   - The workspace above is on an older `phoebe-agent` than this companion,
-//     and may hold a tenant whose root has no `repoSlug`.
-//
-// Every step leaves an existing file alone the way `init` does, so running it
-// twice changes nothing.
-
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { InitScaffoldOutcome, VerbIo } from "phoebe-agent/contracts";
@@ -45,23 +15,14 @@ import { NESTED_DEPLOYMENT_DIR } from "./deployment-dir.ts";
 import { tenantFilesOf } from "./tenant-files.ts";
 import { workspaceBlockOf } from "./workspace-children.ts";
 
-/** The settings a tenant config may hold that a copied deployment should hold too. */
 const CARRIED = SETTINGS.filter(
   (setting) => setting.envOnly !== true && !setting.path.includes("."),
 ).map((setting) => setting.path);
 
-/**
- * What the scaffold says that a tenant config has no reason to: which engine
- * the deployment runs and where its own faults are reported. A workspace reads
- * neither from a child, so a moved config gains them from the scaffold unless it
- * already says otherwise.
- */
 const DEPLOYMENT_FIELDS = ["engine", "reporting"] as const;
 
-/** `./x` or `../x` in a string: an import, a custom kind's module, a prompt. */
 const RELATIVE_SPECIFIER = /["'`](\.{1,2}\/[^"'`]*)["'`]/;
 
-/** How far above the folder its workspace root is looked for. */
 const WORKSPACE_SEARCH_DEPTH = 3;
 
 const NESTED_CONFIG = `${NESTED_DEPLOYMENT_DIR}/${TENANT_CONFIG_FILE}`;
@@ -93,10 +54,8 @@ const REAL_FS: SoloBesideTenantFs = {
 };
 
 export function initSoloBesideTenant(opts: {
-  /** The tenant's folder. */
   install: string;
   io: VerbIo;
-  /** The pin the scaffolded image installs: the companion's own version. */
   cliVersion: string;
   deps?: InitDeps;
   fs?: SoloBesideTenantFs;
@@ -110,11 +69,8 @@ export function initSoloBesideTenant(opts: {
   }
   const nested = path.join(opts.install, NESTED_DEPLOYMENT_DIR);
   const soloPath = path.join(nested, TENANT_CONFIG_FILE);
-  // Asked before the scaffold writes one: a config that was already there is
-  // somebody's, and one this run made is ours to fill.
   const hadNestedConfig = fs.exists(soloPath);
 
-  // 1. The deployment's files, under the folder rather than in it.
   opts.io.stdout(`[phoebe] init ${nested}`);
   const outcome = runInit({
     targetDir: nested,
@@ -126,11 +82,9 @@ export function initSoloBesideTenant(opts: {
   for (const file of outcome.updated) opts.io.stdout(`  updated  ${file}`);
   for (const file of outcome.skipped) opts.io.stdout(`  kept     ${file}`);
 
-  // 2. One config for both deployments.
   const tenantSource = fs.read(tenantConfigPath);
   const governing = tenantFilesOf(opts.install, { exists: fs.exists, read: fs.read }).configPath;
   if (governing !== tenantConfigPath) {
-    // Already a pointer: a second run, or a folder set up by hand.
     opts.io.stdout(`  kept     ${TENANT_CONFIG_FILE}: it already points at ${NESTED_CONFIG}`);
   } else {
     const blocker = hadNestedConfig
@@ -139,16 +93,8 @@ export function initSoloBesideTenant(opts: {
     const moved: MoveResult =
       blocker === null ? moveConfig(tenantSource, fs.read(soloPath)) : { ok: false };
     if (moved.ok) {
-      // The copy under `.phoebe/` first and the pointer second, so the tenant's
-      // only whole config is never the file at risk: a write that fails here
-      // leaves the root as it was. The pointer is the one that can fail alone,
-      // on a root file this user may read and not write. That is not thrown.
-      // The run would stop with two configs, no word about either, and the
-      // `.env` below never copied; it is reported like any other move that did
-      // not happen, and the run goes on.
       fs.write(soloPath, moved.content);
       const fault = faultOf(() => fs.write(tenantConfigPath, POINTER_SOURCE));
-      // Moved only if the root gave it up. Otherwise it is a copy, and says so.
       opts.io.stdout(
         `  ${fault === null ? "moved " : "copied"}   ${TENANT_CONFIG_FILE} into ${NESTED_CONFIG}`,
       );
@@ -172,8 +118,6 @@ export function initSoloBesideTenant(opts: {
     } else {
       const why = blocker ?? `it could not be edited (${moved.reason ?? "unknown"})`;
       copySettings({ tenantSource, tenantConfigPath, soloPath, outcome, fs, io: opts.io });
-      // A config that was already under `.phoebe/` is the layout as someone
-      // left it, not a fault. Anything else is a move that did not happen.
       const say = hadNestedConfig ? opts.io.stdout : opts.io.stderr;
       say(`  left     ${TENANT_CONFIG_FILE} where it is: ${why}.`);
       say(
@@ -183,7 +127,6 @@ export function initSoloBesideTenant(opts: {
     }
   }
 
-  // 3. The tenant's `.env`, where both will read it from now on.
   const rootEnv = path.join(opts.install, TENANT_ENV_FILE);
   const nestedEnv = path.join(nested, TENANT_ENV_FILE);
   if (fs.exists(rootEnv) && !fs.exists(nestedEnv)) {
@@ -194,7 +137,6 @@ export function initSoloBesideTenant(opts: {
   return outcome;
 }
 
-/** Run `step`; answer what it threw, in a line, or null when it threw nothing. */
 function faultOf(step: () => void): string | null {
   try {
     step();
@@ -204,7 +146,6 @@ function faultOf(step: () => void): string | null {
   }
 }
 
-/** Why the tenant's config cannot move into `.phoebe/`, or null when it can. */
 function moveBlocker(opts: {
   tenantSource: string;
   install: string;
@@ -231,11 +172,6 @@ function moveBlocker(opts: {
 
 type MoveResult = { ok: true; content: string; added: string[] } | { ok: false; reason?: string };
 
-/**
- * The tenant's config as the deployment in `.phoebe/` runs it: every word of
- * it, less a `configDir` (the pointer says that now), plus the scaffold's
- * deployment fields where the tenant had none.
- */
 function moveConfig(tenantSource: string, scaffoldSource: string): MoveResult {
   const removed = editConfigRemoveField(tenantSource, "configDir");
   if (!removed.ok) return removed;
@@ -252,13 +188,6 @@ function moveConfig(tenantSource: string, scaffoldSource: string): MoveResult {
   return { ok: true, content, added };
 }
 
-/**
- * The copy a refused move falls back to, and what this did before pointers: the
- * tenant's plain top-level settings onto the scaffolded config, and the tenant
- * entry told where the shared folder is. Only literals move, and only onto a
- * field the scaffold left at its placeholder or never wrote — a value already
- * there is somebody's.
- */
 function copySettings(opts: {
   tenantSource: string;
   tenantConfigPath: string;
@@ -275,7 +204,6 @@ function copySettings(opts: {
     const from = editConfigGetField(tenantSource, key);
     if (!from.ok || !from.found || from.literal === undefined || from.literal === null) continue;
     const at = editConfigGetField(soloSource, key);
-    // A config that was already here keeps every value it has.
     if (at.ok && at.found && !scaffolded) continue;
     const set = editConfigSetField(soloSource, key, from.literal);
     if (!set.ok) {
@@ -304,17 +232,6 @@ function copySettings(opts: {
   }
 }
 
-/**
- * The workspace root above `install`, when its image is pinned to a
- * `phoebe-agent` older than this companion.
- *
- * A pointer is read by the workspace's bootstrapper, which is the version its
- * image was built from, and one that predates pointers holds the tenant for a
- * missing `repoSlug`. The companion cannot ask a container what it understands,
- * but it does know its own version reads them. So a workspace at or past that
- * version is safe, one behind it is not known to be, and a root this cannot find
- * or cannot read a pin from is not second-guessed.
- */
 function olderWorkspaceAbove(
   install: string,
   cliVersion: string,
@@ -345,7 +262,6 @@ function olderWorkspaceAbove(
   return null;
 }
 
-/** `1.2.3` as numbers, or null for anything that is not a plain release. */
 function versionOf(version: string): [number, number, number] | null {
   const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
   return match === null ? null : [Number(match[1]), Number(match[2]), Number(match[3])];

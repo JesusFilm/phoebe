@@ -1,10 +1,3 @@
-// The npm family of native rows, replayed against output recorded from the
-// real tools (fixtures/*.json): pnpm 12, npm 11, yarn 1 and yarn 4, each over
-// one project with workspaces and one without. pnpm's workspace fixture is
-// this repository. Each fixture holds the manifests and lockfiles the tools
-// saw and what every command printed; the replay writes the files into a
-// fresh directory and answers a command only with what was recorded for it.
-
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -69,7 +62,6 @@ async function listed(row: Row, manifest: Manifest) {
   return result.value;
 }
 
-/** The audit's findings without their ancestors, which the tests below check on their own. */
 async function audited(row: Row, manifest: Manifest) {
   return (await auditedWithPaths(row, manifest)).map(({ package: pkg, version, advisory }) => ({
     package: pkg,
@@ -84,19 +76,15 @@ async function auditedWithPaths(row: Row, manifest: Manifest) {
   return result.value;
 }
 
-/** The three-package workspace npm, yarn 1 and yarn 4 were all recorded over. */
 const WORKSPACE_LIST = [
   { package: "minimist", current: "1.2.5", depType: "dev", workspace: "package.json" },
   { package: "lodash", current: "4.17.20", depType: "prod", workspace: "packages/a/package.json" },
-  // packages/b asks for ^4.17.21, so it gets its own lodash rather than the hoisted one.
   { package: "lodash", current: "4.18.1", depType: "prod", workspace: "packages/b/package.json" },
   { package: "ms", current: "2.1.2", depType: "dev", workspace: "packages/b/package.json" },
 ];
 
-/** The single project every manager was recorded over: an alias, and each section. */
 const SINGLE_LIST = [
   { package: "lodash", current: "4.17.20", depType: "prod", workspace: "package.json" },
-  // `"left-pad": "npm:pad-left@2.1.0"` lists the package deps.dev knows.
   { package: "pad-left", current: "2.1.0", depType: "prod", workspace: "package.json" },
   { package: "minimist", current: "1.2.5", depType: "dev", workspace: "package.json" },
   { package: "ms", current: "2.1.2", depType: "optional", workspace: "package.json" },
@@ -138,7 +126,6 @@ describe("pnpm row", () => {
       depType: "prod",
       workspace: "apps/desktop/package.json",
     });
-    // Both apps depend on `phoebe-agent` through `workspace:*`, which no registry serves.
     expect(deps_.map((d) => d.package)).not.toContain("phoebe-agent");
     expect(new Set(deps_.map((d) => d.workspace)).size).toBe(3);
     expect(logged).toEqual([]);
@@ -194,7 +181,6 @@ describe("npm row", () => {
       "packages/a/package.json",
       "packages/b/package.json",
     ]);
-    // packages/a's `"@fx/b": "*"` is the sibling workspace package, not a registry one.
     expect(await listed(row, manifest)).toEqual(WORKSPACE_LIST);
   });
 
@@ -208,7 +194,6 @@ describe("npm row", () => {
       version: "4.17.20",
       advisory: { id: "GHSA-35jh-r3h4-6jhm", severity: "high", fixedIn: "4.17.21" },
     });
-    // `>=4.0.0 <=4.17.23` names the last bad version and no fix.
     expect(findings).toContainEqual({
       package: "lodash",
       version: "4.17.20",

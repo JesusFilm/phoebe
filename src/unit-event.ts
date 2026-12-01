@@ -1,38 +1,7 @@
-// Per-repo observability (#73) — the `UnitEvent` rail and `status.json` snapshot.
-//
-// With N repos multiplexed into one container, every line must be attributable
-// per repo. The chosen shape is per-tenant-tagged stdout, host-collected, so the
-// container stays log-stateless (no on-disk logs, no rotation): every Phoebe
-// line is `[<deployment>:<slug>:<pipeline>]`, even in solo single-tenant mode —
-// one grammar for any host parser, and the un-attributable bare `[phoebe]` is
-// eliminated.
-//
-// The pipeline segment arrived with #418, when a tenant became several engine
-// processes rather than one. It is on every line including the implicit `work`
-// pipeline's, so the grammar has one shape rather than two — a host parser matching
-// the tag has to match it as a prefix, not as a fixed string.
-//
-// The deployment segment replaced a constant `phoebe` with #686: two deployments
-// feeding one collector stay apart, and the agent a pipeline spawns opens its
-// lines with the same bracket (src/providers/run-agent.ts), so one pipeline's
-// story is one prefix.
-//
-// Two concerns, one file each (#73 Decision 4): stdout is the append-only event
-// *history* (ephemeral in-container); `status.json` is the current-state
-// *snapshot* the supervisor's `phoebe list` reads (#63). A single
-// `emitUnitEvent()` chokepoint does both — print the tagged line and refresh the
-// fixed-size snapshot — and is also the seam #72's timeout and #75's quarantine
-// emit through (no new channel). The durable record of a timeout/quarantine is a
-// GitHub marker on the unit itself (src/orchestrator.ts), not anything on disk.
-
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CurrentUnit, StatusSnapshot, UnitRef } from "./contracts/status-snapshot.ts";
 
-// The snapshot shape and the unit vocabulary inside it live in contracts (#528):
-// every reader of a deployment report handles a raw `status.json`, and a
-// renderer cannot load this file — it writes one. Re-exported so the ~20 callers
-// that import these types from the module that writes them stay unchanged.
 export type { CurrentUnit, StatusSnapshot, UnitRef } from "./contracts/status-snapshot.ts";
 
 /** Snapshot filename inside a pipeline's own dir under `state/` (#62/#63/#418). */
@@ -287,7 +256,6 @@ export function readStatus(path: string): StatusSnapshot | null {
         },
       ]
     : [];
-  // A unit an engine before #928 admitted has no provider, model or effort.
   const currentUnits = (parsed.currentUnits ?? legacy).map(
     (current: Partial<CurrentUnit> & Pick<CurrentUnit, "unit" | "startedAt">): CurrentUnit => ({
       unit: current.unit,

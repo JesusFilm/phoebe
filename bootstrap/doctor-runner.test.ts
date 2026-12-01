@@ -1,7 +1,3 @@
-// The bootstrapper's doctor runs (#507 §4-§7, #534): when a run happens, what
-// happens when two things ask at once, and what the deployment report's doctor
-// section says at each step.
-
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,11 +22,8 @@ const healthy: DoctorReport = {
 type Harness = {
   runner: DoctorRunner;
   sections: Array<Omit<DoctorSection, "updatedAt">>;
-  /** The triggers `run` was actually called with, in order. */
   runs: string[];
-  /** Answer the run that is in flight. */
   settle: (result: DoctorRunResult) => void;
-  /** Fire the armed schedule timer. */
   fireSchedule: () => void;
   armedFor: () => number | null;
   advance: (ms: number) => void;
@@ -51,7 +44,6 @@ function harness(): Harness {
     onSection: (section) => sections.push(structuredClone(section)),
     now: () => clock,
     scheduleMs: DOCTOR_SCHEDULE_MS,
-    // A fixed place in the jitter window, so the arming assertions are exact.
     jitter: () => 0.5,
     setTimer: (ms, fire) => {
       armed = { ms, fire };
@@ -90,7 +82,6 @@ const last = <T>(items: T[]): T => {
   return item;
 };
 
-/** Let the runner's promise chain settle. */
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("the triggers", () => {
@@ -102,8 +93,6 @@ describe("the triggers", () => {
     h.runner.noteFleetUp();
     await flush();
     expect(h.runs).toEqual(["boot"]);
-    // A console can say "running since" the moment the child is spawned, not
-    // five minutes later when it answers.
     expect(last(h.sections).running).toEqual({
       since: "2026-05-05T00:00:00.000Z",
       trigger: "boot",
@@ -134,7 +123,6 @@ describe("the triggers", () => {
 
     h.runner.noteReconcile();
     await flush();
-    // Nothing runs against a fleet that is halfway between two engines.
     expect(h.runs).toEqual(["boot"]);
 
     h.runner.noteFleetUp();
@@ -159,7 +147,6 @@ describe("the triggers", () => {
     await flush();
     expect(h.runs).toEqual(["boot", "reconcile"]);
     h.settle({ outcome: "ok", report: healthy });
-    // The asker's receipt carries the result of the run their trigger joined.
     await expect(receipt).resolves.toEqual({ outcome: "ok", report: healthy });
   });
 
@@ -234,7 +221,6 @@ describe("the doctor section", () => {
     expect(section.at).toBe("2026-05-05T00:01:30.000Z");
     expect(section.trigger).toBe("request");
     expect(section.by).toBe("ops@example.com");
-    // The run is over: nothing is running, and nothing failed.
     expect(section.running).toBeUndefined();
     expect(section.lastAttempt).toBeUndefined();
   });
@@ -258,8 +244,6 @@ describe("the doctor section", () => {
       at: "2026-05-05T06:00:00.000Z",
       outcome: "timed-out",
     });
-    // The age is the last *report's*, not the last attempt's: a doctor that
-    // stopped answering must not look like one that just answered.
     expect(section.report).toEqual(healthy);
     expect(section.at).toBe("2026-05-05T00:00:00.000Z");
     expect(section.trigger).toBe("boot");
@@ -321,7 +305,6 @@ describe("the kill backstop", () => {
 });
 
 describe("spawnDoctor", () => {
-  /** A stand-in for the bootstrapper's own entry: whatever `body` prints is doctor's. */
   function fakeDoctor(body: string): string {
     const dir = mkdtempSync(join(tmpdir(), "phoebe-doctor-child-"));
     const entry = join(dir, "doctor.mjs");
@@ -365,7 +348,6 @@ describe("spawnDoctor", () => {
     expect(result.outcome === "ok" && result.report.checks[0]!.detail).toBe(
       '{"acme/widget":"ghs_leased"}',
     );
-    // The supervisor's own env is not a lease book.
     expect(process.env["PHOEBE_DOCTOR_LEASES"]).toBeUndefined();
   });
 

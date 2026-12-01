@@ -1,22 +1,3 @@
-// The dependency tickets the stranded sweep parked under `phoebe:blocked`
-// (#862). When every bump in a bundle drops, the implementer opens no PR. It
-// comments on the issue with the `## Dropped` section and the blocked marker,
-// and the sweep swaps the claim for `phoebe:blocked` rather than re-arming the
-// ticket until it is quarantined as unproductive.
-//
-// The detector reads those comments for two things:
-//
-//   - the failures. With no PR, the comment is the only record that the bumps
-//     dropped, so each one counts toward the two-failure stop like a PR's;
-//   - the way back. A ticket parked only because its releases were too new
-//     needs nobody: the bumps pass once they age. A later scan that still
-//     plans the bundle lifts the label, which bounds the retries to one per
-//     scan. So does a scan that refreshes the bundle, because the run that
-//     parked it worked a set of bumps the ticket no longer holds. That scan
-//     lifts the label before it saves the new body (#900). Nothing but the
-//     body's fingerprint says a refresh is owed, so a body saved on a ticket
-//     that then stayed parked would never be released.
-
 import { PHOEBE_BLOCKED_LABEL, hasBlockedMarker } from "../../src/blocked.ts";
 import type { MentioningIssue } from "../../src/github-client.ts";
 import type { WorkKindCtx } from "../../src/work-kinds/definition.ts";
@@ -86,13 +67,11 @@ export function parkedRecords(parked: readonly ParkedIssue[]): DroppedRecord[] {
   return parked.flatMap((issue) => issue.comments.map((body) => ({ number: issue.number, body })));
 }
 
-/** The bumps the newest comment with a `## Dropped` section listed, or none. */
 function lastDropped(issue: ParkedIssue) {
   for (let i = issue.comments.length - 1; i >= 0; i--) {
     const body = issue.comments[i]!;
     const dropped = parseDropped(body);
     if (dropped.length > 0) return dropped;
-    // A newer blocked run without drops ends the search: a person has to act (#817).
     if (hasBlockedMarker(body)) return [];
   }
   return [];

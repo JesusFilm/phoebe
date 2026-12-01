@@ -1,7 +1,3 @@
-// `defineConfig` is a strict identity function — a typing helper only. It must
-// return its input by reference and accept the bootstrapper-only `engine` and
-// `workspace` fields.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { PhoebeUserConfig } from "../src/config-schema.ts";
 import { defineConfig } from "./define-config.ts";

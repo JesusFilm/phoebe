@@ -1,6 +1,3 @@
-// The hash router. Total by design: a hash the console does not answer is
-// home, never a throw and never a blank screen.
-
 import { describe, expect, test } from "vite-plus/test";
 import { ADD_HREF, HOME_HREF, parseRoute, SETTINGS_HREF, SETUP_HREF, STATS_HREF } from "./route.ts";
 
@@ -68,7 +65,6 @@ describe("a remote route (map #690)", () => {
       tab: null,
       console: true,
     });
-    // A workspace child's lines: the slug is one segment, encoded.
     expect(remoteConsoleHref("dep_YT", "JesusFilm/phoebe")).toBe(
       "#/r/dep_YT/console/JesusFilm%2Fphoebe",
     );

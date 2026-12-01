@@ -1,12 +1,3 @@
-// The config seam contract, guarding the shipped defaults: engine-body source
-// (everything under src/ except the config layer itself and tests) and the
-// in-package default prompts are repo-agnostic. They must not mention the
-// reference consumer (youtube-studio) or its dev toolchain (`vp`), and the
-// engine body must never repeat the resolved config's literal values — those
-// belong to the config layer (config-schema.ts + phoebe.config.ts), so every
-// call site reads them through `config.*` and retargeting Phoebe at another
-// repo remains an edit to one file.
-
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
@@ -16,10 +7,6 @@ import { config } from "./resolved-config.ts";
 const srcDir = join(import.meta.dirname, ".");
 const promptsDir = join(import.meta.dirname, "..", "prompts");
 
-// Files that legitimately define, resolve, load, or fixture the shipped
-// defaults. Excluded from the "engine body" that must not repeat config
-// literals — the config layer, the loader/env-overlay, and the test-time
-// installer all touch the config values by design.
 const CONFIG_LAYER_FILES = new Set([
   "config-schema.ts",
   "resolved-config.ts",
@@ -55,9 +42,6 @@ function shippedDefaultFiles(): string[] {
 }
 
 describe("config seam", () => {
-  // Strings that would bake the reference consumer's repo or toolchain into
-  // the shipped defaults. Word-bounded so in-word substrings (youtuber,
-  // jesusfilmxyz, viewport) do not trip the guard.
   const repoSpecificPatterns = [
     {
       name: "youtube",
@@ -91,9 +75,6 @@ describe("config seam", () => {
 
   const repoLiterals = [config.repoSlug, config.repoUrl, config.readyLabel, config.branchPrefix];
 
-  // Two fixed paths of the deployment API (map #690) carry the product's name
-  // followed by a slash, which is also the default branch prefix. They name a
-  // URL and a socket, not a branch, so they are taken out before the scan.
   const PATH_LITERALS = ["/.well-known/phoebe/deployment", "/var/run/phoebe/api.sock"];
 
   test("engine body never mentions the config's repo-specific literals", () => {
@@ -114,8 +95,6 @@ describe("config seam", () => {
   });
 
   test("engine defaults include every field the config layer knows about", () => {
-    // Sanity: catch a new PhoebeConfig field being added without a default —
-    // `resolveConfig` would then leave it undefined at runtime.
     for (const key of Object.keys(CONFIG_DEFAULTS)) {
       expect(config[key as keyof typeof config]).toBeDefined();
     }

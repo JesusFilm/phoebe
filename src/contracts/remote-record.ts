@@ -1,15 +1,3 @@
-// What the companion keeps and emits about a **remote** — one paired record of
-// one deployment reached over the deployment API (map #690; decided in #697
-// and #699). Types only, like the rest of contracts; the supervisor that
-// produces them is apps/desktop, the pure state machine behind the
-// reachability words is apps/console/src/reachability.ts, and the bridge
-// between them is `remotes` in desktop-bridge.ts.
-//
-// **Route** is the word for one way of reaching a deployment. `local` is a
-// folder on this machine read over compose exec; `remote` is one of these,
-// read over the API. A deployment can have both, keyed on its `deploymentId`,
-// and the companion draws both.
-
 import type { AlertMessage } from "./alerts.ts";
 import type { StoredReport } from "./local-report.ts";
 import type { RemoteScope, SessionRow } from "./remote-protocol.ts";

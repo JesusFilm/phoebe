@@ -1,25 +1,3 @@
-// The `dependency-updates` catalog kind (ADR 0003): the daily detector. It
-// finds what is outdated across every source it is given, applies the
-// maturity and grouping policy, and files one issue per bundle under the
-// routing label, which the `dependencies` kind works.
-//
-// It ships in the engine and registers only when a tenant declares it
-// (`path: "phoebe-agent/kinds/dependency-updates"`), so it may value-import
-// engine helpers where a tenant module could not.
-//
-// Shape:
-//   - `fetch` reads no network. Inside the `every` window since the last scan
-//     it yields nothing; past it, one synthetic unit, `dependency-updates:scan`.
-//     The window lives in memory, so a boot scans again, and the watermark in
-//     GitHub keeps that scan from filing anything twice;
-//   - `run` starts the sources at once, each under its own deadline, and files
-//     from whatever finished;
-//   - filing reads the marker back from GitHub (kinds/dependencies/filing.ts),
-//     and a ticket parked under `phoebe:blocked` is read for the bumps its
-//     run dropped and lifted when it can pass alone (./parked.ts, #862).
-//     The kind never adds the tenant's ready label: a pipeline running
-//     `issues` would take the ticket for its own.
-
 import type { PhoebeConfig } from "../../src/config-schema.ts";
 import type { PhoebeLabel } from "../../src/labels.ts";
 import { defineWorkKind, type WorkKindDefinition } from "../../src/work-kinds/definition.ts";
@@ -105,9 +83,6 @@ export function createDependencyUpdatesKind(
     },
 
     async run(_unit, ctx) {
-      // Stamped before the sources start: a scan that fails waits for the next
-      // window like one that succeeded, so a broken source costs one attempt
-      // a window rather than one a poll.
       const now = ctx.clock.now();
       lastScanAt = now.getTime();
 
@@ -133,8 +108,6 @@ export function createDependencyUpdatesKind(
         routingLabel: options.label,
         cap: options.prConcurrentLimit === 0 ? null : options.prConcurrentLimit,
       });
-      // A parked ticket is released before its refresh is saved. One whose
-      // label would not come off is left out, for the next scan to refresh.
       const { actions } = releaseParked(decided, parked, ctx);
       applyFiling(actions, ctx, [DEPENDENCIES_LABEL, routingLabel]);
     },

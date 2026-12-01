@@ -1,12 +1,3 @@
-// The native source (ADR 0003): the rows list each project's direct
-// dependencies with the manager's own tooling, deps.dev says what is newer and
-// when it shipped, and OSV says what is vulnerable, with the manager's own
-// audit unioned in where the row has one. A row never asks what is newer;
-// this module does, once per package, through the process's shared clients.
-//
-// Detection runs first and on its own, because the agent fallback is told
-// which manifests the rows claimed before either source starts.
-
 import { byText, type Advisory, type Candidate, type UpdateType } from "../candidate.ts";
 import type { DepsDevClient, DepsDevSystem, PackageVersion } from "../registry/deps-dev.ts";
 import type { RegistryResult } from "../registry/http.ts";
@@ -79,7 +70,6 @@ export async function detectNative(
   return { projects, claimed, partial };
 }
 
-/** A pre-release under the scheme: a SemVer `-tag`, or a PEP 440 a/b/rc/dev segment. */
 function isPrerelease(scheme: VersionScheme, version: string): boolean {
   return scheme === "pep440"
     ? /\d(?:[-_.]?(?:a|alpha|b|beta|c|rc|pre|preview|dev)\d*)/i.test(version)
@@ -137,7 +127,6 @@ export function chooseTargets(
   return [...chosen.values()].sort((a, b) => compareVersions(scheme, a.version, b.version));
 }
 
-/** Run `task` over `items`, at most `limit` at a time. */
 async function eachLimited<T>(
   items: readonly T[],
   limit: number,
@@ -152,19 +141,12 @@ async function eachLimited<T>(
 
 type Listed = { row: Row; manifest: Manifest; dependency: ListedDependency };
 
-/** What the rows hand back for every claimed project: the listing and the audits. */
 type Listing = {
   listed: Listed[];
   audits: { project: NativeProject; findings: AuditFinding[] }[];
-  /** Whether a project would not list or an audit failed. */
   partial: boolean;
 };
 
-/**
- * List and audit every claimed project. A project that will not list and an
- * audit that fails each cost a log line, and an audit runs whether or not its
- * project listed. Fails only when there were projects and none of them listed.
- */
 async function listProjects(
   projects: readonly NativeProject[],
   log: (line: string) => void,
@@ -196,11 +178,6 @@ async function listProjects(
   return { ok: true, value: listing };
 }
 
-/**
- * One OSV batch over every listed dependency's current version, unioned with
- * the audits: a lookup from a listed dependency to its advisories. A failed
- * OSV call costs a log line, and the audits stand alone.
- */
 async function lookupAdvisories(
   listing: Listing,
   deps: Pick<NativeSourceDeps, "osv" | "log">,
@@ -236,7 +213,6 @@ async function lookupAdvisories(
   return { advisoriesOf, osvFailed: osv !== null && !osv.ok };
 }
 
-/** What a pass found, marked partial when it could not see everything it reads. */
 function answered(candidates: Candidate[], partial: boolean): SourceResult {
   return partial ? { ok: true, candidates, partial: true } : { ok: true, candidates };
 }
@@ -324,7 +300,6 @@ export function fixTarget(
   return fixes.at(-1) ?? current;
 }
 
-/** A dependency carrying advisories, as the security pass proposes it. */
 function securityCandidate(
   row: Row,
   occurrence: Pick<Candidate, "package" | "current" | "depType" | "workspace">,

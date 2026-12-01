@@ -1,6 +1,3 @@
-// The manifest flow, driven without a socket or a browser: the page the
-// listener serves, the state it checks, the code it trades, the key it writes.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   appRequestArg,
@@ -75,7 +72,6 @@ describe("the key in the .env", () => {
   });
 });
 
-/** A listener the test drives by hand, and a GitHub that answers the conversion. */
 function harness(over: { convert?: { status: number; body: unknown }; ownerType?: string } = {}) {
   let handle: ((url: URL) => Promise<Answer>) | null = null;
   let closed = 0;

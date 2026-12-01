@@ -1,18 +1,3 @@
-// Reading a local install's unit history (#931): one exec of `phoebe history
-// --json` in its running container, which prints the same `HistoryPage` a
-// remote deployment's `GET /api/history` answers (#930). The console's History
-// tab asks for one page at a time, so nothing here is cached or followed.
-//
-// The verb rather than the files. The history query lives in the engine
-// (src/history.ts) and reads the report for its cells, and the host arm of
-// `phoebe history` execs itself in the container exactly this way. The secret
-// writer (secret-write.ts) execs `phoebe` the same way too.
-//
-// An engine from before #930 does not know the verb. Its refusal names the
-// command, and that is read as "too old" (null) rather than as a failure, so
-// the tab can say why there is nothing to show instead of drawing an empty
-// table.
-
 import type { HistoryPage, HistoryQuery } from "phoebe-agent/contracts";
 import {
   runCompose,
@@ -22,7 +7,6 @@ import {
 import { BridgeRefusal } from "./channels.ts";
 import { PHOEBE_SERVICE } from "./container-read.ts";
 
-/** The query fields the verb takes as flags, in the order the argv carries them. */
 const QUERY_FLAGS = [
   "cell",
   "kind",
@@ -49,7 +33,6 @@ export function historyExecArgs(query: HistoryQuery): string[] {
   return args;
 }
 
-/** What an engine that predates `phoebe history` prints when asked for it. */
 const UNKNOWN_VERB = /Unknown command `history`/;
 
 /**

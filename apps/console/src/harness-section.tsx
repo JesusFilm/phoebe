@@ -1,17 +1,3 @@
-// The AI harness section: which agent CLI an install's container carries, at
-// what version, and the button that moves it.
-//
-// Opening it reads a file and asks the container, and nothing leaves the
-// machine. "Check for updates" is the one thing that asks a registry. An update
-// rewrites the pin in `container/Dockerfile` and stops there, because the
-// rebuild that puts it in the container takes the deployment down for as long
-// as a build takes. That is a second button, and a run with output like any
-// other.
-//
-// A workspace's container is shared, so there is one Dockerfile however many
-// tenants there are. A tenant's page shows the harness its own config runs and
-// moves the same pin the workspace's page does.
-
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type {
   ClaudeSignInOutcome,
@@ -75,25 +61,14 @@ export function HarnessSection({
   onStart,
   onTenant,
 }: {
-  /** The install whose container it is: the workspace, on a tenant's page. */
   install: LocalInstall;
   bridge: DesktopBridge;
-  /** The last read main emitted for the install, or null before the first. */
   event: LocalReportEvent | null;
-  /** On a tenant's page, the tenant's folder: the list narrows to what it runs. */
   tenant?: string;
-  /** A verb is running on the install, so nothing else should start. */
   busy: boolean;
-  /** Stop the install if it is up, then start it with a rebuild. */
   onRebuild: () => void;
-  /** The install's current or last run: an upgrade's outcome is read off it. */
   run?: VerbRun | null;
-  /**
-   * Start a run on the install: `upgrade` for Phoebe's own versions on the
-   * install's page, `config set` for what a config runs on either page.
-   */
   onStart?: (request: VerbRunRequest) => void;
-  /** Open a tenant's own page, where its provider, model and effort are set. */
   onTenant?: (dir: string) => void;
 }) {
   const [report, setReport] = useState<HarnessReport | null>(null);
@@ -129,17 +104,12 @@ export function HarnessSection({
     [bridge, install.dir],
   );
 
-  // Checked again whenever the pins or the container's state move: an update
-  // lands as a fresh read of the install, and so does a hand edit or a rebuild.
-  // And when a run ends: an upgrade has moved the launcher's pin, and a rebuild
-  // has changed what the container carries.
   const pins = JSON.stringify(event?.directory.harnessPins ?? null);
   const ended = run?.exit === undefined ? null : run.runId;
   useEffect(() => {
     void check(false);
   }, [check, pins, install.state, install.containerVersion, ended]);
 
-  // Put what the Dockerfile pins into the running container, then read it again.
   const apply = useCallback(
     async (harnesses: readonly HarnessName[]): Promise<void> => {
       for (const harness of harnesses) {
@@ -162,7 +132,6 @@ export function HarnessSection({
     setOutcome(null);
     setApplied(null);
     setRemoved(null);
-    // Nothing typed means the newest: looked up now if it has not been.
     const version =
       typed !== ""
         ? Promise.resolve(typed)
@@ -184,8 +153,6 @@ export function HarnessSection({
       .then(
         (moved) => {
           setOutcome(moved);
-          // A running install gets it now, beside the one it has, so no unit
-          // in flight is disturbed and the next one starts on the new version.
           if (moved.kind !== "refused" && running) void apply([harness]);
         },
         (error: unknown) =>
@@ -210,11 +177,7 @@ export function HarnessSection({
   const users = harnessUsers(install, event);
   const only =
     tenant === undefined ? null : (users.find((user) => user.dir === tenant)?.harness ?? null);
-  // The install's own page lists every harness there is, installed or not, so
-  // one can be added; a tenant's page lists the one it runs.
   const rows = harnessRows(report, event, users, only, tenant === undefined);
-  // No Dockerfile, no section: a tenant's folder added on its own, or a folder
-  // not initialised yet, has no container of its own to speak of.
   if (
     event?.directory.harnessPins === undefined &&
     (report === null || report.dockerfile === null)
@@ -254,7 +217,6 @@ export function HarnessSection({
     <>
       {volumes === null && owned === null ? null : (
         <section className="fixable" aria-label="The container cannot write its volumes">
-          {/* Once they are handed over the heading says so, not what was wrong. */}
           <h2>
             {volumes === null
               ? "The volumes were handed over"
@@ -377,8 +339,6 @@ export function HarnessSection({
         onApply={(harnesses) => void apply(harnesses)}
         onRebuild={onRebuild}
         settings={
-          // A tenant's page has its whole config form above this section, with
-          // these three as its first rows, so they are not drawn a second time.
           tenant !== undefined ? (
             <p className="muted">
               Which provider this tenant spawns, and the model and effort, are the first rows of its
@@ -543,7 +503,6 @@ export function PhoebePanel({
   );
 }
 
-/** A version field and the button that moves to what is in it. */
 function MoveField({
   label,
   offered,
@@ -555,12 +514,9 @@ function MoveField({
   onMove,
 }: {
   label: string;
-  /** What the field holds until something is typed: the latest known, or nothing. */
   offered: string;
   placeholder: string;
-  /** Where it stands now; moving to the same place is not offered. */
   current: string;
-  /** What was typed, as the value to move to, or null when it is not one. */
   parse: (typed: string) => string | null;
   verb: string;
   busy: boolean;
@@ -616,36 +572,26 @@ export function HarnessPanel({
 }: {
   install: LocalInstall;
   rows: HarnessRow[];
-  /** Drawn on a tenant's page, where the container is the workspace's. */
   shared: boolean;
   containerAsked: boolean;
   latestAt: string | null;
   lookingUp: boolean;
   updating: HarnessName | null;
   outcome: HarnessUpdateOutcome | null;
-  /** The harness being put into the running container right now. */
   applying?: HarnessName | null;
-  /** What the last such apply came to. */
   applied?: HarnessApplyOutcome | null;
-  /** The harness being taken out of the Dockerfile right now, and what the last removal came to. */
   removing?: HarnessName | null;
   removed?: HarnessRemoveOutcome | null;
   trouble: string | null;
   busy: boolean;
   onLookUp: () => void;
-  /** Move a pin, or add the harness. An empty version means the newest. */
   onUpdate: (harness: HarnessName, version: string) => void;
-  /** Take a harness out of the Dockerfile. Absent, rows cannot be removed. */
   onRemove?: (harness: HarnessName) => void;
-  /** Put the pinned versions of these into the running container. */
   onApply?: (harnesses: HarnessName[]) => void;
   onRebuild: () => void;
-  /** What runs on the harnesses (HarnessSettings), drawn under the list. */
   settings?: ReactNode;
 }) {
   const stale = awaitingRebuild(rows);
-  // The move just made says the same thing in its own sentence, so its harness
-  // is not said twice.
   const unsaid = stale.filter(
     (row) => !(outcome?.kind === "moved" && outcome.harness === row.harness),
   );
@@ -779,9 +725,7 @@ function HarnessItem({
   onUpdate: (harness: HarnessName, version: string) => void;
   onRemove?: (harness: HarnessName) => void;
 }) {
-  // What is typed wins; until something is, the field offers the latest known.
   const [typed, setTyped] = useState<string | null>(null);
-  // Remove asks first: a harness gone from the file is gone from the next image.
   const [confirming, setConfirming] = useState(false);
   const draft = typed ?? row.latest ?? "";
   const standing = harnessStanding(row);
@@ -933,7 +877,6 @@ export function HarnessSettings({
     );
   }
 
-  // The one config: the tenant's, or the solo install's own.
   const own =
     tenant === undefined
       ? {
@@ -1021,7 +964,6 @@ export function ClaudeSignIn({
   const [token, setToken] = useState("");
   const [refused, setRefused] = useState<string | null>(null);
   const signIn = readings.some((reading) => reading.signIn);
-  // A workspace sets the token for the tenant that needs it; a solo install for itself.
   const tenants = readings
     .map((reading) =>
       install.workspace === undefined
@@ -1051,7 +993,6 @@ export function ClaudeSignIn({
           }),
         );
       }
-      // Emptied now: a box still holding a token is a box read over a shoulder.
       setToken("");
     } catch (error) {
       setRefused(refusalText(error));

@@ -1,23 +1,3 @@
-// Filing (ADR 0003): what a detector does with its bundles, given what GitHub
-// already holds. Every issue a detector files, and every PR the implementer
-// opens from one, carries the marker, so one search for issues and one for PRs
-// is the whole record:
-//
-//   - an open issue with the bundle's key and fingerprint is left alone;
-//   - an open issue with the key and another fingerprint gets the new body and
-//     a one-line comment;
-//   - a closed issue that no merged PR closed vetoes the rows it listed, so a
-//     row is filed again only once its own target or advisories move, and the
-//     rest of its bundle files without it (#861). A body with no rows to read
-//     vetoes its fingerprint instead;
-//   - a row an open issue under another key already lists is held back from
-//     a bundle whose own open issue does not list it, so one bump is never
-//     proposed by two open issues (#860);
-//   - anything else is a new issue, unless the open cap is reached. A bundle
-//     may be filed past the cap, or hold no slot in it (ADR 0005).
-//
-// `decideFiling` is the pure half; `applyFiling` makes the GitHub calls.
-
 import { PHOEBE_BLOCKED_LABEL } from "../../src/blocked.ts";
 import type { MentioningIssue, MentioningPr } from "../../src/github-client.ts";
 import { addLabelCreatingIfMissing, type PhoebeLabel } from "../../src/labels.ts";
@@ -118,7 +98,6 @@ export type FilingOptions = {
   holdsSlot?: (key: string) => boolean;
 };
 
-// GitHub's closing keywords, as a merged PR body names the issue it closes.
 const CLOSES_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b/gi;
 
 /** The issues a PR body names in a closing keyword. */
@@ -128,16 +107,13 @@ export function closedIssues(body: string): number[] {
 
 const pairKey = (key: string, print: string) => JSON.stringify([key, print]);
 
-/** A row's identity across bundles: one package in one workspace moving to one target. */
 const rowKey = (manager: string, pkg: string, workspace: string, target: string) =>
   JSON.stringify([manager, pkg, workspace, target]);
 
-/** The manager a bundle key opens with; no manager name holds a colon. */
 const managerOf = (key: string) => key.slice(0, key.indexOf(":"));
 
 type RowVeto = { issue: number; advisories: ReadonlySet<string> };
 
-/** An open issue listing a row, the bundle key it files under, and the advisories it lists. */
 type RowListing = RowVeto & { key: string };
 
 function pushTo<T>(map: Map<string, T[]>, key: string, value: T): void {
@@ -192,7 +168,6 @@ export function decideFiling(
     }
   }
 
-  // Newest first, so the first open issue per key is the one to keep current.
   const open = new Map<string, { number: number; fingerprint: string }>();
   const vetoes = new Map<string, number>();
   const rowVetoes = new Map<string, RowVeto[]>();
@@ -206,7 +181,6 @@ export function decideFiling(
       if (!open.has(marker.key)) {
         open.set(marker.key, { number: issue.number, fingerprint: marker.fingerprint });
       }
-      // A parked ticket is passed over by the implementer, so it holds no slot.
       if (
         issue.labels.includes(options.routingLabel) &&
         !issue.labels.includes(PHOEBE_BLOCKED_LABEL) &&
@@ -251,7 +225,6 @@ export function decideFiling(
       held.length === 0 || kept.length === 0
         ? given
         : planBundle({ ...given.bundle, candidates: kept }, given.render, given.fit);
-    // Nothing left to file: every row is held, or no row left fits a body.
     if (held.length > 0 && (kept.length === 0 || p.bundle.candidates.length === 0)) {
       const veto = held.find((r) => r.by === "vetoed");
       return veto !== undefined

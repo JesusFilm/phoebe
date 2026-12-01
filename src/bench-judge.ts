@@ -1,20 +1,3 @@
-// The bench judge (#942; spec #925, decisions #921): one agent run per trial
-// with commits, comparing the trial's patch with the PR that actually merged,
-// and answering on a fixed scale — `better`, `equivalent`, `worse` or `wrong` —
-// with a short rationale.
-//
-// Off unless the bench config names `judge: { provider, model }`.
-//
-// The judge is read-only in effect. It works in a scratch directory of its own
-// holding three files — the issue as the suite pinned it, the merged PR's diff
-// from the hub clone, and the trial's patch — with no repository, no remote,
-// no GitHub credential and a HOME of its own. Whatever it writes there is
-// deleted with the directory; bench reads only its answer.
-//
-// It runs after the trial's clock has stopped, and its usage lands on the
-// trial's `judgement`, never in `agentRuns`, so the judge's time, tokens and
-// cost never count as the contender's.
-
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PROVIDER_NAMES, type PhoebeConfig, type ProviderName } from "./config-schema.ts";
@@ -192,15 +175,9 @@ function errorText(error: unknown): string {
 export async function judgeTrial(opts: {
   judge: BenchJudge;
   config: PhoebeConfig;
-  /**
-   * The judge's environment for a HOME and a PATH directory of its own: the
-   * trial agent's, so it holds no GitHub credential either.
-   */
   agentEnv: (dirs: { home: string; bin: string }) => Record<string, string>;
   fixture: BenchFixture;
-  /** The trial's patch, as `git format-patch` wrote it. */
   patch: string;
-  /** Scratch directory for this judgement; removed when it ends. */
   dir: string;
   runTimeoutMs: number;
   signal: AbortSignal;
@@ -208,7 +185,6 @@ export async function judgeTrial(opts: {
   spawnAgent: SpawnAgent;
   now: () => Date;
   log: (line: string) => void;
-  /** The trial's bracket, so the judge's lines read as that trial's. */
   unit: string;
 }): Promise<BenchJudgement> {
   const { judge, config, fixture, now } = opts;

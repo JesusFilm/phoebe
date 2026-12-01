@@ -1,8 +1,3 @@
-// The one consent question (#474), owned here so `init` and `upgrade` ask it
-// in the same words and neither has to import the other for it: whether
-// Phoebe's own crash reports go to the maintainers. Asked on a TTY, once; the
-// answer is a field in the config, and a present field is never asked again.
-
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { editConfigGetField, editConfigInsertFieldSource } from "./config-handle.ts";

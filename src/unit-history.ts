@@ -1,17 +1,3 @@
-// Reading a unit history back (#929, decisions in #918): the records a
-// pipeline's writer (src/unit-record.ts) left on disk, and the summary the
-// deployment report carries of them.
-//
-// The summary is a pure function of the records and a clock. The bootstrapper
-// runs it — at boot, when a pipeline reports a new record, and hourly so a quiet
-// pipeline's windows still slide — and writes the answer into the report. No
-// reader runs it again, so `phoebe status`, the console and the companion
-// cannot disagree about what a week cost.
-//
-// It counts and sums and never averages. Cost stays split by basis, because an
-// API bill and a subscription's list-price estimate are different kinds of
-// number and their sum means nothing.
-
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -87,7 +73,6 @@ export function emptyHistoryWindow(): HistoryWindow {
   };
 }
 
-/** Float sums of cents drift; a millionth of a dollar is finer than any bill. */
 function roundUsd(value: number): number {
   return Math.round(value * 1e6) / 1e6;
 }
@@ -109,8 +94,6 @@ export function summarizeWindow(records: readonly UnitRecord[]): HistoryWindow {
       window.tokens.output += run.outputTokens ?? 0;
       window.tokens.cacheRead += run.cacheReadTokens ?? 0;
       window.tokens.cacheWrite += run.cacheWriteTokens ?? 0;
-      // A figure with no basis cannot go in either total, and adding it to one
-      // would be guessing which money it was.
       if (run.costUsd === null) continue;
       if (run.costBasis === "api") {
         api += run.costUsd;

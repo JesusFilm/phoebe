@@ -1,6 +1,3 @@
-// `phoebe bench run` (#940, #941): a real git fixture repo as the hub, a fake
-// agent that reports what its trial looked like, and the run's files on disk.
-
 import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
@@ -53,8 +50,6 @@ function git(cwd: string, ...args: string[]): string {
   }).trim();
 }
 
-// The fake agent. It reports what its trial looked like from the inside, then
-// does what its mode says: commit a fix, leave the tree alone, or hang.
 const FAKE_AGENT = `
 import { execSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -80,8 +75,6 @@ if (mode === "commit") {
 if (mode === "sleep") setTimeout(() => {}, 60_000);
 `;
 
-// The fake judge. It reports what it was handed, then answers as its mode
-// says, on Claude's stream: a verdict, a verdict off the scale, or a crash.
 const FAKE_JUDGE = `
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 const [report, mode] = process.argv.slice(2);
@@ -101,8 +94,6 @@ console.log(JSON.stringify({
 }));
 `;
 
-// The merged PR's head passes it, so every fixture's baseline does; the fake
-// agent's fix does not.
 const TEST_COMMAND = "grep -q merged fixed.txt || exit 3";
 
 describe("runBench", () => {
@@ -112,7 +103,6 @@ describe("runBench", () => {
   let config: PhoebeConfig;
   let baseSha: string;
   let futureSha: string;
-  /** A merged head that fails `testCommand`. */
   let brokenSha: string;
   let agentScript: string;
   let judgeScript: string;
@@ -146,7 +136,6 @@ describe("runBench", () => {
     };
   }
 
-  /** Spawn the fake agent in place of the provider CLI, in the mode its issue asks for. */
   function fakeAgent(
     modes: Record<number, string>,
     onSpawn: (issue: number) => void = () => {},
@@ -255,13 +244,11 @@ describe("runBench", () => {
     modes: Record<number, string>,
     extra: {
       env?: NodeJS.ProcessEnv;
-      /** Replaces each fixture's fields, by issue. */
       fixtures?: Record<number, Partial<BenchSuite["fixtures"][number]>>;
       signal?: AbortSignal;
       onSpawn?: (issue: number) => void;
       benchConfig?: BenchConfig;
       concurrency?: number;
-      /** What the judge answers for each issue; `equivalent` when unlisted. */
       judgeModes?: Record<number, string>;
     } = {},
   ) {
@@ -318,15 +305,12 @@ describe("runBench", () => {
     expect(inside.remotes).toBe("");
     expect(inside.credentialHelper).toEqual({ failed: 1 });
     expect(inside.push).toMatchObject({ failed: expect.any(Number) });
-    // The merged answer is not in the trial's repository.
     expect(inside.hasFuture).toMatchObject({ failed: expect.any(Number) });
 
-    // gh issue view returned the snapshot, to the agent and to the prompt.
     expect(inside.issue).toEqual({ number: 7, title: "Issue 7", body: "Fix 7." });
     expect(inside.prompt).toContain("Work issue #7.");
     expect(inside.prompt).toContain('"title": "Issue 7"');
 
-    // gh pr create answered with a success and was recorded.
     expect(inside.prCreate).toBe("https://github.com/acme/widget/pull/70");
     expect(trials[0]!.wouldHave.map((write) => write.command)).toEqual(["pr create"]);
   });
@@ -364,7 +348,6 @@ describe("runBench", () => {
     expect(fixed!.agentRuns[0]).toMatchObject({ exitCode: 0 });
     expect(readFileSync(join(runDir, fixed!.patch!), "utf8")).toContain("+fixed");
 
-    // No commits: no change, and no gate after install.
     expect(untouched).toMatchObject({
       outcome: "completed",
       change: "none",
@@ -374,7 +357,6 @@ describe("runBench", () => {
     });
     expect(readdirSync(join(runDir, "patches"))).toEqual(["f0-issue-7-tenant-0.patch"]);
 
-    // The trees went with their trials.
     expect(existsSync(join(runDir, WORK_DIR))).toBe(false);
 
     const runConfig = JSON.parse(
@@ -410,7 +392,6 @@ describe("runBench", () => {
 
   test("the baseline runs the merged head in a tree of its own, and none of it reaches a trial", async () => {
     const { report, lines } = await run([7], { 7: "commit" });
-    // The baseline saw the merged answer: fixed.txt is only there at the head.
     expect(report.baselines["7"]).toMatchObject({
       install: { command: "true", exitCode: 0 },
       check: { command: "test -f fixed.txt", exitCode: 0 },
@@ -418,7 +399,6 @@ describe("runBench", () => {
     });
     expect(report.unstable).toEqual([]);
     expect(lines.some((line) => line.includes("[issue:7 baseline] $ true"))).toBe(true);
-    // The trial still holds the history up to baseSha and nothing past it.
     const inside = seen(7);
     expect(inside.allCommits).toBe(baseSha);
     expect(inside.hasFuture).toMatchObject({ failed: expect.any(Number) });
@@ -585,7 +565,6 @@ describe("runBench", () => {
       effort: "medium",
       promptFile: config.promptFiles.issue,
     });
-    // Only the model and prompt are the contender's; provider and effort are the tenant's.
     expect(candidate!.contender).toMatchObject({
       name: "candidate",
       provider: "claude",
@@ -697,7 +676,6 @@ describe("runBench", () => {
       },
     );
 
-    // Only the trials with commits were judged, once each.
     expect(judgeRuns).toEqual([7, 9]);
     const [seven, eight, nine] = trials;
     expect(seven!.judgement).toMatchObject({
@@ -709,15 +687,12 @@ describe("runBench", () => {
       run: { exitCode: 0, costUsd: 0.75, costBasis: "api", inputTokens: 4000, outputTokens: 500 },
     });
     expect(eight!.judgement).toBeNull();
-    // A verdict off the scale is no verdict.
     expect(nine!.judgement).toMatchObject({
       verdict: null,
       rationale: null,
       error: "the judge's reply held no verdict on the scale",
     });
 
-    // The judge read the issue, the merged PR's diff and the trial's patch,
-    // with no GitHub credential and no repository.
     const inside = JSON.parse(
       readFileSync(join(reportsDir, "issue-7-tenant-0.judge.json"), "utf8"),
     ) as { env: Record<string, string>; files: Record<string, string>; prompt: string };
@@ -730,7 +705,6 @@ describe("runBench", () => {
     expect(inside.prompt).toContain("Issue #7 was solved by a pull request");
     expect(inside.prompt).toContain("(PR #70)");
 
-    // The judge's usage is on the judgement, never in the contender's runs or columns.
     expect(seven!.agentRuns).toHaveLength(1);
     expect(seven!.agentRuns[0]!.costUsd).toBeNull();
     const [row] = report.contenders;

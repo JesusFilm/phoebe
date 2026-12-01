@@ -1,8 +1,3 @@
-// Custom-kind loading (#350): the three declaration arms resolve to
-// definitions — inline as-is, path modules via dynamic import (default export,
-// plain or factory), wrappers carrying `options` — and the boot step assembles
-// the registry from them.
-
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +17,6 @@ function userConfig(overrides: Partial<PhoebeUserConfig> = {}): PhoebeUserConfig
   };
 }
 
-/** A minimal valid inline definition. */
 function inlineDefinition(name: string): AnyWorkKindDefinition {
   return {
     name,
@@ -36,7 +30,6 @@ function inlineDefinition(name: string): AnyWorkKindDefinition {
   };
 }
 
-/** The same definition, as JS module source (plain-object default export). */
 const PLAIN_MODULE_SOURCE = `export default {
   name: "nudge",
   oneShotEligible: true,
@@ -49,7 +42,6 @@ const PLAIN_MODULE_SOURCE = `export default {
 };
 `;
 
-/** A factory module — the built-ins' own shape — baking config values in. */
 const FACTORY_MODULE_SOURCE = `export default (config) => ({
   name: "nudge",
   oneShotEligible: true,
@@ -101,7 +93,6 @@ describe("loadCustomKinds", () => {
       }),
     );
     const loaded = await loadCustomKinds(config, dir);
-    // The knobs are the engine's; only the rest reaches the kind.
     expect(loaded[0]?.options).toEqual({ staleDays: 7 });
   });
 

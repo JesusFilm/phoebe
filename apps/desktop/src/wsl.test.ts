@@ -129,7 +129,6 @@ describe("what wsl.exe itself says", () => {
 });
 
 describe("which distros this machine has", () => {
-  /** `wsl.exe -l -q` as it really prints: UTF-16, so a NUL after every character. */
   function wslList(code: number, ...names: string[]): CommandRunner {
     const text = names.map((name) => `${name}\r\n`).join("");
     const noisy = text

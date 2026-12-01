@@ -1,6 +1,3 @@
-// The literal-command lifecycle path (#261): reading the `deployment` block off
-// a real config file, and the shell invocation the lifecycle commands share.
-
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,8 +21,6 @@ describe("readDeploymentCommands", () => {
     rmSync(workDir, { recursive: true, force: true });
   });
 
-  // A fresh temp dir per test gives every config a unique URL, so Node's ESM
-  // cache never hands one test the previous test's module.
   const writeConfig = (body: string): void => {
     writeFileSync(join(workDir, "phoebe.config.ts"), body, "utf8");
   };
@@ -127,7 +122,6 @@ describe("resolveDeploymentCommands", () => {
   const block = { startCommand: "up.sh", stopCommand: "down.sh" };
 
   test("refuses in-container before the config is ever read", async () => {
-    // cwd is deliberately unreadable — reaching the config at all is the bug.
     await expect(
       resolveDeploymentCommands({ command: "start", cwd: "/nope", inContainer: true }),
     ).rejects.toThrow(/host/);

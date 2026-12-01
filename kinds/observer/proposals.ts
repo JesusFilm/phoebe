@@ -1,8 +1,3 @@
-// The observer's record is GitHub (#934): every proposal carries a marker
-// naming its finding's key, one search across every state reads them all back,
-// and the rules here decide whether a finding is filed, folded into the open
-// proposal as a comment, or left alone. No database, nothing in memory.
-
 /** The word the run's one GitHub search looks for. */
 export const MARKER_TEXT = "phoebe-observer";
 

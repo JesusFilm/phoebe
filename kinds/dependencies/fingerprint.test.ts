@@ -1,7 +1,3 @@
-// The watermark: the bundle key holds across version moves, the fingerprint
-// moves with the package-version set and the advisory set, and the marker
-// round-trips through an issue body.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { Candidate } from "./candidate.ts";
 import { bundleKey, fingerprint, parseMarker, renderMarker } from "./fingerprint.ts";
@@ -31,7 +27,6 @@ describe("fingerprint", () => {
   const bundle = { candidates: [candidate("react"), candidate("react-dom")] };
 
   test("is the first 12 hex characters of the sha256 over the sorted pairs and ids", () => {
-    // sha256 of `[["react-dom@1.1.0","react@1.1.0"],[]]`, computed independently.
     expect(fingerprint(bundle)).toBe("51b3f14582dd");
   });
 

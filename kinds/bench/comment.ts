@@ -1,8 +1,3 @@
-// What the bench kind posts on a PR (#989): one new comment per bench, naming
-// the head and the run, with `main` and `pr` side by side. A comment only:
-// about ten fixtures run once each move on noise, so nothing here fails a
-// check, and the reviewer decides. Pure, so every line is tested without git.
-
 import { posix } from "node:path";
 import { formatTokens, formatUsd, median, NONE, unstableLine } from "../../src/bench-report.ts";
 import { BENCH_VERDICTS, type BenchTrial } from "../../src/contracts/bench.ts";
@@ -19,7 +14,6 @@ export function benchMarker(runId: string, headSha: string): string {
   return `<!-- phoebe-bench run=${runId} head=${headSha} -->`;
 }
 
-/** One argument, quoted for a POSIX shell when it needs it. */
 function shellQuote(value: string): string {
   return /^[A-Za-z0-9_./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
@@ -37,7 +31,6 @@ function short(sha: string): string {
   return sha.slice(0, 12);
 }
 
-/** A total across runs, kept apart by what the provider reported it as. */
 type Cost = { api: number | null; estimate: number | null };
 
 function addRun(cost: Cost, run: AgentRunRecord): Cost {
@@ -51,7 +44,6 @@ function addRun(cost: Cost, run: AgentRunRecord): Cost {
 
 const NO_COST: Cost = { api: null, estimate: null };
 
-/** `$0.41`, `$0.41 est.`, or `$0.41 + $0.10 est.` when a bench used both. */
 function formatCost(cost: Cost): string {
   if (cost.api === null && cost.estimate === null) return NONE;
   if (cost.estimate === null) return formatUsd(cost.api);

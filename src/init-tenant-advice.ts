@@ -1,9 +1,3 @@
-// Advisory workspace registration hints for `phoebe init --tenant` (#142).
-//
-// Scaffolding a child is self-completing under the walk arm; under the explicit
-// arm the operator must paste the directory into `workspace.tenants`. Phoebe
-// prints the exact line and never edits the root config (#131).
-
 import { existsSync } from "node:fs";
 import { isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
 import { TENANT_CONFIG_FILE } from "../bootstrap/tenants.ts";

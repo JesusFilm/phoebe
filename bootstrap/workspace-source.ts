@@ -1,20 +1,3 @@
-// Bootstrapper-owned `workspace` field reader (#83/#91/#128).
-//
-// Mirrors `engine-source.ts`: the presence of a `workspace` block on the
-// deployment-root config is what selects workspace discovery mode. The block
-// carries exactly one of two discovery arms:
-//
-//   workspace: { depth: 1 }                    walk the tree for children
-//   workspace: { tenants: ["widget", "web"] }  declare the fleet explicitly
-//
-// The user-facing type lives on `PhoebeUserConfig` (`WorkspaceField` in
-// config-schema); the engine never reads this field — `resolveConfig` drops it
-// the same way `engine` is dropped (#97). Malformed values fail loudly here
-// when the bootstrapper loads the root config as an untyped record before the
-// engine exists, and again engine-side: `src/config-schema.ts` imports
-// {@link validateWorkspaceField} from this module rather than keeping a second
-// copy, so the two entry points cannot drift as the arms grow (#128).
-
 import { isAbsolute, normalize, resolve, sep } from "node:path";
 
 /**
@@ -28,7 +11,6 @@ export type ResolvedWorkspace = { depth: number } | { tenants: string[] };
 /** Default scan depth when the root config declares `workspace: {}`. */
 export const DEFAULT_WORKSPACE_DEPTH = 1;
 
-/** Glob metacharacters, rejected outright — see {@link validateWorkspaceField}. */
 const GLOB_CHARS = /[*?[\]{}]/;
 
 /** Whether a resolved block declares its fleet explicitly rather than by walking. */
@@ -113,13 +95,6 @@ export function validateWorkspaceField(
   return { depth };
 }
 
-/**
- * Normalize and check every declared entry. Declared order is authoritative —
- * it is spawn order, `phoebe list` order, and warn order — so the returned list
- * preserves it verbatim. An empty list is a valid zero-tenant fleet (a root
- * mid-add or mid-remove); discovery warns so an empty supervisor does not look
- * like a silent failure.
- */
 function validateTenantList(value: unknown, root: string | undefined): string[] {
   if (!Array.isArray(value)) {
     throw new Error(
@@ -129,8 +104,6 @@ function validateTenantList(value: unknown, root: string | undefined): string[] 
   }
 
   const normalized: string[] = [];
-  // Comparison key → the declared spelling it came from, so a clash can name
-  // the entry the operator actually wrote.
   const seen = new Map<string, string>();
   for (const entry of value) {
     if (typeof entry !== "string") {
@@ -162,8 +135,6 @@ function validateTenantList(value: unknown, root: string | undefined): string[] 
       );
     }
 
-    // Compared on where an entry *points*, not on how it was spelled, so a
-    // relative entry and an absolute one naming the same directory still clash.
     const key = comparisonKey(dir, root);
     const clash = seen.get(key);
     if (clash !== undefined) {
@@ -189,24 +160,10 @@ function validateTenantList(value: unknown, root: string | undefined): string[] 
   return normalized;
 }
 
-/**
- * What two entries are compared on. With a root, that is the directory they
- * resolve to, which is the only way to see that `widget` and
- * `/srv/deploy/widget` are one tenant. Without one — the engine-side call from
- * `validateUserConfig`, which has no config directory — the normalized spelling
- * is all there is, so two entries anchored differently cannot be compared and a
- * clash between them goes unseen.
- */
 function comparisonKey(dir: string, root: string | undefined): string {
   return root === undefined ? dir : resolve(root, dir);
 }
 
-/**
- * Trailing separators carry no meaning for a directory entry. A lone separator
- * is the filesystem root and survives, so the loop stops at one character —
- * absurd as a tenant, but it still has to compare correctly in {@link nests}.
- * `normalize` has already settled which separator is in play for the platform.
- */
 function stripTrailingSeparators(dir: string): string {
   let end = dir.length;
   while (end > 1 && dir[end - 1] === sep) {
@@ -215,33 +172,17 @@ function stripTrailingSeparators(dir: string): string {
   return dir.slice(0, end);
 }
 
-/**
- * Whether a normalized entry is the workspace root spelled some other way. `.`
- * is caught lexically by the caller; this catches the root written out in full,
- * which needs the root path to see.
- */
 function resolvesToRoot(dir: string, root: string | undefined): boolean {
   if (root === undefined) return false;
   return resolve(root, dir) === resolve(root);
 }
 
-/**
- * Whether a normalized entry contains the workspace root. A pure `..` chain is
- * an ancestor of any root, so it is rejected even with no root path to resolve
- * against; anything else needs the root.
- */
 function containsRoot(dir: string, root: string | undefined): boolean {
   if (!isAbsolute(dir) && dir.split(sep).every((segment) => segment === "..")) return true;
   if (root === undefined) return false;
   return nests(resolve(root, dir), resolve(root));
 }
 
-/**
- * Whether `inner` sits under `outer`, compared segment-wise so `app-web` is not
- * read as nested inside `app`. Only comparable when both paths are anchored the
- * same way — see the `opts.root` note on {@link validateWorkspaceField}. A path
- * that already ends in a separator (the filesystem root) is not given a second.
- */
 function nests(outer: string, inner: string): boolean {
   if (isAbsolute(outer) !== isAbsolute(inner)) return false;
   const prefix = outer.endsWith(sep) ? outer : `${outer}${sep}`;

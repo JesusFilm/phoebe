@@ -1,12 +1,3 @@
-// GitHub App token minting for App-mode deployments.
-//
-// When a deployment supplies GH_APP_ID and GH_APP_PRIVATE_KEY
-// but no explicit GH_TOKEN, the engine mints a short-lived installation token
-// before each poll cycle and injects it as GH_TOKEN. The App credentials
-// themselves never reach child processes (only the minted token does).
-//
-// See also: agent-env.ts (allowlist enforcement), main.ts (arm selection + log).
-
 import { createSign } from "node:crypto";
 
 /** Shared prefix for every GitHub App env var the engine reads. */
@@ -43,10 +34,6 @@ export function detectAppCredentials(
   return { appId, privateKey };
 }
 
-// ---------------------------------------------------------------------------
-// JWT building — RS256-signed, GitHub App format
-// ---------------------------------------------------------------------------
-
 function base64url(data: string | Buffer): string {
   const buf = typeof data === "string" ? Buffer.from(data, "utf8") : data;
   return buf.toString("base64url");
@@ -68,10 +55,6 @@ function buildAppJwt(appId: string, privateKey: string): string {
   signer.end();
   return `${data}.${base64url(signer.sign(privateKey))}`;
 }
-
-// ---------------------------------------------------------------------------
-// GitHub API helpers
-// ---------------------------------------------------------------------------
 
 const GH_API = "https://api.github.com";
 const GH_HEADERS = {
@@ -104,10 +87,6 @@ async function ghPost<T>(
   return { status: response.status, body: (await response.json()) as T };
 }
 
-// ---------------------------------------------------------------------------
-// Minting
-// ---------------------------------------------------------------------------
-
 /**
  * Mint a short-lived GitHub App installation token for `repoSlug`.
  *
@@ -139,7 +118,6 @@ export async function mintInstallationToken(
     };
   }
 
-  // Resolve app slug and installation id in sequence (both use the JWT).
   const appResult = await ghGet<{ slug?: string; message?: string }>("/app", jwt);
   if (appResult.status !== 200) {
     return {
@@ -174,7 +152,6 @@ export async function mintInstallationToken(
     };
   }
 
-  // Mint the token, scoped to this repo only.
   const tokenResult = await ghPost<{ token?: string; message?: string }>(
     `/app/installations/${installationId}/access_tokens`,
     jwt,
@@ -192,7 +169,6 @@ export async function mintInstallationToken(
     return { ok: false, status: null, reason: "POST access_tokens: missing token field" };
   }
 
-  // Resolve the bot user's numeric id for the canonical noreply email.
   const botUserResult = await ghGet<{ id?: number }>(
     `/users/${encodeURIComponent(botLogin)}`,
     token,

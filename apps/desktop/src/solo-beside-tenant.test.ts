@@ -25,7 +25,6 @@ function tenantFolder(config: string, env?: string): string {
   return dir;
 }
 
-/** A workspace root pinned to `version`, with `widget/` as its tenant folder. */
 function tenantUnderWorkspace(version: string, config: string): string {
   const root = mkdtempSync(path.join(tmpdir(), "phoebe-solo-beside-ws-"));
   made.push(root);
@@ -97,8 +96,6 @@ describe("a tenant's folder given a deployment of its own", () => {
     expect(outcome.created).toContain("phoebe.config.ts");
     expect(existsSync(path.join(dir, ".phoebe", "container", "compose.yml"))).toBe(true);
 
-    // The config is the tenant's own, every word: the nested block and the
-    // comment a copy of top-level settings could never carry.
     const solo = nestedConfig(dir);
     expect(solo).toContain('repoSlug: "acme/widget"');
     expect(solo).toContain('defaultBranch: "develop"');
@@ -106,15 +103,12 @@ describe("a tenant's folder given a deployment of its own", () => {
     expect(solo).toContain('issues: { effort: "high" }');
     expect(solo).not.toContain("your-org/your-repo");
     expect(solo).not.toContain("configDir");
-    // And it gains what only a deployment says, from the scaffold.
     expect(solo).toContain('engine: { source: "github", ref: "main" }');
     expect(solo).toContain("reporting: { maintainers: false }");
 
-    // The root says where the config is and nothing else.
     expect(rootConfig(dir)).toBe(POINTER_SOURCE);
     expect(rootConfig(dir)).not.toContain("repoSlug");
 
-    // One config, for the workspace and the deployment both.
     expect(tenantFilesOf(dir)).toEqual({
       rootConfigPath: path.join(dir, "phoebe.config.ts"),
       configPath: path.join(dir, ".phoebe", "phoebe.config.ts"),
@@ -173,7 +167,6 @@ describe("a tenant's folder given a deployment of its own", () => {
 });
 
 describe("a move that would break the tenant is refused, and the settings are copied", () => {
-  /** What the refusals have in common: both files stand, and the root still has its fields. */
   function expectCopied(dir: string, out: { lines: string[] }): void {
     expect(rootConfig(dir)).toContain('repoSlug: "acme/widget"');
     expect(nestedConfig(dir)).toContain('repoSlug: "acme/widget"');
@@ -228,7 +221,6 @@ describe("a move that would break the tenant is refused, and the settings are co
     expect(nestedConfig(dir)).toContain('defaultBranch: "main"');
     expect(rootConfig(dir)).toContain('repoSlug: "acme/widget"');
     expect(rootConfig(dir)).toContain('configDir: ".phoebe"');
-    // Somebody's layout, reported and not a fault.
     expect(out.lines.some((line) => line.includes("was already there"))).toBe(true);
     expect(out.lines.some((line) => line.startsWith("!"))).toBe(false);
   });
@@ -262,7 +254,6 @@ describe("a move that stops partway", () => {
     const root = path.join(dir, "phoebe.config.ts");
     const out = io();
 
-    // The disk as it is, except that the root config may be read and not written.
     const outcome = initSoloBesideTenant({
       install: dir,
       io: out,
@@ -279,18 +270,13 @@ describe("a move that stops partway", () => {
       },
     });
 
-    // Nothing thrown: the scaffold is reported, and the run went on.
     expect(outcome.created).toContain("phoebe.config.ts");
-    // The tenant's only whole config was never the file at risk.
     expect(rootConfig(dir)).toBe(TENANT);
     expect(tenantFilesOf(dir).configPath).toBe(root);
-    // The deployment under `.phoebe/` has its config and its secrets regardless.
     expect(nestedConfig(dir)).toContain('repoSlug: "acme/widget"');
     expect(nestedConfig(dir)).toContain('engine: { source: "github", ref: "main" }');
     expect(readFileSync(path.join(dir, ".phoebe", ".env"), "utf8")).toBe("GH_TOKEN=ghp_x\n");
 
-    // It is called a copy, since the root kept its config, and the fault and
-    // the one step left are both said.
     expect(out.lines.some((line) => line.includes("copied   phoebe.config.ts into"))).toBe(true);
     expect(out.lines.some((line) => line.includes("moved "))).toBe(false);
     expect(

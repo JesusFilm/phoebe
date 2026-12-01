@@ -1,13 +1,3 @@
-// The yarn row, which reads the project's yarn major first: classic (1) and
-// modern (2 and later) share a name and a lockfile file name and little else.
-// Corepack and `yarnPath` both pick the project's own yarn, so `yarn
-// --version` run in the project is the version that wrote its lockfile.
-//
-// Classic's `yarn list --depth=1` is the hoisted tree: the root's packages at
-// the top, and under each workspace package whatever it could not share with
-// the root. Modern's `yarn info --all` lists each workspace's dependencies as
-// descriptor and resolved locator, and every locator's version.
-
 import { join } from "node:path";
 import { dirOf, FindingSet, isRecord, parseJson } from "./common.ts";
 import {
@@ -32,13 +22,11 @@ export function yarnMajor(version: string): number | null {
   return major === undefined ? null : Number(major);
 }
 
-/** `name@1.2.3` or `@scope/name@npm:1.2.3` split at the `@` after the name. */
 function splitAt(text: string): [string, string] | null {
   const at = text.indexOf("@", text.startsWith("@") ? 1 : 0);
   return at > 0 ? [text.slice(0, at), text.slice(at + 1)] : null;
 }
 
-/** Workspace manifests from classic's `yarn workspaces --json info`, which wraps its JSON in a log line. */
 function classicWorkspaces(root: string, records: unknown[]): RowResult<string[]> {
   for (const record of records) {
     if (!isRecord(record) || record["type"] !== "log" || typeof record["data"] !== "string") {
@@ -63,7 +51,6 @@ function classicWorkspaces(root: string, records: unknown[]): RowResult<string[]
   return { ok: false, problem: "yarn workspaces info printed no workspaces" };
 }
 
-/** Workspace manifests from modern's `yarn workspaces list --json`, one per line. */
 function modernWorkspaces(root: string, records: unknown[]): string[] {
   const paths: string[] = [];
   for (const record of records) {
@@ -77,7 +64,6 @@ function modernWorkspaces(root: string, records: unknown[]): string[] {
 
 type Tree = { version: string; children: Map<string, string> };
 
-/** Classic's hoisted tree from `yarn list --json --depth=1`. */
 function classicTree(records: unknown[]): Map<string, Tree> | null {
   const tree = records.find((r) => isRecord(r) && r["type"] === "tree");
   const data = isRecord(tree) ? tree["data"] : undefined;
@@ -100,11 +86,6 @@ function classicTree(records: unknown[]): Map<string, Tree> | null {
   return top;
 }
 
-/**
- * Modern's `yarn info --all --json`: each workspace's dependencies by declared
- * name, resolved through the locator's own `Version`, keyed by the
- * workspace's location relative to the project.
- */
 function modernVersions(records: unknown[]): Map<string, Map<string, string>> {
   const versionOf = new Map<string, string>();
   for (const record of records) {
@@ -133,7 +114,6 @@ function modernVersions(records: unknown[]): Map<string, Map<string, string>> {
   return byWorkspace;
 }
 
-/** A workspace's location as modern yarn writes it, relative to the project root. */
 function locationIn(manifest: Manifest, workspace: WorkspaceRef): string {
   const root = dirOf(manifest.path);
   const dir = dirOf(workspace.path);
@@ -225,7 +205,6 @@ export function yarnRow(deps: RowDeps): Row {
         return auditResult(set, deps.log, "yarn");
       }
       const output = await run(manifest, ["npm", "audit", "--all", "--recursive", "--json"]);
-      // Yarn 2 and 3 print one npm-style report; yarn 4 prints a record per advisory.
       const whole = parseJson(output, "yarn npm audit");
       if (whole.ok && isRecord(whole.value) && isRecord(whole.value["advisories"])) {
         for (const advisory of Object.values(whole.value["advisories"])) {

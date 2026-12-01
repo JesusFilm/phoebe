@@ -1,19 +1,3 @@
-// Setting up the machine the companion runs on.
-//
-// A deployment runs under Docker Compose, so a machine with no Docker, or a
-// Docker that is not running, is a machine on which nothing local can start.
-// #522 §2 had the companion check for Docker and never install it: a sentence
-// and a link. The revision here keeps the sentence and adds the button under
-// it. The companion plans what it would run, shows that command before
-// anything happens, and runs it only on a click, through the machine's own
-// package manager or launcher, with the OS asking for whatever permission the
-// step needs. It downloads no installer of its own.
-//
-// Everything is a plan first and a run second, because the plan is what the
-// window renders and the run is what the operator agreed to. A step that cannot
-// be offered, because the package manager is not there, is not a missing
-// button: it is `blocked`, with why and where to go instead.
-
 /** What the companion can set up. One for now; Tailscale joins with remote access. */
 export type BootstrapTool = "docker";
 

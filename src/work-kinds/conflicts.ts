@@ -1,23 +1,3 @@
-// The `conflicts` kind: catch conflicted PRs up with their blockers and the
-// default branch — a clean no-agent merge when possible, an agent pass when
-// real conflicts remain, and a watermarked failure comment when neither works.
-//
-// A feature's integration PR (#341, ticket #382) is a unit here on a different
-// trigger. A feature branch is long-lived by construction, so `main` moves under
-// it; a branch that has merely fallen behind conflicts with nothing yet, and no
-// mergeability read would ever nominate it. Left alone it drifts until the PR a
-// human opens at the end of the feature is a conflict pile instead of a review.
-// So the integration PR is selected on distance from the default branch, and
-// then travels the ordinary run path: `cleanMerge`, the `conflict` prompt when
-// that dirties, the `phoebe-conflict-fail` watermark when neither resolves it.
-//
-// Every merge here is against the PR's own base (#392), not the default branch.
-// They are the same branch for an ordinary PR and for an integration PR; for a
-// feature member the base is the feature branch, and that is the merge GitHub
-// was reporting a conflict against. Catching such a PR up with the default
-// branch instead resolves a different merge and pushes commits `main` has and
-// the feature branch does not into a diff its reviewer never asked for.
-
 import type { PhoebeConfig } from "../config-schema.ts";
 import { parseFeatureIssueNumber } from "../feature-branch.ts";
 import {
@@ -62,11 +42,6 @@ type ConflictsUnit = {
   mergedBlockerPrNumbers: readonly PrNumber[];
 };
 
-/**
- * Fresh origin snapshot for the failure-comment watermark. The conflicts
- * watermark pins the default-branch head as well as the PR's, read off the
- * same snapshot the shared helper fetched.
- */
 function currentWatermark(ctx: WorkKindCtx, pr: ConflictingPrCandidate): ConflictFailWatermark {
   return {
     ...freshPrHeadWatermark(ctx, pr),
@@ -74,22 +49,10 @@ function currentWatermark(ctx: WorkKindCtx, pr: ConflictingPrCandidate): Conflic
   };
 }
 
-/** Whether this PR's head is a feature integration branch. */
 function isIntegrationBranch(branch: BranchRef): boolean {
   return parseFeatureIssueNumber(branch) !== null;
 }
 
-/**
- * Whether the feature branch behind an integration PR needs catching up: only
- * while `featureBranchCatchUp` is on, and only when the default branch actually
- * carries commits the branch lacks.
- *
- * Distance, not mergeability, is the trigger — but it is also what keeps the
- * unit from recurring. A caught-up branch is zero commits behind, so it drops
- * out the moment the merge lands; were the test `mergeable === "CONFLICTING"`,
- * a branch already level with the default branch would be nominated forever by
- * a merge that could resolve nothing.
- */
 function needsFeatureCatchUp(ctx: WorkKindCtx, branch: BranchRef): boolean {
   if (!ctx.config.featureBranchCatchUp) {
     return false;
@@ -114,9 +77,6 @@ export function conflictsKind(config: PhoebeConfig): AnyWorkKindDefinition {
       idle: (_gathered, total) => `${total} ${noun} but none fixable this cycle.`,
     },
     async fetch(ctx) {
-      // Fetched before the walk, not after it: the integration PR's candidacy is
-      // a git question, and asking it against a stale clone would call a branch
-      // current with a default branch it has never seen.
       ctx.origin.fetch();
       const currentMainHead = ctx.origin.branchHead(ctx.config.defaultBranch);
       const raw = await collectPrCandidates<ConflictingPrCandidate>(ctx, (info) => {
@@ -187,9 +147,6 @@ export function conflictsKind(config: PhoebeConfig): AnyWorkKindDefinition {
         );
       }
 
-      // The no-agent clean merge first; only bring in the agent when real
-      // conflicts remain. A merge that fails without unresolved paths has
-      // nothing there for the agent to resolve.
       const cleanResult = ctx.agent.cleanMerge(pr.headRefName, merged, base);
       if (cleanResult === "pushed") {
         ctx.log(`Clean merge for PR #${pr.prNumber} — pushed.`);

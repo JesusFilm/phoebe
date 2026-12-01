@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// `vp run verify-skills`: fail when a vendored skill under `.agents/skills/` no
-// longer matches the `computedHash` that `skills-lock.json` pins it to. Part of
-// the root `ready` gate, so an in-place edit to a vendored `SKILL.md` stops the
-// merge. Skills the lock doesn't name (the ones authored here) aren't checked.
-//
-// To change a vendored skill, bump it upstream and re-run the `skills` CLI so
-// the files and the lock move together.
-
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 

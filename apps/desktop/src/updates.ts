@@ -1,32 +1,3 @@
-// The companion's own updates: a check at launch, every four hours and on
-// request; a download on a click; an install on quit or on a restart (#525 §3,
-// revised in #722).
-//
-// `electron-updater` does the fetching. What lives here is every decision about
-// it, held away from Electron so the rules are testable: when a check may run,
-// what a refusal says, and which state the window is shown. Main supplies the
-// updater and turns its events into the five calls at the bottom of this file.
-//
-// #525 §3 chose one check at launch and no poll, so an operator who left the
-// companion open for a week never heard of a release. The revision keeps the
-// one rule that mattered there: nothing downloads without a click. A check is
-// a read of `latest.yml` and nothing else, so it can run on a timer; a
-// download is 120 MB and an install swaps the app out, so both still wait to
-// be asked.
-//
-// Three flags carry three of the decisions, set once and never moved:
-// `autoDownload` false, because nothing downloads without a click; `allowDowngrade`
-// false, because a relay behind this companion is #525 §4's refusal and never an
-// offer to go back; `autoInstallOnAppQuit` true, because a tool that is driving
-// Docker on this machine installs itself when the operator is done with it and
-// not a moment earlier.
-//
-// Two companions do not update at all. macOS is unsigned this effort and
-// Squirrel.Mac refuses an unsigned bundle, so the check does not run there — a
-// macOS operator learns of a newer build from the release page. And a companion
-// run out of a checkout is a `git pull` away from newer by definition. Both say
-// so rather than sitting on a state that never moves (#527's note on #525).
-
 import type { CompanionUpdate } from "phoebe-agent/contracts";
 import { BridgeRefusal } from "./channels.ts";
 import { feedFor, RELEASES_PAGE, type FeedChoice, type UpdateFeed } from "./update-feed.ts";
@@ -97,15 +68,11 @@ export function createCompanionUpdates(deps: UpdatesDeps): CompanionUpdates {
       : { kind: "unsupported", reason: blocked, releases: RELEASES_PAGE };
 
   function settle(next: CompanionUpdate): void {
-    // An unsupported companion stays unsupported: nothing is listening to an
-    // updater that was never started, but a late event from one must not
-    // overwrite the sentence the window is showing.
     if (state.kind === "unsupported") return;
     state = next;
     deps.onChange(state);
   }
 
-  /** What `download` and `restart` refuse with when they are not the next step. */
   function notNow(what: string): BridgeRefusal {
     return new BridgeRefusal(
       state.kind === "unsupported"
@@ -118,10 +85,6 @@ export function createCompanionUpdates(deps: UpdatesDeps): CompanionUpdates {
     );
   }
 
-  /**
-   * Whether a check has nothing to add right now: a download is in flight or
-   * a build is staged, and a "checking" or "unread" over either would lose it.
-   */
   function busy(): boolean {
     return state.kind === "downloading" || state.kind === "ready";
   }
@@ -134,13 +97,9 @@ export function createCompanionUpdates(deps: UpdatesDeps): CompanionUpdates {
       if (busy()) return;
       try {
         const choice = await deps.feed();
-        // The feed can take a while (it may ask a relay), and the operator can
-        // start a download meanwhile. Ask again before touching the state.
         if (busy()) return;
         const feed = feedFor(choice);
         if (feed === null) {
-          // Signed in to a relay that did not answer. No feed, no check — see
-          // update-feed.ts for why this is not a fall back to `latest`.
           settle({ kind: "unread", message: choice.kind === "unread" ? choice.message : "" });
           return;
         }
@@ -171,9 +130,6 @@ export function createCompanionUpdates(deps: UpdatesDeps): CompanionUpdates {
 
     available: (version) => settle({ kind: "available", version }),
     notAvailable: () => settle({ kind: "current" }),
-    // Rounded, because the percentage is a sentence on a rail and not a gauge.
-    // The version comes off the state rather than off the event, which carries
-    // bytes and a rate and no version at all.
     progress: (percent) => {
       if (state.kind !== "downloading") return;
       settle({ kind: "downloading", version: state.version, percent: Math.round(percent) });
@@ -183,7 +139,6 @@ export function createCompanionUpdates(deps: UpdatesDeps): CompanionUpdates {
   };
 }
 
-/** Why this companion does not update itself, or null when it does. */
 function unsupportedReason(platform: string, packaged: boolean): string | null {
   if (!packaged) return "a companion run from a checkout updates with git, not from a release";
   if (platform === "darwin") {

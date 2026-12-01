@@ -1,30 +1,7 @@
-// The window's chrome: no native titlebar and no menu bar (#788).
-//
-// The console's own top row is the titlebar. The rail's brand and the pane's
-// route line are 40px each and are the drag region (console.css, under
-// `[data-platform]`), and the OS draws its window buttons over them: macOS its
-// traffic lights over the rail, Windows and Linux their minimise, maximise and
-// close through the window-controls overlay, themed here and drawn by the
-// system. The preload puts the platform on the document so the console can make
-// room for whichever it is before its first paint.
-//
-// The menu bar goes with the titlebar. Electron's stock File / Edit / View /
-// Window / Help held nothing of ours, but it quietly held some keys, so the
-// ones worth keeping come back without it: on macOS through a small menu in
-// the system bar, where Cmd+C and Cmd+Q have to live; on Windows and Linux,
-// where the renderer already does its own copy and paste, by catching the key
-// before the page sees it.
-
 import type { BrowserWindowConstructorOptions, MenuItemConstructorOptions } from "electron";
 
-/**
- * The row the window buttons sit on. The overlay is one short of the console's
- * 40px rows, so the pane's bottom border still runs the full width under the
- * buttons.
- */
 const OVERLAY_HEIGHT = 39;
 
-/** The traffic lights, centred on the rail's 40px brand row. */
 const TRAFFIC_LIGHTS = { x: 14, y: 12 };
 
 /**
@@ -127,7 +104,6 @@ export function chromeShortcutFor(
 
   if (devTools && key === "r") return input.shift ? "force-reload" : "reload";
   if (devTools && key === "i" && input.shift) return "toggle-devtools";
-  // Plus is Shift+= on most layouts, so either is zoom in.
   if (key === "=" || key === "+") return "zoom-in";
   if (input.shift) return null;
   if (key === "-") return "zoom-out";

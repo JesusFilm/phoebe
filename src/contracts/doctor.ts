@@ -1,24 +1,3 @@
-// The **doctor report** — what one `phoebe doctor` run found (#507 §4-§7,
-// map #497).
-//
-// It lives in contracts because three readers share it and only one of them
-// runs the checks: the engine produces it (src/doctor.ts), the bootstrapper
-// folds it into `state/deployment.json` (bootstrap/doctor-runner.ts), and a
-// console renders it from the other side of a relay. A renderer that had to
-// import the engine to know what a check looks like would be importing
-// `node:fs` to draw a tick.
-//
-// The report is a flat list of verdicts, not a score. Every check says which of
-// four states it is in and why in one line; `ok` is the report's only
-// arithmetic, and it asks one question — did anything fail. A console counts
-// fails and warns itself, which is counting, not deriving.
-//
-// The **relay answers none of these checks** (#507 §8). Every one of them reads
-// the deployment's files, env, clone or credentials, or calls GitHub with them,
-// so a relay holds the last report and nothing more. Its own facts — connected
-// since, last heard, last close code — are a separate connection panel and
-// never a `DoctorCheck`.
-
 /** A scheduled kind's declared key that its pipeline's env does not hold (#425). */
 export type MissingDeclaredEnvKey = { pipeline: string; kind: string; key: string };
 

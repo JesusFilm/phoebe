@@ -1,7 +1,3 @@
-// Stray members (#487): the four shapes a retired feature leaves behind, the
-// member of a live feature that is not one of them, and the replay that drives
-// the synchronous membership walk from an async source.
-
 import { describe, expect, test } from "vite-plus/test";
 import { asPrNumber } from "./branded.ts";
 import { resolveConfig } from "./config-schema.ts";
@@ -66,8 +62,6 @@ describe("scanStrayMembers", () => {
   });
 
   test("reports a member left processing by a PR that merged into a blocker's branch", () => {
-    // Indistinguishable from outside — an open issue, the processing label, a
-    // feature that has ended — which is why the check reports rather than repairs.
     const [stray] = scan(
       [{ number: 22, title: "Stacked member", labels: [resolved.processingLabel] }],
       { 22: merged },

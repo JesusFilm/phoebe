@@ -1,42 +1,3 @@
-// The **tenant secret store** — the per-tenant file of console-set secret
-// values on the data volume (#504; map #497).
-//
-// It exists because the root `.env` is deliberately unreachable from inside the
-// container: `compose.yml` masks it with a `/dev/null` bind mount, and it is
-// Compose's *create-time* input anyway, so even unmasked a rotation would need a
-// container recreate the bootstrapper cannot perform on itself. In solo there is
-// no tenant `.env` in there at all — the tenant's env *is* the ambient process
-// env. So a secret an operator sets without editing a file lands here instead,
-// at `<data>/<owner>/<repo>/state/secrets.json`, mode `0600`, and
-// `paths.stateDir` resolves to that shape for every fleet arm.
-//
-// Four rules hold the store to what #504 decided:
-//
-//   - **Tenant scope only.** The store never holds a deployment-scope secret:
-//     not the App key (`GH_APP_*`), whose blast radius spans the App's whole
-//     installation set, and not the engine-clone token, which lives in the
-//     bootstrapper's own env and is never read from here. That is what preserves
-//     the `/dev/null` mask's guarantee exactly. A tenant's own `GH_TOKEN` *is*
-//     settable — in solo that means the agent's token rotates while the clone's
-//     does not until a recreate, which #504 accepted and named.
-//   - **The settable set is derived, never hardcoded**
-//     ({@link settableSecretKeys}): every scheduled kind's `requiredEnv`, plus
-//     `GH_TOKEN`, plus the vars `providerEnv` names. A hardcoded list goes stale
-//     the moment somebody writes a custom kind.
-//   - **It wins over the `.env`, but never silently.** The store is the top tier
-//     above the four in `docs/configuration.md`; a key present in both is
-//     flagged `shadowed` in the effective config's `env` section and raises a
-//     doctor warn naming it.
-//   - **No tombstone.** {@link clearSecret} removes the entry and the `.env` or
-//     ambient value governs again. Revocation is *rotation* — a new value is
-//     what stops a leaked token being used — and a lease cannot deliver an
-//     absence anyway.
-//
-// At rest the file is plaintext at `0600`, which is exactly where the tenant
-// `.env` already sits in the trust model: readable by sibling tenants sharing
-// uid 10001, so it **joins** `docs/trust.md`'s accepted residual rather than
-// widening it.
-
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -96,9 +57,6 @@ export function tenantStateDir(slug: string | null, dataBase: string): string | 
   return derivePaths(slug.trim(), dataBase).stateDir;
 }
 
-// --- reading ----------------------------------------------------------------
-
-/** A value the store actually supplies. Blank reads as unset, as everywhere. */
 function isSet(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
@@ -179,15 +137,6 @@ export function lastEditFor(edits: readonly SecretEdit[], key: string): SecretEd
   return edits.filter((edit) => edit.key === key).at(-1);
 }
 
-// --- writing ----------------------------------------------------------------
-
-/**
- * Replace a file atomically at `0600`. The temp name carries the pid so two
- * processes writing the same volume cannot clobber each other's partial file —
- * the guard `writeDeploymentReport` and `writeStatus` already use — and the mode
- * is set on the temp file *before* it holds anything, so the plaintext is never
- * world-readable for even the width of a syscall.
- */
 function writePrivate(path: string, contents: string): void {
   const dir = dirname(path);
   mkdirSync(dir, { recursive: true });
@@ -278,8 +227,6 @@ export function clearSecret(opts: {
   appendSecretEdit(opts.stateDir, edit);
   return { cleared: true, edit };
 }
-
-// --- what may be set --------------------------------------------------------
 
 /**
  * The App credentials, which the store never holds whatever a kind declares.

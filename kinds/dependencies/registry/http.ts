@@ -1,9 +1,3 @@
-// What the deps.dev and OSV clients share: an injected `fetch` and clock, a
-// typed failure instead of a throw, and back-off on 429 and 5xx. Neither
-// service publishes a rate limit or sends rate-limit headers
-// (docs/research/renovate-extraction-spike.md, question 5), so the numbers
-// below are this client's own choice, not a budget either service names.
-
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 export type Clock = {

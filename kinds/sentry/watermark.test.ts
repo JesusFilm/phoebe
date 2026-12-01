@@ -1,6 +1,3 @@
-// The watermark and the regression rule: the marker round-trips, and the four
-// rows of #471's decision table hold.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   compareByLoudness,

@@ -1,8 +1,3 @@
-// Contract tests for `resolveConfig` / `validateUserConfig`: five required
-// fields, engine defaults for the rest, and a shallow merge for the four
-// nested records so a consumer can override one prompt file or one provider's
-// model without repeating the others.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   CONFIG_DEFAULTS,
@@ -73,8 +68,6 @@ describe("validateUserConfig", () => {
   });
 
   test("rejects a blockedByPattern that is valid but has no capture group", () => {
-    // parseBlockedBy reads match[1]; a pattern without a group would silently
-    // yield NaN blocker numbers.
     expect(() =>
       validateUserConfig(minimalUserConfig({ blockedByPattern: String.raw`Blocked by #\d+` })),
     ).toThrow(/capture group 1/);
@@ -93,7 +86,6 @@ describe("validateUserConfig", () => {
   });
 
   test("rejects a partOfPattern with no capture group", () => {
-    // parsePartOf reads match[1]; without a group every membership read is NaN.
     expect(() =>
       validateUserConfig(minimalUserConfig({ partOfPattern: String.raw`Part of #\d+` })),
     ).toThrow(/capture group 1/);
@@ -117,8 +109,6 @@ describe("validateUserConfig", () => {
   });
 
   test("workspace-root config (workspace block, no tenant fields) does not throw", () => {
-    // A workspace-root config carries workspace instead of the five tenant fields (#354).
-    // validateUserConfig must not demand repoSlug/repoUrl/etc. from a workspace root.
     expect(() => validateUserConfig({ workspace: { depth: 1 } } as PhoebeUserConfig)).not.toThrow();
   });
 
@@ -147,9 +137,6 @@ describe("validateUserConfig", () => {
   });
 
   test("engine-side validation shares the bootstrapper's tenants rules", () => {
-    // Not re-testing every rule here — the point is that one validator backs
-    // both entry points, so a rule added in bootstrap/workspace-source.ts is
-    // enforced at `resolveConfig` too, without a second copy to keep in step.
     expect(() =>
       validateUserConfig(minimalUserConfig({ workspace: { tenants: ["apps/*"] } })),
     ).toThrow(/glob/i);
@@ -162,7 +149,6 @@ describe("validateUserConfig", () => {
     expect(() =>
       validateUserConfig(
         // @ts-expect-error the WorkspaceField union rejects both arms at compile
-        // time too — this asserts the runtime guard behind that type.
         minimalUserConfig({ workspace: { depth: 1, tenants: ["widget"] } }),
       ),
     ).toThrow(/exactly one of/i);
@@ -234,9 +220,6 @@ describe("validateUserConfig", () => {
     ).toThrow(/workKinds\.reviews/);
   });
 
-  // --- custom kinds, flat (#303/#350, flattened by #465) --------------------
-
-  /** A syntactically plausible inline definition (members validated later). */
   const inlineKind = { name: "nudge", fetch: () => {} } as unknown as never;
 
   test("accepts the three custom-entry arms directly under workKinds", () => {
@@ -362,7 +345,6 @@ describe("validateUserConfig", () => {
     expect(builtInKindPath({ issues: "./kinds/my-issues.ts" }, "issues")).toEqual({
       path: "./kinds/my-issues.ts",
     });
-    // Root fields beside path and the knobs are the options payload.
     expect(
       builtInKindPath(
         { issues: { path: "./kinds/my-issues.ts", max: 3, effort: "low" } },
@@ -494,10 +476,6 @@ describe("validateUserConfig", () => {
     ).toThrow(/deployment.*startCommand.*stopCommand/i);
   });
 
-  // The three host knobs (#530): fields on the same block, so an operator can
-  // set the slot cap by editing one config instead of the compose file they may
-  // not own. A block that carries only knobs declares no lifecycle at all, which
-  // is a whole answer — compose keeps driving start and stop.
   test("accepts a deployment block carrying only host knobs (#530)", () => {
     expect(() =>
       validateUserConfig(minimalUserConfig({ deployment: { slotCap: 2, slotFloorBudget: 0 } })),
@@ -575,8 +553,6 @@ describe("resolveConfig", () => {
     );
     expect(resolved.prScope).toEqual(["renovate/"]);
     expect(workKindOverride(resolved.pipelines["work"]!.kinds, "checks")?.prScope).toEqual([]);
-    // A kind that declares nothing carries no value of its own, which is what
-    // lets the reader fall through to the tenant's.
     expect(workKindOverride(resolved.pipelines["work"]!.kinds, "conflicts")?.prScope).toBe(
       undefined,
     );
@@ -724,8 +700,6 @@ describe("resolveConfig", () => {
   });
 
   test("effort defaults to unset per provider, and merges the same way", () => {
-    // No entry means no `--effort` flag at all, which is what leaves each
-    // provider CLI's own default in place for consumers who never set one.
     const bare = resolveConfig(minimalUserConfig());
     for (const provider of PROVIDER_NAMES) {
       expect(bare.defaultEfforts[provider]).toBeUndefined();
@@ -765,7 +739,6 @@ describe("resolveConfig", () => {
   });
 
   test("defaults name a model and env var for every declared provider", () => {
-    // Guards against a new provider being added without a matching default.
     for (const provider of PROVIDER_NAMES) {
       expect(CONFIG_DEFAULTS.defaultModels[provider]).toBeTruthy();
       expect(CONFIG_DEFAULTS.providerEnv[provider]).toBeTruthy();
@@ -786,8 +759,6 @@ describe("resolveConfig", () => {
   });
 
   test("round-trips a config carrying bootstrapper-only engine + workspace fields", () => {
-    // Type-level: assigning these on PhoebeUserConfig must compile. Runtime:
-    // resolveConfig accepts the user shape and still produces a full engine config.
     const user: PhoebeUserConfig = minimalUserConfig({
       engine: { source: "github", ref: "v0.1.0" },
       workspace: { depth: 2 },
@@ -799,8 +770,6 @@ describe("resolveConfig", () => {
   });
 
   test("drops bootstrapper-only engine, workspace, configDir, gitIdentity, and deployment from the engine-facing shape", () => {
-    // Mirrors how `engine` is never on PhoebeConfig: the fields are accepted
-    // on the user config so consumers type-check, then discarded by construction.
     const resolved = resolveConfig(
       minimalUserConfig({
         engine: { source: "local" },
@@ -818,7 +787,6 @@ describe("resolveConfig", () => {
     expect(resolved).not.toHaveProperty("configDir");
     expect(resolved).not.toHaveProperty("gitIdentity");
     expect(resolved).not.toHaveProperty("deployment");
-    // A spread snapshot of keys must not sneak them back in under any alias.
     expect(Object.keys(resolved).sort()).not.toContain("engine");
     expect(Object.keys(resolved).sort()).not.toContain("workspace");
     expect(Object.keys(resolved).sort()).not.toContain("configDir");

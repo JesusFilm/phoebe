@@ -1,6 +1,3 @@
-// Unit records as OTLP spans (#993): the switch the environment throws, and the
-// one trace each record maps onto.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { AgentRunRecord, UnitRecord } from "../src/contracts/unit-record.ts";
 import {
@@ -78,7 +75,6 @@ function spansOf(record: UnitRecord, ctx: TraceContext = context): OtlpSpan[] {
   return request!.resourceSpans[0]!.scopeSpans[0]!.spans;
 }
 
-/** Attributes as a plain map, values unwrapped, so an assertion reads like the spec. */
 function attrs(list: OtlpAttribute[]): Record<string, unknown> {
   const unwrap = (value: OtlpValue): unknown => {
     if ("stringValue" in value) return value.stringValue;
@@ -237,7 +233,6 @@ describe("unitTraceRequest", () => {
       "gen_ai.agent.name": "issues",
       "gen_ai.provider.name": "anthropic",
       "gen_ai.request.model": "claude-opus-5-5",
-      // Uncached, cache reads and cache writes, as the convention counts input.
       "gen_ai.usage.input_tokens": "1300",
       "gen_ai.usage.output_tokens": "50",
       "gen_ai.usage.cache_read.input_tokens": "1000",

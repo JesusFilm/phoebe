@@ -1,8 +1,3 @@
-// Filing against what GitHub already holds: leave, refresh, veto (by the rows
-// a closed issue listed, and lifting when a row's target or advisories move),
-// create, and the open cap counting a bundle once whether its issue, its PR or
-// both are open. Then the GitHub calls each decision makes.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { MentioningIssue, MentioningPr } from "../../src/github-client.ts";
 import { stubGitHub } from "../../src/github-stub.ts";
@@ -42,7 +37,6 @@ function planned(group: string, ...candidates: Candidate[]): PlannedBundle {
   }));
 }
 
-/** A bundle rendered as dependency-updates renders it, table and all. */
 function rendered(group: string, ...candidates: Candidate[]): PlannedBundle {
   return planBundle({ manager: "npm", group, candidates }, (bundle) => ({
     title: renderIssueTitle(bundle),
@@ -156,9 +150,6 @@ describe("decideFiling", () => {
     ]);
   });
 
-  // #855 proposed electron and jsdom in npm:dev:all and was closed as not
-  // planned; the next scan filed #856 with both again, because @babel/parser
-  // had joined the bundle and moved its fingerprint.
   describe("a veto by row", () => {
     const dev = (pkg: string, target: string, overrides: Partial<Candidate> = {}) =>
       candidate(pkg, target, { depType: "dev", ...overrides });
@@ -292,9 +283,6 @@ describe("decideFiling", () => {
     });
   });
 
-  // On 2026-11-13 the agent source called renovate in templates/container/Dockerfile
-  // `prod` in one scan and `dev` in the next, so #854 under the prod key and
-  // #850 under dev:all both proposed renovate 44.239.1 (#860).
   describe("a row another open issue already proposes", () => {
     const pin = (pkg: string, target: string, workspace: string) =>
       candidate(pkg, target, { manager: "dockerfile", workspace });
@@ -386,8 +374,6 @@ describe("decideFiling", () => {
     });
   });
 
-  // A body over GitHub's limit keeps the rows that fit. Rows a hold drops
-  // must not count toward that room (#901).
   describe("a bundle cut to fit its body", () => {
     const rows = ["a", "b", "c", "d"].map((name) => candidate(name));
     const firstTwo = (bundle: Bundle): Bundle => ({

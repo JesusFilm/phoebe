@@ -1,8 +1,3 @@
-// The candidate contract (ADR 0003): one shape every dependency source yields
-// and every dependency kind reads. Policy, grouping and filing never learn
-// which source produced a candidate, so a field a source cannot fill is
-// optional here rather than guessed.
-
 /**
  * What kind of move a candidate is. `lockfile` is a newer version the
  * manifest's range already allows, so only the lockfile moves; `pin` and
@@ -66,11 +61,6 @@ export function byText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/**
- * Two records are the same occurrence when all six of these match. The same
- * package wanted by two workspace packages stays two candidates, and a minor
- * and a major proposal for one package stay two candidates.
- */
 function occurrenceKey(c: Candidate): string {
   return JSON.stringify([c.manager, c.package, c.current, c.target, c.depType, c.workspace]);
 }
@@ -79,12 +69,6 @@ function uniqueSorted(values: Iterable<string>): string[] {
   return [...new Set(values)].sort(byText);
 }
 
-/**
- * The first record wins every scalar it has; a later record only fills what
- * the first left out. Advisories union by id, and peers and `via` by name.
- * The union is an override only when both records are: a declared dependency
- * at the same occurrence has its own range in the manifest.
- */
 function merge(a: Candidate, b: Candidate): Candidate {
   const advisories = new Map(a.advisories.map((advisory) => [advisory.id, advisory]));
   for (const advisory of b.advisories) {
@@ -134,10 +118,6 @@ export function compareCandidates(a: Candidate, b: Candidate): number {
   );
 }
 
-// The host and path accept URL characters only, so the URL this returns can
-// go into an issue body as it is. A repository field comes from a package's
-// own manifest, which its publisher controls, and anything else in it (a
-// space, `<`, a backtick) is either broken or an attempt to write markup.
 const REPOSITORY_RE =
   /^(?:git\+)?(?:(?:https?|ssh|git):\/\/(?:[^@/\s]+@)?|git@)([A-Za-z0-9.-]+)[/:]([A-Za-z0-9._~/-]+?)(?:\.git)?\/*(?:#\S*)?$/;
 

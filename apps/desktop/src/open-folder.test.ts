@@ -12,10 +12,6 @@ const B = "\\";
 const WSL_DIR = `${B}${B}wsl.localhost${B}archlinux${B}home${B}mike${B}my app`;
 
 describe("the terminal a folder opens in", () => {
-  // `start` is a `cmd.exe` builtin, and `cmd.exe` parses its whole line
-  // before `start` sees it: a folder called `foo&calc` on that line runs
-  // `calc`. So the folder is the working directory the window inherits, and
-  // the line carries nothing but the empty title `start` reads first.
   test("Windows starts a console window in the folder, with the folder off the line", () => {
     const [command] = terminalCommands("C:\\repos\\foo&calc", "win32");
 
@@ -26,9 +22,6 @@ describe("the terminal a folder opens in", () => {
     });
   });
 
-  // The distro's folder has to be named to `wsl.exe --cd`, so it goes in
-  // quotes, inside which `cmd.exe` leaves `&` alone; the distro goes bare,
-  // because `wsl.exe` reads quotes on `-d` as part of the name.
   test("a WSL install opens a shell inside its distro at the quoted Linux path", () => {
     const [command] = terminalCommands(`${WSL_DIR}&calc`, "win32");
 
@@ -75,7 +68,6 @@ describe("the terminal a folder opens in", () => {
   });
 });
 
-/** A child that does what the script says, in order, after it is spawned. */
 function fakeChild(script: (child: EventEmitter & { stderr: EventEmitter }) => void): SpawnedLike {
   const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), unref: () => {} });
   queueMicrotask(() => script(child));
@@ -87,8 +79,6 @@ function fakeChild(script: (child: EventEmitter & { stderr: EventEmitter }) => v
 }
 
 describe("telling a launcher that failed from a terminal that opened", () => {
-  // The spawn event alone says only that the launcher started: `start` on
-  // Windows exits at once whether or not the window it asked for came up.
   test("a launcher that exits with zero handed off", async () => {
     const spawner = terminalSpawner({
       graceMs: 50,

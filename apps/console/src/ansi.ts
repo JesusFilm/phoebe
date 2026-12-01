@@ -1,12 +1,3 @@
-// ANSI escape codes in a log line, read the way a terminal reads them.
-//
-// An agent's own output can carry colour: `\x1b[31m` and friends, the SGR
-// (select graphic rendition) codes. The console draws them in the theme's
-// ANSI palette (console-themes.ts) rather than showing the codes or throwing
-// them away. Everything else an escape sequence can say — moving the cursor,
-// clearing the screen, a terminal title — has no meaning on a page and is
-// dropped. The text between codes is never changed.
-
 /** How one run of text is drawn. Colours are palette indexes or exact values. */
 export type AnsiStyle = {
   /** An index into the sixteen-colour palette, an exact `rgb(…)`, or null for the default. */
@@ -34,9 +25,6 @@ export function hasAnsi(text: string): boolean {
   return text.includes(ESC);
 }
 
-// ESC [ … final-byte (CSI), ESC ] … BEL|ST (OSC), or ESC + one byte. Built from
-// a string because the pattern is control characters, which a literal may not
-// spell out.
 const ESC = String.fromCharCode(27);
 const BEL = String.fromCharCode(7);
 const ESCAPE = new RegExp(
@@ -97,7 +85,6 @@ export function applySgr(style: AnsiStyle, parameters: string): AnsiStyle {
   return next;
 }
 
-/** `38;5;n` and `38;2;r;g;b`: the colour and how many parameters it took. */
 function extended(codes: number[], at: number): [number | string | null, number] {
   const mode = codes[at];
   if (mode === 5) {
@@ -113,7 +100,6 @@ function extended(codes: number[], at: number): [number | string | null, number]
   return [null, 0];
 }
 
-/** The 256-colour cube and greys above the sixteen, as xterm lays them out. */
 function xterm256(index: number): string {
   if (index >= 232) {
     const grey = 8 + (index - 232) * 10;

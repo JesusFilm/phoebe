@@ -1,7 +1,3 @@
-// Spawn an agent CLI for one work unit and stream its output. The child's
-// argv/stdin come from the provider; the env is the caller-built allowlist
-// (see ../agent-env.ts) — never the orchestrator's full process.env.
-
 import { spawn as nodeSpawn } from "node:child_process";
 import { DEFAULT_PIPELINE_NAME } from "../config-schema.ts";
 import { unitTag } from "../unit-event.ts";
@@ -39,62 +35,22 @@ const defaultSpawn: SpawnAgent = (file, args, opts) =>
 export async function runAgent(opts: {
   provider: Provider;
   model: string;
-  /** Reasoning-effort level, when the deployment configured one. */
   effort?: string;
   prompt: string;
   cwd: string;
   env: Record<string, string>;
   spawn?: SpawnAgent;
   log?: (line: string) => void;
-  /**
-   * Abort the run — kills the agent child (SIGTERM, escalated to SIGKILL after a
-   * short grace since the vendored `cursor-agent` has no cooperative-drain
-   * handshake). The run-timeout (#72) fires this when the whole-unit budget
-   * expires; the `close` handler then settles the promise as usual.
-   */
   signal?: AbortSignal;
-  /**
-   * The deployment's name, opening the pipeline bracket the engine's own lines
-   * carry: `[<deployment>:owner/repo:work][issues issue:88][cursor]` (#686).
-   * Defaults to the tenant's slug, as the engine's own default does.
-   */
   deployment?: string;
-  /**
-   * Repo slug (`owner/repo`). With it, every line opens with the engine's
-   * pipeline bracket and the provider moves to a bracket of its own, last:
-   * `[<deployment>:owner/repo:work][cursor]`. Without it the line is
-   * `[cursor]` alone.
-   */
   tenant?: string;
-  /**
-   * Which pipeline spawned this agent, the bracket's last segment (#675): a
-   * tenant runs one engine process per pipeline (#418/#420), so without it two
-   * pipelines on the same provider pour their agent output into one stream with
-   * nothing to tell them apart. Defaults to `work`.
-   */
   pipeline?: string;
-  /**
-   * The unit this agent is working, `<kind> <ref>`, as a bracket between the
-   * pipeline's and the provider's:
-   * `[<deployment>:owner/repo:work][issues issue:88][cursor]`. With several units
-   * in flight in one pipeline (#423), the tenant, pipeline and provider no longer
-   * say which run a line came from. The same shape `ctx.log` and the engine's git
-   * and install output use, so one unit's whole stream greps as one thing.
-   */
   unit?: string;
-  /**
-   * Fed every raw stdout line, so the unit record can read what the run
-   * reported (#926) — including a run its budget killed, which the record reads
-   * before this promise settles.
-   */
   meter?: UsageMeter;
 }): Promise<AgentRunResult> {
   const { provider, model, effort, prompt, cwd, env } = opts;
   const spawn = opts.spawn ?? defaultSpawn;
   const log = opts.log ?? ((line: string) => console.log(line));
-  // Everything in front of the provider bracket is the engine's own prefix, so an
-  // agent line differs from an engine line on its pipeline only by that last
-  // bracket (#686).
   const pipeline = opts.pipeline ?? DEFAULT_PIPELINE_NAME;
   const unit = opts.unit ? `[${opts.unit}]` : "";
   const head = opts.tenant
@@ -118,7 +74,6 @@ export async function runAgent(opts: {
       if (!child.kill) return;
       child.kill("SIGTERM");
       const grace = setTimeout(() => child.kill?.("SIGKILL"), AGENT_KILL_GRACE_MS);
-      // Don't let the escalation timer keep the loop alive past the child's exit.
       (grace as unknown as { unref?: () => void }).unref?.();
     };
     if (opts.signal) {
@@ -126,8 +81,6 @@ export async function runAgent(opts: {
       else opts.signal.addEventListener("abort", onAbort, { once: true });
     }
 
-    // One log call per physical line, so every line carries the bracket the
-    // console routes on.
     const logLines = (prefix: string, text: string): void => {
       for (const part of text.split("\n")) {
         const trimmed = part.trim();

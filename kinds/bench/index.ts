@@ -1,31 +1,3 @@
-// The `bench` catalog kind (#989, decision #982): a person adds `phoebe:bench`
-// to a PR, and the deployment benches the PR's `issues` prompt and settings
-// against the default branch's, then comments the comparison on the PR.
-//
-// It ships in the engine and registers only when a tenant declares it, in a
-// pipeline of its own with one slot (`pipelines.bench.kinds.bench`, with
-// `path: "phoebe-agent/kinds/bench"`), so it may value-import engine helpers
-// where a tenant module could not.
-//
-// Shape:
-//   - one unit per open PR wearing the label, ref `pr:<n>`. A PR already in
-//     flight is skipped;
-//   - `run` reads the suite from the deployment directory. With none it
-//     comments the `bench select` command, removes the label and runs nothing;
-//   - it builds two contenders. `main` is the default branch's `issues`
-//     prompt, provider, model and effort; `pr` is the PR head's. Prompts are
-//     read as text through git; settings come from evaluating each commit's
-//     governing config in a child process with no GitHub credential and no
-//     provider key (sides.ts). A PR that changes none of them gets a comment
-//     saying so, and runs nothing;
-//   - otherwise one `runBench` call, the one `phoebe bench run` makes, replays
-//     the newest `maxFixtures` fixtures with both contenders, recorded under
-//     `bench/<runId>/`. Then a new comment and the label comes off. An
-//     interrupted bench leaves the label on, so the bench runs again;
-//   - the kind never starts an agent of its own, so its unit record carries no
-//     agent runs, and trials go to `bench/<runId>/trials.jsonl`, never to a
-//     pipeline's `units.jsonl`. Nothing that totals unit history counts them.
-
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { issuesPipelineConfig, parseSuite, runBench } from "../../src/bench-run.ts";
@@ -115,7 +87,6 @@ export function benchPipelineOf(config: PhoebeConfig, at: string): string {
   throw new Error(`${at}: no pipeline declares the bench kind.`);
 }
 
-/** What the deployment's config file alone gives the `issues` kind, with no env names applied. */
 function deploymentSettings(config: PhoebeConfig): IssuesSettings {
   const selection = selectProviderForKind({
     kind: "issues",
@@ -139,7 +110,6 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** A contender as the bench config names it: a prompt file and, when known, the settings. */
 function contenderOf(name: string, side: Side, promptFile: string): BenchContenderSpec {
   return {
     name,
@@ -164,13 +134,11 @@ export function createBenchKind(
   const git = deps.git ?? defaultGit;
   const runtimeRoot = deps.runtimeRoot ?? process.cwd();
 
-  /** Comment, then take the label off. The label comes off only once the comment is up. */
   function finish(ctx: WorkKindRunCtx, unit: BenchUnit, body: string): void {
     ctx.github.postUnitComment(unit.github, body);
     ctx.github.removeUnitLabel(unit.github, BENCH_LABEL);
   }
 
-  /** Make sure the hub clone holds the PR's head, fetching the PR ref when it does not. */
   function ensurePrHead(hub: string, unit: BenchUnit): void {
     const present = (): boolean => {
       try {
@@ -199,7 +167,6 @@ export function createBenchKind(
     }
   }
 
-  /** The paths the PR changes, from the merge base. Empty when git cannot say. */
   function changedPaths(
     ctx: WorkKindRunCtx,
     hub: string,

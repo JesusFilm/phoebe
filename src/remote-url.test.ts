@@ -1,6 +1,3 @@
-// The host arm's URL hand-off (map #690): the file on the volume, and the
-// in-container command `phoebe start` execs to write it.
-
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

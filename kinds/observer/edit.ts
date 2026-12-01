@@ -1,7 +1,3 @@
-// The edit boundary for PR proposals (#936, spec #924): which paths an
-// observer PR may change, decided by code after the edit run, never by the
-// agent. Pure, so every rule is tested without git.
-
 import { createHash } from "node:crypto";
 import { SKILL_LOCK_FILE, SKILLS_DIR, parseSkillLock } from "../../src/skill-lock.ts";
 

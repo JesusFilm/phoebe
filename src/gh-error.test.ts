@@ -1,11 +1,6 @@
-// Classification of `gh` CLI 403 failures — rate-limit exhaustion vs.
-// permission not granted (#201).
-
 import { describe, expect, test } from "vite-plus/test";
 import { classifyGhError, describeGhError, isTransientGhError } from "./gh-error.ts";
 
-// Build a mock error object that resembles the SpawnSyncError thrown by
-// execFileSync when the child exits non-zero with encoding:"utf8" set.
 function makeGhError(stderr: string): unknown {
   return Object.assign(new Error("Command failed: gh issue list"), { stderr });
 }
@@ -142,7 +137,7 @@ describe("classifyGhError", () => {
 
   describe("reset time parsing", () => {
     test("parses a 10-digit epoch from the error text", () => {
-      const epoch = 1767830400; // 2026-01-07T12:00:00Z
+      const epoch = 1767830400;
       const c = classifyGhError(makeGhError(`gh: API rate limit exceeded. reset=${epoch}`));
       expect(c?.kind).toBe("rate-limit");
       if (c?.kind === "rate-limit") {

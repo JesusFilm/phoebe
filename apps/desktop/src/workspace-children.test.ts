@@ -4,7 +4,6 @@ import { workspaceBlockOf, workspaceChildren } from "./workspace-children.ts";
 
 const ROOT = "/repos/workspace";
 
-/** A workspace on disk: which folders hold which subfolders, and which carry a config. */
 function disk(tree: Record<string, string[]>, configs: Record<string, string>) {
   const join = (...parts: string[]) => path.join(ROOT, ...parts);
   const files = new Map(

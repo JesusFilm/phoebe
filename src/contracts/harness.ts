@@ -1,24 +1,10 @@
-// The AI harness: the agent CLI a provider spawns, and which one a container has.
-//
-// The engine runs a unit by spawning its provider's CLI by bare name, so the
-// container has to carry that CLI, and the version it carries is whatever the
-// install's Dockerfile installed on the day the image was built. Nothing else
-// in a deployment says which version that is. These are the facts a console
-// needs to say it, and the one edit that moves it: the pin in the Dockerfile.
-//
-// Types only. A console draws these; the half that reads a Dockerfile, asks a
-// container and looks a version up is the companion's.
-
 /** A provider's CLI, named as the provider is in the config. */
 export type HarnessName = "cursor" | "claude" | "codex";
 
 /** What the Dockerfile says about one harness. */
 export type HarnessPin =
-  /** Installed at exactly this version, on every build. */
   | { kind: "pinned"; version: string }
-  /** Installed with no version, so each build takes whatever is newest that day. */
   | { kind: "unpinned" }
-  /** Not installed. A tenant whose provider this is cannot run a unit. */
   | { kind: "absent" };
 
 /** One harness on one install. */

@@ -1,30 +1,3 @@
-// `phoebe bench select` (#939; spec #925, decisions #921): pin a suite of
-// fixtures from issues Phoebe already solved, so a later `bench run` can replay
-// each one offline against other models, efforts or prompts.
-//
-// A fixture is only worth replaying if the merged PR is a fair answer key for
-// the issue: one `issues` unit, Phoebe's own work start to finish, landed on the
-// default branch from a tree we can name. Everything else is skipped with the
-// reason, so an operator can see why an issue they expected is missing:
-//
-//   - merged into a feature branch, or stacked on another issue's PR — the PR's
-//     diff then answers for more than its own issue, or starts from a tree that
-//     never sat on the default branch
-//   - more than one git identity committed to it — someone pushed to it beside
-//     Phoebe, so the PR is no longer only what Phoebe produced
-//   - blocked mid-way — the run that finished saw a conversation the replay
-//     cannot reproduce turn by turn
-//
-// A fixture is also only worth replaying if its answer key still passes. Before
-// pinning one, selection runs its baseline (#988): the merged PR's head through
-// install, check and test with no agent (src/bench-run.ts). One that fails is
-// skipped with the gate that failed; one that passes records when.
-// `--no-baseline` skips the check for a quick selection.
-//
-// Selection reads GitHub and never writes to it. The one local write is a
-// `git fetch` into the hub clone, which `baseSha` needs when the PR's head is no
-// longer on any branch.
-
 import type {
   BenchComment,
   BenchFixture,
@@ -150,12 +123,6 @@ export function skipReason(opts: {
   if (pr.commitsTruncated) {
     return `PR #${pr.number} has more commits than one read covers, so its authors cannot all be checked`;
   }
-  // Only Phoebe's commits means one git identity across the PR. Which identity
-  // is Phoebe's is not something the PR says: a deployment can commit as
-  // "Phoebe" with its PAT owner's email, so the GitHub login is the same for
-  // Phoebe and for the person whose token it runs on, and a person may start
-  // the branch. Two identities on one PR is the fact that can be read, so the
-  // reason names both and leaves the operator to say which was Phoebe.
   const identity = (commit: PrCommitAuthor): string =>
     `${commit.authorName} <${commit.authorEmail.toLowerCase()}>`;
   const first = pr.commits[0]!;
@@ -233,7 +200,6 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message.split("\n")[0]! : String(error);
 }
 
-/** One issue judged: a fixture, or the reason it is not one. */
 type Judged = { fixture: BenchFixture } | { skip: BenchSkip };
 
 /**

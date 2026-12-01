@@ -1,21 +1,4 @@
 #!/usr/bin/env node
-
-// `phoebe` bootstrapper entry — the real command surface, in TypeScript.
-//
-// This is NOT the file npm symlinks as the bin: Node 24 refuses to type-strip
-// `.ts` under `node_modules`, so a tiny JS launcher (bootstrap/bin.mjs) is the
-// bin instead. That launcher copies the package out of `node_modules` and execs
-// THIS module with plain `node` — from outside `node_modules`, where raw `.ts`
-// runs. So all bootstrapper logic lives here as type-checked TypeScript.
-//
-// `phoebe boot` (bootstrap/boot.ts) is the container's long-lived main process:
-// it resolves the engine source (bootstrap/engine-source.ts) — a local mount or
-// a github checkout (bootstrap/github-engine.ts) — execs the engine as a
-// long-running child forwarding SIGTERM so the engine drains, and supervises it
-// with the reconcile watch (bootstrap/supervise-fleet.ts): a config or ref
-// change drains and respawns in place. Every other invocation delegates to the engine
-// CLI's `runCli` — scaffold via `init`, otherwise run the engine directly.
-
 import { runCli } from "../src/cli.ts";
 import { runBoot } from "./boot.ts";
 

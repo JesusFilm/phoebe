@@ -1,19 +1,3 @@
-// The work source: runs one cycle's gather across the configured work kinds —
-// `registry.get(kind).definition.fetch(ctx)` into each kind's opaque record
-// slot — and owns the engine-side shared stack facility the kinds contribute
-// to and read from: the cycle-scoped issue-body read-through cache and the
-// blocker-state index (#348 Q6). Bodies are fetched through one cache, never
-// merged after the fact, so the #290 ordering bug cannot recur; the cross-kind
-// body-derived blocker merge runs here, engine-owned, after every fetch.
-//
-// The feature facility (#341) is the same idea one layer up: `cycle.feature(n)`
-// answers which live feature an issue belongs to, walking the issue graph
-// through cycle-scoped memos so siblings under one feature share the reads.
-//
-// This module also builds the per-kind `WorkKindCtx` the engine hands to
-// `fetch`/`select` (and widens for `run`): the ctx is per-cycle, so it lives
-// with the cycle state it closes over.
-
 import { asBranchRef } from "./branded.ts";
 import type { PhoebeConfig } from "./config-schema.ts";
 import {
@@ -78,33 +62,9 @@ export function createWorkSource(opts: {
   env: NodeJS.ProcessEnv;
   config: PhoebeConfig;
   registry: WorkKindRegistry;
-  /**
-   * The engine's stdout tag (#418). Passed in rather than derived: the tag
-   * names the *process* — tenant and pipeline — and this module only knows the
-   * tenant. Defaults to the bare tag so a test that builds a work source
-   * directly need not supply one.
-   */
   tag?: string;
-  /**
-   * This kind's currently-running refs (#422) — a live view of the loop's
-   * in-flight set, read through on every `ctx.inFlight` access rather than
-   * copied, so a `select` called a second time in one pass sees the unit the
-   * first call yielded. Defaults to empty, which is what a work source built
-   * outside the loop (a test, a preview) should see.
-   */
   inFlight?: (kind: string) => ReadonlySet<string>;
-  /**
-   * This kind's refs the engine has quarantined in memory (#424) — read through
-   * the same way `inFlight` is, so a `select` asked twice in one pass sees a
-   * count the first ask's pick has just cleared. Defaults to empty, which is
-   * what a work source built outside the loop should see.
-   */
   quarantined?: (kind: string) => ReadonlySet<string>;
-  /**
-   * Take the manual run waiting for a kind (#937), for `ctx.takeManualRun`.
-   * Unset leaves the member off every ctx, which is what a work source built
-   * outside a supervised loop should see.
-   */
   takeManualRun?: (kind: string) => ManualRun | null;
 }): WorkSource {
   const { github, originHub, clock, env, config, registry } = opts;
@@ -113,7 +73,6 @@ export function createWorkSource(opts: {
   const quarantined = opts.quarantined ?? (() => new Set<string>());
   const takeManualRun = opts.takeManualRun;
 
-  /** The message every per-unit warning below prints, whatever was thrown. */
   function errorText(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
@@ -137,10 +96,6 @@ export function createWorkSource(opts: {
 
   async function gatherCycle(kinds: readonly string[]): Promise<GatheredCycle> {
     const cycle = github.forCycle();
-    // The kind-facing GitHub surface: the cycle-scoped memoizing client, plus
-    // the one deliberately fresh read the run phase needs. A forwarding proxy
-    // rather than a spread: the cycle client may itself be a Proxy (the test
-    // stub is), whose members a spread would not see.
     const workGitHub = new Proxy(cycle, {
       get(target, prop, receiver) {
         if (prop === "currentMergeInfo") {
@@ -151,18 +106,9 @@ export function createWorkSource(opts: {
       },
     }) as WorkKindGitHub;
 
-    // The stack facility. `null` records a failed body read, so the failure is
-    // remembered too — a candidate whose body cannot be read is dropped by its
-    // kind, once, instead of re-fetched by every kind that shares the issue.
     const issueBodies = new Map<number, string | null>();
     const blockerStates = new Map<number, BlockerPrState>();
 
-    // The feature facility (#341). Three memos, all cycle-scoped: the issue
-    // graph nodes a membership walk climbs, the integration PR that says whether
-    // a feature is still live, and the answers themselves — so siblings under
-    // one feature share every read the first of them paid for. A failed read is
-    // remembered as `null` too, so a repo where the sub-issue endpoint is
-    // unavailable costs one call per issue, not one per walk.
     const graphNodes = new Map<number, IssueGraphNode | null>();
     const integrationPrs = new Map<number, { pr: IntegrationPr | null } | null>();
     const features = new Map<number, Feature | null>();
@@ -270,9 +216,6 @@ export function createWorkSource(opts: {
       gathered.set(kind, await registeredKind(registry, kind).definition.fetch(ctxFor(kind)));
     }
 
-    // The engine-owned cross-kind step: blocker states derived from every body
-    // read this cycle, whatever kind read it. Order-insensitive by
-    // construction — it runs after all fetches, over the whole cache.
     const readableBodies: Issue[] = [...issueBodies.entries()]
       .filter((entry): entry is [number, string] => entry[1] !== null)
       .map(([number, body]) => ({ number, title: "", body, labels: [], createdAt: "" }));

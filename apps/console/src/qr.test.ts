@@ -1,9 +1,3 @@
-// The QR encoder (map #690, #695), checked against the standard's own
-// invariants rather than a reference picture: the Reed–Solomon codewords are
-// the generator's roots' zeros, the format bits satisfy their BCH check, the
-// finder patterns and the dark module are where a reader looks for them, and
-// the symbol grows with its input.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   encodeQr,
@@ -15,14 +9,12 @@ import {
   versionFor,
 } from "./qr.ts";
 
-/** α^i in the QR field, for evaluating a codeword polynomial at a root. */
 function alpha(power: number): number {
   let value = 1;
   for (let i = 0; i < power; i++) value = gfMultiply(value, 2);
   return value;
 }
 
-/** Horner's rule over GF(256): the polynomial `coefficients` at `x`. */
 function evaluate(coefficients: readonly number[], x: number): number {
   let result = 0;
   for (const coefficient of coefficients) result = gfMultiply(result, x) ^ coefficient;
@@ -65,7 +57,6 @@ describe("the format and version bits", () => {
       expect(remainder).toBe(0);
       expect((bits >>> 10) & 0b11111).toBe((0b01 << 3) | mask);
     }
-    // The standard's own table, for level L and mask 0.
     expect(formatBits(0)).toBe(0b111011111000100);
   });
 
@@ -103,14 +94,12 @@ describe("the symbol", () => {
       [17, 3],
       [3, 17],
     ] as const) {
-      // The ring: dark at distance 0, 1 and 3, light at distance 2.
       expect(m[cy]![cx]).toBe(true);
       expect(m[cy]![cx + 1]).toBe(true);
       expect(m[cy]![cx + 2]).toBe(false);
       expect(m[cy]![cx + 3]).toBe(true);
     }
     expect(m[21 - 8]![8]).toBe(true);
-    // The timing patterns alternate between the finders.
     for (let i = 8; i < 13; i++) {
       expect(m[6]![i]).toBe(i % 2 === 0);
       expect(m[i]![6]).toBe(i % 2 === 0);
@@ -122,9 +111,7 @@ describe("the symbol", () => {
     expect(matrix.version).toBe(4);
     expect(matrix.size).toBe(33);
     const bits = formatBits(matrix.mask);
-    // The copy along the top-left finder, bit 0 at (8, 0).
     for (let i = 0; i <= 5; i++) expect(matrix.modules[i]![8]).toBe(((bits >>> i) & 1) === 1);
-    // An alignment pattern sits at (26, 26) in version 4.
     expect(matrix.modules[26]![26]).toBe(true);
     expect(matrix.modules[25]![26]).toBe(false);
   });

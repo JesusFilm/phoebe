@@ -1,8 +1,3 @@
-// The stale-state sweep (#426), against a real data directory and a real
-// clone. Every interesting case is a filesystem or git fact — a lease that
-// outlived its pipeline, a worktree with a commit origin has not seen — so
-// stubbing them out would test the stubs.
-
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -53,7 +48,6 @@ const testGit: GitRunner = (args, opts) =>
 let root: string;
 let paths: PathsConfig;
 
-/** A tenant data directory with a seeded clone, as the container lays it out. */
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "phoebe-stale-state-"));
   paths = {
@@ -99,7 +93,6 @@ function scratchDirFor(kind: string): string {
   return dir;
 }
 
-/** A unit worktree on its own branch, optionally leased by `pipeline`. */
 function unitWorktree(branch: string, opts: { lease?: string; published?: boolean } = {}): string {
   const ref = asBranchRef(branch);
   const dir = join(paths.worktreesDir, branch.replace(/[^a-z0-9]/g, "-"));
@@ -114,8 +107,6 @@ function unitWorktree(branch: string, opts: { lease?: string; published?: boolea
     lockWorktree(
       paths.repoDir,
       dir,
-      // As a live engine writes it since #423: the pipeline, then the unit that
-      // holds the tree. The sweep reads the pipeline segment alone.
       formatLeaseReason({
         owner: unitOwner(opts.lease, { kind: "issues", id: branch }),
         pid: 4242,
@@ -126,7 +117,6 @@ function unitWorktree(branch: string, opts: { lease?: string; published?: boolea
   return dir;
 }
 
-/** One unit's read-only workspace, at the per-unit path #423 gave it. */
 function readonlyWorktree(kind: string, opts: { lease?: string; ref?: string } = {}): string {
   const ref = opts.ref ?? "1";
   const dir = join(paths.worktreesDir, READONLY_WORKTREES_SEGMENT, kind, ref);

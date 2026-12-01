@@ -12,7 +12,6 @@ const DEPLOYMENT: DeploymentCompose = {
   envFile: `${DIR}/.env`,
 };
 
-/** A spawned `docker compose logs` a test can feed chunks to, close, or fail. */
 function fakeStream() {
   const spawned: { args: readonly string[]; cwd: string }[] = [];
   let data: ((chunk: string) => void) | undefined;
@@ -134,7 +133,6 @@ describe("following a container's output", () => {
     expect(ended).toHaveLength(1);
     expect(ended[0]?.install).toBe(DIR);
     expect(ended[0]?.reason).toContain("ended");
-    // Gone: the next follow is a fresh stream.
     logs.follow(DIR, DEPLOYMENT, stream.spawn);
     expect(stream.spawned).toHaveLength(2);
   });

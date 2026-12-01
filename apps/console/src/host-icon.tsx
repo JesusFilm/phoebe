@@ -1,12 +1,3 @@
-// The icon for where something runs: the host's own mark, as T3 Code's project
-// list draws one per project.
-//
-// Two of the marks are Simple Icons' (CC0): Tux for a Linux host, and for a
-// deployment inside WSL too, because the kernel it runs on is Linux whichever
-// window it is looked at from; the apple for a Mac. Simple Icons carries no
-// Windows mark any more, so that one is drawn here: four panes, which is all
-// the Windows 11 mark is.
-
 import { Monitor } from "lucide-react";
 import { siApple, siLinux } from "simple-icons";
 import type { HostPlatform } from "phoebe-agent/contracts";

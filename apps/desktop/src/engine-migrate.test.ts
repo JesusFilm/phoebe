@@ -6,7 +6,6 @@ const SOURCE = { source: "github" as const, ref: "v0.14.0", repo: "JesusFilm/pho
 const BASE = path.join("T:", "engines");
 const DIR = path.join(BASE, "github", "JesusFilm-phoebe");
 
-/** A runner that records every spec and answers each by file and subcommand. */
 function fakeRunner(answer: (spec: EnvCommandSpec) => { code: number; stdout?: string }) {
   const specs: EnvCommandSpec[] = [];
   const run = (spec: EnvCommandSpec) => {

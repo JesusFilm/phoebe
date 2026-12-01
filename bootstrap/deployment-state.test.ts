@@ -1,12 +1,3 @@
-// The live deployment report (#532): what the bootstrapper knows, folded into
-// one read model.
-//
-// Every test here drives the model the way boot does — the supervisor's pipeline
-// matrix, the spawn wrapper's three lifecycle moments, the children's IPC — and
-// asserts on the reports that come out of the injected writer. Nothing touches a
-// disk: the two fs readers the fleet needs (snapshots and state directories) are
-// injected too.
-
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -75,13 +66,11 @@ function snapshotWith(units: StatusSnapshot["currentUnits"], waiting = false): S
   };
 }
 
-/** A model wired to a fake clock, a fake disk and a recording writer. */
 function harness(overrides: Partial<DeploymentStateDeps> = {}) {
   const written: DeploymentReport[] = [];
   let clock = Date.parse("2026-05-05T00:00:00.000Z");
   const snapshots = new Map<string, StatusSnapshot>();
   const dirs = new Map<string, string[]>();
-  /** Unit records by `<stateDir>/<pipeline>`, and how often each was read. */
   const units = new Map<string, UnitRecord[]>();
   const unitReads: string[] = [];
   const state = createDeploymentState({
@@ -191,7 +180,6 @@ describe("the report the model publishes", () => {
       lastEditId: "edit-7",
     });
 
-    // The edit that caused it is still the last one applied once the fleet is back.
     h.state.noteSpawn(pipelineOf("/t/a", "work"));
     expect(h.latest()!.bootstrapper.reconcile).toMatchObject({
       phase: "idle",
@@ -240,7 +228,6 @@ describe("per-child liveness", () => {
       signal: null,
       at: "2026-05-05T00:00:02.000Z",
     });
-    // We stopped it, so it is not a restart and not evidence of a crash-loop.
     expect(child.restarts).toBe(0);
     expect(child.crashLooping).toBe(false);
   });
@@ -257,7 +244,6 @@ describe("per-child liveness", () => {
     expect(child.restarts).toBe(1);
     expect(child.crashLooping).toBe(true);
 
-    // Sticky across the respawn, until the new child proves itself.
     h.state.noteSpawn(pipeline);
     expect(h.latest()!.bootstrapper.children[0]!.crashLooping).toBe(true);
     h.advance(120_000);
@@ -291,7 +277,6 @@ describe("the pass rail", () => {
     h.state.noteEngineReport("/t/a#work", { kind: "pass", pollIntervalMs: POLL_MS });
     expect(h.written).toHaveLength(before);
 
-    // It rides along on the next report something else causes.
     h.state.noteEngine({ ref: "main", sha: "abc", quarantinedSha: null });
     expect(h.latest()!.bootstrapper.children[0]!.lastPassAt).toBe("2026-05-05T00:00:01.000Z");
   });
@@ -592,8 +577,6 @@ describe("the report the event stream reads", () => {
     h.state.noteEngine({ ref: "main", sha: "abc", quarantinedSha: null });
     expect(signals).toBe(1);
 
-    // Nothing moved between these: the model writes nothing, so there is
-    // nothing for the link to push.
     h.state.publish();
     h.state.publish();
 
@@ -684,7 +667,6 @@ describe("the doctor section (#507 §7, #534)", () => {
 });
 
 describe("the config section", () => {
-  /** A collector that answers every tenant with a row naming it. */
   function collectorOf(rows: (id: string) => TenantEffectiveConfig, version = 1): ConfigCollector {
     return { version: () => version, read: (target) => rows(target.id) };
   }
@@ -857,7 +839,6 @@ describe("the edit ledger the report ships (#503, #547)", () => {
     h.state.noteEngine({ ref: "main", sha: "abc", quarantinedSha: null });
     expect(h.latest()!.edits).toEqual([entry]);
 
-    // The operator committed: the pen's list empties, and the report says so.
     live = [];
     h.state.publish();
     expect(h.latest()!.edits).toEqual([]);
@@ -1029,7 +1010,6 @@ describe("the unit history summary (#929)", () => {
 });
 
 describe("the file a workspace with many tenants writes", () => {
-  /** A tenant tree about the size a real one costs — ~200 annotated leaves. */
   function fatRow(id: string): TenantEffectiveConfig {
     const fields: Record<string, unknown> = {};
     for (let i = 0; i < 200; i++) {
@@ -1081,10 +1061,6 @@ describe("the file a workspace with many tenants writes", () => {
     const fifty = fleetOf(50);
     const fiveHundred = fleetOf(500);
 
-    // Ten times the tenants is not ten times the file: the fleet matrix grows
-    // with the fleet, the config section does not. A cell is a little over
-    // 2 KiB written out, most of it the history summary (#929, #985): fixed per
-    // cell, never growing with the units behind it.
     expect(fifty).toBeLessThan(CONFIG_SECTION_BUDGET_BYTES + 256 * 1024);
     expect(fiveHundred).toBeLessThan(CONFIG_SECTION_BUDGET_BYTES + 1280 * 1024);
     expect(fiveHundred).toBeLessThan(fifty * 2);
@@ -1191,7 +1167,6 @@ describe("spend limits (#990)", () => {
       limit: 5,
       spent: 6,
       since: "2026-05-05T00:00:00.000Z",
-      // The $4 unit ages out 21 hours from now, leaving $2 under the $5 ceiling.
       releaseAt: "2026-05-05T21:00:00.000Z",
     });
     expect(work.spend?.warnings).toEqual([
@@ -1256,7 +1231,6 @@ describe("spend limits (#990)", () => {
     h.units.set(`${STATE}/triage`, [
       unitAt(h.now() - HOUR, [run({ costUsd: 3, costBasis: "api" })], "triage"),
     ]);
-    // A retired pipeline's spend is still the tenant's.
     h.units.set(`${STATE}/retired`, [
       unitAt(h.now() - HOUR, [run({ costUsd: 1, costBasis: "api" })], "retired"),
     ]);
@@ -1289,7 +1263,6 @@ describe("spend limits (#990)", () => {
       limited("triage", { tenantSpend }),
     ]);
 
-    // $6 for the tenant is under its $10, but `work` alone is at its own $3.
     expect(cellOf(h.latest()!, "work").spend?.hold?.scope).toBe("pipeline");
     expect(cellOf(h.latest()!, "triage").spend?.hold).toBeNull();
   });
@@ -1302,7 +1275,6 @@ describe("spend limits (#990)", () => {
 
     h.advance(12 * HOUR);
     h.state.refreshHistory();
-    // Still inside the window; the hold and its `since` stay put.
     expect(cellOf(h.latest()!, "work").spend?.hold?.since).toBe("2026-05-05T00:00:00.000Z");
     expect(h.lastHolds().size).toBe(1);
 

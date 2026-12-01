@@ -1,10 +1,3 @@
-// The sentry kind end to end against a fake collector and the GitHub stub:
-// the definition's shape, the fetch walk (gates are the adapter's; here the
-// watermark, the regression rule and the event read), select's ordering and
-// its respect for in-flight and quarantined refs, and a run that files from
-// the agent's draft — labels by verdict, the duplicate comment, the throw
-// when the agent left nothing.
-
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,8 +75,6 @@ function ctxWith(github: GitHubStubOverrides, extra: Partial<WorkKindCtx> = {}):
     config: config(),
     options: undefined,
     env: { SENTRY_AUTH_TOKEN: "tok" },
-    // The stub answers every method the test declares and throws for the rest;
-    // `currentMergeInfo` is one of the rest.
     github: stubGitHub(github).forCycle() as unknown as WorkKindCtx["github"],
     origin: {
       fetch: () => {},
@@ -291,7 +282,6 @@ describe("run", () => {
       labelMissing?: string;
       duplicateState?: "open" | "closed";
       withReadyPolicy?: boolean;
-      /** Every label add fails this way, whatever the label. */
       labelError?: Error;
     } = {},
   ): RunHarness {
@@ -396,7 +386,6 @@ describe("run", () => {
   });
 
   test("a credential in the crash never reaches the filed issue or the duplicate comment", async () => {
-    // Built at runtime so no credential-shaped literal sits in the source.
     const pat = `github_pat_${"x".repeat(30)}_${"y".repeat(40)}`;
     const leaky: SentryUnit = {
       ...unit,

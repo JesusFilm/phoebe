@@ -1,21 +1,3 @@
-// What a reader is told about a tenant's secrets: which keys are present, where
-// each value came from, and which of them a console may write (#504, #550; map
-// #497).
-//
-// **Presence and provenance, and never a value.** Not the value, not its last
-// four characters, not a hash, not a length. A console that showed any of those
-// would be a console an operator could read a credential out of, which is the
-// one thing write-only secrets exist to prevent — and "just the last four" is
-// how that erosion starts. `phoebe secret ls` prints exactly these fields and
-// section 6 of the deployment report carries them, so the terminal and the
-// browser can say nothing different.
-//
-// **A key that cannot be set says why, and stays on the list.** The App
-// credentials are deployment scope: their blast radius spans every repository
-// the App is installed on, so no relay may set one. Hiding them would leave an
-// operator searching a page for a key that is plainly in use; listing them with
-// the reason is how the page answers "why can't I set this" before it is asked.
-
 /**
  * Where the value an engine child would hold came from. The store is the top
  * tier, above the tenant's `.env` and above whatever the process inherited;

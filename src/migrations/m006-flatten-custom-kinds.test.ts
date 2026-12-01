@@ -1,19 +1,3 @@
-// m006 — flatten-custom-kinds migration unit tests.
-//
-// Contract:
-//   detect: null when the config is absent or no `custom` block exists, under
-//           `workKinds` or under any `pipelines.<name>.kinds`.
-//   apply: lifts each `custom.<name>` entry up one level, comments intact,
-//          removes the empty `custom` block, renames the wrapper's `module`
-//          to `path`, unwraps its `options` into the entry root, and leaves
-//          every other byte alone.
-//   apply: ConfigRefusal, config untouched, when a custom kind also has a
-//          sibling tuning block (the fold is a value edit) or the block is
-//          not a plain literal.
-//   idempotence: apply → detect returns null.
-//   verify: passes when every declared kind survived, throws when one is gone.
-//   role filter: tenant only.
-
 import { describe, expect, test } from "vite-plus/test";
 import { isConfigRefusal } from "../config-handle.ts";
 import type { MigrationVerifyContext } from "../migrate.ts";
@@ -25,7 +9,6 @@ function withConfig(content: string) {
   return (relPath: string): string | null => (relPath === CONFIG_PATH ? content : null);
 }
 
-/** A config in the templates form, with `extra` spliced into the object. */
 function config(extra = ""): string {
   return [
     `import type { PhoebeUserConfig } from "phoebe-agent";`,
@@ -71,7 +54,6 @@ const IN_PIPELINE = config(
   ].join("\n"),
 );
 
-/** Run detect + apply, asserting the migration applied rather than refused. */
 function migrate(content: string): string {
   const data = m.detect("/dir", withConfig(content));
   expect(data).not.toBeNull();
@@ -183,8 +165,6 @@ describe("m006 verify", () => {
       dir: "/dir",
       data: { content: "", blocks: names },
       loadConfig: () => {
-        // The migrated content is not importable here; hand back the shape a
-        // real load would produce for these fixtures.
         void migrated;
         return Promise.resolve({
           repoSlug: "owner/repo",

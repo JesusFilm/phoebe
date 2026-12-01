@@ -1,8 +1,3 @@
-// The dependency-security kind end to end with fake sources and the GitHub
-// stub: registration through the catalog path, the hourly window, each
-// severity branch, and a tracking issue that becomes a routed one on the pass
-// its fix appears.
-
 import { describe, expect, test } from "vite-plus/test";
 import { resolveConfig, type PhoebeUserConfig } from "../../src/config-schema.ts";
 import type { MentioningIssue, MentioningPr } from "../../src/github-client.ts";
@@ -85,7 +80,6 @@ function ctxFor(github: GitHubStubOverrides, clock: Clock, logged: string[] = []
   };
 }
 
-/** Sources answering from a table; a name missing from it fails. */
 function fakeSources(answers: Partial<Record<SourceName, Candidate[]>>, asked: string[][] = []) {
   return async (_ctx: WorkKindRunCtx, names: readonly SourceName[]): Promise<SourceRun[]> => {
     asked.push([...names]);
@@ -114,15 +108,12 @@ function kindWith(
   );
 }
 
-/** One comment on an issue; Phoebe's own unless it names another login. */
 type Comment = { body: string; by?: string };
 
-/** A GitHub that holds `issues`, `prs` and `comments` and records every write. */
 function gitHub(
   issues: MentioningIssue[] = [],
   prs: MentioningPr[] = [],
   comments: Record<number, Comment[]> = {},
-  /** Labels an issue gained since the listing, as a fresh read returns them. */
   fresh: Record<number, string[]> = {},
 ) {
   const writes: string[] = [];
@@ -320,7 +311,6 @@ describe("run", () => {
     const { overrides, writes, bodies } = gitHub(issues);
     const ctx = ctxFor(overrides, clock);
 
-    // Pass one: no fix, so a tracking issue without the routing label.
     await kindWith({}, { native: [candidate("pkg", [unfixed])] }).run(
       { ref: SCAN_REF, revision: "0" },
       ctx,
@@ -340,7 +330,6 @@ describe("run", () => {
       labels: ["dependencies", "security"],
     });
 
-    // Pass two: the same advisory, still unfixed, leaves the issue alone.
     writes.length = 0;
     await kindWith({}, { native: [candidate("pkg", [unfixed])] }).run(
       { ref: SCAN_REF, revision: "1" },
@@ -348,8 +337,6 @@ describe("run", () => {
     );
     expect(writes).toEqual([]);
 
-    // Pass three: a fix ships. Same key, new fingerprint: the body is
-    // rewritten to propose it, and the issue gains the routing label.
     writes.length = 0;
     const fixed = { ...unfixed, fixedIn: "1.0.9" };
     await kindWith({}, { native: [candidate("pkg", [fixed])] }).run(
@@ -441,7 +428,6 @@ describe("run", () => {
       candidate(pkg, [fix(pkg)], { via: ["expo"], ...overrides });
     const KEY = "npm:security-transitive";
 
-    /** Run one scan and hand back what it wrote and the body of each issue it filed. */
     async function scan(
       native: Candidate[],
       held: {
@@ -459,7 +445,6 @@ describe("run", () => {
       return { writes, bodies, logged };
     }
 
-    /** The bundle's issue as a first scan of `native` files it, numbered and labelled. */
     async function filedBundle(
       number: number,
       native: Candidate[],
@@ -553,7 +538,6 @@ describe("run", () => {
           issue.body.trim().split("\n").at(-1)!,
         ].join("\n"),
       };
-      // The PR merged the ws fix, so only tar is still vulnerable.
       const { writes, bodies } = await scan([transitive("tar")], { issues: [issue], prs: [pr] });
       expect(writes.filter((w) => w.startsWith("create"))).toEqual([
         "create #100 Security advisories in tar (npm)",
@@ -637,8 +621,6 @@ describe("run", () => {
       expect(bodies.get(40)).not.toContain("| `tar` |");
       expect(logged).toContain(`${KEY}: closed #40; every row has moved to an issue of its own.`);
 
-      // A later scan still reads the closed issue's drops, so the rows stay out
-      // of the bundle, and a new transitive fix files a fresh bundle past it.
       const closed: MentioningIssue = {
         ...parked,
         body: bodies.get(40)!,
@@ -669,7 +651,6 @@ describe("run", () => {
         ],
       };
       const first = await scan(native, { issues: [parked], comments });
-      // The body was saved, then the comment or the close failed.
       const halfClosed: MentioningIssue = { ...parked, body: first.bodies.get(40)! };
       const { writes, logged } = await scan(native, { issues: [halfClosed], comments });
       expect(writes.filter((w) => w.includes("#40"))).toEqual(["close #40 completed"]);
@@ -696,7 +677,6 @@ describe("run", () => {
         issues: [parked],
         comments,
       });
-      // Released first: a refresh that lands on a ticket still parked is never retried (#900).
       expect(writes).toEqual(["unlabel #40 phoebe:blocked", "update #40", "comment #40"]);
       expect(bodies.get(40)).toContain("| `undici` |");
       expect(bodies.get(40)).not.toContain("| `tar` |");
@@ -735,7 +715,6 @@ describe("run", () => {
           "gh exploded",
       );
 
-      // Nothing was saved, so the next scan decides the same refresh and carries it out.
       const again = await scan(now, { issues: [parked], comments });
       expect(again.writes).toEqual(["unlabel #40 phoebe:blocked", "update #40", "comment #40"]);
     });
@@ -754,10 +733,6 @@ describe("run", () => {
   });
 });
 
-// Filing reaches an open issue only through the bundle planned under its key,
-// so one whose key is no longer planned kept its label and its slot (#898),
-// and a bundle left open across a switch to `transitive: "individual"` held
-// its rows for good (#899).
 describe("an open routed issue the plan no longer covers", () => {
   const clock: Clock = { now: new Date("2026-11-06T00:00:00Z") };
   const unit = { ref: SCAN_REF, revision: "0" };
@@ -767,7 +742,6 @@ describe("an open routed issue the plan no longer covers", () => {
   const transitive = (pkg: string, overrides: Partial<Candidate> = {}) =>
     candidate(pkg, [fix(pkg)], { via: ["expo"], ...overrides });
   const routed = ["dependencies", "security", "phoebe:dependencies"];
-  // Every source finishes, which is what lets a scan read "not reported" as "nothing left".
   const whole = { sources: ["native"] };
   type Held = {
     issues?: MentioningIssue[];
@@ -775,7 +749,6 @@ describe("an open routed issue the plan no longer covers", () => {
     fresh?: Record<number, string[]>;
   };
 
-  /** The issue a first scan of `native` files, numbered and labelled. */
   async function filed(
     number: number,
     native: Candidate[],
@@ -796,7 +769,6 @@ describe("an open routed issue the plan no longer covers", () => {
     };
   }
 
-  /** Two passes of one process over the same sources and the same GitHub. */
   async function twice(block: Record<string, unknown>, native: Candidate[], held: Held) {
     const kind = kindWith(block, { native });
     const pass = async () => {
@@ -816,7 +788,6 @@ describe("an open routed issue the plan no longer covers", () => {
       "npm:security:lodash: nothing #40 lists is left to fix; Phoebe closes it if the next scan agrees.",
     );
     expect(second.writes).toEqual(["update #40", "comment #40", "close #40 completed"]);
-    // The reason is in the body too, so a comment that fails to post loses nothing.
     expect(second.bodies.get(40)).toMatch(
       /^Security advisories in `lodash` under `npm`\.\n\nNothing this issue listed is left/,
     );
@@ -831,7 +802,6 @@ describe("an open routed issue the plan no longer covers", () => {
   test("one whose body was emptied but never closed is closed by the next scan, whatever the sources", async () => {
     const lodash = await filed(40, [direct("lodash")]);
     const [, second] = await twice(whole, [], { issues: [lodash] });
-    // The body was saved, then the comment or the close failed.
     const halfClosed: MentioningIssue = { ...lodash, body: second.bodies.get(40)! };
     const [first] = await twice({}, [], { issues: [halfClosed] });
     expect(first.writes).toEqual(["close #40 completed"]);
@@ -855,8 +825,6 @@ describe("an open routed issue the plan no longer covers", () => {
     expect(await pass()).toEqual([]);
     expect(await pass()).toEqual(closes);
 
-    // The stub still lists #40 open, so the count starts over. A scan where
-    // every source fails throws before it retires anything.
     expect(await pass()).toEqual([]);
     delete answers.native;
     delete answers.agent;
@@ -978,8 +946,6 @@ describe("an open routed issue the plan no longer covers", () => {
     );
   });
 
-  // Filing holds a row by package, workspace and target. An issue that lists
-  // the package in another workspace holds nothing, so it must not be kept.
   test("a per-package issue for another workspace than the bundle's row is retired", async () => {
     const tar = await filed(40, [transitive("tar", { workspace: "apps/a/package.json" })], {
       ...whole,
@@ -1003,7 +969,6 @@ describe("an open routed issue the plan no longer covers", () => {
 
     test("is closed on the first scan, and its rows are filed per package on that scan", async () => {
       const bundle = await filed(40, native);
-      // A failed source changes nothing here: the mode is the tenant's own setting.
       const [first] = await twice({ transitive: "individual" }, native, { issues: [bundle] });
       expect(first.writes.filter((w) => !w.startsWith("label"))).toEqual([
         "update #40",
@@ -1066,7 +1031,6 @@ describe("a not-affected verdict", () => {
     return { writes, bodies, logged };
   }
 
-  /** The issue a first scan of `native` files, as the implementer's run left it. */
   async function ticket(
     native: Candidate[],
     overrides: Partial<MentioningIssue> = {},

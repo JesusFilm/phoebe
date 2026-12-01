@@ -1,9 +1,3 @@
-// The `status.json` snapshot one engine child writes for its pipeline (#73),
-// as a type. The writer and its atomic-rename plumbing stay in
-// src/unit-event.ts; the shape lives here because the deployment report ships
-// the raw snapshot to every reader — `phoebe status`, the relay, the companion
-// — and none of them may load an engine that reaches a filesystem (#528/#532).
-
 export type UnitRef = { kind: string; id: string };
 
 /** One unit this pipeline is running right now. */

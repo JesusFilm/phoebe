@@ -1,7 +1,3 @@
-// Discovery tests (#58/#91/#92/#169): the solo fast-path and its removed-layout
-// guard, the workspace tree walk, origin cross-check, and fleet-level slug
-// uniqueness.
-
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,7 +45,6 @@ function writeSlugConfig(at: string, slug: string): void {
   );
 }
 
-/** Injected origin map so tests never need a real git checkout. */
 function origins(map: Record<string, string | null>): (tenantDir: string) => string | null {
   return (tenantDir) => (Object.hasOwn(map, tenantDir) ? map[tenantDir]! : null);
 }
@@ -104,7 +99,6 @@ describe("workspace mode", () => {
   test("depth 1 finds immediate children with a config; root is never a tenant", async () => {
     writeSlugConfig(join(dir, "widget"), "acme/widget");
     writeSlugConfig(join(dir, "gadget"), "acme/gadget");
-    // Root config would be the workspace declaration — not a tenant even if present.
     writeSlugConfig(dir, "acme/workspace-root");
 
     const slugs = new Map([
@@ -132,9 +126,7 @@ describe("workspace mode", () => {
 
   test("depth 2 walks nested dirs and prunes at the first config hit", async () => {
     writeSlugConfig(join(dir, "apps", "widget"), "acme/widget");
-    // Nested under a found tenant — must not be discovered (prune-at-first-hit).
     writeSlugConfig(join(dir, "apps", "widget", "nested"), "acme/nested");
-    // Deeper than depth without an intermediate config needs depth ≥ remaining.
     writeSlugConfig(join(dir, "apps", "lib", "gadget"), "acme/gadget");
 
     const discovery = await discoverWorkspaceTenants(
@@ -150,10 +142,6 @@ describe("workspace mode", () => {
         readOriginUrl: () => null,
       },
     );
-    // depth 2: root→apps (no config)→widget (config, prune); root→apps→lib has no config
-    // at depth budget remaining 0 under lib when depth is 2...
-    // walk(root, 2): apps has no config → walk(apps, 1): widget has config → tenant;
-    // lib has no config → walk(lib, 0) → stop. gadget at apps/lib/gadget needs depth 3.
     expect(discovery.tenants.map((t) => t.slug)).toEqual(["acme/widget"]);
     expect(discovery.tenants.find((t) => t.slug === "acme/nested")).toBeUndefined();
 
@@ -175,7 +163,7 @@ describe("workspace mode", () => {
 
   test("skips broken children with a warning and continues", async () => {
     writeSlugConfig(join(dir, "good"), "acme/good");
-    writeConfig(join(dir, "broken")); // present config, load fails
+    writeConfig(join(dir, "broken"));
     const warnings: string[] = [];
 
     const discovery = await discoverWorkspaceTenants(
@@ -260,8 +248,6 @@ describe("workspace mode", () => {
         reason:
           'origin slug "acme/other" does not match config repoSlug "acme/configured" ' +
           "(config is authoritative; fix the checkout origin or the child's repoSlug)",
-        // Config was readable before the mismatch skip, so `phoebe list` keeps
-        // the row's slug and its data / status.json columns lit (#140).
         slug: "acme/configured",
       },
     ]);
@@ -333,7 +319,6 @@ describe("workspace mode", () => {
     const loadSlug = (path: string): string =>
       path === join(a, TENANT_CONFIG_FILE) ? "acme/one" : "acme/two";
     const sameRemote = origins({
-      // Same remote under different config slugs (SSH vs HTTPS normalises equal)
       [a]: "git@github.com:acme/shared.git",
       [b]: "https://github.com/acme/shared.git",
     });
@@ -414,10 +399,8 @@ describe("configDir asset relocation (#98)", () => {
 
     const widget = discovery.tenants.find((t) => t.slug === "acme/widget");
     const gadget = discovery.tenants.find((t) => t.slug === "acme/gadget");
-    // widget: `.env` relocated into `.phoebe/`, but the config path is unchanged.
     expect(widget?.configPath).toBe(join(dir, "widget", TENANT_CONFIG_FILE));
     expect(widget?.envPath).toBe(join(dir, "widget", ".phoebe", TENANT_ENV_FILE));
-    // gadget: configDir "." → co-located, byte-for-byte unchanged.
     expect(gadget?.envPath).toBe(join(dir, "gadget", TENANT_ENV_FILE));
   });
 
@@ -465,7 +448,6 @@ describe("configDir asset relocation (#98)", () => {
     const widget = discovery.tenants.find((t) => t.slug === "acme/widget");
     const gadget = discovery.tenants.find((t) => t.slug === "acme/gadget");
     expect(widget?.gitIdentity).toEqual({ name: "Widget Bot", email: "widget@acme.dev" });
-    // Declaring nothing stays null — the child env is what it was before #199.
     expect(gadget?.gitIdentity).toBeNull();
   });
 
@@ -537,7 +519,6 @@ describe("configDir asset relocation (#98)", () => {
 });
 
 describe("the governing config (#663)", () => {
-  /** Write `fields` as a config's default export at `at/phoebe.config.ts`. */
   function writeFields(at: string, fields: Record<string, unknown>): string {
     mkdirSync(at, { recursive: true });
     const path = join(at, TENANT_CONFIG_FILE);
@@ -545,7 +526,6 @@ describe("the governing config (#663)", () => {
     return path;
   }
 
-  /** What a config on disk declares, read the way boot's loaders hand it over. */
   function declared(path: string): Record<string, unknown> {
     return JSON.parse(readFileSync(path, "utf8").replace("export default ", "")) as Record<
       string,
@@ -553,7 +533,6 @@ describe("the governing config (#663)", () => {
     >;
   }
 
-  /** Loaders that answer from the file at the path they are handed. */
   const fromDisk = {
     loadRepoSlug: (path: string) => {
       const slug = declared(path)["repoSlug"];
@@ -581,7 +560,6 @@ describe("the governing config (#663)", () => {
     expect(discovery.holds).toEqual([]);
     expect(discovery.tenants).toHaveLength(1);
     const tenant = discovery.tenants[0]!;
-    // The tenant is still the directory the walk found; only its files moved.
     expect(tenant.id).toBe(widget);
     expect(tenant.dir).toBe(widget);
     expect(tenant.slug).toBe("acme/widget");
@@ -603,9 +581,6 @@ describe("the governing config (#663)", () => {
   });
 
   test("a root that declares its own repoSlug governs itself, whatever its asset dir holds", async () => {
-    // The layout a repo had before pointers: a whole config at the root for the
-    // workspace and a second whole config in `.phoebe/` for its own deployment.
-    // An engine upgrade must not hand such a tenant to the other file.
     const widget = join(dir, "widget");
     const root = writeFields(widget, { repoSlug: "acme/widget", configDir: ".phoebe" });
     writeFields(join(widget, ".phoebe"), { repoSlug: "acme/widget-standalone" });
@@ -717,7 +692,6 @@ describe("the governing config (#663)", () => {
         exists: holds,
       }),
     ).toBe(nested);
-    // `./` is the root by another spelling, and the root is not its own pointer.
     expect(
       governingConfigPath({
         dir: widget,
@@ -1010,10 +984,9 @@ describe("diffFleet", () => {
       ["c", "fp1"],
     ]);
     const diff = diffFleet(previous, [
-      { tenant: tenant("a"), fingerprint: "fp1" }, // unchanged
-      { tenant: tenant("b"), fingerprint: "fp2" }, // changed
-      { tenant: tenant("d"), fingerprint: "fp1" }, // added
-      // c removed
+      { tenant: tenant("a"), fingerprint: "fp1" },
+      { tenant: tenant("b"), fingerprint: "fp2" },
+      { tenant: tenant("d"), fingerprint: "fp1" },
     ]);
     expect(diff.added.map((t) => t.id)).toEqual(["d"]);
     expect(diff.changed.map((t) => t.id)).toEqual(["b"]);
@@ -1026,8 +999,8 @@ describe("diffFleet", () => {
       ["b", "fp1"],
     ]);
     const diff = diffFleet(previous, [
-      { tenant: tenant("a"), fingerprint: "fp2" }, // prev null → not changed
-      { tenant: tenant("b"), fingerprint: null }, // now null → not changed
+      { tenant: tenant("a"), fingerprint: "fp2" },
+      { tenant: tenant("b"), fingerprint: null },
     ]);
     expect(diff.changed).toEqual([]);
     expect(diff.added).toEqual([]);
@@ -1044,7 +1017,6 @@ describe("diffFleet", () => {
       ["a", "fp1"],
       ["b", "fp1"],
     ]);
-    // b is gone from samples (unreadable config mid-rewrite) but still present → hold
     const diff = diffFleet(previous, [{ tenant: tenant("a"), fingerprint: "fp1" }], new Set(["b"]));
     expect(diff.removed).toEqual([]);
     expect(diff.added).toEqual([]);
@@ -1074,9 +1046,6 @@ describe("diffFleet", () => {
   });
 });
 
-// The hot half of the explicit arm: one poll's discovery feeding the next
-// poll's reconcile diff, which is where a wrong tenant identity shows up as
-// churn. Discovery shape itself is pinned by "workspace explicit arm (#137)".
 describe("explicit workspace tenants arm — reconcile identity (#139)", () => {
   test("absent declared dir is held, not removed from a running fleet", async () => {
     writeSlugConfig(join(dir, "widget"), "acme/widget");

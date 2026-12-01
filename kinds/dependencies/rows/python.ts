@@ -1,12 +1,3 @@
-// The Python rows, one per file kind Renovate names a manager for, so a
-// native candidate and a Renovate one for the same bump merge: `pep621` for a
-// pyproject.toml under uv.lock, `poetry` for one under poetry.lock, and
-// `pip_requirements` for a requirements file. A pyproject.toml with no
-// lockfile pins nothing and is left to the agent fallback.
-//
-// uv.lock names a workspace's members and the directory each lives in, so a
-// uv project covers every member's pyproject.toml. Poetry has no workspaces.
-
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import {
@@ -36,7 +27,6 @@ import {
 } from "./python-family.ts";
 import type { ListedDependency, Manifest, Row, RowDeps } from "./row.ts";
 
-/** Directories that hold installed packages or bytecode, never a project. */
 const SKIP = ["__pycache__", "site-packages"];
 
 type LockedRow = {
@@ -45,7 +35,6 @@ type LockedRow = {
   lockfile: string;
   declared: (pyproject: Json) => Declared[];
   isRegistry: (source: unknown) => boolean;
-  /** The member directories the lockfile names, relative to the project root. */
   members: (lock: Json) => string[];
 };
 
@@ -72,7 +61,6 @@ function lockedRow(deps: RowDeps, spec: LockedRow): Row {
         (dir) =>
           existsSync(join(dir, "pyproject.toml")) &&
           existsSync(join(dir, spec.lockfile)) &&
-          // uv.lock beside poetry.lock is a project moving to uv.
           !(spec.lockfile === "poetry.lock" && existsSync(join(dir, "uv.lock"))),
         SKIP,
       );
@@ -120,12 +108,6 @@ function lockedRow(deps: RowDeps, spec: LockedRow): Row {
   };
 }
 
-/**
- * uv's workspace members, from `[manifest] members` and the editable or
- * virtual source each member's package entry carries. A project with no
- * members table is its root alone; any other local package is a path
- * dependency, not a member.
- */
 function uvMembers(lock: Json): string[] {
   const members = new Set(
     (Array.isArray(lock["members"]) ? lock["members"] : [])
@@ -159,17 +141,12 @@ export function poetryRow(deps: RowDeps): Row {
     manager: "poetry",
     lockfile: "poetry.lock",
     declared: poetryDeclared,
-    // No source is PyPI; a `legacy` one is another package index.
     isRegistry: (source) =>
       source === undefined || (isRecord(source) && source["type"] === "legacy"),
     members: () => [],
   });
 }
 
-// ---------------------------------------------------------------------------
-// Requirements files
-
-/** Renovate's pattern for a requirements file: `requirements.txt`, `requirements-dev.txt`, `dev-requirements.txt`. */
 const REQUIREMENTS_RE = /^[\w-]*requirements([-.]\w+)?\.txt$/;
 
 function requirementFiles(dir: string): string[] {

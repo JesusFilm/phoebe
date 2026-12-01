@@ -1,8 +1,3 @@
-// Running a row's tool. The rows only read, but a package manager can still
-// hang on a registry, so every run has a deadline, and output is collected in
-// full rather than streamed because every command a row runs prints one JSON
-// document (or one JSON value per line) that is only useful whole.
-
 import { spawn } from "node:child_process";
 import type { RunTool, ToolOutput } from "./row.ts";
 

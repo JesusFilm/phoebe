@@ -1,27 +1,3 @@
-// The update alert: one line floating over the page that says installs have
-// updates, and takes them.
-//
-// It works the way T3 Code's does, because that is the alert the people using
-// this already know. One line, whatever the number of installs behind it: an
-// icon, a title, and one action. The title opens the list, each install with
-// what would move and a button of its own. Pressing the action turns the line
-// into the update itself, with a spinner and the step it is on, and a failure
-// turns it into "Could not update" with a Retry. A dismissal is remembered for
-// exactly what was on offer, so tomorrow's newer version is a new line.
-//
-// It floats over the foot of the pane rather than sitting above the page. A
-// console is a fixed height of lines pinned to the newest, and a line that
-// took a row of that height would move every one of them each time it came and
-// went. Over the page, nothing under it moves.
-//
-// **Update** takes the harness updates: each pin is moved in the Dockerfile,
-// and on a running install the new version is put into the container beside
-// the old one, so a unit in flight finishes on what it started with and the
-// next one starts on the new. Phoebe's own launcher and engine are listed and
-// not moved from here. An upgrade of those runs migrations and can refuse,
-// which is a run with output on the install's own page; those installs count
-// as needing a manual update, and Review opens the page.
-
 import { ArrowUpCircle, CircleAlert, CircleCheck, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type {
@@ -143,7 +119,6 @@ export function noticeOf(targets: readonly UpdateTarget[]): UpdateNotice | null 
 
 const DISMISSED_KEY = "phoebe.updates.dismissed";
 
-/** The dismissals that were kept, by install: what was on offer when each was dismissed. */
 function readDismissed(): Record<string, string> {
   try {
     const held: unknown = JSON.parse(globalThis.localStorage?.getItem(DISMISSED_KEY) ?? "{}");
@@ -156,9 +131,7 @@ function readDismissed(): Record<string, string> {
 function keepDismissed(dismissed: Record<string, string>): void {
   try {
     globalThis.localStorage?.setItem(DISMISSED_KEY, JSON.stringify(dismissed));
-  } catch {
-    // Nowhere to keep it; the dismissal lasts as long as the window does.
-  }
+  } catch {}
 }
 
 export function UpdateAlerts({
@@ -170,11 +143,8 @@ export function UpdateAlerts({
 }: {
   bridge: DesktopBridge;
   installs: readonly LocalInstall[];
-  /** The last read of each install, by folder: who runs what. */
   events: Readonly<Record<string, LocalReportEvent>>;
-  /** The last harness report of each install, by folder. */
   reports: Readonly<Record<string, HarnessReport>>;
-  /** Open the install's own page, where everything listed here can be moved by hand. */
   onReview: (dir: string) => void;
 }) {
   const [dismissed, setDismissed] = useState<Record<string, string>>(readDismissed);
@@ -194,7 +164,6 @@ export function UpdateAlerts({
   });
   const notice = noticeOf(targets);
 
-  // A finished update is said for a moment and then leaves, as a toast does.
   const finished = targets
     .filter((target) => target.state.status === "done")
     .map((target) => target.install.dir)

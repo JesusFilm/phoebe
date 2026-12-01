@@ -1,11 +1,3 @@
-// Shared fetch/select plumbing for the PR-keyed kinds: walking the cycle's open
-// PRs, reading each candidate's issue body through the cycle cache (dropping
-// candidates whose body cannot be read — a body the selectors cannot find would
-// read as "not stacked"), assembling the select-time stack context, deriving the
-// merged-blocker list a unit's run catches up on, resolving the base branch its
-// catch-up merges target, and taking the fresh origin snapshot a failure
-// watermark is built from.
-
 import {
   getMergedBlockerPrNumbers,
   parseIssueNumberFromBranch,
@@ -36,16 +28,6 @@ export function baseBranchOf(
   return pr.baseRefName ?? ctx.config.defaultBranch;
 }
 
-/**
- * This kind's own slice of the cycle's open PRs (#655).
- *
- * The cycle lists once, for the union of every janitor's `prScope`
- * (src/pr-scope.ts), so a kind that was not the one to widen the scope would
- * otherwise inherit the widening. The prefix is the only thing this re-asks:
- * the listing's other rules — forks, `prOptOutLabel`, quarantine, the draft
- * rule — turn on nothing a kind can override, so asking them twice would be
- * asking them the same way.
- */
 function admitsByKind(ctx: WorkKindCtx): (pr: OpenPhoebePr) => boolean {
   const scope = resolvePrScopeForKind({
     kind: ctx.kind,

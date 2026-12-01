@@ -1,26 +1,3 @@
-// The `sentry` catalog kind (#469): poll one Sentry project for unresolved
-// error groups, triage each new one against the tenant's repository with a
-// read-only agent run, and file a GitHub issue that clears the front-loading
-// bar in docs/preparing-work.md — the located cause and the decision, not the
-// symptom. The `issues` kind picks the issue up on a later cycle.
-//
-// It ships in the engine and registers only when a tenant declares it
-// (`path: "phoebe-agent/kinds/sentry"` under `pipelines.<pipeline>.kinds.sentry`),
-// so it may value-import engine helpers where a tenant module could not. After
-// registration the engine cannot tell it from a custom kind.
-//
-// Shape, in the map's words:
-//   - one unit is one group (`sentry:<groupId>`); `revision` is the latest
-//     event's release, so a re-triage costs a run only when a release moved;
-//   - four option gates (window, minEvents, environments, levels) go into the
-//     list call, and `is:unresolved` defines a candidate rather than gating one;
-//   - the watermark is an HTML marker in the filed issue, read back by one
-//     GitHub search per cycle across every state, with the regression rule of
-//     watermark.ts on top;
-//   - the agent reads the repo and the crash from scratch and writes a draft;
-//     the **kind** files from it, so the marker and the labels cannot be
-//     forgotten and the agent never holds the Sentry token.
-
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { redactSecretShapes } from "../../bootstrap/redact-output.ts";
@@ -115,7 +92,6 @@ function countSkips(reasons: Iterable<string>): WorkKindSkip[] {
   return [...counts.entries()].map(([reason, count]) => ({ reason, count }));
 }
 
-/** Group id → the issues linked to it, out of one search across all states. */
 function filedByGroup(ctx: WorkKindCtx): Map<string, FiledIssue[]> {
   const filed = new Map<string, FiledIssue[]>();
   for (const hit of ctx.github.listIssuesMentioning(MARKER_TEXT)) {
@@ -168,8 +144,6 @@ export function createSentryKind(
     promptFile: SENTRY_PROMPT_FILE,
     workspace: "readonly",
     requiredEnv: [SENTRY_TOKEN_ENV],
-    // Deliberately no `agentEnv`: the agent reads Sentry from scratch, never
-    // from the API, so the token has no business in a prompt-driven child.
     ...(definitionModel !== undefined ? { model: definitionModel } : {}),
     effort: TRIAGE_EFFORT,
     report: {
@@ -185,8 +159,6 @@ export function createSentryKind(
         );
       }
       const source = createSource(options, token);
-      // A failed list kills the cycle by the contract: a 401/403/404 here is a
-      // misconfiguration the restart loop surfaces, not a unit to drop.
       const groups = await source.listUnresolvedGroups();
       const filed = filedByGroup(ctx);
       const skipped: string[] = [];
@@ -294,19 +266,10 @@ export function createSentryKind(
         options,
         regressionOf: unit.regressionOf,
       };
-      // A crash's text is whatever the crashing process put in it, and a
-      // reporter older than its own scrub (or someone else's) can quote a
-      // credential. The issue may be on a public tracker, so nothing is filed
-      // with a secret shape left in it.
       const issueNumber = ctx.github.createIssue({
         title: redactSecretShapes(renderTitle(unit.group)),
         body: redactSecretShapes(renderBody(symptom, triage)),
       });
-      // From here the issue exists and carries the marker, so the group is
-      // filed whatever happens next: a throw now would make the next cycle
-      // skip the group with these side effects never retried, and a retry of
-      // the create would file a duplicate. So the labels are attempted, and a
-      // failure is logged loudly for a person to repair rather than thrown.
       for (const label of labelsFor(triage, options, config.readyLabel)) {
         try {
           addLabelCreatingIfMissing(ctx.github, issueNumber, labelOf(label), (line) =>

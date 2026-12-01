@@ -1,7 +1,3 @@
-// What the two session verbs hand back (map #690): `phoebe pair` and
-// `phoebe sessions`. Here rather than beside the verbs so a companion's
-// install tab can render them without loading the Compose driver.
-
 import type { RemoteScope, SessionRow } from "./remote-protocol.ts";
 
 /**

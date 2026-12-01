@@ -1,15 +1,3 @@
-// "Run observer" as the History tab reads it (#938, spec #924, decisions #920
-// and #916). Arm-neutral, like history.ts: a deployment page hands the tab one
-// `ObserveRunner`. A local install's asks the companion to exec `phoebe
-// observe` in its container, and a remote's asks `POST /api/observe` (#937).
-// Both answer the same `ObserveResponse`, and both say "too old" the same way.
-//
-// Which tenants declare the observer, and whether a run is in flight, come off
-// the report the page already holds: the effective config names each
-// pipeline's kinds, and the observer pipeline's snapshot lists what it is
-// running. Nothing here asks the deployment anything before the button is
-// pressed.
-
 import type {
   DeploymentReport,
   DesktopBridge,
@@ -27,10 +15,7 @@ export const OBSERVER_KIND = "observer";
 export const DEFAULT_LOOKBACK = "14d";
 
 /** What one ask came to. */
-export type ObserveFetch =
-  | { kind: "answer"; answer: ObserveResponse }
-  /** The deployment predates manual observer runs. */
-  | { kind: "too-old" };
+export type ObserveFetch = { kind: "answer"; answer: ObserveResponse } | { kind: "too-old" };
 
 /** How a deployment page starts an observer run. Rejects when the deployment could not be asked. */
 export type ObserveRunner = (request: ObserveRequest) => Promise<ObserveFetch>;
@@ -77,8 +62,6 @@ export function observerTargetsOf(report: DeploymentReport): ObserverTarget[] {
     );
     targets.push({
       label: row.tenant,
-      // The bootstrapper names a tenant by its slug, then the repo its engine
-      // reports (bootstrap/observe.ts); the config row's name is the fallback.
       tenant: cell?.tenant.slug ?? cell?.snapshot?.tenant ?? row.tenant,
       pipeline,
       runningSince: runningSinceOf(cell),
@@ -87,7 +70,6 @@ export function observerTargetsOf(report: DeploymentReport): ObserverTarget[] {
   return targets;
 }
 
-/** The pipeline whose kinds include the observer, or null. One per tenant: the kind refuses to share. */
 function observerPipelineOf(fields: EffectiveFields | null): string | null {
   const pipelines = branch(fields?.["pipelines"]);
   if (pipelines === null) return null;
@@ -98,10 +80,8 @@ function observerPipelineOf(fields: EffectiveFields | null): string | null {
   return null;
 }
 
-/** A node of the tree as a branch, or null when it is a leaf or nothing. */
 function branch(node: unknown): EffectiveFields | null {
   if (typeof node !== "object" || node === null || Array.isArray(node)) return null;
-  // A leaf's `source` is a string; a branch's members are all objects.
   if (typeof (node as { source?: unknown }).source === "string") return null;
   return node as EffectiveFields;
 }

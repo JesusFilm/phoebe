@@ -1,7 +1,3 @@
-// Reading a local install's history with a stub where Docker would be: the
-// argv the exec carries, the page it reads back, an engine too old to know the
-// verb, and every other failure as a refusal with the container's own words.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { HistoryPage } from "phoebe-agent/contracts";
 import type { CommandRunner, DeploymentCompose } from "../../../src/deployment-compose.ts";

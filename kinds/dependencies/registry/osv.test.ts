@@ -1,7 +1,3 @@
-// The OSV client against a fake fetch: a batch answer read into advisories,
-// back-off on 429 and 5xx, failures as results, batch splitting and paging,
-// and the advisory cache keyed on id and `modified`.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { Clock, Fetch } from "./http.ts";
 import { MAX_BATCH_QUERIES, createOsvClient, cvss3BaseScore } from "./osv.ts";
@@ -79,7 +75,6 @@ function ref(vuln: { id: string; modified: string }) {
   return { id: vuln.id, modified: vuln.modified };
 }
 
-/** OSV as it answers today: lodash 4.17.15 and jinja2 3.1.4 are affected, nothing else. */
 function osv(url: string, body: unknown): Reply {
   if (url.endsWith("/querybatch")) {
     const queries = (body as { queries: { package?: { name: string }; version?: string }[] })

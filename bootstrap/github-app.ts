@@ -1,15 +1,3 @@
-// GitHub App credential reading and per-tenant installation token minting (#209).
-//
-// The App ID and private key live in the supervisor's env under the GH_APP_*
-// prefix. That prefix is NOT on the engine-child allowlist, so neither key can
-// ever reach a child process — the isolation property is structural, not checked
-// conditionally.
-//
-// Usage:
-//   1. Read credentials once: `readAppCredentials(process.env)`
-//   2. Fetch bot identity once (slow, network): `fetchAppBotIdentity(creds)`
-//   3. Per tenant per poll (when GH_TOKEN absent in .env): `mintInstallationToken(creds, slug)`
-
 import { createSign } from "node:crypto";
 import { request as httpsRequest, type RequestOptions } from "node:https";
 
@@ -64,7 +52,6 @@ export type HttpsFetch = (opts: {
   body?: string;
 }) => Promise<{ status: number; body: string }>;
 
-/** Deadline applied to every GitHub API request, covering both connect and transfer. */
 const GITHUB_API_TIMEOUT_MS = 30_000;
 
 export const defaultFetch: HttpsFetch = (opts) =>

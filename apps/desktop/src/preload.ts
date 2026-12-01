@@ -1,13 +1,3 @@
-// The preload — the whole of the companion's surface to the console bundle.
-//
-// It runs with context isolation on and the renderer sandboxed, so this is the
-// only code that touches both worlds. Everything it exposes is declared in
-// `phoebe-agent/contracts`; nothing here decides anything, it forwards.
-//
-// Exposing this global is also how the console bundle learns it is in the
-// companion (#522 §4). The same bundle served by the relay in a browser finds
-// nothing there and takes its browser arm.
-
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import { DESKTOP_BRIDGE_GLOBAL } from "phoebe-agent/contracts";
 import type {
@@ -32,19 +22,15 @@ import type {
 } from "phoebe-agent/contracts";
 import { BRIDGE_CHANNELS, type BridgeResult } from "./channels.ts";
 
-/** One invoke, with main's refusal turned back into a rejection. */
 async function call<T>(channel: string, ...args: unknown[]): Promise<T> {
   const result = (await ipcRenderer.invoke(channel, ...args)) as BridgeResult<T>;
   if (result.ok) return result.value;
-  // An Error, so the renderer's own `error instanceof Error` paths keep working,
-  // with the contract's fields hung off it.
   throw Object.assign(new Error(result.error.message), {
     code: result.error.code,
     instruction: result.error.instruction,
   });
 }
 
-/** One subscription, with its own unsubscribe. */
 function subscribe<T>(channel: string, onEvent: (payload: T) => void): () => void {
   const listener = (_event: IpcRendererEvent, payload: T) => {
     onEvent(payload);
@@ -146,15 +132,6 @@ const bridge: DesktopBridge = {
 
 contextBridge.exposeInMainWorld(DESKTOP_BRIDGE_GLOBAL, bridge);
 
-// The platform, on the document, for the console's stylesheet to make room for
-// the window buttons and mark its drag region (window-chrome.ts). Here rather
-// than over `environment()`, which answers after the first paint, so the
-// layout would jump. The page may not have its <html> yet when this runs; it
-// does once parsing ends, which is still before the bundle's module script.
-//
-// The two pieces of the DOM this touches, declared here: this package builds
-// for Node and Electron and has no DOM library, and the one file that runs in
-// a page should not give every other file one.
 declare const document: {
   readonly documentElement: { dataset: Record<string, string | undefined> } | null;
   addEventListener(type: "readystatechange", listener: () => void, options: { once: true }): void;

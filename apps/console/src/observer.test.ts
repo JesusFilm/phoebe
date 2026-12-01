@@ -1,7 +1,3 @@
-// What "Run observer" reads off the report and sends (#938): which tenants
-// declare the observer, whether a run is in flight there, the ask each arm
-// sends, "too old" from both arms, and the `#N` a summary links.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { EffectiveFields, RemotePassthrough } from "phoebe-agent/contracts";
 import {
@@ -22,7 +18,6 @@ import {
   tenant,
 } from "./test-fixture.ts";
 
-/** A pipelines branch with one pipeline per entry, each owning the kinds named. */
 function pipelines(declared: Record<string, string[]>): EffectiveFields {
   const branch: EffectiveFields = {};
   for (const [name, kinds] of Object.entries(declared)) {

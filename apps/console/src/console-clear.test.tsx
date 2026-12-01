@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-// Pressing the console's clear button (#677).
-//
-// The render tests next door go to static markup, which is enough for anything
-// a component draws from its props and nothing that it holds. A clear is held
-// state — a mark per tab — and the button is how it gets set, so this one file
-// mounts the console into a DOM and clicks. What the marks themselves do is
-// logs.test.ts's; what is pinned here is the wiring: which tab a press acts on,
-// what the two stores behind the pane do about it, and what survives one.
 
 import { act } from "react";
 import type { ReactElement } from "react";
@@ -24,7 +16,6 @@ const LINES = [
 
 const INSTALL = install({ dir: "/repos/phoebe", name: "phoebe", state: "running" });
 
-/** A run of `phoebe start`, with whatever it has printed so far. */
 function run(runId: string, said: readonly string[]): VerbRun {
   return {
     runId,
@@ -35,25 +26,14 @@ function run(runId: string, said: readonly string[]): VerbRun {
   };
 }
 
-/** What a test pushes down the streams the console subscribes to. */
 type Streams = {
   bridge: DesktopBridge;
-  /** One more container line. */
   line: (line: string) => Promise<void>;
-  /** The stream stopped, for whatever reason. */
   end: (reason: string) => Promise<void>;
-  /** A verb started on the install, replacing whatever ran before it. */
   started: (next: VerbRun) => Promise<void>;
-  /** One more line from the run in flight. */
   said: (line: string) => Promise<void>;
 };
 
-/**
- * The fixture's bridge with its streams held onto, and the install's current
- * run kept here rather than fixed — a page that sees a line from a run it does
- * not hold asks main which run that is (verb-run.ts), and main has to answer
- * with the new one for the page to adopt it.
- */
 function streams(current: VerbRun | null = null): Streams {
   const base = bridge({ logs: LINES });
   const sink: {
@@ -105,10 +85,7 @@ function streams(current: VerbRun | null = null): Streams {
 const roots: Root[] = [];
 
 beforeEach(() => {
-  // React wants to be told the clicks below are a test's, not a browser's.
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  // The console asks the OS whether it is dark (console-themes.ts) and jsdom
-  // has no answer for that, so here it is never dark and never changes.
   window.matchMedia = ((media: string) => ({
     media,
     matches: false,
@@ -127,7 +104,6 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-/** The console, mounted and settled: the seed has landed and the effects have run. */
 async function mount(element: ReactElement): Promise<HTMLElement> {
   const box = document.createElement("div");
   document.body.append(box);
@@ -137,7 +113,6 @@ async function mount(element: ReactElement): Promise<HTMLElement> {
   return box;
 }
 
-/** The lines the pane is drawing, tags and all. */
 function drawn(box: HTMLElement): string[] {
   return [...box.querySelectorAll(".logs-lines .log-line")].map((line) =>
     (line.textContent ?? "").trimEnd(),
@@ -228,15 +203,11 @@ describe("the clear button", () => {
     await press(control(box, CLEAR));
 
     expect(drawn(box)).toEqual([]);
-    // The tab stays, to come back to, and stays the one open.
     expect(tabs(box).map((tab) => tab.textContent)).toContain("phoebe:work");
 
-    // Cleared from its own tab is read everywhere: all has lost that line too,
-    // and kept every line the clear was not about.
     await open(box, "all");
     expect(drawn(box)).toEqual([LINES[0], LINES[2]]);
 
-    // What the cleared channel says next is drawn again, on both tabs.
     const next = "[phoebe:JesusFilm/phoebe:work] cycle: 2 candidates";
     await stream.line(next);
     expect(drawn(box)).toEqual([LINES[0], LINES[2], next]);
@@ -263,7 +234,6 @@ describe("the clear button", () => {
       await open(box, tab);
       expect(drawn(box), tab).toEqual([]);
     }
-    // Status, not output: the ending is not the button's to clear.
     expect(box.querySelector(".console-ended")?.textContent).toBe("the container exited (code 0)");
   });
 
@@ -302,7 +272,6 @@ describe("the clear button", () => {
         onSettings={() => undefined}
       />,
     );
-    // A second verb pushes the first run up above the one in flight.
     await stream.started(run("run-2", ["stopping"]));
     expect(drawn(box)).toEqual(["pulling the image", "started", "stopping"]);
 
@@ -310,10 +279,8 @@ describe("the clear button", () => {
 
     expect(drawn(box)).toEqual([]);
     expect(control(box, CLEAR).disabled).toBe(true);
-    // The run is still going, and what it says from here shows.
     await stream.said("stopped");
     expect(drawn(box)).toEqual(["stopped"]);
-    // Its footer is status too, and stays.
     expect(box.querySelector(".console-cli")?.textContent).toContain("phoebe start");
   });
 });

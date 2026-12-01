@@ -1,37 +1,3 @@
-// `state/deployment.json` — the file half of the deployment report (#532, #501).
-//
-// One deployment keeps one of these on its data volume, and it is the single
-// read model: `phoebe status` reads it, the deployment API streams it, the
-// companion renders what it received. The type it holds is in contracts
-// (src/contracts/deployment.ts), where a browser can load it; the live model
-// that produces one is bootstrap/deployment-state.ts. This module owns three
-// things those two deliberately do not: where the file lives, how it is
-// replaced, and when it is worth replacing at all.
-//
-// **Where.** `<dataBase>/state/deployment.json`, beside the sessions file and
-// the deployment id map #690 puts on the same volume. Tenant data nests two segments deep
-// (`<dataBase>/<owner>/<repo>/`), so a deployment-level `state/` directory
-// cannot be confused with a tenant's.
-//
-// **How.** Write a sibling temp file, `rename` it over the target. The same
-// atomic replace `status.json` uses (#73) and for the same reason: a reader
-// mid-write must see the whole old file or the whole new one, never half of
-// either.
-//
-// **When.** On change, which needs a definition, because two fields in the
-// report move constantly without anything happening. Each child's `lastPassAt`
-// advances every poll of a perfectly idle engine, and the `updatedAt` stamps
-// move whenever anything else does. So a draft is compared to what was last
-// written with the pass clocks and the stamps taken out; if what is left is
-// identical, nothing is written and the file keeps the stamps it had. That is
-// what makes "rewritten on change" true rather than "rewritten on a timer", and
-// it is the same rule #507 states for the event stream: pushed when the wedged
-// flag flips, not once per pass.
-//
-// A section's own `updatedAt` therefore means "when this section last moved",
-// not "when we last looked" — which is the only reading that survives a console
-// showing ages.
-
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -84,26 +50,12 @@ export type DeploymentDraft = {
   secrets: Omit<SecretsSection, "updatedAt"> | null;
 };
 
-/**
- * One section as its content alone, with the pass clocks blanked — the one field
- * that advances without anything having happened (see `ChildLiveness.lastPassAt`).
- * Two of these comparing equal is what "nothing changed" means here.
- *
- * Only the clocks. A snapshot's own `updatedAt` is left in, because the engine
- * moving it means the engine wrote its file, which is exactly the news this
- * report exists to carry.
- */
 function contentOf(section: unknown): string {
   return JSON.stringify(section, (key, field: unknown) =>
     key === "lastPassAt" ? undefined : field,
   );
 }
 
-/**
- * A written section as it was before it was stamped — the shape a draft has, so
- * the two are comparable. Rest-spread rather than a copy, so the key order the
- * stamp was appended to is preserved and `JSON.stringify` compares like with like.
- */
 function unstamped<T extends { updatedAt: string }>(section: T): Omit<T, "updatedAt"> {
   const { updatedAt: _stamp, ...content } = section;
   return content;
@@ -128,33 +80,17 @@ export function stampReport(
   const bootstrapperMoved =
     previous === null ||
     contentOf(unstamped(previous.bootstrapper)) !== contentOf(draft.bootstrapper);
-  // The remote section is optional on the wire for the same reason config is:
-  // a report written before map #690 has none.
   const remoteMoved =
     previous?.remote === undefined ||
     contentOf(unstamped(previous.remote)) !== contentOf(draft.remote);
   const fleetMoved =
     previous === null || contentOf(unstamped(previous.fleet)) !== contentOf(draft.fleet);
-  // The doctor section moves on its own clock — a run starting, a run landing,
-  // an attempt failing — and each of those is news. A run that finds exactly
-  // what the last one found still moves it, because `at` is the age a console
-  // shows, and an age that stopped advancing is the one thing worse than none.
   const doctorMoved =
     previous === null || contentOf(unstamped(previous.doctor)) !== contentOf(draft.doctor);
-  // The config section is optional on the wire — a report written by an engine
-  // older than #535 has none — so an absent previous section is a move, not a
-  // match against undefined.
-  // The ledger moves when an edit lands and when the file is committed out from
-  // under one, and neither is visible in any other section — an edit that only
-  // changed a value the report already carried would otherwise be written and
-  // never pushed.
   const editsMoved = previous === null || contentOf(previous.edits) !== contentOf(draft.edits);
   const configMoved =
     previous?.config === undefined ||
     contentOf(unstamped(previous.config)) !== contentOf(draft.config);
-  // A section that has not been taken yet cannot have moved: the report keeps
-  // whatever it had, which is nothing, and an inventory arriving later is what
-  // moves it.
   const secretsMoved =
     draft.secrets !== null &&
     (previous?.secrets === undefined ||

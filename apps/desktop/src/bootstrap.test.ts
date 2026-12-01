@@ -1,5 +1,3 @@
-// Setting up this machine: the plan per platform, and the runner's rules.
-
 import type { BootstrapExit, BootstrapLine, CompanionEnvironment } from "phoebe-agent/contracts";
 import { describe, expect, test } from "vite-plus/test";
 import {
@@ -31,7 +29,6 @@ const RUNNING: CompanionEnvironment["docker"] = {
   daemonRunning: true,
 };
 
-/** A machine with the named commands and files, and nothing else. */
 function machine(
   platform: string,
   docker: CompanionEnvironment["docker"],
@@ -182,7 +179,6 @@ describe("what is on the machine", () => {
   });
 });
 
-/** A shell a test can feed output to and close. */
 function fakeShell() {
   const commands: string[] = [];
   let out: ((chunk: Buffer | string) => void) | undefined;
@@ -230,7 +226,6 @@ function runner(facts: Machine, probes: CompanionEnvironment["docker"][] = [RUNN
   return { bootstrap, shell, lines, exits, seen, waits };
 }
 
-/** Let the settle loop run through its awaits. */
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe("running a step", () => {

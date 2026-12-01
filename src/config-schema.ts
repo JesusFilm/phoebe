@@ -1,40 +1,15 @@
-// Shape of the repo-specific configuration the Phoebe engine runs against.
-// The values live in ../phoebe.config.ts — the single file allowed to mention
-// this repository. Engine modules (everything under src/) import the resolved
-// config from ./resolved-config.ts and stay repo-agnostic;
-// src/config-seam.test.ts enforces it.
-//
-// Two shapes live here. `PhoebeUserConfig` is what a consumer writes: only the
-// unavoidable repo/toolchain fields are required; everything else is optional
-// and filled from `CONFIG_DEFAULTS` by `resolveConfig()`. `PhoebeConfig` is the
-// fully-resolved shape the engine sees at runtime — every field populated.
-
 import { isAbsolute } from "node:path";
 
-// One shared validator for the `workspace` block, owned by the bootstrapper
-// (which must check it before the engine exists) and imported here so the two
-// entry points cannot drift as the discovery arms grow (#128).
 import { validateWorkspaceField } from "../bootstrap/workspace-source.ts";
-// Same reason for `gitIdentity` (#199): the bootstrapper validates it before
-// the engine exists, and the engine re-validates the consumer's config here.
 import { validateGitIdentityField, type GitIdentity } from "../bootstrap/git-identity.ts";
 import { derivePaths } from "./paths.ts";
 import { normalizeSpendField, validateSpendField } from "./spend.ts";
 import type { SpendField } from "./contracts/spend.ts";
-// Type-only (erased at runtime, so no import cycle): the definition contract
-// lives beside the registry in src/work-kinds/.
 import type { AnyWorkKindDefinition } from "./work-kinds/definition.ts";
 
-// Claude first: it is the default provider (#869), and every list of the three
-// (an error message, the settings enum, `phoebe init`'s question) reads in this
-// order.
 export const PROVIDER_NAMES = ["claude", "cursor", "codex"] as const;
 export type ProviderName = (typeof PROVIDER_NAMES)[number];
 
-// The closed work-kind set. Owned here (rather than by the orchestrator, which
-// re-exports it) because the `workKinds` config field is keyed by it and the
-// orchestrator imports this module's resolved shape — the reverse import would
-// be a cycle.
 export const WORK_KIND_NAMES = ["conflicts", "checks", "reviews", "issues", "research"] as const;
 export type WorkKindName = (typeof WORK_KIND_NAMES)[number];
 
@@ -211,7 +186,6 @@ const CUSTOM_WORK_KIND_NAME_MAX = 32;
  */
 export const CUSTOM_WORK_KINDS_KEY = "custom";
 
-/** The knobs one work-kind tuning block may hold (#300/#415). */
 const WORK_KIND_KNOBS = [
   "provider",
   "model",
@@ -294,10 +268,6 @@ export function builtInKindPath(
   return undefined;
 }
 
-// ---------------------------------------------------------------------------
-// Pipelines (#415)
-// ---------------------------------------------------------------------------
-
 /**
  * The reserved default pipeline. It exists whether or not the tenant declares
  * it — an engine child with no `--pipeline` flag runs this pipeline — and declaring
@@ -368,7 +338,6 @@ export const PIPELINE_DEFAULTS = {
   priority: 0,
 } as const;
 
-/** The knobs a `pipelines.<name>` block may hold — anything else is a typo. */
 const PIPELINE_KNOBS = [
   "order",
   "kinds",
@@ -431,7 +400,6 @@ export function deprecatedPipelineAliases(user: PhoebeUserConfig): readonly stri
   );
 }
 
-/** The kind names one pipeline claims: everything it orders or declares. */
 function claimedKindNames(pipeline: PipelineDeclaration): string[] {
   return [...(pipeline.order ?? []), ...Object.keys(customKindEntries(pipeline.kinds))];
 }
@@ -551,11 +519,6 @@ export function resolvePipelines(user: PhoebeUserConfig): Record<string, Resolve
   return resolved;
 }
 
-/**
- * Reject a config that declares both a deprecated alias and its replacement.
- * A merge would have to guess which one the tenant meant; naming both fields
- * and stopping is the honest answer.
- */
 function validatePipelineAliasConflicts(user: PhoebeUserConfig): void {
   const workPipeline = user.pipelines?.[DEFAULT_PIPELINE_NAME];
   if (workPipeline === undefined) return;
@@ -619,8 +582,6 @@ export type WorkspaceField =
       depth?: never;
     };
 
-// Re-exported for consumers who want to name the type; the shape is owned by
-// the bootstrapper, which is the only reader (see the field doc below).
 export type { GitIdentity };
 
 /**
@@ -682,12 +643,6 @@ export type DeploymentHostKnobs = {
   reconcileIntervalMs?: number;
 };
 
-/**
- * What each host knob accepts. Written once and read twice — by the strict
- * rejection at `resolveConfig` and by the lenient read `phoebe boot` does — so
- * the two can never disagree about what a usable value is. `slotFloorBudget`
- * floors at 0 because a hard ceiling is a legitimate answer (#407).
- */
 const HOST_KNOB_SHAPES = [
   { key: "slotCap", min: 1, integer: true },
   { key: "slotFloorBudget", min: 0, integer: true },
@@ -1175,8 +1130,6 @@ export const CONFIG_DEFAULTS = {
   blockedByPattern: String.raw`Blocked by\s+#(\d+)`,
   partOfPattern: String.raw`Part of\s+#(\d+)`,
   reviewsSuccessHeading: "## Review feedback addressed",
-  // The deprecated block's defaults, spelled from the kinds' own list so the
-  // two can never drift apart (#419).
   promptFiles: {
     issue: DEFAULT_PROMPT_FILE_BY_KIND.issues,
     conflict: DEFAULT_PROMPT_FILE_BY_KIND.conflicts,
@@ -1185,34 +1138,21 @@ export const CONFIG_DEFAULTS = {
     research: DEFAULT_PROMPT_FILE_BY_KIND.research,
   } satisfies PromptFilesConfig,
   workOrder: ["conflicts", "checks", "reviews", "issues", "research"] as readonly string[],
-  // Claude since #869. A deployment that predates the change and never named a
-  // provider ran Cursor by default; `phoebe upgrade` writes
-  // `defaultProvider: "cursor"` into its config so it keeps doing so
-  // (src/migrations/m007-keep-cursor-provider.ts).
   defaultProvider: "claude" as ProviderName,
   defaultModels: {
     claude: "claude-sonnet-5-5",
     cursor: "composer-2.5",
     codex: "gpt-5.4-mini",
   } satisfies Record<ProviderName, string>,
-  // Empty on purpose: no effort flag is passed unless a consumer asks for one,
-  // so every provider CLI keeps its own default until told otherwise.
   defaultEfforts: {} satisfies Partial<Record<ProviderName, string>>,
-  // Empty on purpose too: every kind runs on the repo-level defaults until a
-  // consumer singles one out (#300).
   workKinds: {} satisfies WorkKindsField,
   providerEnv: {
     cursor: "CURSOR_API_KEY",
     claude: "ANTHROPIC_API_KEY",
     codex: "OPENAI_KEY",
   } satisfies Record<ProviderName, string>,
-  // 45 min: comfortably fits install(≤10) + a long agent run + test(≤10) + push,
-  // so hitting it means "actually stuck", not "slow" (#72).
   runTimeoutMs: 2_700_000,
-  // Matches the house number for consecutive-failures-before-escalation (#75).
   maxUnproductiveRuns: 3,
-  // Applying `readyLabel` is a maintainer's deliberate act, so on by default:
-  // the credit follows work a maintainer already chose to run (#198).
   creditIssueAuthor: true,
   featureBranchCatchUp: true,
   disabled: false,
@@ -1226,31 +1166,15 @@ const REQUIRED_USER_FIELDS = [
   "testCommand",
 ] as const satisfies readonly (keyof PhoebeUserConfig)[];
 
-/**
- * Count the numbered capture groups defined by a regex source. We compile it
- * with an added empty alternative (`|`) so the resulting regex always matches
- * the empty string; the match array's length minus one then equals the number
- * of capture groups, regardless of whether the original pattern would have
- * matched anything on its own. Escaped parens, non-capturing groups (`(?:…)`),
- * lookarounds, and named groups are handled correctly because we're asking
- * the engine's own group count, not parsing the source ourselves.
- */
 function countCaptureGroups(source: string): number {
   const compiled = new RegExp(`${source}|`);
   const match = compiled.exec("");
-  // The extra `|` guarantees a match against ""; TS still narrows to nullable.
   if (!match) {
     return 0;
   }
   return match.length - 1;
 }
 
-/**
- * Both issue-reference patterns are read the same way — compiled from the
- * consumer's string, with `match[1]` taken as an issue number — so both are
- * rejected the same way: an uncompilable source, or one with no capture group,
- * would silently break the path that reads it rather than failing at load.
- */
 function validateIssueRefPattern(
   field: "blockedByPattern" | "partOfPattern",
   pattern: string,
@@ -1354,7 +1278,6 @@ export function validateUserConfig(user: PhoebeUserConfig): void {
   }
 }
 
-/** Reject a port that is not a whole number a socket can bind. */
 function assertPort(value: unknown, at: string): void {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 65535) {
     throw new Error(
@@ -1507,8 +1430,6 @@ export function readDeploymentField(user: {
   if (user.deployment === undefined) return undefined;
   validateDeploymentField(user.deployment);
   const { startCommand, stopCommand, stopNowCommand } = user.deployment;
-  // A knobs-only block declares no lifecycle commands, so `phoebe start` /
-  // `phoebe stop` stay on the compose driver rather than running nothing.
   if (startCommand === undefined || stopCommand === undefined) return undefined;
   return {
     startCommand,
@@ -1538,15 +1459,6 @@ export function readDeploymentHostKnobs(user: unknown): DeploymentHostKnobs {
   return knobs;
 }
 
-/**
- * Reject a malformed custom-kind declaration's *shape* (#350, flattened by
- * #465): its name, which of the three entry arms it is, wrapper fields, and
- * path form. Definition members (functions present, workspace known) are
- * validated later, at registry assembly, where path modules have been loaded
- * too — this runs synchronously inside `resolveConfig`, before any module
- * import. Built-in names never reach here: `validateWorkKindsField` routes
- * them to tuning-block validation first.
- */
 function validateCustomKindEntry(name: string, entry: CustomKindEntry, kindsAt: string): void {
   const at = `phoebe.config.ts \`${kindsAt}.${name}\``;
   if (!CUSTOM_WORK_KIND_NAME_RE.test(name) || name.length > CUSTOM_WORK_KIND_NAME_MAX) {
@@ -1568,20 +1480,13 @@ function validateCustomKindEntry(name: string, entry: CustomKindEntry, kindsAt: 
     );
   }
   if ("path" in entry || "module" in entry) {
-    // The path-block arm: `path`, knobs, and every other root field is the
-    // kind's options payload — no field list to typo against, the kind is the
-    // authority on its own options. (`module` is the knob's retired spelling;
-    // routed here so its tombstone fires instead of the typo net below.)
     assertPathBlock(at, entry as Record<string, unknown>);
     validateKnobValues(entry as Record<string, unknown>, `${kindsAt}.${name}`);
     return;
   }
   if (DEFINITION_DISCRIMINANTS.some((member) => member in entry)) {
-    // The inline-definition arm: member validation happens at registry assembly.
     return;
   }
-  // Neither arm — almost certainly a tuning block under a mistyped kind name.
-  // This is the typo net the reserved `custom` key used to provide (#465).
   throw new Error(
     `phoebe.config.ts \`${kindsAt}\` names unknown work kind "${name}". A tuning block is ` +
       `only legal for a declared kind — use one of: ${WORK_KIND_NAMES.join(", ")}. To declare ` +
@@ -1590,19 +1495,8 @@ function validateCustomKindEntry(name: string, entry: CustomKindEntry, kindsAt: 
   );
 }
 
-/**
- * The members whose presence marks an object as an inline work-kind definition
- * rather than a mistyped tuning block (#465). The `fetch`/`select`/`run` triple
- * is the definition contract's core; any one of them is enough to route the
- * object to registry-assembly validation, which then names whatever is missing.
- */
 const DEFINITION_DISCRIMINANTS = ["fetch", "select", "run"] as const;
 
-/**
- * A kind-module path is relative-or-absolute, never bare (#350) — with the one
- * carve-out of the catalog prefix (#473), which is not a specifier the module
- * loader sees but a name the engine resolves against its own checkout.
- */
 function assertModulePath(at: string, path: unknown): void {
   if (typeof path !== "string" || path.trim().length === 0) {
     throw new Error(`${at} must name a module path — got ${JSON.stringify(path)}.`);
@@ -1627,12 +1521,6 @@ function assertModulePath(at: string, path: unknown): void {
   }
 }
 
-/**
- * The shared checks for a `{ path, ... }` block (#465): the retired `module`
- * spelling, the path form, and the retired `options` wrapper — a leftover
- * `options: { … }` would otherwise silently become one big option literally
- * named "options".
- */
 function assertPathBlock(at: string, entry: Record<string, unknown>): void {
   if (entry["module"] !== undefined) {
     throw new Error(
@@ -1650,14 +1538,6 @@ function assertPathBlock(at: string, entry: Record<string, unknown>): void {
   }
 }
 
-/**
- * The knob *values* one tuning block (or wrapper) may hold (#300/#465): key
- * membership is the caller's job — a built-in block allows only knobs, a
- * path block allows options beside them — but the value checks are
- * identical. `model` and `effort` are deliberately not validated — they are
- * pass-through strings and the provider CLIs are the authority on what they
- * accept.
- */
 function validateKnobValues(block: Record<string, unknown>, at: string): void {
   const knobs = block as WorkKindOverride;
   if (
@@ -1698,21 +1578,6 @@ function validateKnobValues(block: Record<string, unknown>, at: string): void {
   }
 }
 
-/**
- * Reject a malformed `workKinds` block (#300/#350) at boot, the same
- * throw-and-exit moment as every other config error: an unknown kind key would
- * sit inert forever (looking configured while doing nothing), and an unknown
- * provider value would bind the block to a provider that can never match.
- * `model` and `effort` are deliberately not validated — they are pass-through
- * strings and the provider CLIs are the authority on what they accept.
- *
- * One pass over one flat namespace (#465): a built-in key is a tuning block,
- * any other key is a custom-kind declaration. The retired `custom` sub-block
- * (#350) is a tombstone — rejected with a pointer at the flattening.
- *
- * `at` is the config path the errors name: `workKinds` for the deprecated
- * top-level block, `pipelines.<name>.kinds` for a pipeline (#415).
- */
 function validateWorkKindsField(
   workKinds: NonNullable<PhoebeUserConfig["workKinds"]>,
   at = "workKinds",
@@ -1737,12 +1602,6 @@ function validateWorkKindsField(
       validateCustomKindEntry(kind, block as CustomKindEntry, at);
       continue;
     }
-    // A built-in's entry: the path-string sugar for `{ path }`, or its block
-    // (#465). With `path`, the shipped definition is replaced and extra root
-    // fields are the replacement's `ctx.options`. Without it, the block holds
-    // knobs only: the shipped built-ins never read `ctx.options`, so an extra
-    // field would sit inert forever — same failure mode as a typo'd knob, and
-    // the same error.
     if (typeof block === "string") {
       assertModulePath(`phoebe.config.ts \`${at}.${kind}\``, block);
       continue;
@@ -1771,14 +1630,6 @@ function validateWorkKindsField(
   }
 }
 
-/**
- * Reject a malformed host-CLI-only `deployment` block. Both lifecycle commands
- * are required together — a start with no stop (or vice versa) would leave
- * `phoebe stop` silently falling back to a compose file the operator has
- * bypassed — and a blank string would run `/bin/sh -c ""` and report success.
- * Validated here so a mistyped consumer config fails at `resolveConfig` like
- * `configDir`/`gitIdentity` do, even though only the host CLI reads the value.
- */
 function validateDeploymentField(deployment: DeploymentField): void {
   if (typeof deployment !== "object" || deployment === null || Array.isArray(deployment)) {
     throw new Error(
@@ -1803,10 +1654,6 @@ function validateDeploymentField(deployment: DeploymentField): void {
   }
   const isBlank = (value: unknown): boolean =>
     typeof value !== "string" || value.trim().length === 0;
-  // A block carrying only host knobs declares no lifecycle at all, which is a
-  // whole answer: compose keeps driving start and stop. The pair check applies
-  // once either command is named — and to a block that says nothing whatsoever,
-  // which is a half-written lifecycle rather than a deliberate silence.
   const declaresLifecycle = (["startCommand", "stopCommand", "stopNowCommand"] as const).some(
     (key) => deployment[key] !== undefined,
   );
@@ -1831,15 +1678,6 @@ function validateDeploymentField(deployment: DeploymentField): void {
   }
 }
 
-/**
- * Reject a malformed bootstrapper-only `configDir`. It relocates a tenant's
- * asset directory (`.env`, prompts) to a subdirectory of the config's own dir,
- * so it must be a non-empty *relative* path that stays inside that dir — an
- * absolute path or a `..` segment would point the supervisor at another
- * tenant's (or the host's) secrets. Validated here so a mistyped consumer
- * config fails at `resolveConfig` like `workspace`/`blockedByPattern` do, even
- * though only the bootstrapper reads the value.
- */
 function validateConfigDir(configDir: NonNullable<PhoebeUserConfig["configDir"]>): void {
   if (typeof configDir !== "string" || configDir.trim().length === 0) {
     throw new Error(
@@ -1901,8 +1739,6 @@ export function resolveConfig(
     defaultProvider: user.defaultProvider ?? CONFIG_DEFAULTS.defaultProvider,
     defaultModels: { ...CONFIG_DEFAULTS.defaultModels, ...user.defaultModels },
     defaultEfforts: { ...CONFIG_DEFAULTS.defaultEfforts, ...user.defaultEfforts },
-    // Absent stays absent: these two leaves have no default of their own — the
-    // per-provider records below them are the default (#530).
     ...(user.model !== undefined ? { model: user.model } : {}),
     ...(user.effort !== undefined ? { effort: user.effort } : {}),
     workKinds: { ...CONFIG_DEFAULTS.workKinds, ...user.workKinds },
@@ -1919,7 +1755,6 @@ export function resolveConfig(
   };
 }
 
-/** The tenant's `spend` block as `resolveConfig` spreads it: absent when it limits nothing. */
 function spendOf(user: PhoebeUserConfig): { spend?: SpendField } {
   const spend = normalizeSpendField(user.spend);
   return spend === undefined ? {} : { spend };

@@ -1,55 +1,3 @@
-// The supervision loop — `phoebe boot`'s fleet manager (#58/#59), and since #416
-// the only one: a shared engine (#60) with one child per supervised *pipeline* (#401),
-// a global concurrency broker across them (#59), and hot add/remove/change
-// without a container restart.
-//
-// A pipeline is one `(tenant × pipeline)` cell, keyed `<tenantId>#<pipeline>` (#420).
-// Discovery still yields tenants; the loop expands each into pipelines by asking the
-// materialized engine (`LaunchedEngine.pipelines`, #417). A checkout that cannot
-// enumerate yields one implicit `work` pipeline per tenant, which is byte-for-byte
-// the one-child-per-tenant fleet this loop supervised before.
-//
-// Solo runs here too, as a one-tenant fleet (#416/#401). The two semantics that
-// genuinely differ — an exit ending the container, and a fast crash feeding the
-// engine crash-loop guard — are injected as a {@link PipelineExitPolicy} and the
-// `onRunEnd`/`onRunTick` hooks rather than forked into a second loop. The arm
-// still decides discovery and whether the child inherits the supervisor's
-// ambient env; it no longer decides which loop runs.
-//
-// Three axes are polled:
-//   - Engine axis (shared, #60): the top config's `engine` field or the tracked
-//     ref moves → re-materialize once and drain+respawn the *whole* fleet, so
-//     every pipeline runs a version-uniform engine. Pipelines are re-enumerated against
-//     the new checkout before anything respawns — capability is a property of
-//     the engine commit, so the pre-upgrade pipeline list is never reused. A
-//     stat-only root-config edit that does not change the resolved engine
-//     source is rebased without draining (#138); the pipeline axis still runs in the
-//     same poll.
-//   - Tenant axis (#58): a tenant dir appears / vanishes / its config
-//     fingerprint moves → re-enumerate that tenant's pipelines.
-//   - Pipeline axis (#401/#420): a new pipeline spawns, a vanished pipeline drains, and an
-//     existing pipeline relaunches only when its own fingerprint moved. A tenant
-//     fingerprint move that *no* pipeline fingerprint accounts for is by elimination
-//     tenant-wide — a git identity, a repo slug, an edited `.env` — and fans out
-//     to every pipeline of that tenant.
-//
-// The loop also owns the stale-state sweep's two triggers (#426), because it is
-// the only thing that knows when a pipeline is down: boot before the first spawn, and
-// a pipeline-set change after the pipelines it removed have drained and before anything is
-// respawned. Both are moments when the disk in question is provably nobody's.
-// The sweep never blocks a spawn — a failure is one log line.
-//
-// A pipeline that dies on its own is that pipeline's problem: its slot is reclaimed and it
-// is respawned with backoff, leaving the shared engine and every sibling
-// untouched. The container comes down only under the universality rule — every
-// supervised pipeline crash-looping at once (#401) — which is why {@link FleetRun}
-// carries `everyPipelineCrashLooping` and why {@link PipelineExitPolicy.decide} is
-// consulted only when it holds.
-//
-// Everything impure — materializing, spawning, the poll clock, the stop latch,
-// the broker — is injected, so the ordering is unit-tested without processes or
-// real timers.
-
 import {
   detectChange,
   type EngineExit,
@@ -96,11 +44,6 @@ export const DEFAULT_FLEET_INTERVAL_MS = 60_000;
  */
 export const DEFAULT_DRAIN_TIMEOUT_MS = 3_600_000;
 
-/**
- * The knobs the supervisor consumes itself and so acts on without relaunching a
- * pipeline (#402/#407), and the spend limits the report evaluates (#990).
- * Compared as one string because the question is only ever "did any move?".
- */
 function hotKnobs(pipeline: Pipeline): string {
   return JSON.stringify([
     pipeline.disabled,
@@ -128,7 +71,6 @@ const defaultDrainTimer: DrainTimer = (ms) => {
   let cancel = (): void => {};
   const expired = new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, ms);
-    // The drain grace must never keep an otherwise-idle container alive.
     timer.unref?.();
     cancel = () => clearTimeout(timer);
   });
@@ -163,17 +105,7 @@ export type FleetRun = EngineRun & {
 };
 
 /** What the supervisor does with a pipeline that ended a run of its own accord. */
-export type PipelineExitAction =
-  /** Reap it and start it again on the running shared engine after the backoff. */
-  | "respawn"
-  /**
-   * Re-materialize the shared engine first, then respawn from discovery. The
-   * crash-loop fallback only takes effect through a fresh `launch`, so this is
-   * what a guard that wants the crash retried asks for.
-   */
-  | "relaunch"
-  /** Stop supervising; the container exits with the pipeline's own status. */
-  | "exit";
+export type PipelineExitAction = "respawn" | "relaunch" | "exit";
 
 /**
  * How a pipeline dying on its own is answered, once the universality rule lets the
@@ -323,19 +255,10 @@ type ChildRecord = {
   pipeline: SupervisedPipeline;
   child: FleetChild;
   fingerprint: string | null;
-  /** The engine this pipeline was spawned onto — what its finished run is evidence about. */
   engine: LaunchedEngine;
-  /** When it was spawned, off the injected clock, for the run durations the guard reads. */
   startedAt: number;
-  /** True once we asked this child to stop (relaunch/remove) — its exit is expected. */
   draining: boolean;
-  /** Set when the child's exit resolves. */
   exited: EngineExit | null;
-  /**
-   * The run as it was at the moment the child exited. Timed there rather than
-   * where the poll gets round to it, so a death during a long backoff is not
-   * credited with the waiting.
-   */
   finished: FleetRun | null;
 };
 
@@ -357,41 +280,18 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
   const onSampleError = deps.onSampleError ?? deps.onLaunchError;
   const children = new Map<string, ChildRecord>();
   const clean: EngineExit = { code: 0, signal: null };
-  /**
-   * A pipeline that died on its own and is not back up: the exit a stop propagates
-   * when the policy asks for it. Cleared the moment a pipeline is spawned again.
-   */
   let pendingExit: EngineExit | null = null;
 
-  /**
-   * The last tenant fingerprint each supervised tenant was expanded at. The
-   * trigger for re-reading pipelines, and — when a move turns out to be one no pipeline
-   * fingerprint accounts for — the evidence that something tenant-wide changed.
-   * A tenant held by a failed enumeration keeps its old entry, so the move it
-   * could not answer is still pending at the next poll.
-   */
   const tenantFingerprints = new Map<string, string | null>();
 
-  /**
-   * Per engine materialization: has each pipeline's last finished run been a
-   * crash-loop tick? Sticky across a respawn — a pipeline that keeps dying instantly
-   * is crash-looping between attempts as much as during them — and cleared once
-   * the pipeline has been up past the healthy window, or once it is drained. Reset
-   * wholesale on a new launch: the rule is about pipelines that ran *this* commit.
-   */
   const crashLooping = new Map<string, boolean>();
 
   const isCrashLooping =
     deps.pipelineExit?.crashLooping ?? ((run: FleetRun) => run.elapsedMs < healthyRunMs);
 
-  /**
-   * The universality rule (#401): every pipeline that ran this engine has crash-looped.
-   * An empty fleet is not universal — there is nothing to have proved it.
-   */
   const everyPipelineCrashLooping = (): boolean =>
     crashLooping.size > 0 && [...crashLooping.values()].every(Boolean);
 
-  /** One pipeline's finished run, as the exit policy and the crash-loop guard read it. */
   const runOf = (record: ChildRecord, exit: EngineExit, requestedStop: boolean): FleetRun => ({
     pipelineId: record.pipeline.id,
     tenantId: record.pipeline.tenant.id,
@@ -403,14 +303,6 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
     everyPipelineCrashLooping: false,
   });
 
-  /**
-   * Expand discovered tenants into the pipeline matrix by asking the running engine
-   * (#417). A tenant whose enumeration throws is *held*: it contributes no pipelines,
-   * its running ones are protected from the removal diff by the caller, and the
-   * fault is reported once for this poll. An engine that cannot enumerate at all
-   * gives every tenant the implicit `work` pipeline instead, which is the fleet this
-   * loop supervised before there were pipelines.
-   */
   const expand = (
     samples: readonly TenantSample[],
   ): { pipelines: PipelineSample[]; held: Set<string> } => {
@@ -433,8 +325,6 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
         deps.onPipelinesError?.({ tenantId: tenant.id, error });
         continue;
       }
-      // Sibling declarations are a property of the tenant's whole pipeline set, so
-      // they are assembled here, once, rather than re-derived per spawn.
       for (const pipeline of declared) {
         const supervised: SupervisedPipeline = {
           id: pipelineId(tenant.id, pipeline.name),
@@ -455,28 +345,14 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
     return { pipelines: sampled, held };
   };
 
-  // A re-armable wake signal so a child death breaks the poll wait immediately.
   let wake: () => void = () => {};
   const rearm = (): Promise<void> =>
     new Promise<void>((resolve) => {
       wake = resolve;
     });
   let waking = rearm();
-  // The same signal, handed outward once. The indirection is the re-arming: the
-  // caller keeps one stable function while `wake` is replaced every poll.
   deps.onNudge?.(() => wake());
 
-  /**
-   * Reclaim the disk of pipelines this tenant no longer has (#426), for every tenant
-   * named in `tenantIds`. Called at exactly two moments, both of them ones where
-   * the pipelines in question are provably down: facility boot before anything
-   * spawns, and a pipeline-set change once the pipelines it removed have drained. Never on
-   * a timer.
-   *
-   * A tenant whose enumeration is held is skipped — unknown pipelines cannot tell an
-   * orphan from a pipeline that is merely stopped — and one tenant's failure is a log
-   * line, not a reason to stop sweeping the next or to delay a spawn.
-   */
   const sweepStaleState = (
     samples: readonly TenantSample[],
     tenantIds: ReadonlySet<string>,
@@ -495,17 +371,6 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
     }
   };
 
-  /**
-   * Enumerate every tenant against the engine that is running now, and spawn the
-   * whole matrix. The only way a fleet comes up — at boot and after an engine
-   * relaunch alike — so an upgrade can never respawn a pipeline list the old checkout
-   * reported.
-   *
-   * `sweep` is set for the boot call alone. An engine relaunch drains the fleet
-   * and comes back through here too, but a new engine ref is not a pipeline-set
-   * change: what it enumerates differently is reported by doctor and reclaimed
-   * at the next trigger, rather than by a sweep on every upgrade.
-   */
   const spawnFleetFromDiscovery = async (opts: { sweep?: boolean } = {}): Promise<void> => {
     const samples = normalizeDiscover(await deps.discover()).samples;
     const { pipelines, held } = expand(samples);
@@ -518,27 +383,15 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
       );
       sweepStaleState(samples, enumerated, "boot");
     }
-    // Announced before anything spawns: a child must never be able to ask for a
-    // slot the broker has not been sized and ordered for.
     deps.onPipelines?.({ pipelines: pipelines.map((sample) => sample.pipeline), reshaped: true });
     for (const { pipeline, fingerprint } of pipelines) spawnFor(pipeline, fingerprint);
   };
 
-  /**
-   * Re-materialize the shared engine and put the whole fleet back on it. A
-   * launch that fails leaves the fleet drained and retries next poll — the old
-   * children are already gone, and taking the container down for a network blip
-   * mid-fetch would be worse than a gap.
-   */
   const relaunchFleet = async (): Promise<void> => {
     await drainAll();
-    // Nothing is respawned into a shutdown: the stop path is the next thing to
-    // run, and a child spawned here would only be SIGTERMed on arrival.
     if (deps.stop.requested) return;
     try {
       engine = await deps.launch();
-      // A new commit is a new question: what the old checkout said about pipelines,
-      // and what its pipelines had proved about it, both stop applying here.
       crashLooping.clear();
       await spawnFleetFromDiscovery();
     } catch (error) {
@@ -566,19 +419,12 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
       finished: null,
     };
     children.set(pipeline.id, record);
-    // A pipeline that has never run this engine has not crash-looped on it. One that
-    // is being respawned after a fast crash keeps its mark: the crash-loop is
-    // the sequence, not the individual death.
     if (!crashLooping.has(pipeline.id)) crashLooping.set(pipeline.id, false);
-    // A pipeline is running again, so there is no unfinished death for a stop to
-    // report.
     pendingExit = null;
     void child.exited.then((exit) => {
       record.exited = exit;
       const run = runOf(record, exit, false);
       record.finished = run;
-      // Judged here rather than in the poll body so a fleet whose pipelines all died
-      // together is read as such however far behind the loop is.
       if (!record.draining) crashLooping.set(pipeline.id, isCrashLooping(run));
       wake();
     });
@@ -587,9 +433,6 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
   const drain = async (record: ChildRecord): Promise<EngineExit> => {
     record.draining = true;
     record.child.kill("SIGTERM");
-    // Bound the graceful drain: a child that ignores `SIGTERM`, or whose work
-    // unit never finishes, must not block `drain` — and so `drainAll`, which
-    // gates the container-stop and in-process engine-relaunch paths — forever.
     const timer = drainTimer(drainTimeoutMs);
     const outcome = await Promise.race([
       record.child.exited.then(() => "exited" as const),
@@ -602,11 +445,7 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
       timer.cancel();
     }
     const exit = await record.child.exited;
-    // We ended this run, so it is evidence about nothing: the guard must be able
-    // to tell "this commit died" from "we stopped it".
     deps.onRunEnd?.(runOf(record, exit, true));
-    // Nor is it a crash-loop tick: a pipeline we stopped is a pipeline whose next start is
-    // ours to make.
     crashLooping.delete(record.pipeline.id);
     deps.onReap?.(record.pipeline.id);
     return exit;
@@ -618,22 +457,12 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
     return exits;
   };
 
-  /**
-   * End supervision on a container stop: drain every pipeline, then resolve. A clean
-   * 0, unless the policy propagates the pipeline's own status — as it drained, or,
-   * when it died just before the stop and the backoff never got to respawn it,
-   * the death that left the fleet empty.
-   */
   const stopAndDrain = async (): Promise<EngineExit> => {
     const drained = await drainAll();
     if (deps.pipelineExit?.propagateOnStop !== true) return clean;
     return drained[0] ?? pendingExit ?? clean;
   };
 
-  // Initial fleet: one child per pipeline of every discovered tenant. A tenant whose
-  // pipelines will not enumerate contributes none and is retried at the next poll.
-  // Facility boot is the stale-state sweep's first trigger, and it runs here —
-  // before a single pipeline spawns, when nothing on this tenant's disk can be in use.
   await spawnFleetFromDiscovery({ sweep: true });
 
   while (true) {
@@ -644,13 +473,9 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
 
     if (deps.stop.requested) return await stopAndDrain();
 
-    // 0. Bank how long each pipeline that is still up has been running, so a pipeline that
-    // never exits is still evidence the guard can fall back to.
     for (const record of children.values()) {
       if (record.exited !== null || record.draining) continue;
       const elapsedMs = now() - record.startedAt;
-      // Up past the healthy window: this pipeline has proved the commit, so it is no
-      // longer one of the pipelines a universality verdict can be built from.
       if (elapsedMs >= healthyRunMs) crashLooping.set(record.pipeline.id, false);
       deps.onRunTick?.({
         pipelineId: record.pipeline.id,
@@ -660,17 +485,12 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
       });
     }
 
-    // 1. Reap / respawn pipelines that died on their own (per-pipeline supervision).
-    // Snapshot first — the body deletes from and adds to `children`.
     const records = Array.from(children.values());
     let relaunched = false;
     for (const record of records) {
       if (record.exited === null || record.draining) continue;
       const exit = record.exited;
       deps.onChildExit?.({ pipeline: record.pipeline, exit, expected: false });
-      // The universality rule: this death is the container's business only if
-      // every pipeline that ran this engine has crash-looped on it. While a sibling
-      // is up, the exit policy is not even asked.
       const universal = everyPipelineCrashLooping();
       const run = { ...(record.finished ?? runOf(record, exit, false)) };
       run.everyPipelineCrashLooping = universal;
@@ -682,12 +502,9 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
         await drainAll();
         return exit;
       }
-      // Back off first, so a pipeline that dies instantly cannot spin the loop.
       await deps.stop.wait(backoffMs);
       if (deps.stop.requested) break;
       if (action === "relaunch") {
-        // A crash-loop fallback only lands through a fresh materialization, so
-        // the whole fleet goes back onto a re-launched engine.
         relaunched = true;
         await relaunchFleet();
         break;
@@ -697,7 +514,6 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
     if (deps.stop.requested) return await stopAndDrain();
     if (relaunched) continue;
 
-    // 2. Engine axis: a shared-engine change drains + respawns the whole fleet.
     let current;
     try {
       current = engine.sample();
@@ -731,11 +547,6 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
       }
     }
 
-    // 3. Pipeline axis: add / drain / relaunch individual pipelines.
-    // A discovery that throws is *unknown* state, not "every tenant removed":
-    // skip the axis this poll rather than draining the whole fleet on a
-    // transient `repos/` read error (tenants.ts already re-throws non-ENOENT).
-    // A fatal discovery error (duplicate workspace slug) aborts the supervisor.
     let samples: TenantSample[];
     let tenantHold = new Set<string>();
     try {
@@ -743,8 +554,6 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
       samples = discovered.samples;
       tenantHold = new Set(discovered.hold ?? []);
     } catch (error) {
-      // A mid-flight malformed `workspace` block is unknown state, not an empty
-      // fleet: skip the axis this poll (#139).
       if (error instanceof WorkspaceTenantAxisSkip) {
         deps.onDiscoverError?.(error);
         continue;
@@ -765,8 +574,6 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
       [...children.values()].map((r) => [r.pipeline.id, r.fingerprint] as const),
     );
     const { pipelines: desired, held } = expand(samples);
-    // A held tenant's pipelines are unknown, not gone: protect every one of them from
-    // the removal diff, exactly as a held tenant dir is protected today (#86).
     const pipelineHold = new Set<string>();
     for (const record of children.values()) {
       const tenantId = record.pipeline.tenant.id;
@@ -774,21 +581,8 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
     }
     const diff = diffPipelines(previous, desired, pipelineHold);
 
-    // A tenant fingerprint that moved with no pipeline of its own to show for it is
-    // by elimination a tenant-wide change — a git identity, a repo slug, an
-    // edited `.env` — which every pipeline of that tenant runs with and so relaunches
-    // for. Pipelines whose *own* fingerprint moved have already accounted for the
-    // move, and a pipeline appearing or vanishing accounts for it too, so neither
-    // drags its siblings down with it.
     const accounted = new Set<string>();
     for (const pipeline of [...diff.added, ...diff.changed]) accounted.add(pipeline.tenant.id);
-    // A hot knob is one the supervisor acts on without relaunching (#402/#407):
-    // `disabled`, `priority` and the spend limits (#990), all deliberately outside
-    // the pipeline fingerprint.
-    // Editing one moves the tenant's stat fingerprint and nothing else, so
-    // without this the fan-out below would relaunch the very pipeline a hot edit was
-    // meant to spare. The running record takes the new values instead, and the
-    // move is accounted for.
     const relaunching = new Set(diff.changed.map((pipeline) => pipeline.id));
     for (const { pipeline } of desired) {
       const record = children.get(pipeline.id);
@@ -809,8 +603,6 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
     }
     const changed = [...diff.changed, ...fanOut];
 
-    // Only tenants that answered move their watermark on: one whose enumeration
-    // failed keeps the old one, so the edit it could not read is still pending.
     for (const { tenant, fingerprint } of samples) {
       if (!held.has(tenant.id)) tenantFingerprints.set(tenant.id, fingerprint);
     }
@@ -827,10 +619,6 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
         changed: changed.map((pipeline) => pipeline.id),
       });
     }
-    // The matrix as it will be once this poll has applied: everything desired,
-    // plus the running pipelines of a held tenant, which are live but unenumerable
-    // this poll. Announced before the diff is applied, for the same reason the
-    // first spawn is.
     const live = desired.map((sample) => sample.pipeline);
     const desiredIds = new Set(live.map((pipeline) => pipeline.id));
     for (const record of children.values()) {
@@ -839,15 +627,7 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
     }
     deps.onPipelines?.({ pipelines: live, reshaped });
     const fingerprintById = new Map(desired.map((s) => [s.pipeline.id, s.fingerprint] as const));
-    // Which tenants this reconcile could have orphaned state for. A pipeline that
-    // vanished takes its whole keyspace with it; a pipeline that merely *changed* may
-    // have retired a kind, which orphans that kind's scratch and read-only
-    // trees. A pipeline that only appeared orphans nothing, so it is not a trigger.
     const sweepable = new Set<string>();
-    // Every drain this poll asks for races its grace alongside the others — the
-    // shape `drainAll` already uses (#459). Awaited one at a time, N pipelines
-    // leaving in one poll would serialize up to N graces, an hour each by
-    // default, and everything behind them would wait out the sum.
     const draining: Array<Promise<EngineExit>> = [];
     for (const id of diff.removed) {
       const record = children.get(id);
@@ -865,13 +645,7 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
         draining.push(drain(record));
       }
     }
-    // The sweep and the respawns stay behind the join: both are only sound once
-    // every pipeline this reconcile takes down is down.
     await Promise.all(draining);
-    // Every pipeline this reconcile takes down is down and none is back up yet: the
-    // one window in a running facility where a vanished pipeline's disk is provably
-    // nobody's (#426). Held tenants are excluded — unknown pipelines cannot tell an
-    // orphan from a pipeline that is merely stopped.
     for (const id of [...sweepable]) {
       if (held.has(id) || tenantHold.has(id)) sweepable.delete(id);
     }

@@ -1,7 +1,3 @@
-// The effective config's ladders (#531). Every test here is a literal config
-// plus a literal environment: the module reads nothing, which is what lets the
-// whole precedence story be asserted without a deployment under it.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { EffectiveFields, EffectiveLeaf } from "./contracts/effective-config.ts";
 import { catalogueEnvNames } from "./settings-catalogue.ts";
@@ -43,7 +39,6 @@ function compute(opts: {
   return computeEffectiveConfig(input);
 }
 
-/** The leaf at a dotted path, asserted to exist and to be a leaf. */
 function leafAt(fields: EffectiveFields | null, path: string): EffectiveLeaf {
   let node: unknown = fields;
   for (const segment of path.split(".")) {
@@ -205,8 +200,6 @@ describe("a kind's leaves", () => {
   });
 
   test("a block speaking for another provider drops below the inherited value", () => {
-    // The block names `claude`; an env var moved the run to `codex`, so the
-    // block's claude-specific model must not reach the codex CLI.
     const leaf = leafAt(
       compute({
         user: withBlock({ provider: "claude", model: "claude-only" }),
@@ -226,13 +219,11 @@ describe("a kind's leaves", () => {
       value: ["renovate/"],
       source: "file",
     });
-    // The other two inherit the tenant leaf and say which path from.
     expect(leafAt(fields, "pipelines.work.kinds.conflicts.prScope")).toMatchObject({
       value: "phoebe",
       source: "inherited",
       via: "prScope",
     });
-    // `issues` never reads it, so it gets no row.
     const kinds = ((fields?.["pipelines"] as EffectiveFields)["work"] as EffectiveFields)[
       "kinds"
     ] as EffectiveFields;
@@ -484,8 +475,6 @@ describe("a tenant whose config will not load", () => {
 
 describe("the catalogue invariant", () => {
   test("every catalogued env name is reachable from some leaf in the view", () => {
-    // #502's acceptance check: the view is keyed by the catalogue, so a setting
-    // that exists but is not rendered would be a hole an operator cannot see.
     const report = compute({});
     const covered = new Set<string>();
     walkLeaves(report.fields!, (path) => {
@@ -497,10 +486,8 @@ describe("the catalogue invariant", () => {
       (path) => !covered.has(path),
     );
     expect(missing).toEqual([]);
-    // Every kind-level name the catalogue derives has a home under each kind.
     expect(covered.has("kinds.reviews.provider")).toBe(true);
     expect(covered.has("kinds.issues.base")).toBe(true);
-    // And the catalogue is not empty, which would pass the above vacuously.
     expect(catalogueEnvNames().length).toBeGreaterThan(40);
   });
 });

@@ -22,7 +22,6 @@ const REPORT: HarnessReport = {
   latestAt: null,
 };
 
-/** A watch over fake timers: `fire` runs the pending one and waits for its round. */
 function setup(installs: WatchedInstall[], on = true) {
   let enabled = on;
   const checks: [string, boolean][] = [];
@@ -48,7 +47,6 @@ function setup(installs: WatchedInstall[], on = true) {
   });
   const fire = async (): Promise<void> => {
     timers.shift()!.run();
-    // The round is a chain of awaited checks; let it run out.
     for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
   };
   return {
@@ -85,13 +83,11 @@ describe("the automatic check", () => {
     expect(timers.map((timer) => timer.ms)).toEqual([UPDATE_CHECK_DELAY_MS]);
     await fire();
 
-    // The newest versions are looked up once, with the first, and reused.
     expect(checks).toEqual([
       ["/a", true],
       ["/b", false],
     ]);
     expect(emitted).toEqual(["/a", "/b"]);
-    // And the next round is a few hours out.
     expect(timers.map((timer) => timer.ms)).toEqual([UPDATE_CHECK_INTERVAL_MS]);
   });
 
@@ -109,7 +105,6 @@ describe("the automatic check", () => {
     await watch.runOnce();
 
     expect(emitted).toEqual(["/a"]);
-    // The look-up is still owed, since the first check never made it.
     expect(checks).toEqual([
       ["/broken", true],
       ["/a", true],

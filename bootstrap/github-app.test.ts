@@ -1,6 +1,3 @@
-// Tests for GitHub App credential reading, JWT creation, and the minting
-// path — all driven through injected fakes so no network or real key is needed.
-
 import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, test } from "vite-plus/test";
 import {
@@ -15,16 +12,9 @@ import {
   type HttpsFetch,
 } from "./github-app.ts";
 
-// Generate a real RSA key pair once for the entire test file. 2048-bit is
-// secure for signing; the tests only check structure, not cryptographic
-// correctness, so we avoid making this larger.
 const { privateKey: generatedKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const TEST_PRIVATE_KEY = generatedKey.export({ type: "pkcs8", format: "pem" }) as string;
 const TEST_CREDS: AppCredentials = { appId: "12345", privateKey: TEST_PRIVATE_KEY };
-
-// ---------------------------------------------------------------------------
-// Credential prefix
-// ---------------------------------------------------------------------------
 
 describe("GH_APP_CREDENTIAL_PREFIX", () => {
   test("covers both credential keys", () => {
@@ -32,10 +22,6 @@ describe("GH_APP_CREDENTIAL_PREFIX", () => {
     expect(GH_APP_PRIVATE_KEY_KEY.startsWith(GH_APP_CREDENTIAL_PREFIX)).toBe(true);
   });
 });
-
-// ---------------------------------------------------------------------------
-// readAppCredentials
-// ---------------------------------------------------------------------------
 
 describe("readAppCredentials", () => {
   test("returns null when both vars are absent", () => {
@@ -61,10 +47,6 @@ describe("readAppCredentials", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// createAppJwt
-// ---------------------------------------------------------------------------
-
 describe("createAppJwt", () => {
   test("produces a three-part dot-separated string", () => {
     const jwt = createAppJwt(TEST_CREDS);
@@ -87,27 +69,19 @@ describe("createAppJwt", () => {
     };
     const after = Math.floor(Date.now() / 1000);
     expect(payload.iss).toBe("12345");
-    // iat is back-dated 60s; exp is iat + 660s max
     expect(payload.iat).toBeGreaterThanOrEqual(before - 61);
     expect(payload.iat).toBeLessThanOrEqual(after);
     expect(payload.exp).toBeGreaterThan(payload.iat);
-    expect(payload.exp - payload.iat).toBe(660); // 660 = 600 + 60 back-date
+    expect(payload.exp - payload.iat).toBe(660);
   });
 
   test("produces a different JWT each call (iat changes with time)", () => {
-    // Two calls are within the same second in the test runner, so iat may
-    // match — but the signature at minimum covers randomness in the padding.
-    // Just check the shape is stable: three non-empty parts.
     const jwt = createAppJwt(TEST_CREDS);
     for (const part of jwt.split(".")) {
       expect(part.length).toBeGreaterThan(0);
     }
   });
 });
-
-// ---------------------------------------------------------------------------
-// fetchAppBotIdentity
-// ---------------------------------------------------------------------------
 
 describe("fetchAppBotIdentity", () => {
   const okFetch: HttpsFetch = async () => ({
@@ -172,10 +146,6 @@ describe("fetchAppBotIdentity", () => {
     expect(seen[0]).toMatch(/^Bearer /);
   });
 });
-
-// ---------------------------------------------------------------------------
-// mintInstallationToken
-// ---------------------------------------------------------------------------
 
 describe("mintInstallationToken", () => {
   const slug = "owner/repo";
@@ -276,8 +246,6 @@ describe("mintInstallationToken", () => {
     };
     await mintInstallationToken(TEST_CREDS, "owner/repo", { fetch: captureFetch });
     const parsed = JSON.parse(tokenReqBody!) as { repositories: string[] };
-    // Scoped to the repo name, NOT the full slug — a token for "repo" under
-    // the installation's account, not "owner/repo" (which GitHub wouldn't accept).
     expect(parsed.repositories).toEqual(["repo"]);
     expect(parsed.repositories).not.toContain("owner/repo");
   });

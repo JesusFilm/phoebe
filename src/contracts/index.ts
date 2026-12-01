@@ -1,27 +1,3 @@
-// `phoebe-agent/contracts` — what every reader of a deployment shares: the
-// engine and bootstrapper on the host, the relay, the web console, and the
-// companion's renderer process (map #497, #521 §3).
-//
-// Two rules hold this subpath together, and purity.test.ts enforces both:
-//
-//  1. Nothing reachable from here imports a Node built-in. A browser bundle has
-//     no `node:fs`; one such import anywhere in the closure and the whole
-//     subpath stops loading in a renderer.
-//  2. Nothing under this directory imports a value from outside it. Types erase
-//     at build time; a value import would drag engine code — and the built-ins
-//     behind it — along with it.
-//
-// So contracts holds type declarations, the occasional pure constant, pure
-// computation over WebCrypto, and the history export's mapping, and nothing that reaches a filesystem, a process,
-// or a socket. Host code keeps importing these files from `src/` directly; the
-// subpath export exists for everyone who installs the package instead.
-//
-// This file is the `types` condition; index.mjs is the `import` condition. A
-// runtime value therefore lives in a sibling `.mjs` that both entries re-export
-// — Node refuses to type-strip a `.ts` file under a `node_modules` segment, so
-// an installed consumer's value import can never land on TypeScript. The `.mjs`
-// carries JSDoc, which is what makes the re-export below a typed one.
-
 export type { StopOutcome } from "./stop-outcome.ts";
 export type {
   ConfigEdit,
@@ -32,11 +8,6 @@ export type {
   EditWritten,
 } from "./config-edit.ts";
 export { CLOSED_EDIT_BLOCKS } from "./config-edit.ts";
-// The edge rule itself (`alertEdges` and the body builders in alerts.ts) is not
-// re-exported, for the reason above: it is real logic, and a hand-written copy of it in index.mjs would be a second
-// implementation of the thing whose whole point is that there is only one. Both
-// readers live in this repo — the relay and the companion's main process — and
-// both import alerts.ts directly (#524 §3).
 export {
   ALERT_CONDITIONS,
   ALERT_DARK_AFTER_MS,

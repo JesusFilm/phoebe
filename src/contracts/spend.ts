@@ -1,12 +1,3 @@
-// Spend limits (#990, decision #978): the shapes a tenant's or a pipeline's
-// `spend` block takes, and what the deployment report says about them.
-//
-// Two measures over the two windows the history summary already sums. `usd` is
-// API spend only, the `costUsd.api` total, so a subscription estimate never
-// counts toward it. `tokens` is input plus output tokens from every provider.
-// A warning limit is reported; a ceiling holds admission on the pipelines it
-// covers until the window falls back under it.
-
 /** One set of limits. Every field is optional and, when present, a positive number. */
 export type SpendLimits = {
   /** API spend in US dollars over the last 24 hours. */
@@ -100,11 +91,6 @@ export type CellSpend = {
    */
   limits?: SpendLimitFigure[];
 };
-
-// --- how a limit reads -------------------------------------------------------
-//
-// Pure, so `phoebe status`, the companion's alerts and the console say the same
-// sentence about the same limit.
 
 /** A figure in its measure's unit: `$6.00`, `1,200 tokens`. */
 export function spendFigure(measure: SpendMeasure, value: number): string {

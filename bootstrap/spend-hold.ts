@@ -1,18 +1,3 @@
-// The spend hold's sending half (#990, decision #978). The deployment report
-// weighs the limits (bootstrap/deployment-state.ts) and hands over the holds it
-// found on every publish; this diffs them against what each pipeline was last
-// told and sends `phoebe:spend:hold` or `phoebe:spend:release` over the child's
-// IPC channel (src/spend-hold.ts) when that moves.
-//
-// Three things move a hold, and each arrives here as an ordinary publish: a new
-// unit record pushing a window over a ceiling, a config edit raising or removing
-// one, and the window sliding. The hourly history tick slides it eventually.
-// So that a hold lets go close to when the report says it will, this also asks
-// for a history refresh at the earliest `releaseAt` it holds.
-//
-// A child spawned while its pipeline is held is told at once, so a respawn
-// under a ceiling stays held.
-
 import type { SpendHold } from "../src/contracts/spend.ts";
 import { describeSpendHold } from "../src/spend.ts";
 import { SPEND_HOLD, SPEND_RELEASE } from "../src/spend-hold.ts";
@@ -40,7 +25,6 @@ export type SpendHoldRelay = {
 type Timer = { cancel: () => void };
 
 export function createSpendHoldRelay(deps: {
-  /** Re-sum the history now, so a window that slid is weighed again. */
   refresh: () => void;
   log?: (line: string) => void;
   now?: () => number;
@@ -57,7 +41,6 @@ export function createSpendHoldRelay(deps: {
     });
 
   const children = new Map<string, { pipeline: SupervisedPipeline; child: BrokerChild }>();
-  /** What each pipeline was last told, keyed the same way: present means held. */
   let told = new Map<string, SpendHold>();
   let timer: { at: number; handle: Timer } | null = null;
 
@@ -65,12 +48,8 @@ export function createSpendHoldRelay(deps: {
     const entry = children.get(id);
     if (entry === undefined || entry.child.send === undefined) return;
     try {
-      // Always with a callback: a child that exited with the message in flight
-      // must fail here, not as an unhandled channel error in the supervisor.
       entry.child.send(message, () => {});
-    } catch {
-      // The child is going away; its respawn is told on attach.
-    }
+    } catch {}
   };
 
   const schedule = (): void => {

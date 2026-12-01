@@ -1,8 +1,3 @@
-// The Renovate source: the report recorded from the pinned version parses
-// into candidates, and every way a run can go wrong comes back as a failed
-// source rather than a throw. The runner tests stand a shell script in for
-// `renovate`, so the spawn, the environment and the deadline are the real ones.
-
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +15,6 @@ import {
 
 const repoRoot = join(import.meta.dirname, "..", "..", "..");
 
-/** The `ARG RENOVATE_VERSION` pin in the shipped container template. */
 function pinnedVersion(): string {
   const dockerfile = readFileSync(join(repoRoot, "templates/container/Dockerfile"), "utf8");
   const match = /^ARG RENOVATE_VERSION=(\S+)$/m.exec(dockerfile);
@@ -28,22 +22,6 @@ function pinnedVersion(): string {
   return match[1]!;
 }
 
-// Recorded with the template's pin on Node 26, `env -i` down to PATH and HOME,
-// the source's global config, and the source's flags, over a scratch repo
-// holding a package.json, a Cargo.toml with its Cargo.lock, a
-// requirements.txt, a Dockerfile and one workflow. The install had no
-// compiler, so re2 was dropped and the top-level `problems` carry that
-// warning. Bumping the pin means recording this again under the new version's
-// name, from the same scratch repo:
-//
-//   npm install -g --prefix "$prefix" "renovate@$version"
-//   env -i PATH="$prefix/bin:$PATH" HOME="$home" LOG_FORMAT=json \
-//     RENOVATE_CONFIG_FILE="$config" renovate --platform=local \
-//     --dry-run=lookup --report-type=file \
-//     --report-path="fixtures/renovate-report-$version.json"
-//
-// where `$config` holds RENOVATE_GLOBAL_CONFIG, and then checking the
-// expectations below against what the new report says.
 function recordedReport(): string {
   return readFileSync(
     join(import.meta.dirname, "fixtures", `renovate-report-${pinnedVersion()}.json`),
@@ -182,7 +160,6 @@ describe("parseRenovateReport on the recorded report", () => {
   });
 });
 
-/** A minimal report around one npm package file's deps. */
 function report(deps: unknown[], problems: unknown[] = []): string {
   return JSON.stringify({
     problems: [],
@@ -307,7 +284,6 @@ function harness(env: NodeJS.ProcessEnv = {}, signal?: AbortSignal): Harness {
   return { ctx, scratch, checkout, logged };
 }
 
-/** A stand-in `renovate`: a shell script with `body` after the shebang. */
 function fakeRenovate(dir: string, body: string): string {
   const path = join(dir, "fake-renovate.sh");
   writeFileSync(path, `#!/bin/sh\n${body}\n`);
@@ -315,7 +291,6 @@ function fakeRenovate(dir: string, body: string): string {
   return path;
 }
 
-/** Shell that writes `text` to the path given as `--report-path=…`. */
 function writesReport(text: string): string {
   const fixture = join(mkdtempSync(join(tmpdir(), "phoebe-renovate-fixture-")), "report.json");
   writeFileSync(fixture, text);

@@ -1,15 +1,3 @@
-// Pipeline selection (#415): turning the tenant's `pipelines` block plus a
-// `--pipeline <name>` flag into the flat config shape the engine already
-// reads.
-//
-// A pipeline is a named body of work the tenant runs as its own engine child, so
-// every child boots knowing exactly one name. `selectPipeline` resolves
-// that name into `workOrder` / `workKinds` / `promptFiles` — the fields the
-// orchestrator, the registry loader and the prompt check were reading before
-// pipelines existed — which is what lets the whole declaration land without a
-// single consumer rewrite. Absent the flag the pipeline is `work`, the reserved
-// default, so an existing deployment sees no change at all.
-
 import { matchPipelineFlag } from "./cli-flags.ts";
 import {
   DEFAULT_PIPELINE_NAME,
@@ -70,14 +58,6 @@ export function resolvePollIntervalMs(pipeline: ResolvedPipeline, env: NodeJS.Pr
   return fromEnv ?? PIPELINE_DEFAULTS.pollIntervalMs;
 }
 
-/**
- * Which pipeline owns each kind: the pipeline that names it in `order`, else the
- * pipeline that declares it under `kinds` (#465). Kinds nobody claims fall to the
- * default pipeline, which is what makes a single-pipeline tenant's `order` mean
- * "priority" and nothing else. Two pipelines claiming one kind is already fatal at
- * validation (`validatePipelinesField`), so first-claim-wins here is only a
- * defensive tie-break.
- */
 function kindOwners(pipelines: Record<string, ResolvedPipeline>): Map<string, string> {
   const owners = new Map<string, string>();
   for (const [name, pipeline] of Object.entries(pipelines)) {
@@ -88,12 +68,6 @@ function kindOwners(pipelines: Record<string, ResolvedPipeline>): Map<string, st
   return owners;
 }
 
-/**
- * The kinds this pipeline registers, in declaration order: the built-ins, then the
- * custom kinds this pipeline declares. Mirrors `buildRegistry`'s insertion order,
- * which is what "every other registered kind follows in declaration order"
- * means.
- */
 function registeredKindNames(pipeline: ResolvedPipeline): string[] {
   return [...WORK_KIND_NAMES, ...Object.keys(customKindEntries(pipeline.kinds))];
 }
@@ -125,8 +99,6 @@ export function pipelineOwnedKinds(opts: {
     (kind) =>
       !pipeline.order.includes(kind) && (owners.get(kind) ?? DEFAULT_PIPELINE_NAME) === name,
   );
-  // Deduped: a kind named twice in `order` would otherwise be gathered twice a
-  // cycle for no gain. First mention wins, so it keeps the priority it was given.
   return [...new Set([...pipeline.order, ...rest])];
 }
 
@@ -145,7 +117,6 @@ export function resolvePipelineWorkOrder(opts: {
   );
 }
 
-/** This pipeline's prompt paths: `kinds.<name>.promptFile` over the `promptFiles` alias. */
 function resolvePipelinePromptFiles(
   config: PhoebeConfig,
   pipeline: ResolvedPipeline,

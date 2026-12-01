@@ -1,8 +1,3 @@
-// What the observer reads out of unit history (#934): the schedule gate over
-// its own pipeline's records, and the flags and coverage over everyone else's.
-// All of it is code, never the agent. The grouping run sees only what this
-// file flagged.
-
 import { createHash } from "node:crypto";
 import type { UnitRecord } from "../../src/contracts/unit-record.ts";
 import { PR_FLAGS, type PrFlag, type PrSignals, type UnitPrOutcome } from "./pr-outcomes.ts";

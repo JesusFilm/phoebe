@@ -1,22 +1,3 @@
-// `remotes.json`: the deployments this companion is paired with over Tailscale
-// (map #690; decided in #697 and #699), one record per deployment.
-//
-// What is stored is what a relaunch needs and nothing a read could derive: the
-// URL and the label it was paired with, the session's scopes and expiry, the
-// last thing heard and the last report (so a relaunch dates darkness from real
-// last contact and a page is never empty), and the notified map (so a relaunch
-// re-fires nothing already notified and can still clear what it raised). The
-// bearer is not here; it is in the vault (vault.ts), keyed the same way.
-//
-// **Keyed on `deploymentId`.** A pairing whose descriptor names an id already
-// held replaces that record's bearer and keeps its label, last report and
-// notified map — that is "pair again". A local install whose report carries
-// the same id is the same deployment with a second route, which the console
-// draws from the two lists; nothing here joins them.
-//
-// Reachability is not stored. It is the supervisor's live reading
-// (remote-supervisor.ts), derived afresh at every launch from `lastHeardAt`.
-
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { NotifiedAlerts, RemoteRecord, StoredReport } from "phoebe-agent/contracts";
@@ -133,7 +114,6 @@ export function freshRemote(fields: {
   };
 }
 
-/** Enough of a shape check that a foreign or truncated entry is not a remote. */
 function isStoredRemote(value: unknown): value is StoredRemote {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Partial<StoredRemote>;

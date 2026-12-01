@@ -1,13 +1,3 @@
-// What a right-click is on, and what to do with what the menu chose.
-//
-// The OS menu is main's to draw (apps/desktop/src/context-menu.ts); this is
-// the window's half. A right-click is read off the element under it: a field
-// gets the edit menu, an install or a tenant on the rail gets Open folder and
-// Open in terminal, the console's lines get Copy, Copy line and Copy all
-// lines, and any other selected text gets Copy. The copying is done here, from
-// text the page already has; the opening is main's, which answers once it is
-// done.
-
 import type { ContextMenuChoice, ContextMenuRequest } from "phoebe-agent/contracts";
 
 /** As much of a DOM element as this reads, so a test needs no browser. */
@@ -79,7 +69,6 @@ export function readContext(target: ElementLike | null, selection: string): Cont
 export function textToCopy(choice: ContextMenuChoice | null, read: ContextRead): string | null {
   switch (choice) {
     case "copy": {
-      // A folder has no selection to copy; the rest carry one.
       const selection = "selection" in read.request ? read.request.selection : "";
       return selection === "" ? null : selection;
     }

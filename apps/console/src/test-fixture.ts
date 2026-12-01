@@ -1,9 +1,3 @@
-// Builders for what every test here needs: an install, a report, and a bridge
-// to hand them over. Shared by the test files rather than copied into each, so a change to
-// the wire shape breaks in one place.
-//
-// Not reachable from main.tsx, so nothing here reaches the bundle.
-
 import { DEPLOYMENT_SCHEMA, EFFECTIVE_CONFIG_VERSION } from "phoebe-agent/contracts";
 import type {
   BootstrapNeed,
@@ -131,8 +125,6 @@ export function effectiveConfig(
 ): TenantEffectiveConfig {
   return {
     tenant: "JesusFilm/youtube-studio",
-    // The solo arm: the deployment root *is* the tenant, so this row is about
-    // the one file a console may edit (#503, #547).
     configPath: "/etc/phoebe/phoebe.config.ts",
     error: null,
     fields: {
@@ -277,8 +269,6 @@ export function remote(overrides: Partial<RemoteRecord> = {}): RemoteRecord {
     ...overrides,
   };
 }
-
-// ── the companion's side ──────────────────────────────────────────────────
 
 /** One local install, with only the fields a test cares about spelled out. */
 export function install(overrides: Partial<LocalInstall> = {}): LocalInstall {

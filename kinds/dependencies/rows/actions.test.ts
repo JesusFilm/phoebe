@@ -1,10 +1,3 @@
-// The GitHub Actions row, replayed against `gh api` output and OSV answers
-// recorded live (fixtures/actions-*.json). actions-phoebe is this
-// repository's own workflows, which were current when recorded; actions-sha
-// is one workflow pinning tj-actions/changed-files by commit at v45.0.7, the
-// version GHSA-mrrh-fwg8-r2c3 covers. The replay writes the workflows into a
-// fresh checkout and answers a command only with what was recorded for it.
-
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -18,7 +11,6 @@ type Recorded = { cwd: string; command: string; args: string[]; code: number; st
 type Fixture = {
   files: Record<string, string>;
   runs: Recorded[];
-  /** What OSV answered for each commit the row asked about. */
   osv: Record<string, Advisory[]>;
 };
 
@@ -91,7 +83,6 @@ async function propose(r: Replay): Promise<Candidate[]> {
 const phoebe = load("actions-phoebe");
 const sha = load("actions-sha");
 
-/** One of this repository's workflows with `from` swapped for `to`, as if it had fallen behind. */
 function behind(path: string, from: string, to: string): Record<string, string> {
   const text = phoebe.files[path]!;
   expect(text).toContain(from);
@@ -185,7 +176,6 @@ describe("github-actions row on this repository", () => {
         current: "v6",
         target: "v7",
         updateType: "major",
-        // v7.0.0's release; the floating tag has pointed somewhere since then.
         publishedAt: "2026-06-18T13:53:05Z",
         depType: "prod",
         workspace: ".github/workflows/ready.yml",
@@ -194,7 +184,6 @@ describe("github-actions row on this repository", () => {
         repositoryUrl: "https://github.com/actions/checkout",
       },
     ]);
-    // OSV is asked about the commit v6 points at today.
     expect(r.asked).toEqual([
       {
         ecosystem: "GitHub Actions",
@@ -280,9 +269,6 @@ describe("github-actions row on a SHA-pinned tj-actions/changed-files", () => {
         peers: [],
         repositoryUrl: "https://github.com/actions/checkout",
       },
-      // v45.0.5 through v45.0.9 all point at the pinned commit, so the newest
-      // patch is no move and only the major is proposed. The comment names
-      // which of those tags the pin is.
       {
         manager: "github-actions",
         package: "tj-actions/changed-files",
@@ -292,8 +278,6 @@ describe("github-actions row on a SHA-pinned tj-actions/changed-files", () => {
         publishedAt: "2026-04-18T11:20:20Z",
         depType: "prod",
         workspace: ".github/workflows/changed.yml",
-        // OSV files the compromise under the CVE alias with a git range and
-        // no package version, so the client reads no fixed version for it.
         advisories: [{ id: "CVE-2025-30066", severity: "high", fixedIn: null }],
         peers: [],
         repositoryUrl: "https://github.com/tj-actions/changed-files",

@@ -187,8 +187,6 @@ describe("resolveWorktreeBase", () => {
   });
 
   test("uses origin/main without stacking when the blocker is a merged pull request", () => {
-    // The blocker line names a PR (#837): no Phoebe PR sits on its issue branch,
-    // and `gh issue view` reported it `MERGED`, which reads as completed.
     const blocked = issue({ number: 780, body: "Blocked by #773" });
     const states = new Map<number, BlockerPrState>([
       [
@@ -252,7 +250,6 @@ describe("resolveWorktreeBase", () => {
       return { issueNumber, title, branch: featureBranch(issueNumber) };
     }
 
-    /** A lookup putting every listed issue in feature #1 and nobody else. */
     function membersOf(feature: Feature, ...memberNumbers: number[]): FeatureLookup {
       const members = new Set(memberNumbers);
       return (issueNumber) => (members.has(issueNumber) ? feature : null);
@@ -486,7 +483,6 @@ describe("unresolvedBlockerNumbers", () => {
     const featureOf: FeatureLookup = (issueNumber) =>
       issueNumber === 10 ? { issueNumber: 1, title: "Feature", branch: featureBranch(1) } : null;
 
-    // Without the lookup the member reads as stacked, so nothing is waiting.
     expect(unresolvedBlockerNumbers(issues, states)).toEqual([]);
     expect(unresolvedBlockerNumbers(issues, states, undefined, undefined, featureOf)).toEqual([5]);
   });
@@ -743,7 +739,6 @@ describe("isPrInScope", () => {
     const scope = { ...defaultPrScopeConfig, prScope: ["renovate/"] };
     expect(isPrInScope(prScanFields({ headRefName: "renovate/lodash-4.x" }), scope)).toBe(true);
     expect(isPrInScope(prScanFields({ headRefName: "feature/foo" }), scope)).toBe(false);
-    // A tenant may leave its own prefix out, and this is what that means.
     expect(isPrInScope(prScanFields({ headRefName: "phoebe/issue-1" }), scope)).toBe(false);
   });
 
@@ -760,7 +755,6 @@ describe("isPrInScope", () => {
         prScope: ["renovate/", "phoebe/"],
       }),
     ).toBe(false);
-    // The same list, the same branch, not a draft: admitted.
     expect(
       isPrInScope(prScanFields({ headRefName: "renovate/lodash-4.x" }), {
         ...defaultPrScopeConfig,
@@ -779,14 +773,7 @@ describe("parseIssueNumberFromBranch", () => {
     expect(parseIssueNumberFromBranch(asBranchRef("phoebe/custom"))).toBeNull();
   });
 
-  // src/cli.ts imports the engine statically and installs the resolved config
-  // afterwards (#280), so the branch pattern has to be read per call. Frozen at
-  // import time it would either throw (nothing installed yet) or answer for the
-  // wrong tenant.
   test("follows a config installed after this module was imported", () => {
-    // Snapshot what is installed rather than rebuilding the sample: this test
-    // has to leave the holder as it found it, whoever filled it. The spread
-    // reads through the Proxy, so `previous` is a plain copy of that value.
     const previous = { ...installedConfig };
     setResolvedConfig(resolveConfig({ ...sampleUserConfig, branchPrefix: "bot/" }));
     try {
@@ -912,18 +899,6 @@ describe("validateWorkOrder", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// One selection entry point
-//
-// The registry walk (src/work-kinds/walk.ts) is the only way into selection,
-// so the per-kind tests below go through it rather than through a wrapper the
-// loop does not call. `selectFirstWorkUnit` here is a thin shim that lays a
-// flat fixture out into the built-in kinds' gathered slots and stubs the cycle
-// ctx — `github`/`origin` are poisoned, so a `select` that reaches beyond its
-// gathered slot and the cycle services crashes the test. Picked PR units are
-// unwrapped back to their candidate for the assertions.
-// ---------------------------------------------------------------------------
-
 type WalkData = {
   issues: readonly Issue[];
   researchIssues?: readonly Issue[];
@@ -954,7 +929,6 @@ function walkCtx(kind: string, data: WalkData): WorkKindCtx {
     config: installedConfig,
     options: undefined,
     env: data.phoebeBase !== undefined ? { PHOEBE_BASE: data.phoebeBase } : {},
-    // Poisoned on purpose: select must be pure over gathered + cycle services.
     github: null as never,
     origin: null as never,
     cycle: {
@@ -1597,8 +1571,6 @@ describe("buildInitialPrBody", () => {
     expect(body).toContain("Stacked on PR #104");
     expect(body).toContain("#98");
     expect(body).toContain("Commits: 2");
-    // The do-not-merge warning is the fallback comment's job (native stacking
-    // may succeed, and then the warning would be wrong), not the body's.
     expect(body).not.toContain("Do not merge");
   });
 
@@ -2299,15 +2271,12 @@ describe("the skip record selection returns", () => {
 
   test("conflicts separates the stacked skips from the watermarked ones", () => {
     const prs = [
-      // Stacked on an open blocker → skipped as stacked.
       conflictPr({ prNumber: 100, issueNumber: 100 }),
-      // Watermark unchanged (prHead + mainHead match) → skipped as watermark.
       conflictPr({
         prNumber: 101,
         headSha: asSha("pr101"),
         failureWatermark: { prHead: asSha("pr101"), mainHead: asSha("main1") },
       }),
-      // Fixable.
       conflictPr({ prNumber: 102, headSha: asSha("pr102"), failureWatermark: null }),
     ];
     const selection = selectFirstWorkUnit(["conflicts"], {
@@ -2389,7 +2358,6 @@ describe("the skip record selection returns", () => {
   test("the record follows workOrder, and stops at the kind that was picked", () => {
     const selection = selectFirstWorkUnit(["checks", "conflicts", "issues"], {
       ...emptyData,
-      // Conflicting, so the checks kind turns it away; the conflicts kind takes it.
       failingCheckPrs: [
         {
           prNumber: asPrNumber(130),
@@ -2404,8 +2372,6 @@ describe("the skip record selection returns", () => {
     });
 
     expect(selection.unit?.kind).toBe("conflicts");
-    // `issues` had a workable ticket too, but the walk never reached it — so the
-    // record says nothing about it either.
     expect(selection.skipped).toEqual([
       { kind: "checks", reason: "conflicting, stacked, or watermarked", count: 1 },
       { kind: "checks", reason: "none-workable", count: 1 },

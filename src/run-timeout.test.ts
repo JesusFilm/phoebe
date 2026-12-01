@@ -1,5 +1,3 @@
-// Run-timeout tests (#72): env/config resolution and the deadline race.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   DEFAULT_RUN_TIMEOUT_MS,
@@ -10,7 +8,6 @@ import {
 } from "./run-timeout.ts";
 import type { WorkKindsField } from "./config-schema.ts";
 
-/** A manual clock: `setTimer` records the fn; `fire()` runs the armed one. */
 function fakeTimers() {
   let armed: (() => void) | null = null;
   let cleared = false;
@@ -67,7 +64,7 @@ describe("runWithDeadline", () => {
         new Promise<string>((resolve) => {
           signal.addEventListener("abort", () => {
             sawAbort = true;
-            resolve("late"); // the killed child would settle here
+            resolve("late");
           });
         }),
       timers,

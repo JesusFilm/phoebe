@@ -1,40 +1,3 @@
-// The bootstrapper's doctor runs (#507 §4-§7, #534) — what turns `phoebe
-// doctor` from a command somebody remembers to type into a fact the deployment
-// report always carries.
-//
-// **Why the supervisor spawns a child rather than calling `runDoctor`.** Two
-// reasons, and both are about the supervisor surviving. A child can be killed
-// on a deadline; an await cannot. And a bug in a check — an unbounded graph
-// walk, a throw from a tenant's own kind module — takes the child down and
-// leaves supervision running, which is the whole point of a supervisor.
-//
-// **Why it is worth the spawn.** The child is handed the installation tokens
-// the supervisor already holds (src/doctor-lease.ts), so `repo`, `labels` and
-// `stray-members` are answered for App-arm tenants instead of skipped. A manual
-// `phoebe doctor` has no such leases and no way to get them; it also prints and
-// touches nothing, so the two never collide over the report (#507 §4 — a shared
-// result file would have needed the file watch #501 rejected).
-//
-// **One run at a time.** A trigger that arrives while a run is in flight joins
-// it and gets that run's result: doctor is a read of the same world, so two
-// concurrent runs would spend two tenants' API budgets to answer one question.
-// A trigger that arrives mid-reconcile is parked instead — the fleet is being
-// drained onto a different engine, and a report of a deployment halfway between
-// two engines describes neither — and runs once when the fleet is back up.
-//
-// **Every ask is answered twice** (#546, map #690). Once within the moment,
-// with which run it belongs to — `started`, `joined`, `refused` — which is what
-// a device's receipt carries back to the person at the button. And once when
-// the run ends, in the report, which is where what doctor found has always
-// lived.
-//
-// **The clocks.** Doctor holds itself to five minutes internally
-// (src/doctor-deadline.ts); this kills the child thirty seconds later, which
-// only bites when the child is too wedged to honour its own deadline. On a kill
-// the last completed report stays in the section with its age, and the attempt
-// is recorded beside it — a deployment whose doctor stopped answering must not
-// look like a deployment whose doctor said everything was fine.
-
 import { spawn } from "node:child_process";
 import type {
   DoctorFailure,
@@ -58,10 +21,8 @@ export const DOCTOR_SCHEDULE_JITTER_MS = 30 * 60 * 1000;
 /** The backstop after doctor's own deadline: it had five minutes, then thirty seconds. */
 export const DOCTOR_KILL_GRACE_MS = 30 * 1000;
 
-/** How long a killed child gets to die politely before SIGKILL. */
 const DOCTOR_SIGKILL_AFTER_MS = 5 * 1000;
 
-/** Stdout we keep from the child. A report is kilobytes; anything past this is a fault. */
 const DOCTOR_STDOUT_LIMIT = 4 * 1024 * 1024;
 
 /** What one run produced: a report, or the reason there is none. */
@@ -128,8 +89,6 @@ export type DoctorRunnerDeps = {
 
 const defaultTimer = (ms: number, fire: () => void): Timer => {
   const handle = setTimeout(fire, ms);
-  // Unrefed: the six-hour clock must never be the reason a drained container
-  // stays alive.
   handle.unref?.();
   return { clear: () => clearTimeout(handle) };
 };
@@ -143,13 +102,10 @@ export function createDoctorRunner(deps: DoctorRunnerDeps): DoctorRunner {
   const setTimer = deps.setTimer ?? defaultTimer;
   const scheduleMs = deps.scheduleMs ?? DOCTOR_SCHEDULE_MS;
   const jitter = deps.jitter ?? Math.random;
-  // Once, at startup: a constant offset shifts this deployment's boundary off
-  // every other deployment's without making its own cadence unpredictable.
   const offsetMs = Math.floor(jitter() * DOCTOR_SCHEDULE_JITTER_MS);
 
   const iso = (ms: number): string => new Date(ms).toISOString();
 
-  /** The section's history: everything a run can move, and nothing it cannot. */
   let report: DoctorReport | null = null;
   let at: string | null = null;
   let trigger: DoctorTrigger | null = null;
@@ -162,7 +118,6 @@ export function createDoctorRunner(deps: DoctorRunnerDeps): DoctorRunner {
   let booted = false;
   let schedule: Timer | null = null;
   let stopped = false;
-  /** A trigger the reconcile parked, and everyone waiting on the run it becomes. */
   let parked: {
     trigger: DoctorTrigger;
     by?: string;
@@ -207,17 +162,12 @@ export function createDoctorRunner(deps: DoctorRunnerDeps): DoctorRunner {
           at = iso(now());
           trigger = nextTrigger;
           by = nextBy;
-          // The last attempt succeeded, so there is no failed one to show. The
-          // failure that came before it is described by nothing else and is
-          // over; leaving it would read as a doctor still not answering.
           lastAttempt = undefined;
         } else {
           lastAttempt = { at: iso(now()), outcome: result.outcome };
           deps.onFailure?.(result);
         }
         publish();
-        // Rearmed from the end of a run, not on a fixed grid: six hours after
-        // this one finished is six hours of not having asked.
         arm();
         return result;
       });
@@ -249,8 +199,6 @@ export function createDoctorRunner(deps: DoctorRunnerDeps): DoctorRunner {
         result: Promise.resolve({ outcome: "crashed", detail }),
       };
     }
-    // A run in flight, and a run a reconcile already parked, are the same answer
-    // to the asker: somebody else's trigger owns the run, and this one rides it.
     if (inFlight !== null) return { outcome: "joined", result: inFlight };
     if (reconciling) return { outcome: "joined", result: park(nextTrigger, nextBy) };
     return { outcome: "started", result: beginRun(nextTrigger, nextBy) };
@@ -261,8 +209,6 @@ export function createDoctorRunner(deps: DoctorRunnerDeps): DoctorRunner {
 
     noteReconcile() {
       reconciling = true;
-      // The reconcile is itself a trigger (#507 §6), and like any other trigger
-      // arriving mid-reconcile it waits for the relaunch.
       void park("reconcile").catch(() => {});
     },
 
@@ -272,8 +218,6 @@ export function createDoctorRunner(deps: DoctorRunnerDeps): DoctorRunner {
       reconciling = false;
       const waiting = parked;
       parked = null;
-      // The relaunch landed: whatever the reconcile parked runs now, once,
-      // however many triggers arrived while the fleet was down.
       if (waiting !== null) {
         waiting.release(beginRun(waiting.trigger, waiting.by));
         return;
@@ -305,14 +249,10 @@ export function createDoctorRunner(deps: DoctorRunnerDeps): DoctorRunner {
  * one stray line on stdout must not cost the report.
  */
 export function spawnDoctor(opts: {
-  /** The bootstrapper's own entry — `bootstrap/cli.ts` in the materialized package. */
   entry: string;
-  /** The deployment's config dir: doctor resolves its config from cwd. */
   cwd: string;
   env: NodeJS.ProcessEnv;
-  /** Tenant slug → installation token, for the App-arm checks (#507 §5). */
   leases: DoctorLeases;
-  /** When to kill the child: doctor's own deadline plus the grace. */
   killAfterMs?: number;
 }): Promise<DoctorRunResult> {
   const killAfterMs = opts.killAfterMs ?? DOCTOR_DEADLINE_MS + DOCTOR_KILL_GRACE_MS;
@@ -332,8 +272,6 @@ export function spawnDoctor(opts: {
       stdio: ["ignore", "pipe", "inherit"],
       env: {
         ...opts.env,
-        // Absent rather than empty when there is nothing to lease, so a manual
-        // run's env and a leaseless supervisor run's env are the same env.
         ...(leases === "" ? {} : { [DOCTOR_LEASE_ENV]: leases }),
       },
     });
@@ -360,8 +298,6 @@ export function spawnDoctor(opts: {
 
     child.on("close", (code, signal) => {
       const report = parseDoctorStdout(stdout);
-      // A report is a report whatever the exit code: doctor exits 1 when a
-      // check failed, which is a run that worked.
       if (report !== null) {
         settle({ outcome: "ok", report });
         return;

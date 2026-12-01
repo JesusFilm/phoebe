@@ -1,10 +1,3 @@
-// Broker IPC adapter tests (#59): a child's acquire/release messages drive the
-// shared broker, grants are sent back, and exit reclaims the child's slots.
-//
-// The cap tests build the broker with `floorBudget: 0` — a hard ceiling — so
-// what they assert is the cap and not the slot floor (#407), which has its own
-// test at the bottom.
-
 import { describe, expect, test } from "vite-plus/test";
 import { SLOT_ACQUIRE, SLOT_GRANTED, SLOT_RELEASE } from "../src/slot-client.ts";
 import { attachBroker, type BrokerChild } from "./broker-ipc.ts";
@@ -65,7 +58,7 @@ describe("attachBroker", () => {
     b.emitMessage({ type: SLOT_ACQUIRE });
     await tick();
     expect(a.sent).toEqual([{ type: SLOT_GRANTED }]);
-    expect(b.sent).toEqual([]); // blocked behind the cap
+    expect(b.sent).toEqual([]);
 
     a.emitMessage({ type: SLOT_RELEASE });
     await tick();
@@ -83,36 +76,28 @@ describe("attachBroker", () => {
     await tick();
     expect(b.sent).toEqual([]);
 
-    a.emitExit(); // crash while holding the slot
+    a.emitExit();
     await tick();
     expect(b.sent).toEqual([{ type: SLOT_GRANTED }]);
   });
 
   test("a grant onto a closed channel reclaims the slot instead of leaking it", async () => {
-    // The child exited while its grant was in flight: `send` reports the closed
-    // channel via its error-first callback (Node's ERR_IPC_CHANNEL_CLOSED),
-    // which must free the slot for the next waiter — and never throw.
     const broker = createSlotBroker({ capacity: 1, floorBudget: 0 });
     const gone = fakeChild();
-    // Override send to simulate a closed IPC channel: invoke the callback with
-    // an error (and record nothing sent).
     (gone as { send: BrokerChild["send"] }).send = (_message, callback) =>
       callback?.(new Error("channel closed"));
     const b = fakeChild();
     attachBroker({ owner: "gone", broker, child: gone });
     attachBroker({ owner: "b", broker, child: b });
 
-    gone.emitMessage({ type: SLOT_ACQUIRE }); // acquires slot 1, grant fails closed
-    b.emitMessage({ type: SLOT_ACQUIRE }); // queued behind it
+    gone.emitMessage({ type: SLOT_ACQUIRE });
+    b.emitMessage({ type: SLOT_ACQUIRE });
     await tick();
 
-    // The failed grant reclaimed the slot, so b was granted rather than starved.
     expect(b.sent).toEqual([{ type: SLOT_GRANTED }]);
   });
 
   test("a child with three pending acquires gets three untagged grants", async () => {
-    // Grants are fungible: the wire carries no correlation id, and the client
-    // resolves its own FIFO (src/slot-client.ts).
     const broker = createSlotBroker({ capacity: 3, floorBudget: 0 });
     const child = fakeChild();
     attachBroker({ owner: "a#work", broker, child });
@@ -138,17 +123,17 @@ describe("attachBroker", () => {
     attachBroker({ owner: "b#intake", broker, child: b });
     attachBroker({ owner: "c#intake", broker, child: c });
 
-    a.emitMessage({ type: SLOT_ACQUIRE }); // takes the only slot, holds it long
-    b.emitMessage({ type: SLOT_ACQUIRE }); // starved → the floor grants over cap
-    c.emitMessage({ type: SLOT_ACQUIRE }); // starved too, but the budget is spent
+    a.emitMessage({ type: SLOT_ACQUIRE });
+    b.emitMessage({ type: SLOT_ACQUIRE });
+    c.emitMessage({ type: SLOT_ACQUIRE });
     await tick();
     expect(b.sent).toEqual([{ type: SLOT_GRANTED }]);
     expect(c.sent).toEqual([]);
     expect(broker.inUse).toBe(2);
 
-    b.emitExit(); // the over-granted child dies
+    b.emitExit();
     await tick();
-    expect(c.sent).toEqual([{ type: SLOT_GRANTED }]); // its budget came back
+    expect(c.sent).toEqual([{ type: SLOT_GRANTED }]);
     expect(broker.inUse).toBe(2);
   });
 });

@@ -1,17 +1,7 @@
-// The body of the issue a bundle files (ADR 0003). Rendered from the bundle
-// and the policy alone, reading no clock, so the same bundle always renders
-// the same bytes.
-
 import { byText, compareCandidates, repositoryWebUrl, type Candidate } from "./candidate.ts";
 import { bundleKey, fingerprint, renderMarker } from "./fingerprint.ts";
 import type { Bundle } from "./grouping.ts";
 import { MATURITY_DEFAULTS, selectionReason, type MaturityPolicy } from "./policy.ts";
-
-// Every value below except the policy's own words comes from a package
-// source: a registry, deps.dev, OSV, Renovate or the agent fallback. The body
-// is what the implementer agent reads, so nothing a source supplied may turn
-// into markup, least of all an HTML comment, which GitHub hides from the
-// person looking at the issue and still hands to the agent.
 
 /** One line of source-supplied text: no line break, and no `<`, `>` or `&` left to start markup. */
 export function plain(text: string): string {
@@ -45,7 +35,6 @@ function published(candidate: Candidate): string {
   return Number.isNaN(ms) ? "publish date unknown" : new Date(ms).toISOString().slice(0, 10);
 }
 
-/** Where to read what changed: a GitHub repository's releases, else the repository itself. */
 function changelogUrl(candidate: Candidate): string | null {
   if (candidate.repositoryUrl === undefined) return null;
   const web = repositoryWebUrl(candidate.repositoryUrl);
@@ -53,7 +42,6 @@ function changelogUrl(candidate: Candidate): string | null {
   return web.startsWith("https://github.com/") ? `${web}/releases` : web;
 }
 
-/** OSV resolves every id an advisory source hands back — GHSA, CVE, RUSTSEC, PYSEC. */
 function advisoryUrl(id: string): string {
   return `https://osv.dev/vulnerability/${encodeURIComponent(id)}`;
 }
@@ -157,7 +145,6 @@ export type FiledRow = {
   advisories: readonly string[];
 };
 
-/** A table line's cells, split on the pipes `cell` left unescaped. */
 function cellsOf(line: string): string[] {
   return line
     .trim()
@@ -167,7 +154,6 @@ function cellsOf(line: string): string[] {
     .map((c) => c.trim().replaceAll("\\|", "|"));
 }
 
-/** The text inside a code span `code` rendered, or null when `text` is not one. */
 function uncode(text: string): string | null {
   const match = /^(`+)(.*)\1$/s.exec(text);
   if (match === null) return null;
@@ -180,7 +166,6 @@ function uncode(text: string): string | null {
   return padded ? inner.slice(1, -1) : inner;
 }
 
-/** The code span `text` opens with, unwrapped, and how many characters it took; or null. */
 function leadingSpan(text: string): { value: string; length: number } | null {
   const fence = /^`+/.exec(text)?.[0];
   if (fence === undefined) return null;
@@ -193,7 +178,6 @@ function leadingSpan(text: string): { value: string; length: number } | null {
   return value === null ? null : { value, length };
 }
 
-/** The code span `text` opens with, unwrapped, or null. */
 function leadingCode(text: string): string | null {
   return leadingSpan(text)?.value ?? null;
 }
@@ -203,12 +187,6 @@ export function renderCodeList(values: readonly string[]): string {
   return values.map(code).join(", ");
 }
 
-/**
- * Every code span of a cell that holds nothing else but the commas between
- * them: one for a row's own workspace, several where a row stands for the
- * same package and version in more than one. Null when the cell is anything
- * else.
- */
 function codeList(text: string): string[] | null {
   const values: string[] = [];
   let rest = text.trim();
@@ -239,7 +217,6 @@ export function hasCriticalAdvisory(body: string): boolean {
     .some((line) => ADVISORY_LINE_RE.test(line) && /\): critical, in /.test(line));
 }
 
-/** Advisory ids by package, from the `## Advisories` lines `renderAdvisories` wrote. */
 function advisoriesByPackage(lines: readonly string[]): Map<string, Set<string>> {
   const byPackage = new Map<string, Set<string>>();
   for (const line of lines) {

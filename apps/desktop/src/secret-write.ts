@@ -1,27 +1,3 @@
-// The **two local secret writers**, and the rule that picks between them
-// (#527 §8, #526, map #497).
-//
-// A local install has two places a secret can go, and which one is not a choice
-// the operator makes — it is a reading of what is there to write to.
-//
-// **Running**: the container is up, so the value goes where a secret belongs on
-// a deployment that has one — the tenant secret store on the data volume,
-// written by `phoebe secret set` inside the container (#504). That volume is a
-// named Docker volume; nothing on the host can reach it, and nothing here
-// tries.
-//
-// **Stopped, or freshly initialised**: there is no container, so the only place
-// left is the deployment `.env` beside `phoebe.config.ts`. This is the file the
-// operator would have opened in an editor, and it is where `GH_TOKEN` is typed
-// for the first time — before which no container can start at all.
-//
-// **The value never appears in an argument.** The container writer pipes it on
-// the child's stdin, because a value in `docker compose exec …` argv lands in
-// `/proc/<pid>/cmdline` on the host, which is exactly the leak #504 moved the
-// CLI's own value onto stdin to avoid. The host writer never logs the line it
-// wrote. Nothing in this module puts a value in a returned object, an error
-// message or a line the run prints.
-
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -32,10 +8,8 @@ import {
   type DeploymentCompose,
 } from "../../../src/deployment-compose.ts";
 
-/** The service the engine runs as, in the scaffolded compose file. */
 const PHOEBE_SERVICE = "phoebe";
 
-/** Mode `0600`: a file holding a token is the operator's to read and nobody else's. */
 const ENV_FILE_MODE = 0o600;
 
 /**
@@ -138,8 +112,6 @@ export function withEnvValue(text: string, key: string, value: string): string {
   const lines = text.split("\n");
   const at = lines.findIndex((line) => keyOf(line) === key);
   if (at === -1) {
-    // A file that does not end in a newline would otherwise get the new key
-    // welded onto its last line.
     const needsBreak = text.length > 0 && !text.endsWith("\n");
     return `${text}${needsBreak ? "\n" : ""}${assignment}\n`;
   }
@@ -147,7 +119,6 @@ export function withEnvValue(text: string, key: string, value: string): string {
   return lines.join("\n");
 }
 
-/** The key one `.env` line assigns, or null when the line assigns nothing. */
 function keyOf(raw: string): string | null {
   const line = raw.trim();
   if (line.length === 0 || line.startsWith("#")) return null;
@@ -238,7 +209,6 @@ export const defaultStdinSpawner: StdinSpawner = (spec) =>
     child.stdin?.end(spec.input);
   });
 
-/** Emit every complete line in `buffered`; return the incomplete tail. */
 function emitLines(buffered: string, emit: (line: string) => void): string {
   const pieces = buffered.split("\n");
   const rest = pieces.pop() ?? "";

@@ -1,6 +1,3 @@
-// The verdict markers: which comment is live, which issues a verdict can sit
-// on, and that the shipped prompt writes the marker the scan reads.
-
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vite-plus/test";
 import type { MentioningIssue } from "../../src/github-client.ts";

@@ -1,10 +1,3 @@
-// The prompt-only producer helper (#348 Q8): the recovered cheap case. The two
-// built-in producers (`issues`, `research`) differ only in which label they
-// list and which prompt they run, so a new issue-keyed producer is one call to
-// `issueProducerKind` — a label, a prompt file, and a noun. Everything else
-// (blocker-aware base resolution, priority ordering, quarantine skip, the
-// PR-opening workflow) is the shared shape.
-
 import {
   isLandedMember,
   selectIssue,
@@ -23,11 +16,6 @@ import {
 } from "./definition.ts";
 import { readSetting, settingAt } from "../settings-catalogue.ts";
 
-/**
- * The forced worktree base (#530): env-only under this kind, because pinning
- * every issue to one ref is a thing an operator does for one run and never a
- * thing a config file should say twice.
- */
 const BASE_SETTING = settingAt("kinds.issues.base");
 
 export type IssueProducerGathered = { issues: readonly Issue[] };
@@ -39,13 +27,6 @@ export type IssueProducerUnit = {
   resolution: BaseResolution;
 };
 
-/**
- * One phrase per feature whose landed members are sitting in the queue —
- * `5 landed on feature #400` — ascending by feature number, so a quiet cycle
- * says which integration PR the finished work is waiting on (#485). A landed
- * member the cycle cannot place (its feature retired, or the graph read failed)
- * falls back to a bare `landed`, which sorts last.
- */
 function landedCounts(issues: readonly Issue[], ctx: WorkKindCtx): string[] {
   const perFeature = new Map<number, number>();
   let unplaced = 0;
@@ -65,16 +46,6 @@ function landedCounts(issues: readonly Issue[], ctx: WorkKindCtx): string[] {
   return phrases;
 }
 
-/**
- * Why nothing was workable, naming the blockers when there are any — the bare
- * count is indistinguishable from a legitimate wait (#219). When all unblocked
- * issues carry processingLabel the queue is temporarily full, not stuck (#365),
- * and a landed member is neither: it is done and waiting on its feature, so it
- * is counted apart rather than swept into the fallback (#485). So is a ticket
- * labelled `phoebe:blocked` (#817), which waits on a person, not a blocker.
- * Named blockers first, then the in-progress, landed and blocked counts, then the
- * fallback.
- */
 function idleBlockerReason(issues: readonly Issue[], ctx: WorkKindCtx): string {
   const waiting = unresolvedBlockerNumbers(
     issues,
@@ -84,9 +55,6 @@ function idleBlockerReason(issues: readonly Issue[], ctx: WorkKindCtx): string {
     (issueNumber) => ctx.cycle.feature(issueNumber),
   );
   if (waiting.length > 0) return `(waiting on blockers ${waiting.map((n) => `#${n}`).join(", ")})`;
-  // Landed wins over in-progress for an issue wearing both, which is what the
-  // swap looks like mid-flight — otherwise one member would be counted twice and
-  // the numbers would not add up to the queue.
   const label = ctx.config.processingLabel;
   const processingCount = issues.filter(
     (i) => label && i.labels.includes(label) && !isLandedMember(i, ctx.config.mergedLabel),
@@ -99,20 +67,6 @@ function idleBlockerReason(issues: readonly Issue[], ctx: WorkKindCtx): string {
   return "(blocked or waiting on blocker PR)";
 }
 
-/**
- * Apply `config.processingLabel` to `issueNumber` before the agent runs (#365).
- *
- * Returns `false` when a fresh label fetch shows the issue is already claimed
- * by another run — the caller should skip the workflow. Returns `true` when
- * the label was successfully applied.
- *
- * A pre-check before the add tightens the race window to the network round-trip
- * of a single API call; it is not atomic (GitHub labels have no test-and-set),
- * but it gives the caller a reliable skip signal when another instance already
- * owns the issue. A repo that has never seen the label gets it created on the
- * way through (src/labels.ts); any other failure propagates, aborting the unit
- * without running the agent.
- */
 function claimIssue(issueNumber: number, ctx: WorkKindRunCtx): boolean {
   const label = processingLabelOf(ctx.config);
   if (ctx.github.issueLabels(issueNumber).includes(label.name)) return false;
@@ -134,10 +88,8 @@ export function issueProducerKind(opts: {
   unitNoun: string;
   verb: string;
   oneShotEligible?: boolean;
-  /** The queue label `listIssues` reads, which the stranded sweep restores on re-arm. */
   unitLabel: string;
   listIssues: (ctx: WorkKindCtx) => Issue[];
-  /** What ends the body of a PR the engine opens for `issue`, or null for nothing. */
   prBodyTrailer?: (issue: Issue) => string | null;
 }): WorkKindDefinition<IssueProducerGathered, IssueProducerUnit> {
   const { name, promptFile, noun, unitNoun, verb, unitLabel, listIssues } = opts;

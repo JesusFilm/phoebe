@@ -1,11 +1,3 @@
-// The **deployment id** (map #690, decided in #694): a random id minted once
-// onto the data volume and never regenerated. It is the one thing a paired
-// client keys a deployment on — the descriptor answers with it before a code is
-// spent, the pair response carries it, and a companion that finds a different
-// id behind a URL it holds a session for knows the volume was wiped or another
-// deployment took the name (`replaced`). Not derived from anything: a name can
-// be reused and a config can be copied, and the id must survive neither.
-
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -28,8 +20,6 @@ export function mintDeploymentId(random: (n: number) => Buffer = randomBytes): s
   let out = "";
   while (out.length < 26) {
     for (const byte of random(32)) {
-      // 32 letters divide 256 evenly, so a mask is exact and nothing is rejected;
-      // the loop shape stays, for an alphabet that changes.
       out += CROCKFORD_ALPHABET[byte & 31];
       if (out.length === 26) break;
     }

@@ -1,6 +1,3 @@
-// The setup page: the command before the button, the button spinning until
-// Docker answers, the output under it, and a way past it until then.
-
 import type { BootstrapPlan, BootstrapRun } from "phoebe-agent/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vite-plus/test";
@@ -206,9 +203,7 @@ describe("the setup page", () => {
     expect(stepPending(start, { ...STARTED, exit: { ...ok, settled: "answered" } }, down)).toBe(
       true,
     );
-    // Another step's run is not this button's business.
     expect(stepPending(install, STARTED, missing)).toBe(false);
-    // An install waits for the binary, not the daemon.
     const installed: BootstrapRun = {
       ...STARTED,
       need: "install",

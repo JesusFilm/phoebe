@@ -1,5 +1,3 @@
-// The mint drop's facts (map #690): what the doctor check reads off it.
-
 import { describe, expect, test } from "vite-plus/test";
 import { inspectMintDrop, MINT_DROP_DIR } from "./mint-drop.ts";
 

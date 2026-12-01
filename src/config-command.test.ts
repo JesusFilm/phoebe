@@ -1,6 +1,3 @@
-// `phoebe config` — the I/O half (#531): which configs it reads, what it does
-// with one that will not load, and what the two output modes say.
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,7 +27,6 @@ function tempDir(): string {
   return dir;
 }
 
-/** Write a tenant config into `dir` and return its path. */
 function writeConfig(dir: string, body: string): string {
   const path = join(dir, "phoebe.config.ts");
   writeFileSync(path, body);
@@ -112,7 +108,6 @@ describe("collecting one tenant", () => {
 });
 
 describe("collecting a workspace", () => {
-  /** A root with two children, one of them broken. */
   function workspace(): string {
     const root = tempDir();
     writeFileSync(
@@ -175,8 +170,6 @@ describe("collecting a workspace child whose root is a pointer (#663)", () => {
     expect(row.env?.["GH_TOKEN"]).toEqual({ present: true, from: "tenantEnv" });
   });
 });
-
-// --- output -----------------------------------------------------------------
 
 const REPORT: EffectiveConfigReport = {
   version: EFFECTIVE_CONFIG_VERSION,

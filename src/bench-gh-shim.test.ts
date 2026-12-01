@@ -1,6 +1,3 @@
-// The `gh` a bench trial sees (#940): reads come from the snapshot, writes are
-// recorded and answered with a plausible success, nothing reaches GitHub.
-
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,6 +1,3 @@
-// The local arm's readings and reducers — the half of the install page with no
-// React in it.
-
 import { describe, expect, test } from "vite-plus/test";
 import { MAX_RUN_LINES } from "phoebe-agent/contracts";
 import type { OutcomeOf, VerbRun } from "phoebe-agent/contracts";
@@ -117,7 +114,6 @@ describe("which verbs an install offers", () => {
   });
 
   test("an adopted folder is never offered init over the top of its config", () => {
-    // A folder that already carries a config is adopted as it stands (#555).
     for (const state of ["running", "stopped"] as const) {
       expect(offeredVerbs(install({ state })).init, state).toBe(false);
     }
@@ -142,8 +138,6 @@ describe("a run's events", () => {
   });
 
   test("ignores a line from another install's run, which arrives on the same channel", () => {
-    // Runs are parallel across installs (#527 §2), so every page sees every
-    // line. A page that applied all of them would show two runs interleaved.
     const run = applyRunLine(runOf(), { runId: "run-9", stream: "stdout", line: "elsewhere" });
 
     expect(run?.lines).toEqual([]);
@@ -248,8 +242,6 @@ describe("the Docker check", () => {
   });
 
   test("tells a missing binary from a daemon that is not up", () => {
-    // Two different things for the operator to do, so they are two readings and
-    // not one "Docker is not available".
     expect(
       dockerReading(
         environment({ docker: { present: false, composeVersion: null, daemonRunning: false } }),
@@ -309,9 +301,6 @@ describe("the local read, as the page reads it", () => {
   });
 
   test("a stopped install renders no report, however fresh the last one was (#526)", () => {
-    // The event still carries one: main read it while the container was up and
-    // the window has held it since. Rendering it would put a description of a
-    // running deployment beside a container that is down.
     const held = localReport({ facts: install({ state: "running" }) });
 
     expect(renderableReport(install({ state: "stopped" }), held)).toBeNull();
@@ -537,7 +526,6 @@ describe("the two versions the install tab states", () => {
 
     expect(reading.note).toContain("Nothing here refuses");
     expect(reading.note).toContain("The launcher under Phoebe");
-    // The remedy is on this same tab, and the check stays offered.
     expect(offeredVerbs(install({ containerVersion: "0.12.1" })).upgrade).toBe(true);
   });
 
@@ -591,7 +579,6 @@ describe("what a workspace's children are doing, for the rail", () => {
   const fleet = {
     tenants: [
       tenant({ id: "/w/a", path: "/w/a", slug: "acme/a", held: true }),
-      // Matched by folder when the config has no slug.
       tenant({ id: "/w/b", path: "/w/b/", slug: "acme/other", held: false }),
       tenant({ id: "/w/c", path: "/w/c", slug: "acme/c" }),
       tenant({ id: "/w/d", path: "/w/d", slug: "acme/d" }),
@@ -681,7 +668,6 @@ describe("what a workspace's children are doing, for the rail", () => {
         label: child.slug ?? child.name,
         tone: "stopped",
         text: "",
-        // Nothing is known about a tenant with no container to ask.
         active: false,
         enabled: null,
         problems: [],
@@ -700,7 +686,6 @@ describe("what a workspace's children are doing, for the rail", () => {
     expect(working).toMatchObject({ active: true, enabled: true });
     expect(waiting).toMatchObject({ active: false, enabled: true });
     expect(wedged).toMatchObject({ active: false, enabled: true });
-    // Nothing enumerated for a held tenant, and nothing known of a stranger.
     expect(held!.enabled).toBeNull();
     expect(absent).toMatchObject({ active: false, enabled: null, problems: [] });
   });
@@ -821,7 +806,6 @@ describe("what a workspace's children are doing, for the rail", () => {
       { level: "warning", text: "doctor stale-state: one stray directory" },
     ]);
     expect(problemCounts(troubledChild!.problems)).toEqual({ errors: 3, warnings: 3 });
-    // A healthy tenant has nothing to count.
     expect(workspaceChildren(workspace, event)[1]!.problems).toEqual([]);
   });
 });
@@ -959,7 +943,6 @@ describe("a tenant whose .env the container cannot read", () => {
     const [locked, fine] = workspaceChildren(workspace, event);
 
     expect(locked).toMatchObject({ tone: "attention", text: ".env unreadable" });
-    // The cause, ahead of the symptom the tenant itself reports.
     expect(locked!.problems).toEqual([
       { level: "error", text: ENV_UNREADABLE },
       { level: "warning", text: "work: App mode active but GH_APP_ID is missing" },

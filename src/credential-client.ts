@@ -1,18 +1,3 @@
-// The engine's side of the installation-token credential lease (#211) — the
-// client half of the supervisor's per-tenant token cache (bootstrap/credential-ipc.ts).
-//
-// A GitHub App installation token expires after 60 minutes. The child's env is
-// frozen at spawn, but `process.env` is a live cell — refreshing is an
-// assignment in the running child, not a respawn. The engine gains exactly one
-// new capability: the supervisor may hand it a replacement token.
-//
-// Symmetric to the slot client (src/slot-client.ts), over the same IPC channel.
-// A standalone engine — dev / local-mount / `--run-once`, spawned without an IPC
-// channel — has no supervisor to ask, so `createCredentialClient` returns null
-// and the loop proceeds with its existing credential. The channel's presence is
-// the only thing that distinguishes the two, so the same engine binary works in
-// both worlds.
-
 import { BrokerDisconnectedError, type ParentChannel } from "./slot-client.ts";
 
 export { BrokerDisconnectedError };

@@ -1,7 +1,3 @@
-// Contract tests for per-tenant path derivation (#58/#62): paths are a pure
-// function of the repo slug and the deployment data base, so a tenant's on-disk
-// layout can never drift from its authoritative slug.
-
 import { describe, expect, test } from "vite-plus/test";
 import { DEFAULT_DATA_BASE, derivePaths, resolveDataBase } from "./paths.ts";
 

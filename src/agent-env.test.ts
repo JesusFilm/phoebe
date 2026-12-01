@@ -107,8 +107,6 @@ describe("buildAgentEnv", () => {
   });
 
   test("COREPACK_HOME passes through, so the agent's pnpm is the image's (#780)", () => {
-    // Dropped, corepack falls back to ~/.cache/node/corepack — a cache the
-    // agent's own user can write, which one unit could poison for the next.
     const env = buildAgentEnv({
       parentEnv: { ...parentEnv, COREPACK_HOME: "/opt/corepack" },
       provider: "claude",

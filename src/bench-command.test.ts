@@ -1,7 +1,3 @@
-// `phoebe bench` (#939, #940): the flags, the one-off container the host arm
-// starts, the tenant the container arm reads, the suite it prints, and the run
-// it starts.
-
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -289,7 +285,6 @@ describe("the container arm", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  // Only the reads are declared: any write the verb reached for would throw.
   const selectGitHub = () =>
     stubGitHub({
       mergedPrsForBranch: (branch) =>
@@ -327,7 +322,6 @@ describe("the container arm", () => {
       }),
     });
 
-  /** The hub clone's side has its own suite (bench-select.test.ts); here it holds every commit. */
   const hubGit =
     (calls: Array<{ args: string[]; cwd: string | undefined }>) =>
     (args: string[], opts?: { cwd?: string }): string => {
@@ -392,7 +386,6 @@ describe("the container arm", () => {
       "[phoebe] bench: skipped #13: no merged PR came from phoebe/issue-13",
       "[phoebe] bench: 1 fixture(s) for acme/widget, 1 skipped.",
     ]);
-    // --no-baseline: no gate ran, and the fixture has no baselinePassedAt.
     expect(gates).toEqual([]);
   });
 
@@ -425,7 +418,6 @@ describe("the container arm", () => {
     expect(passed.fixtures).toMatchObject([
       { issue: { number: 12 }, baselinePassedAt: "2026-11-25T00:00:00.000Z" },
     ]);
-    // The baseline's tree went when selection finished.
     expect(readdirSync(bench)).toEqual([]);
 
     const failed = await select(true);
@@ -521,17 +513,14 @@ describe("the container arm of run", () => {
     expect(result.runDir.startsWith(join(dataBase, "acme", "widget", "bench"))).toBe(true);
     expect(result.trials).toHaveLength(1);
     expect(result.trials[0]).toMatchObject({ outcome: "completed", change: "none" });
-    // The fixture's baseline, then the trial's install.
     expect(gates).toEqual(["pnpm install", "pnpm check", "pnpm test", "pnpm install"]);
     expect(result.report.baselines["12"]).toMatchObject({ test: { exitCode: 0 } });
     expect(result.report.unstable).toEqual([]);
     expect(result.report.interrupted).toBe(false);
-    // The table on stdout, one row for the one contender.
     const table = stdout.join("");
     expect(table).toMatch(/^contender\s+trials\s+no change\s+check\s+test/m);
     expect(table).toMatch(/^tenant\s+1\s+1\s+0%\s+0%/m);
 
-    // `bench report` prints the saved run again, here as JSON.
     const again: string[] = [];
     const reprinted = await runBenchReportInContainer(
       parseBenchArgs(["report", result.runId, "--json"]),

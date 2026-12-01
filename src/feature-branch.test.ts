@@ -1,9 +1,3 @@
-// Feature membership (#378): the walk up the issue graph to the nearest
-// opted-in ancestor, the `Part of #M` fallback, and the liveness question that
-// retires a feature. The reader is a plain object here — the walk is pure over
-// what GitHub said, and the engine's memoizing implementation is covered in
-// src/cycle-work-source.test.ts.
-
 import { describe, expect, test } from "vite-plus/test";
 import { asBranchRef, asPrNumber } from "./branded.ts";
 import { resolveConfig } from "./config-schema.ts";
@@ -37,13 +31,10 @@ function node(spec: NodeSpec): IssueGraphNode {
 
 type ReaderOpts = {
   integrationPrs?: Record<number, IntegrationPr>;
-  /** Issue numbers whose graph node cannot be read. */
   unreadableNodes?: readonly number[];
-  /** Feature numbers whose integration PR cannot be read. */
   unreadablePrs?: readonly number[];
 };
 
-/** A reader over a fixed graph, recording every issue read so walk cost is observable. */
 function readerOver(
   nodes: readonly NodeSpec[],
   opts: ReaderOpts = {},
@@ -129,8 +120,6 @@ describe("resolveFeature", () => {
   });
 
   test("climbs past an unlabelled parent to the nearest opted-in ancestor", () => {
-    // The silent split this arm exists to prevent: stopping at #10 would land
-    // #20 on the default branch while its siblings land on the feature branch.
     const reader = readerOver([
       { number: 20, parentNumber: 10 },
       { number: 10, parentNumber: 1 },
@@ -245,8 +234,6 @@ describe("resolveFeature", () => {
   });
 
   test("treats an unreadable integration PR as unaffiliated rather than assuming live", () => {
-    // The read that answers "is this feature retired?" failed, so routing the
-    // issue onto the branch would be a guess.
     const reader = readerOver(
       [
         { number: 20, parentNumber: 1 },
@@ -335,8 +322,6 @@ describe("resolveFeatureMembership", () => {
   });
 
   test("a feature that merged and then had its parent closed still ended by merging", () => {
-    // The PR is the more specific answer, and it decides which repair a stray
-    // member is pointed at (#487).
     const reader = readerOver(
       [
         { number: 20, parentNumber: 1 },

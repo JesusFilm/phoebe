@@ -1,59 +1,3 @@
-// `phoebe doctor` — the deployment health panel. Report-only in v1: `upgrade`
-// moves you between versions; `doctor` tells you whether the version you are on
-// is actually working. (A `--fix` mode that repairs at the current pin is a
-// mapped follow-up.)
-//
-// Ten deployment checks, all reads of state that already exists (three more —
-// `labels`, `stray-members` and `stale-state` — are per tenant and live in the
-// tenant sweep below):
-//   1. cli            — installed bootstrapper vs the npm registry's latest
-//   2. engine         — configured pin vs the latest release tag, plus the commit
-//                       actually materialized in the engine checkout
-//   3. config         — the root phoebe.config.ts loads and its engine field parses
-//   4. repo           — the engine repo answers ls-remote with the current GH_TOKEN
-//   5. crash-loop     — whether the deployment is silently running last-known-good
-//                       (the single most confusing failure mode this system has)
-//   6. supervisor     — is `phoebe boot` actually the container's main process
-//   7. launcher-floor — is the launcher at or above the engine's declared minBootstrap
-//                       floor? A violation deadlocks the deployment outright, not
-//                       merely slows it — the two checks are not the same thing.
-//   8. config-pen     — is the root config mounted read-write, so `phoebe config set`
-//                       can apply an edit at all (#503)? A deployment that came up
-//                       before that mount existed looks identical until the first edit.
-//   9. remote         — the `remote` block against what is running (map #690): the
-//                       listener, the tailnet, the mint drop, the sessions file,
-//                       and on the host arm the Serve mapping. `unknown` with no
-//                       block; `detail` says which vantage point answered.
-//  10. telemetry      — whether unit records are forwarded to an OpenTelemetry
-//                       collector, and where (#993). A `*_PROTOCOL` Phoebe does
-//                       not speak is a warn: it sends OTLP/HTTP JSON whatever
-//                       the variable says.
-//
-// A tenant's scheduled work kinds may declare env keys of their own (#425);
-// doctor reports a missing one as a tenant finding, ahead of the engine child
-// refusing to boot on it.
-//
-// In workspace mode it also sweeps tenants — the same enumeration boot
-// supervises with (#91/#154), so doctor can never report a different fleet from
-// the one that is running. Per tenant: is a GH_TOKEN present the way the child
-// would read it, does the tenant repo answer to it, do the workflow labels
-// exist, is any open member of a retired feature still wearing one (#487,
-// warn-only), and — the one check that reads the data volume rather than the
-// tracker — is there state under `/data/repos` that no pipeline owns (#426,
-// warn-only). The full
-// six-permission grant probe stays in scripts/verify-tenant-token.mjs (it ships
-// with the repo, not the package); doctor's per-tenant probe is the
-// reachability slice of it.
-//
-// Two things the run gains once the bootstrapper is the one starting it (#507,
-// #534). It answers within a **five-minute deadline** — whatever has not
-// finished by then reports `unknown`, so one unreachable tenant cannot erase
-// the rest of the report (src/doctor-deadline.ts). And it accepts **credential
-// leases** on its env (src/doctor-lease.ts): the installation tokens the
-// supervisor already holds for its App-arm tenants, which is what turns `repo`,
-// `labels` and `stray-members` from "not probed (App arm)" into real checks. A
-// manual `phoebe doctor` sets neither variable and behaves as it always has.
-
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -158,10 +102,6 @@ import {
 } from "./doctor-deadline.ts";
 import { DOCTOR_LEASE_ENV, parseDoctorLeases, type DoctorLeases } from "./doctor-lease.ts";
 
-// The report and its leaves live in `phoebe-agent/contracts` (#507 §7, #552) so
-// the five tabs of a console can render a health panel without loading the
-// checks below, which reach GitHub, git, npm and the data volume. Re-exported
-// here so every existing reader goes on importing them off this module.
 export type { CheckState, DoctorCheck, DoctorReport, MissingDeclaredEnvKey, TenantDoctorRow };
 
 /**
@@ -177,7 +117,6 @@ export type DeclaredEnvScan = MissingDeclaredEnvKey[] | { error: string };
  */
 export type ProviderKeyScan = ProviderKeyUse[] | { error: string };
 
-/** One check a run did not get to before {@link DOCTOR_DEADLINE_MS} (#507 §7). */
 function deadlineCheck(id: string): DoctorCheck {
   return { id, state: "unknown", detail: DEADLINE_DETAIL };
 }
@@ -230,18 +169,12 @@ export function crashLoopCheck(
   };
 }
 
-/** Parse a bare semver string ("0.5.0") into [major, minor, patch]. */
 function parseBareVersion(v: string): [number, number, number] | null {
   const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v);
   if (!m) return null;
   return [Number(m[1]), Number(m[2]), Number(m[3])];
 }
 
-/**
- * Read `phoebe.minBootstrap` from the materialized engine checkout's
- * `package.json`. Returns null when the checkout, the file, or the field is
- * absent — all three map to "no floor declared", not "check failed".
- */
 function readMinBootstrap(engineDir: string): string | null {
   try {
     const raw = readFileSync(join(engineDir, "package.json"), "utf8");
@@ -267,9 +200,7 @@ function readMinBootstrap(engineDir: string): string | null {
  * apply" rather than passing silently, matching the local-mount engine check.
  */
 export function launcherFloorCheck(fields: {
-  /** null when no floor is declared or the checkout is not yet materialized. */
   minBootstrap: string | null;
-  /** null when the launcher version cannot be determined. */
   launcherVersion: string | null;
   launcherSource: "dockerfile" | "npm-global" | "unknown";
 }): DoctorCheck {
@@ -631,12 +562,6 @@ export type RemoteGatherDeps = {
   services?: () => Promise<RemoteCheckFacts["services"]>;
 };
 
-/**
- * The `remote` block as doctor reads it: resolved, or the complaint that
- * stopped it being read. A malformed block is reported rather than skipped —
- * boot ignores one, and a doctor that said "no block" would agree with boot
- * about the behaviour while hiding the typo behind it.
- */
 function readRemoteBlock(rootConfig: Record<string, unknown> | null): {
   remote: ResolvedRemote | undefined;
   error: string | null;
@@ -713,7 +638,6 @@ async function defaultLocalApi(): Promise<RemoteCheckFacts["localApi"]> {
   return { status, servesSocket: await serveConfigProxiesTo(get, API_SOCKET_PATH) };
 }
 
-/** Same default as boot.ts `engineBaseDir` — where github engine clones live. */
 function engineBaseDir(env: NodeJS.ProcessEnv): string {
   return env["PHOEBE_ENGINE_DIR"] ?? join(tmpdir(), "phoebe-agent");
 }
@@ -811,11 +735,8 @@ export async function fetchRepoLabels(
  * `gh label create` command to fix it. Pure, for tests.
  */
 export function labelsCheck(fields: {
-  /** Label names confirmed absent from the repo. */
   missing: string[];
-  /** Label names confirmed present in the repo. */
   present: string[];
-  /** `owner/repo` slug, used to name the fix command's `--repo` flag. */
   slug: string;
 }): DoctorCheck {
   if (fields.missing.length === 0) {
@@ -835,7 +756,6 @@ export function labelsCheck(fields: {
   };
 }
 
-/** One authenticated GitHub REST read, or `null` when it fails or is refused. */
 async function githubJson(url: string, token: string, fetchFn: typeof fetch): Promise<unknown> {
   let res: Response;
   try {
@@ -859,7 +779,6 @@ async function githubJson(url: string, token: string, fetchFn: typeof fetch): Pr
   }
 }
 
-/** How many pages of open labelled issues the stray scan will pay for. */
 const STRAY_ISSUE_PAGES = 5;
 
 type RestIssue = {
@@ -917,7 +836,6 @@ export async function fetchOpenLabelledIssues(
       );
       if (!Array.isArray(body)) return null;
       for (const row of body) {
-        // `/issues` lists pull requests too; a PR is not a feature member.
         if (!isRestIssue(row) || row.pull_request !== undefined) continue;
         byNumber.set(row.number, {
           number: row.number,
@@ -930,8 +848,6 @@ export async function fetchOpenLabelledIssues(
         break;
       }
     }
-    // A capped page walk is a short list, and a short list reads as "fewer
-    // strays" — the one wrong answer this check must not give.
     if (!complete) return null;
   }
   return [...byNumber.values()];
@@ -985,8 +901,6 @@ export function restFeatureGraphSource(fields: {
             typeof (row as Record<string, unknown>)["number"] === "number" &&
             typeof (row as Record<string, unknown>)["state"] === "string",
         )
-        // The REST list says open/closed and dates the merge separately, while
-        // `pickIntegrationPr` reads the three-state vocabulary `gh pr list` uses.
         .map((row) => ({
           number: row.number,
           state: row.merged_at ? "MERGED" : row.state,
@@ -1086,14 +1000,8 @@ export async function tenantStrayMembers(fields: {
  * prompt still passes. Pure, for tests.
  */
 export function promptDriftCheck(fields: {
-  /** The tenant's effective promptFiles.issue path. */
   issuePromptPath: string;
-  /** The shipped default promptFiles.issue path. */
   defaultIssuePromptPath: string;
-  /**
-   * Content of the vendored file. `null` when the file cannot be read, or
-   * when the path equals the default (skip the check entirely in that case).
-   */
   promptContent: string | null;
 }): DoctorCheck {
   if (fields.issuePromptPath === fields.defaultIssuePromptPath) {
@@ -1112,8 +1020,6 @@ export function promptDriftCheck(fields: {
         `verify the file exists and is readable`,
     };
   }
-  // Key on "blocked by" (the phrase the agent writes to the issue body) rather
-  // than exact prose — any correctly-updated prompt will include this phrase.
   const hasBlockerRule = /\bblocked\s+by\b/i.test(fields.promptContent);
   if (hasBlockerRule) {
     return {
@@ -1133,11 +1039,6 @@ export function promptDriftCheck(fields: {
   };
 }
 
-/**
- * GET /repos/<slug> with a token — the reachability slice of #154's probe
- * ladder. 200 proves the token sees the repo; 401/403/404 all mean the child
- * would fail its first API hop.
- */
 async function probeRepo(
   slug: string,
   token: string,
@@ -1162,10 +1063,8 @@ async function probeRepo(
   }
 }
 
-/** How many tenant repo probes run at once during the sweep. */
 const TENANT_PROBE_CONCURRENCY = 4;
 
-/** Map with bounded concurrency, preserving input order in the results. */
 async function mapBounded<T, R>(
   items: readonly T[],
   limit: number,
@@ -1216,11 +1115,6 @@ export async function scanDeclaredEnv(opts: {
   }
 }
 
-/**
- * The config a tenant scan reads: a pointer (#663) followed to the governing
- * config, which is the file boot runs the tenant on, and the directory its kind
- * paths resolve against.
- */
 async function loadScannedConfig(
   configPath: string,
 ): Promise<{ config: PhoebeConfig; configDir: string }> {
@@ -1254,7 +1148,6 @@ export function tenantKnobEnv(
   return out;
 }
 
-/** A scan's error as one line, for a check's detail. */
 function firstErrorLine(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message.split("\n")[0]!.trim();
@@ -1404,9 +1297,7 @@ export function providerKeyCheck(scan: ProviderKeyScan | null, envLabel: string)
  * would ever mention the file is broken.
  */
 export function secretStoreCheck(fields: {
-  /** The store's keys and values, or null when the file will not parse. */
   store: Record<string, string> | null;
-  /** The keys it sets that the `.env` or the ambient env also set. */
   shadowed: readonly string[];
   envLabel: string;
   path: string;
@@ -1478,7 +1369,6 @@ export function readTenantSecretStore(
   return { values, path, shadowed };
 }
 
-/** A tenant's `.env` as its engine child would parse it; empty when unreadable. */
 function readTenantDotenv(envPath: string): Record<string, string> {
   try {
     return parseDotenv(readFileSync(envPath, "utf8"));
@@ -1527,7 +1417,6 @@ export function tenantTokenCheck(fields: {
   token: string | undefined;
   envLabel: string;
   inContainer: boolean;
-  /** This run holds a supervisor-leased installation token for the tenant (#507 §5). */
   leased?: boolean;
 }): DoctorCheck {
   if (fields.arm === "app") {
@@ -1544,9 +1433,6 @@ export function tenantTokenCheck(fields: {
     return { id: "token", state: "ok", detail: `GH_TOKEN present in ${fields.envLabel}` };
   }
   if (!fields.inContainer) {
-    // Outside the container: GH_APP_ID is only visible inside, so we cannot
-    // tell whether this is a broken PAT arm or an App arm whose credential is
-    // simply not reachable from the host. Never fail --check on this.
     return {
       id: "token",
       state: "unknown",
@@ -1601,12 +1487,6 @@ export function staleStateCheck(fields: {
   return { id: "stale-state", state: "warn", detail: parts.join("; ") };
 }
 
-/**
- * Scan one tenant's data directory without touching it. Unknown — never a
- * finding — when the config will not resolve or the volume is not mounted
- * where doctor is running: an unreadable enumeration cannot tell orphaned from
- * merely stopped, which is the same posture the sweep itself takes.
- */
 async function tenantStaleState(fields: {
   configPath: string;
   dataBase: string;
@@ -1614,8 +1494,6 @@ async function tenantStaleState(fields: {
 }): Promise<DoctorCheck> {
   let config;
   try {
-    // Deliberately un-overlaid: a tenant's env comes from its own `.env`, which
-    // is the child's, not doctor's. `pipelines` is not overlaid by anything.
     config = resolveConfig(await loadUserConfig(fields.configPath), { dataBase: fields.dataBase });
   } catch (error) {
     return {
@@ -1648,50 +1526,19 @@ export async function tenantRow(fields: {
   envLabel: string;
   fetchFn: typeof fetch;
   inContainer: boolean;
-  /** Path to this tenant's phoebe.config.ts, for reading `disabled` (#202). */
   configPath?: string;
-  /**
-   * What {@link scanDeclaredEnv} found, or undefined when the caller did not
-   * ask — the sweep runs the scan itself, sequentially, because loading kind
-   * modules is not safe to interleave.
-   */
   declaredEnv?: DeclaredEnvScan | null;
-  /**
-   * What {@link scanProviderKeys} found, or undefined when the caller did not
-   * ask. Run by the sweep for the same reason as {@link tenantRow.declaredEnv}.
-   */
   providerKeys?: ProviderKeyScan | null;
-  /** Where tenant data lives, for the `stale-state` check (#426). */
   dataBase?: string;
-  /**
-   * The env this tenant's engine child runs under — its `.env` in workspace
-   * mode, the ambient env in solo mode. The `PHOEBE_*` overlay is read from
-   * here so the label names doctor checks are the ones the child uses.
-   * Defaults to the ambient env.
-   */
   env?: NodeJS.ProcessEnv;
   git?: GitRunner;
-  /**
-   * True when {@link tenantRow.token} is an installation token the supervisor
-   * leased for this run (#507 §5) rather than a `GH_TOKEN` out of the tenant's
-   * own `.env`. It changes nothing about what is probed — a token is a token —
-   * only what the `token` check says the credential is.
-   */
   leased?: boolean;
-  /**
-   * This tenant's secret store (#504), when the caller read one. Undefined skips
-   * the check entirely — a caller that never looked must not report "no
-   * console-set secrets" as though it had.
-   */
   secrets?: TenantSecretStore;
-  /** The run's clock (#507 §7). Checks it cannot beat report `unknown`. */
   deadline?: Deadline;
 }): Promise<TenantDoctorRow> {
   const checks: DoctorCheck[] = [];
   const deadline = fields.deadline ?? noDeadline();
 
-  // Load the user config once: captures `disabled`, the four label names,
-  // and the issues prompt path override — all from a single file read.
   let configLoaded = false;
   let issuePromptPath: string | undefined;
   let readyLabel: string = CONFIG_DEFAULTS.readyLabel;
@@ -1732,9 +1579,6 @@ export async function tenantRow(fields: {
       if (typeof anyUser.featureLabel === "string") featureLabel = anyUser.featureLabel;
       if (typeof anyUser.branchPrefix === "string") branchPrefix = anyUser.branchPrefix;
       if (typeof anyUser.partOfPattern === "string") partOfPattern = anyUser.partOfPattern;
-      // The kind block first, the deprecated `promptFiles` alias second (#419):
-      // a migrated config carries the path under the kind that reads it, and
-      // declaring both is already fatal at load, so there is no third case.
       const rawIssuePath =
         anyUser.pipelines?.[DEFAULT_PIPELINE_NAME]?.kinds?.["issues"]?.promptFile ??
         anyUser.promptFiles?.issue;
@@ -1742,12 +1586,7 @@ export async function tenantRow(fields: {
         issuePromptPath = rawIssuePath;
       }
       configLoaded = true;
-    } catch {
-      // Labels and prompt-drift depend on config values; emit unknown for both.
-    }
-    // Disabled informational note (#202): report-only, does not fail the report.
-    // The tenant's other checks still run — a re-enabled tenant should not be
-    // surprised by drift that doctor was hiding while it was paused.
+    } catch {}
     if (disabled) {
       checks.push({
         id: "disabled",
@@ -1765,9 +1604,6 @@ export async function tenantRow(fields: {
     checks.push(providerKeyCheck(fields.providerKeys, fields.envLabel));
   }
 
-  // The store, and what it shadows. Before the token check, because when the
-  // store holds `GH_TOKEN` this is the line that says where the credential the
-  // next check reports on actually came from.
   if (fields.secrets !== undefined && fields.secrets.path !== null) {
     checks.push(
       secretStoreCheck({
@@ -1784,9 +1620,6 @@ export async function tenantRow(fields: {
 
   let repoPassed = false;
   if (fields.arm === "app" && fields.token === undefined) {
-    // Probing the repo requires an installation token. The supervisor's own run
-    // leases one (#507 §5) and lands in the branch below; a manual run mints
-    // nothing, so repo access is verified at runtime instead.
     checks.push({
       id: "repo",
       state: "unknown",
@@ -1819,9 +1652,6 @@ export async function tenantRow(fields: {
     });
   }
 
-  // Labels check: verify the five workflow labels exist in the tenant's repo.
-  // Only runs when the repo check passed (token works), a slug is known, and
-  // the config was loaded (label names are tenant-specific).
   if (fields.configPath !== undefined && !configLoaded) {
     checks.push({ id: "labels", state: "unknown", detail: "not evaluated (config load failed)" });
   } else if (fields.slug !== null && repoPassed && fields.token !== undefined) {
@@ -1830,8 +1660,6 @@ export async function tenantRow(fields: {
     if (!listed.done) {
       checks.push(deadlineCheck("labels"));
     } else if (allLabels === null) {
-      // Non-200 from the label list endpoint means access denied, not labels
-      // missing — avoid emitting a spurious `gh label create` remediation.
       checks.push({
         id: "labels",
         state: "unknown",
@@ -1861,10 +1689,6 @@ export async function tenantRow(fields: {
     checks.push({ id: "labels", state: "unknown", detail: `not probed (${reason})` });
   }
 
-  // Stray-members check: open members a retired feature left labelled (#487).
-  // Gated exactly like `labels` — it reads the tracker with the tenant's token,
-  // and its cost is one query per watched label plus the graph above whatever
-  // those return, paid here and nowhere else.
   if (fields.configPath !== undefined && !configLoaded) {
     checks.push({
       id: "stray-members",
@@ -1881,8 +1705,6 @@ export async function tenantRow(fields: {
         walk: { featureLabel, branchPrefix, partOfPattern },
       }),
     );
-    // The graph walk is the run's longest single call — pages of issues, then a
-    // query per feature — so it is the check the deadline most often takes.
     checks.push(strays.done ? strays.value : deadlineCheck("stray-members"));
   } else {
     const reason =
@@ -1894,8 +1716,6 @@ export async function tenantRow(fields: {
     checks.push({ id: "stray-members", state: "unknown", detail: `not probed (${reason})` });
   }
 
-  // Prompt-drift check: warn when a vendored issues prompt lacks the
-  // blocker-recording rule that keeps blocked issues from burning runs.
   if (fields.configPath !== undefined) {
     if (!configLoaded) {
       checks.push({
@@ -1927,8 +1747,6 @@ export async function tenantRow(fields: {
     }
   }
 
-  // Stale-state check: the only one that looks at the data volume, so it runs
-  // last and asks nothing of the tracker.
   if (fields.configPath !== undefined && fields.dataBase !== undefined) {
     const stale = await deadline.race(
       tenantStaleState({
@@ -1958,16 +1776,9 @@ export async function runDoctor(
   const env = deps.env ?? process.env;
   const token = env["GH_TOKEN"];
   const checks: DoctorCheck[] = [];
-  // The run's own clock. Started here rather than by the caller so a manual
-  // `phoebe doctor` is bounded too — one hung tenant used to hold the terminal
-  // open forever.
   const deadline = deps.deadline ?? createDeadline(DOCTOR_DEADLINE_MS);
-  // What the supervisor leased for this run, keyed by tenant slug (#507 §5).
-  // Empty for a manual run, which is what keeps that one credential-free.
   const leases: DoctorLeases = parseDoctorLeases(env[DOCTOR_LEASE_ENV]);
 
-  // 3. Root config loads + engine field parses. Everything engine-shaped hangs
-  // off this, so it runs first even though it is check three in the docs.
   const configPath = join(opts.configDir, TENANT_CONFIG_FILE);
   let source: ResolvedEngineSource | null = null;
   let rootConfig: Record<string, unknown> | null = null;
@@ -1998,8 +1809,6 @@ export async function runDoctor(
     }
   }
 
-  // 4 + 2. One ls-remote serves both: reachability with the current token, and
-  // the latest release tag for the pin comparison.
   let latestTag: string | null = null;
   if (source !== null && source.source === "github") {
     try {
@@ -2015,15 +1824,12 @@ export async function runDoctor(
       checks.push({
         id: "repo",
         state: "fail",
-        // Redacted: execFileSync's failure message includes the full command
-        // line, and the authenticated URL on it carries GH_TOKEN.
         detail:
           `${source.repo} did not answer ls-remote${token ? " with GH_TOKEN" : ""}: ` +
           redactToken(error instanceof Error ? error.message : String(error), token),
       });
     }
 
-    // 2. The pin vs the latest release, plus what is actually checked out.
     let materialized = "";
     const cloneDir = githubEngineDir(engineBaseDir(env), source.repo);
     if (existsSync(join(cloneDir, ".git"))) {
@@ -2073,8 +1879,6 @@ export async function runDoctor(
       detail: "local mount — version pinning does not apply",
     });
   } else {
-    // Config resolution failed above; the report still carries all six checks
-    // so the (JSON) shape never varies with the failure mode.
     checks.push({
       id: "repo",
       state: "unknown",
@@ -2087,7 +1891,6 @@ export async function runDoctor(
     });
   }
 
-  // 1. Bootstrapper vs npm latest.
   const installed = installedCliVersion(npm);
   const latestCli = latestCliVersion(npm);
   if (installed === null) {
@@ -2114,13 +1917,8 @@ export async function runDoctor(
     });
   }
 
-  // 5. Crash-loop / quarantine state.
   checks.push(crashLoopCheck(readCrashLoopState(crashLoopStatePath(engineBaseDir(env)))));
 
-  // 6. Supervisor liveness. Only answerable from inside the container, where
-  // `phoebe boot` should be PID 1. On the host this is honest "unknown" — there
-  // is no pidfile, and guessing from status.json age would misread an idle
-  // (event-driven, not heartbeat) deployment as dead.
   if (isInsideContainer()) {
     const cmdline = pidOneCmdline();
     checks.push(
@@ -2141,11 +1939,6 @@ export async function runDoctor(
     });
   }
 
-  // 7. Launcher floor — is the bootstrapper at or above the engine's declared floor?
-  // A violation means boot throws immediately on startup: the deployment is not
-  // "mildly stale" but fully deadlocked. Only meaningful when the engine is a
-  // github checkout (local mounts manage their own launcher; config-failed means
-  // we have no checkout to read from).
   if (source === null) {
     checks.push({
       id: "launcher-floor",
@@ -2180,12 +1973,8 @@ export async function runDoctor(
     checks.push(launcherFloorCheck({ minBootstrap, launcherVersion, launcherSource }));
   }
 
-  // Where tenant data lives, and where the deployment keeps its own state: the
-  // container constant unless `PHOEBE_DATA_DIR` moves it, which is how doctor
-  // reads a mounted volume from the host.
   const dataBase = resolveDataBase(env);
 
-  // 8. The config pen — can this deployment apply a `phoebe config set` at all?
   checks.push(
     configPenCheck({
       configPath: join(opts.configDir, TENANT_CONFIG_FILE),
@@ -2201,7 +1990,6 @@ export async function runDoctor(
     }),
   );
 
-  // 9. The `remote` block against what is running (map #690).
   checks.push(
     remoteCheck(
       await gatherRemoteFacts({
@@ -2215,46 +2003,23 @@ export async function runDoctor(
     ),
   );
 
-  // 10. OTLP forwarding (#993): the bootstrapper's env, which this run shares.
   checks.push(telemetryCheck(env));
 
-  // Tenant sweep: workspace mode enumerates the same fleet boot supervises;
-  // solo probes the root itself (the deployment root IS the tenant there).
   const tenants: TenantDoctorRow[] = [];
   const inContainer = isInsideContainer();
-  // Every tenant's agent runs under this container's HOME, so a provider's
-  // login file is looked for there, and only from inside the container: the
-  // host's HOME says nothing about it.
   const loginFile = inContainer ? loginFileProbe(env["HOME"]) : cannotSeeLoginFiles;
   const enumeration = await enumerateWorkspaceTenants({ configDir: opts.configDir });
   if (enumeration !== null) {
-    // Bounded, order-preserving: each probe can wait out its 30s timeout, so a
-    // serial sweep over a fleet of unreachable tenants would take
-    // tenant-count × 30s. Bounded (not Promise.all) so a big fleet cannot
-    // stampede api.github.com either.
-    // Ahead of the bounded probes, and one at a time: the declared-key scan
-    // loads each tenant's kind modules, which install a process-wide resolved
-    // config on the way past (#425).
-    // Each tenant's `.env` is read once, as its engine child parses it, and
-    // that one snapshot feeds the declared-key scan, the token, and the
-    // PHOEBE_* overlay — so an edit mid-sweep cannot split one report.
     const dotenvByTenant = new Map<string, Record<string, string>>();
     const storeByTenant = new Map<string, TenantSecretStore>();
     const declaredEnvByTenant = new Map<string, DeclaredEnvScan | null>();
     const providerKeysByTenant = new Map<string, ProviderKeyScan | null>();
     for (const tenant of enumeration.tenants) {
-      // The store over the file, exactly as the supervisor builds the child's
-      // env (#504): every check below asks what the child would hold, and after
-      // the store that is no longer what the `.env` alone says.
       const dotenv = readTenantDotenv(tenant.envPath);
       const store = readTenantSecretStore(tenant.slug, dataBase, dotenv);
       storeByTenant.set(tenant.id, store);
       const tenantEnv = { ...dotenv, ...store.values };
       dotenvByTenant.set(tenant.id, tenantEnv);
-      // A kind module that hangs on import would hold the whole sweep here, and
-      // this loop is serial by necessity — so it is the one place the deadline
-      // has to gate rather than race. A tenant past it reports `unknown` for
-      // the scan and still gets every other check.
       declaredEnvByTenant.set(
         tenant.id,
         deadline.expired()
@@ -2282,9 +2047,6 @@ export async function runDoctor(
           providerKeys: providerKeysByTenant.get(tenant.id) ?? null,
           path: tenant.dir,
           slug: tenant.slug,
-          // Per tenant, not per deployment: a fleet mixes arms whenever one
-          // tenant keeps its own PAT, and #157's per-installation approvals
-          // make that the normal state during any permission change.
           arm: resolveCredentialArm({ GH_TOKEN: own }, deps.env),
           token: credential.token,
           leased: credential.leased,
@@ -2294,8 +2056,6 @@ export async function runDoctor(
           inContainer,
           configPath: tenant.configPath,
           dataBase,
-          // The tenant's own `.env`, so a per-tenant PHOEBE_MERGED_LABEL (or
-          // any other overlay key) is checked as its engine child reads it.
           env: tenantEnv,
           secrets: storeByTenant.get(tenant.id) ?? { values: {}, path: null, shadowed: [] },
           git,
@@ -2310,12 +2070,7 @@ export async function runDoctor(
       });
     }
   } else if (rootConfig !== null && typeof rootConfig["repoSlug"] === "string") {
-    // Solo: the child inherits the supervisor's env, so the ambient token is
-    // the truth here (and only here) — same reasoning as verify-tenant-token.
     const slug = rootConfig["repoSlug"];
-    // Solo's store sits on the same data volume under the same slug. It is the
-    // only channel solo has — there is no tenant `.env` inside the container —
-    // so it is layered over the ambient env before anything is checked.
     const soloStore = readTenantSecretStore(slug, dataBase, env);
     const soloEnv: NodeJS.ProcessEnv = { ...deps.env, ...soloStore.values };
     const credential = tenantCredential({ own: nonEmpty(soloEnv["GH_TOKEN"]), slug, leases });
@@ -2323,8 +2078,6 @@ export async function runDoctor(
       await tenantRow({
         path: opts.configDir,
         slug,
-        // Solo: the ambient container env is this tenant's env-file, so it is
-        // what the declared keys are checked against.
         declaredEnv: deadline.expired()
           ? null
           : await scanDeclaredEnv({ configPath, env: soloEnv }),
@@ -2335,7 +2088,6 @@ export async function runDoctor(
               env: soloEnv,
               loginFile,
             }),
-        // Solo: the root is the tenant, so one env answers both halves.
         arm: resolveCredentialArm(soloEnv),
         token: credential.token,
         leased: credential.leased,
@@ -2352,8 +2104,6 @@ export async function runDoctor(
     );
   }
 
-  // The timer is unrefed, so a forgotten one cannot hold a process open — but
-  // a CLI run that ends by printing should not sit on one either.
   deadline.cancel();
   return buildDoctorReport(checks, tenants);
 }

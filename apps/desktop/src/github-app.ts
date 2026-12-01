@@ -1,19 +1,3 @@
-// Creating a GitHub App from the setup steps (contracts/github-app.ts).
-//
-// GitHub's manifest flow, end to end: a page on 127.0.0.1 that posts the
-// manifest to github.com, GitHub's one confirm page, a redirect back to the
-// same listener with a code, and one API call that trades the code for the
-// App's id and private key. The listener exists for the minutes the operator
-// is on GitHub and not a moment longer; it binds to loopback on a port the OS
-// picks, and it answers nothing but the two paths it is waiting for, with a
-// state it generated and checks.
-//
-// The private key lands in the deployment `.env` as `GH_APP_PRIVATE_KEY`, on
-// one line in double quotes with `\n` where the PEM has line breaks. Compose
-// expands those when it reads the file (checked against `docker compose
-// config`), so the bootstrapper sees the PEM as GitHub wrote it. The key
-// passes through this module on its way there and is held by nothing.
-
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { GithubAppCreated, GithubAppRequest, VerbIo } from "phoebe-agent/contracts";
@@ -178,7 +162,6 @@ export const serveOnLoopback: Serve = (handle) =>
     });
   });
 
-/** Whether `owner` is an organisation or a user, which decides where the manifest goes. */
 async function ownerKind(owner: string, fetchFn: typeof fetch): Promise<"Organization" | "User"> {
   try {
     const response = await fetchFn(`https://api.github.com/users/${encodeURIComponent(owner)}`, {
@@ -194,7 +177,6 @@ async function ownerKind(owner: string, fetchFn: typeof fetch): Promise<"Organiz
 
 const quiet: VerbIo = { stdout: () => undefined, stderr: () => undefined };
 
-/** Only one flow at a time: a second listener would be a second state nobody asked for. */
 let inFlight = false;
 
 /**
@@ -291,7 +273,6 @@ export async function createGithubApp(
   }
 }
 
-/** Trade the code for the App, and write what came back where it goes. */
 async function convert(
   code: string,
   request: GithubAppRequest,
@@ -311,9 +292,7 @@ async function convert(
     try {
       const body = (await response.json()) as { message?: unknown };
       if (typeof body.message === "string") message += `: ${body.message}`;
-    } catch {
-      // Nothing more to say than the status.
-    }
+    } catch {}
     throw new Error(`GitHub refused the code (${message})`);
   }
   const app = (await response.json()) as {

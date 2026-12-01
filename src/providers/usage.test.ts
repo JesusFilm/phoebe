@@ -9,7 +9,6 @@ import {
   meterCursorUsage,
 } from "./usage.ts";
 
-/** Feed a meter recorded stream lines, as `runAgent` does. */
 function metered(lines: readonly unknown[], meter = meterClaudeUsage()) {
   for (const line of lines) meter.observe(typeof line === "string" ? line : JSON.stringify(line));
   return meter.read();
@@ -119,7 +118,6 @@ describe("the Claude meter", () => {
     };
     const usage = metered([
       assistant("msg_1", { ...first, output_tokens: 1 }, [{ type: "text", text: "Looking" }]),
-      // The same message again, one content block per line, repeating its usage.
       assistant("msg_1", { ...first, output_tokens: 1 }, [toolUse("tu_1", "Bash")]),
       assistant(
         "msg_2",
@@ -156,7 +154,6 @@ describe("the Claude meter", () => {
   });
 });
 
-// Cursor's stream, as the 2026.11.22 bundle writes it (#915).
 const cursorUsage = (id: string, usage: Record<string, number>) => ({
   type: "usage",
   subtype: "model_call",
@@ -277,7 +274,6 @@ describe("the Cursor meter", () => {
           cacheReadTokens: 100,
           cacheWriteTokens: 20,
         }),
-        // A line repeated for one call counts once.
         cursorUsage("mc_1", {
           inputTokens: 10,
           outputTokens: 5,
@@ -334,7 +330,6 @@ describe("the Cursor meter", () => {
   });
 });
 
-// Codex's `exec --json` stream (#915).
 const codexItem = (event: string, id: string, item: Record<string, unknown>) => ({
   type: event,
   item: { id, ...item },

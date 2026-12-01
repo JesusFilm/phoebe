@@ -1,26 +1,3 @@
-// Tenant discovery — how `phoebe boot` finds what to supervise (#58/#91/#92).
-//
-// A deployment is workspace XOR solo, selected by the detection ladder (#83):
-// a root config with a `workspace` block → workspace mode; else solo.
-//
-//   solo        /etc/phoebe/phoebe.config.ts → one engine child, the config is
-//               the single tenant, run in place. The single-tenant fast-path:
-//               no scanning.
-//   workspace   children under the root that carry a root-level
-//               `phoebe.config.ts`; slug from that config's `repoSlug`.
-//               The root declaring `workspace` is never itself a tenant.
-//               Path is *not* owner/repo layout (#58 path↔slug validation
-//               does not apply). Origin is a best-effort cross-check (#92).
-//
-// In workspace mode the authoritative slug is the child's in-tree config (#85):
-// the `phoebe.config.ts` at its root, or the one in its asset dir when the root
-// is a pointer to it (#663, `governingConfigPath`).
-// Solo mode leaves the slug unknown to the supervisor (null).
-//
-// This module only *discovers* the current set. The reconcile diff (added /
-// removed / changed / held since last poll) and the child lifecycle live in
-// the supervisor (bootstrap/supervise-fleet.ts).
-
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
@@ -190,13 +167,11 @@ export function slugFromUrl(url: string): string | null {
   const raw = url.trim();
   if (raw.length === 0) return null;
 
-  // git@github.com:owner/repo.git  (also without .git)
   const scp = /^git@github\.com:([^/\s]+)\/([^/\s]+?)$/i.exec(raw);
   if (scp) {
     return normalizeGithubSlug(scp[1]!, scp[2]!);
   }
 
-  // https://github.com/owner/repo(.git) — credentials/port allowed via URL parse
   if (/^https?:\/\//i.test(raw)) {
     try {
       const parsed = new URL(raw);
@@ -248,7 +223,6 @@ function tenantDirId(configDir: string, dir: string): string {
   return isAbsolute(dir) ? normalize(dir) : resolve(configDir, dir);
 }
 
-/** Whether a loaded config declares a `repoSlug` worth using. */
 function declaresRepoSlug(config: Record<string, unknown>): boolean {
   const slug = config["repoSlug"];
   return typeof slug === "string" && slug.trim().length > 0;
@@ -274,18 +248,14 @@ function declaresRepoSlug(config: Record<string, unknown>): boolean {
  * standalone deployment — so none of them changes hands on an engine upgrade.
  */
 export function governingConfigPath(opts: {
-  /** The tenant's directory: where its root `phoebe.config.ts` is. */
   dir: string;
-  /** The root config's `configDir`, `"."` when it declares none. */
   configDir: string;
-  /** Whether the root config declares a `repoSlug` of its own. */
   rootDeclaresSlug: boolean;
   exists?: (path: string) => boolean;
 }): string {
   const rootConfigPath = join(opts.dir, TENANT_CONFIG_FILE);
   if (opts.rootDeclaresSlug || opts.configDir === DEFAULT_TENANT_CONFIG_DIR) return rootConfigPath;
   const candidate = join(opts.dir, opts.configDir, TENANT_CONFIG_FILE);
-  // A `configDir` spelled `./` or `sub/..` would name the root file itself.
   if (resolve(candidate) === resolve(rootConfigPath)) return rootConfigPath;
   return (opts.exists ?? existsSync)(candidate) ? candidate : rootConfigPath;
 }
@@ -314,14 +284,9 @@ function tenantAt(
   slug: string | null,
   configDirRel: string = DEFAULT_TENANT_CONFIG_DIR,
   declaredPath?: string,
-  /** The governing config, when it is not the one at `dir` (#663). */
   configPath?: string,
 ): DiscoveredTenant {
   const absDir = tenantDirId(configDir, dir);
-  // `configDirRel` relocates the tenant's asset dir (its `.env` + prompts) to a
-  // subdir of `dir` (#98), and with them the engine child's cwd,
-  // `dirname(envPath)`. The config stays at `dir` unless the caller found that
-  // the asset dir holds the governing one (`governingConfigPath`).
   const assetsDir =
     configDirRel === DEFAULT_TENANT_CONFIG_DIR ? absDir : join(absDir, configDirRel);
   return {
@@ -330,8 +295,6 @@ function tenantAt(
     dir: absDir,
     configPath: configPath ?? join(absDir, TENANT_CONFIG_FILE),
     envPath: join(assetsDir, TENANT_ENV_FILE),
-    // Declared-nothing is the default: the discovery walk overlays what the
-    // child config actually says (#199).
     gitIdentity: null,
     ...(declaredPath === undefined ? {} : { declaredPath }),
   };
@@ -418,14 +381,6 @@ export function diffFleet(
   return { added, removed, changed };
 }
 
-/**
- * Directory names (only) directly under `parent`. A missing `parent` (`ENOENT`)
- * is a real empty set; any *other* error (`EACCES` after a remount, `EMFILE`, …)
- * is unknown state and is re-thrown, never flattened to "no dirs". Flattening it
- * would make `discoverTenants` report zero tenants and the supervisor would drain
- * the entire fleet on a transient blip — the same conservatism `detectChange`
- * applies to an unreadable config.
- */
 function listDirs(parent: string): string[] {
   try {
     return readdirSync(parent, { withFileTypes: true })
@@ -437,10 +392,6 @@ function listDirs(parent: string): string[] {
   }
 }
 
-/**
- * The directory whose presence beside the deployment-root config used to select
- * the `repos/<owner>/<repo>/` layout removed in 0.4.0.
- */
 const REMOVED_REPOS_DIR = "repos";
 
 /**
@@ -494,10 +445,6 @@ export function discoverTenants(configDir: string): SoloDiscovery {
   return { mode: "solo", tenants: [tenantAt(configDir, configDir, null)] };
 }
 
-/**
- * Directory names that must never be walked as workspace children — package
- * nests, VCS metadata, and other hidden / tooling dirs (#82).
- */
 function shouldSkipWorkspaceDir(name: string): boolean {
   if (name === "node_modules" || name === ".git") return true;
   return name.startsWith(".");
@@ -580,8 +527,6 @@ export function isOutsideWorkspaceRoot(workspaceRoot: string, tenantDir: string)
   const dir = resolve(tenantDir);
   if (dir === root) return false;
   const rel = relative(root, dir);
-  // Only a parent-path segment means out of tree — an in-tree child may itself
-  // be named `..tenant`, whose relative path starts with ".." but stays inside.
   return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 }
 
@@ -649,20 +594,11 @@ export async function discoverWorkspaceTenants(
   const readOrigin = deps.readOriginUrl ?? readTenantOriginUrl;
   const tenants: DiscoveredTenant[] = [];
   const skipReasons = new Map<string, string>();
-  /** Held dir → config `repoSlug` discovery had already read (#140). */
   const recoveredSlugs = new Map<string, string>();
   const attempted = new Set<string>();
-  /** Fleet uniqueness: config `repoSlug` → first tenant dir. */
   const bySlug = new Map<string, string>();
-  /** Fleet uniqueness: transport-normalised origin slug → first tenant dir. */
   const byOriginSlug = new Map<string, string>();
 
-  // Which config governs the tenant at `dir`, and the `repoSlug` it declares
-  // (#663). The root's own slug is asked for first, and a root that has one
-  // governs itself — today's answer, for every tenant that had one. Only a root
-  // with none is a pointer. Its failure to produce a slug is swallowed for that
-  // reason alone: `loadConfigDir` has already loaded this file in this poll, so
-  // what is left to go wrong is the slug not being there, which is the question.
   const governed = async (
     dir: string,
     rootConfigPath: string,
@@ -683,8 +619,6 @@ export async function discoverWorkspaceTenants(
       own = "";
     }
     if (own.length > 0) return { configPath: rootConfigPath, slug: own };
-    // The relocation is declared once, in the pointer. A second `configDir` in
-    // the file it points at would be a second answer to where the `.env` is.
     const nested = deps.loadConfigDir
       ? (await deps.loadConfigDir(candidate)).trim()
       : DEFAULT_TENANT_CONFIG_DIR;
@@ -697,19 +631,11 @@ export async function discoverWorkspaceTenants(
     return { configPath: candidate, slug: (await deps.loadRepoSlug(candidate)).trim() };
   };
 
-  // `dir` is normalized to its absolute form up front: that path is the tenant's
-  // reconcile identity, so two spellings of one directory must not read as two
-  // tenants (#139). `declaredPath` is the explicit arm's spelling, diagnostics only.
   const consider = async (rawDir: string, declaredPath?: string): Promise<void> => {
     const dir = tenantDirId(configDir, rawDir);
     attempted.add(dir);
     const rootConfigPath = join(dir, TENANT_CONFIG_FILE);
     try {
-      // Asset-dir relocation (#98): the child's `configDir` (default "."), read
-      // from the config at its root and read first, because where the asset dir
-      // is decides which file the rest of this is read from (#663). A malformed
-      // value throws here and is caught below as skip-and-warn, exactly like a
-      // bad `repoSlug`.
       const tenantConfigDir = deps.loadConfigDir
         ? (await deps.loadConfigDir(rootConfigPath)).trim()
         : DEFAULT_TENANT_CONFIG_DIR;
@@ -721,10 +647,6 @@ export async function discoverWorkspaceTenants(
         return;
       }
 
-      // Fleet uniqueness maps first (#92): every successfully loaded child claims
-      // its config repoSlug, and every parseable GitHub origin claims that origin
-      // slug — even if the next step skip-and-warns a mismatch. Two checkouts of
-      // the same remote would race on one private clone target and must abort boot.
       const priorSlug = bySlug.get(slug);
       if (priorSlug !== undefined) {
         throw new DuplicateTenantSlugError(slug, priorSlug, dir);
@@ -742,22 +664,16 @@ export async function discoverWorkspaceTenants(
         byOriginSlug.set(originSlug, dir);
       }
 
-      // Best-effort origin cross-check: null / unparseable / non-GitHub → absent
-      // (admit on config authority). Present + mismatch → skip-and-warn.
       if (originSlug !== null && originSlug !== slug) {
         const reason =
           `origin slug "${originSlug}" does not match config repoSlug "${slug}" ` +
           `(config is authoritative; fix the checkout origin or the child's repoSlug)`;
         skipReasons.set(dir, reason);
-        // The config was readable, so `phoebe list` can still name this tenant
-        // and read its data dir / status.json (#140).
         recoveredSlugs.set(dir, slug);
         warnWorkspaceSkip(warn, dir, reason);
         return;
       }
 
-      // Commit attribution (#199), read from the governing config and malformed
-      // the same way: a throw here is caught below as skip-and-warn.
       const gitIdentity = deps.loadGitIdentity ? await deps.loadGitIdentity(configPath) : null;
       tenants.push({
         ...tenantAt(configDir, dir, slug, tenantConfigDir, declaredPath, configPath),
@@ -777,7 +693,6 @@ export async function discoverWorkspaceTenants(
       if (shouldSkipWorkspaceDir(name)) continue;
       const dir = join(parent, name);
       if (existsSync(join(dir, TENANT_CONFIG_FILE))) {
-        // Prune-at-first-hit: this dir is a tenant candidate, never descend.
         await consider(dir);
       } else {
         await walk(dir, remaining - 1);

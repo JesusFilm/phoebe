@@ -1,21 +1,3 @@
-// The provider key (#886): the one credential every pipeline needs and, until
-// now, the one nothing checked.
-//
-// `buildAgentEnv` forwards exactly one env var to an agent child, the one
-// `providerEnv[provider]` names. When that var is unset the child gets no key,
-// and the agent dies on its first unit with the CLI's own "Not logged in" — after
-// a boot and a doctor run that both looked healthy. This module answers the
-// question both of them now ask: for each kind a pipeline schedules, which
-// provider will it run on, and can that provider sign in?
-//
-// Presence only. Whether the key is *valid* is not cheap or certain to check, and a
-// gateway that ignores the value still needs it non-empty.
-//
-// One documented setup signs in with no key at all: Claude's on-disk login,
-// `~/.claude/.credentials.json` (docs/claude-subscription-auth.md, Approach B).
-// The agent child holds `HOME`, so the CLI finds that file, and a missing key
-// beside it is not a fault.
-
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -121,8 +103,6 @@ export function providerKeyUses(opts: {
   for (const { kind, label, config } of opts.kinds) {
     const { provider } = selectProviderForKind({ kind, env: opts.env, config });
     const key = config.providerEnv[provider];
-    // Grouped by provider *and* key: two pipelines can name different vars for
-    // one provider, and each var is its own finding.
     const id = `${provider}\0${key}`;
     const existing = uses.get(id);
     if (existing !== undefined) {

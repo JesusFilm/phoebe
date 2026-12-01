@@ -1,7 +1,3 @@
-// The sessions store (map #690, #696): round trip, atomic 0600 write, the
-// missing and malformed paths, lastSeenAt at 60 s resolution, expiry without a
-// sweep, and the tampered flag.
-
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -113,7 +109,6 @@ describe("expiry", () => {
     expect(store.counts(later)).toEqual({ active: 0, expired: 1 });
     expect(store.list(later)).toHaveLength(1);
     expect(isExpired(store.list(later)[0]!, later)).toBe(true);
-    // The next write: a fresh issue drops the expired row on the way to disk.
     store.issue({ ...ISSUE, label: "phone", deviceType: "mobile" }, later);
     expect(store.list(later).map((row) => row.label)).toEqual(["phone"]);
   });
@@ -134,7 +129,6 @@ describe("revocation", () => {
   });
 
   test("a revoke prunes against the clock it is handed, never the wall clock", () => {
-    // Every row here expired decades ago by the wall clock.
     const then = new Date("2000-01-01T00:00:00.000Z");
     const store = createSessions(tmp());
     const a = store.issue(ISSUE, then);
@@ -153,7 +147,6 @@ describe("tampered", () => {
     expect(store.tampered()).toBe(false);
     store.list(at(0));
     expect(store.tampered()).toBe(false);
-    // A child appends a row of its own choosing.
     const file = JSON.parse(readFileSync(sessionsPath(base), "utf8")) as { sessions: unknown[] };
     file.sessions.push({
       id: "forged",

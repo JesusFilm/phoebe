@@ -1,10 +1,3 @@
-// The deployment report's file half (#532): where it lives, when it is
-// rewritten, and what each section's stamp means.
-//
-// The interesting behaviour is all in `stampReport`, which is the rule "rewritten
-// on change" made precise: a pass clock that advances on its own is not a
-// change, and a section that did not move keeps the stamp it had.
-
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +13,6 @@ import {
 
 function draft(overrides: Partial<DeploymentDraft> = {}): DeploymentDraft {
   return {
-    // Null: no inventory has been taken. A test that wants the section passes one.
     secrets: null,
     identity: { name: "acme/widget", arm: "solo" },
     bootstrapper: {

@@ -1,22 +1,3 @@
-// The History tab (#931): one deployment's unit records, newest first, with
-// filters for pipeline, kind, outcome and model, and a drawer for one unit.
-// Variant D of the #919 prototype: the tab's table, and a side drawer rather
-// than a row that opens in place.
-//
-// Records are fetched on demand, a page at a time, through the reader the
-// deployment page hands down (history.ts). Every filter change asks again; the
-// tab never narrows a page it already holds. "Show more" asks for the page
-// after the last one, under the same filters.
-//
-// Export (#992) saves every unit the filters match as CSV or JSON Lines. It
-// walks the pages itself rather than saving the ones drawn, shows how far it
-// has got, and says how many rows it saved.
-//
-// A deployment with a tenant that declares the observer has a "Run observer"
-// button in the header (#938, run-observer.tsx). The run it starts lands here
-// like any unit; the tab asks again when the report shows it settled, and the
-// drawer links every `#N` in a unit's summary to the tenant's repo.
-
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   AgentRunRecord,
@@ -88,22 +69,11 @@ export function HistoryTab({
   observer,
   save = downloadFile,
 }: {
-  /** How this deployment's pages are read: the arm's own. */
   reader: HistoryReader;
-  /**
-   * What the reader reads, as a stable string. The reader itself may be a new
-   * function on every render; the tab asks again only when this or a filter moves.
-   */
   scope: string;
-  /** The report's cells, for the pipeline filter. */
   cells: readonly FleetCell[];
   now: Date;
-  /**
-   * The tenants that declare the observer, and how this arm starts a run
-   * (#938). Without it, or with no targets, the header has no button.
-   */
   observer?: { targets: readonly ObserverTarget[]; run: ObserveRunner };
-  /** How an export's file is saved; a download unless a test hands its own. */
   save?: SaveFile;
 }) {
   const [filters, setFilters] = useState<HistoryFilters>({});
@@ -119,15 +89,8 @@ export function HistoryTab({
   const [exported, setExported] = useState<ExportState>({ kind: "idle" });
   const readerRef = useRef(reader);
   readerRef.current = reader;
-  // Each ask carries a number, and only the latest one's answer is drawn: a
-  // slow page for the old filters must not land over the new filters' page.
   const asked = useRef(0);
 
-  /**
-   * Ask for one page and draw what came back, unless a newer ask has been made
-   * since. `after` is the page this one extends; without it the page replaces
-   * what was drawn.
-   */
   const ask = (after: Loaded | null): void => {
     const asking = after === null ? ++asked.current : asked.current;
     const current = (): boolean => asking === asked.current;
@@ -164,12 +127,8 @@ export function HistoryTab({
   const filterKey = JSON.stringify(filters);
   useEffect(() => {
     ask(null);
-    // `filters` is read through `filterKey`, which is what moves; `ask` reads
-    // the reader through a ref, so a new reader on a render asks nothing.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, filterKey, attempt]);
 
-  /** Walk every page under the filters as they stand now, then save the file. */
   const runExport = (): void => {
     const asFormat = format;
     setExported({ kind: "busy", written: 0, total: null });
@@ -334,7 +293,6 @@ export function HistoryTab({
   );
 }
 
-/** How far an export has got, how many rows it saved, or why it stopped. */
 function ExportStatus({ state }: { state: ExportState }) {
   switch (state.kind) {
     case "idle":
@@ -464,7 +422,6 @@ function Records({
   );
 }
 
-/** The matched totals in one line: counts, then cost by basis, never added together. */
 function Totals({ totals }: { totals: HistoryTotals }) {
   const unfinished = unfinishedOf(totals.byOutcome);
   const parts: ReactNode[] = [`${totals.units} unit${totals.units === 1 ? "" : "s"} match`];
@@ -658,10 +615,6 @@ export function UnitDrawer({
   );
 }
 
-/**
- * A unit's summary with each `#N` a link into the repo. `/issues/N` serves a
- * PR too, since GitHub redirects it. Without a repo the text stands as it is.
- */
 function Summary({ text, repo }: { text: string; repo: string | null }) {
   if (repo === null) return <>{text}</>;
   return (

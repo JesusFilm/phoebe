@@ -1,21 +1,3 @@
-// The guard on `phoebe-agent/contracts` (#528, map #497). The subpath's whole
-// promise is that a browser bundle can load it — an Electron renderer today, an
-// Expo bundle later — so the closure of everything it imports has to stay free
-// of Node built-ins and of engine code. Nothing enforces that at type-check
-// time: `import { readFileSync } from "node:fs"` type-checks perfectly and only
-// fails once someone runs the bundle. This test is the enforcement.
-//
-// Two rules, walked transitively from every file under src/contracts/:
-//
-//  1. No file in the closure imports a Node built-in, in any form — a type-only
-//     import of `node:fs` would still put @types/node in a consumer's way.
-//  2. No file under src/contracts/ reaches outside the directory for a value.
-//     Type imports may cross the line, and when they do the file they name
-//     joins the closure and answers to rule 1 in turn.
-//
-// A type that trips the guard is a type that belongs in contracts. Moving it is
-// the fix, and the point of the directory.
-
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
@@ -28,29 +10,14 @@ const BUILTINS = new Set([...builtinModules, ...builtinModules.map((name) => `no
 
 type ImportSite = { specifier: string; typeOnly: boolean };
 
-/** `import ... from "x"` / `export ... from "x"`, single- or multi-line. */
 const FROM_STATEMENT = /^[ \t]*(import|export)\b([\s\S]*?)\bfrom[ \t]*["']([^"']+)["']/gm;
-/** `import "x"` — a side-effect import, always a runtime edge. */
 const SIDE_EFFECT_IMPORT = /^[ \t]*import[ \t]*["']([^"']+)["']/gm;
-/** `import("x")` — likewise. */
 const DYNAMIC_IMPORT = /\bimport[ \t]*\([ \t]*["']([^"']+)["']/g;
 
-/**
- * Blank out comments so prose that happens to read like an import statement —
- * this file's own header, for one — never counts as an edge. Coarse on purpose:
- * it can chew a `//` inside a string literal, which at worst hides nothing,
- * since imports sit on lines of their own.
- */
 function stripComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
 }
 
-/**
- * A clause is type-only either wholesale (`import type { A } from "x"`) or by
- * every named specifier carrying its own inline `type` modifier
- * (`import { type A, type B } from "x"`) — a mix of `{ type A, B }` still
- * imports a value and answers to rule 2.
- */
 function isTypeOnlyClause(clause: string): boolean {
   if (/^\s*type\b/.test(clause)) return true;
   const named = clause.match(/\{([\s\S]*)\}/);
@@ -112,11 +79,6 @@ export function violationsIn(file: string, source: string): string[] {
   return found;
 }
 
-/**
- * TypeScript, and the `.mjs` files that hold the subpath's runtime code (the
- * history export's mapping): an installed consumer loads those, so they answer
- * to both rules too.
- */
 function isSource(name: string): boolean {
   return name.endsWith(".ts") || name.endsWith(".mjs");
 }
@@ -131,7 +93,6 @@ function sourceFilesUnder(dir: string): string[] {
   return files;
 }
 
-/** Resolve a relative specifier the way the bundler will, `.ts` extensions and all. */
 function resolveSpecifier(from: string, specifier: string): string | null {
   const base = resolve(dirname(from), specifier);
   for (const candidate of [base, `${base}.ts`, join(base, "index.ts")]) {
@@ -140,7 +101,6 @@ function resolveSpecifier(from: string, specifier: string): string | null {
   return null;
 }
 
-/** Every file a bundle of contracts would pull in, contracts' own files included. */
 function closure(): { files: string[]; unresolved: string[] } {
   const seen = new Set<string>();
   const unresolved: string[] = [];

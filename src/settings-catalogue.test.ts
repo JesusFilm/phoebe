@@ -1,11 +1,3 @@
-// The catalogue's own invariants, and the guard that keeps them true (#530).
-//
-// The interesting test here is the last one: it walks every shipped source file
-// and fails on a `PHOEBE_*` name that is neither catalogued nor listed as a
-// deployment fact. That is what makes the catalogue *the* registry rather than
-// one more list beside the code — a new ad-hoc `process.env["PHOEBE_…"]` read
-// cannot land without either an entry or a deliberate "this is not a setting".
-
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
@@ -68,9 +60,6 @@ describe("the catalogue", () => {
   });
 
   test("the derived name is the convention every non-overridden entry follows", () => {
-    // `PHOEBE_BASE` is the one entry whose name predates the convention and is
-    // kept because an operator's `.env` holds it. The bench kind's options take
-    // the per-kind convention instead, because their block sits under a pipeline.
     const overridden = SETTINGS.filter((entry) => entry.env !== deriveEnvName(entry.path));
     expect(overridden.map((entry) => entry.env)).toEqual([
       "PHOEBE_BASE",
@@ -123,7 +112,6 @@ describe("the catalogue", () => {
     const entry = settingAt("prScope");
     expect(entry.listAlternative).toBe(true);
     expect(entry.listPrefillFrom).toBe("branchPrefix");
-    // Env takes the enum and nothing else, at either depth.
     expect(entry.values).toEqual(["phoebe", "all"]);
     expect(kindEnvNames(entry, "checks")).toEqual(["PHOEBE_CHECKS_PR_SCOPE"]);
   });
@@ -181,10 +169,8 @@ describe("the catalogue", () => {
     expect(global).toContain("PHOEBE_AGENT");
     expect(global).toContain("PHOEBE_POLL_INTERVAL_MS");
     expect(global).toContain("PHOEBE_ISSUES_RUN_TIMEOUT_MS");
-    // Tenant identity: one deployment-wide value would rewrite every tenant.
     expect(global).not.toContain("PHOEBE_REPO_SLUG");
     expect(global).not.toContain("PHOEBE_READY_LABEL");
-    // A bootstrapper knob is read by boot itself and never handed to a child.
     expect(global).not.toContain("PHOEBE_DEPLOYMENT_SLOT_CAP");
   });
 
@@ -252,9 +238,6 @@ describe("assertNoEnvNameCollisions", () => {
   });
 });
 
-// --- The guard: no PHOEBE_* read bypasses the catalogue ---------------------
-
-/** Every shipped (non-test) source file under the given roots. */
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
     const path = join(dir, name);
@@ -265,6 +248,14 @@ function sourceFiles(dir: string, out: string[] = []): string[] {
     }
   }
   return out;
+}
+
+const REGEX_PRECEDER = /^[(,=:[!&|?{};+\-*%<>~^]?$/;
+
+function previousNonSpace(source: string, index: number): string {
+  let i = index - 1;
+  while (i >= 0 && /\s/.test(source[i]!)) i--;
+  return i >= 0 ? source[i]! : "";
 }
 
 /**
@@ -288,6 +279,18 @@ export function stringLiterals(source: string): string[] {
       i += 2;
       continue;
     }
+    if (char === "/" && REGEX_PRECEDER.test(previousNonSpace(source, i))) {
+      i++;
+      let inClass = false;
+      while (i < source.length && source[i] !== "\n" && (inClass || source[i] !== "/")) {
+        if (source[i] === "\\") i++;
+        else if (source[i] === "[") inClass = true;
+        else if (source[i] === "]") inClass = false;
+        i++;
+      }
+      i++;
+      continue;
+    }
     if (char === '"' || char === "'" || char === "`") {
       const quote = char;
       i++;
@@ -298,8 +301,6 @@ export function stringLiterals(source: string): string[] {
           i += 2;
           continue;
         }
-        // An interpolated expression is code, not text — `${PHOEBE_FOO}` names
-        // a local constant and says nothing about the environment.
         if (quote === "`" && source[i] === "$" && source[i + 1] === "{") {
           let depth = 1;
           i += 2;
@@ -327,7 +328,6 @@ describe("every PHOEBE_* name in the tree", () => {
   const files = ["src", "bootstrap", "kinds"].flatMap((dir) => sourceFiles(join(repoRoot, dir)));
 
   test("scans a meaningful number of files", () => {
-    // A broken walk that found nothing would pass the guard vacuously.
     expect(files.length).toBeGreaterThan(50);
   });
 

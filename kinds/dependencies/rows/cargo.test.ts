@@ -1,10 +1,3 @@
-// The Cargo row, replayed against output recorded from cargo 1.99.1 and
-// cargo-audit 0.22.2 (fixtures/cargo-*.json): a virtual workspace of two
-// members and a single crate. The resolve graph keeps only the members' full
-// package records, and the audit drops advisory descriptions, which the row
-// does not read. The manifests are JSON strings in the fixture rather than
-// Cargo.toml files, so no dependency bot picks up their deliberately old crates.
-
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -68,25 +61,19 @@ describe("cargo row", () => {
     expect(listed).toEqual({
       ok: true,
       value: [
-        // Each member resolves its own itoa: `"1"` in app, `"0.4"` in util.
         { package: "itoa", current: "1.0.18", depType: "prod", workspace: app },
-        // An optional dependency is still in [dependencies].
         { package: "log", current: "0.4.14", depType: "prod", workspace: app },
         { package: "regex", current: "1.5.4", depType: "prod", workspace: app },
-        // `semver-crate = { package = "semver" }` lists the crate it renames.
         { package: "semver", current: "1.0.0", depType: "prod", workspace: app },
-        // `smallvec = { workspace = true }` lists in the member that inherits it.
         { package: "smallvec", current: "1.6.0", depType: "prod", workspace: app },
         { package: "tempfile", current: "3.3.0", depType: "dev", workspace: app },
         { package: "cc", current: "1.0.73", depType: "prod", workspace: app },
         { package: "itoa", current: "0.4.8", depType: "prod", workspace: util },
         { package: "regex", current: "1.5.4", depType: "prod", workspace: util },
         { package: "smallvec", current: "1.6.0", depType: "prod", workspace: util },
-        // From `[target.'cfg(unix)'.dependencies]`.
         { package: "libc", current: "0.2.150", depType: "prod", workspace: util },
       ],
     });
-    // app's `util = { path = "../util" }` is a sibling, not a crates.io crate.
     expect(logged).toEqual([]);
   });
 
@@ -101,13 +88,11 @@ describe("cargo row", () => {
           version: "1.5.4",
           advisory: { id: "RUSTSEC-2022-0013", severity: "high", fixedIn: "1.5.5" },
         },
-        // Transitive, through tempfile, and with no CVSS vector.
         {
           package: "remove_dir_all",
           version: "0.5.3",
           advisory: { id: "RUSTSEC-2023-0018", severity: "moderate", fixedIn: "0.8.0" },
         },
-        // Patched `>=0.6.14, <1.0.0` or `>=1.6.1`: the fix past 1.6.0 is 1.6.1.
         {
           package: "smallvec",
           version: "1.6.0",
@@ -175,7 +160,6 @@ describe("finding Cargo projects", () => {
       const at = relative(checkout, cwd);
       calls.push(`${at || "."}$ ${command} ${args.join(" ")}`);
       if (args[0] === "--version") return { ok: true, code: 0, stdout: "cargo 1.99.1\n" };
-      // Run in crates/a, cargo still finds the workspace above it.
       return { ok: true, code: 0, stdout: metadata(checkout, "", ["crates/a"]) };
     };
     const manifests = await cargoRow({ run, log: () => {} }).detect(checkout);
@@ -207,7 +191,6 @@ describe("finding Cargo projects", () => {
     expect(logged).toEqual([
       "cargo row: cargo is not installed; 2 project(s) left to the agent fallback.",
     ]);
-    // The source marks its answer partial on this, so nothing is retired off it (#898).
     expect(incomplete).toBe(1);
   });
 

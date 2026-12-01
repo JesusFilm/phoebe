@@ -1,21 +1,3 @@
-// The settings a config form can offer, read off a config's source.
-//
-// A workspace root and a tenant are two different configs. The root says which
-// engine runs, where the fleet is and where Phoebe reports its own faults, and
-// nothing else in it is read; a tenant says what one repository's work looks
-// like. So the form over each is its own list, and a solo install, whose one
-// config is both, gets both.
-//
-// A tenant's rows are the settings catalogue's (src/settings-catalogue.ts):
-// every setting a file can carry at the top of the config. The deployment's are
-// the handful of leaves a root holds. Two of its blocks are closed to `config
-// set`, so their rows are shown and not offered for change, with the reason.
-//
-// Read as source, never loaded, for the reason install-facts.ts gives: loading a
-// config runs the operator's TypeScript in the companion's own process. So a
-// value that is not a plain literal is handed over as it is written, and the
-// form shows it without offering to replace it.
-
 import type { ConfigFieldFacts } from "phoebe-agent/contracts";
 import { DEFAULT_ENGINE_REPO } from "../../../bootstrap/engine-source.ts";
 import { editConfigGetFieldAt } from "../../../src/config-handle.ts";
@@ -38,24 +20,10 @@ type Row = Pick<
   | "listAlternative"
 > & {
   fallback?: string | number | boolean;
-  /**
-   * The config path a fresh list for this row starts from (#655), straight off
-   * the catalogue. Resolved against the file being read, so the prefill is this
-   * config's value and not the shipped default when the file states one.
-   */
   prefillFrom?: string;
-  /**
-   * Report this row as computed when its block is not a plain object literal,
-   * rather than leaving it out. For a row whose absence would read as "the
-   * default applies", which a computed block does not say.
-   */
   computedWithBlock?: true;
 };
 
-/**
- * What a text box is worth offering before anything is typed. Not a closed set:
- * a model name the provider gained yesterday is as good as any here.
- */
 const SUGGESTIONS: Readonly<Record<string, readonly string[]>> = {
   model: Object.values(CONFIG_DEFAULTS.defaultModels),
   effort: ["low", "medium", "high", "xhigh", "max"],
@@ -70,7 +38,6 @@ export const LOCAL_OPEN_PATHS: readonly string[] = ["engine.source", "engine.rep
 
 const FLEET_LOCK = "The fleet declaration is a git edit.";
 
-/** What a root config says about the deployment, in the order the template writes it. */
 const DEPLOYMENT_ROWS: readonly Row[] = [
   {
     path: "engine.source",
@@ -86,14 +53,12 @@ const DEPLOYMENT_ROWS: readonly Row[] = [
     suggestions: [DEFAULT_ENGINE_REPO],
     fallback: DEFAULT_ENGINE_REPO,
   },
-  // Saved through `upgrade`, so the new ref's migrations run with the move.
   { path: "engine.ref", scope: "deployment", type: "string", fallback: "main", via: "upgrade" },
   { path: "reporting.maintainers", scope: "deployment", type: "boolean", fallback: false },
   { path: "reporting.dsn", scope: "deployment", type: "string" },
   { path: "reporting.includeRef", scope: "deployment", type: "boolean", fallback: false },
 ];
 
-/** The fleet's own rows, which only a workspace root has. */
 const FLEET_ROWS: readonly Row[] = [
   {
     path: "workspace.depth",
@@ -105,7 +70,6 @@ const FLEET_ROWS: readonly Row[] = [
   { path: "workspace.tenants", scope: "deployment", type: "string", locked: FLEET_LOCK },
 ];
 
-/** The catalogue's settings a tenant's form offers: a file field, at the top of the config. */
 const TENANT_ROWS: readonly Row[] = SETTINGS.filter(
   (setting) => setting.envOnly !== true && !setting.path.includes("."),
 ).map((setting) => {
@@ -127,13 +91,6 @@ const TENANT_ROWS: readonly Row[] = SETTINGS.filter(
   };
 });
 
-/**
- * Which env var each provider's key is read from, where the file overrides the
- * default. Not a catalogue setting, so `config set` does not write it; it is
- * read so the setup steps save a key under the name the agent will look for
- * (a subscription token repoints `providerEnv.claude`). Locked, so a file that
- * leaves it alone gets no row.
- */
 const PROVIDER_ENV_ROWS: readonly Row[] = Object.entries(CONFIG_DEFAULTS.providerEnv).map(
   ([provider, key]) => ({
     path: `providerEnv.${provider}`,
@@ -145,17 +102,8 @@ const PROVIDER_ENV_ROWS: readonly Row[] = Object.entries(CONFIG_DEFAULTS.provide
   }),
 );
 
-/**
- * What a fresh list on this row starts from: the value the file states at the
- * path the catalogue named, else that path's shipped default. Empty when
- * neither is a string, which leaves the box empty rather than prefilled with a
- * guess.
- */
 function listPrefillOf(source: string, prefillFrom: string): readonly string[] {
   const read = editConfigGetFieldAt(source, prefillFrom.split("."));
-  // The default stands in only for a field the file leaves out. A computed one
-  // (`branchPrefix: process.env.PREFIX!`) has a value this cannot read, and the
-  // shipped default would be a guess at it.
   const value =
     read.ok && read.found
       ? read.literal
@@ -183,8 +131,6 @@ export function configFieldsOf(
   offer: { engineRefs?: readonly string[] } = {},
 ): ConfigFieldFacts[] {
   const fields: ConfigFieldFacts[] = [];
-  // The refs worth offering are the caller's to know: the tip, and the release
-  // this companion is. Any branch, tag or commit can still be typed.
   const engineRefs = offer.engineRefs ?? ["main"];
   for (const { fallback, prefillFrom, computedWithBlock, ...declared } of ROWS[role]) {
     const withRefs =
@@ -195,11 +141,7 @@ export function configFieldsOf(
         : { ...withRefs, listPrefill: listPrefillOf(source, prefillFrom) };
     const read = editConfigGetFieldAt(source, row.path.split("."));
     if (!read.ok) {
-      // The file itself does not parse: no form. A block that is computed is
-      // only that block's rows gone, and the rest of the form stands.
       if (!row.path.includes(".")) return [];
-      // `providerEnv: base` says nothing about `providerEnv.claude` either way,
-      // so it is the block as written, not a field the file leaves out.
       const block = computedWithBlock
         ? editConfigGetFieldAt(source, [row.path.split(".")[0]!])
         : null;

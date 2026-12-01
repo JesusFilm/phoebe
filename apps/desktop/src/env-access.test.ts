@@ -2,7 +2,6 @@ import { describe, expect, test } from "vite-plus/test";
 import type { CommandRunner } from "../../../src/deployment-compose.ts";
 import { accessOf, CONTAINER_UID, grantEnvAccess, probeEnvAccess } from "./env-access.ts";
 
-/** A runner that answers with `stdout` and remembers what it was asked. */
 function runner(stdout: string) {
   const asked: { file: string; args: readonly string[] }[] = [];
   const run: CommandRunner = (spec) => {
@@ -44,7 +43,6 @@ describe("asking about a workspace's tenants", () => {
     expect(asked).toHaveLength(1);
     expect(asked[0]!.file).toBe("wsl.exe");
     expect(asked[0]!.args.slice(0, 4)).toEqual(["-d", "archlinux", "--exec", "sh"]);
-    // The files go in as the distro knows them.
     expect(asked[0]!.args).toContain("/home/mike/development/youtube-studio/.phoebe/.env");
     expect(answers.get(files[0]!)).toBe("readable");
     expect(answers.get(files[1]!)).toBe("unreadable");
@@ -89,7 +87,6 @@ describe("letting the container read one", () => {
     expect(
       await grantEnvAccess(WSL, `${WSL}\\a\\.env`, { runner: acl.run, platform: "win32" }),
     ).toBe("acl");
-    // The grant names the container's user and the one file.
     expect(acl.asked[0]!.args.join(" ")).toContain(`u:${CONTAINER_UID}:r`);
     expect(acl.asked[0]!.args).toContain("/home/mike/development/a/.env");
 

@@ -1,13 +1,3 @@
-// Checking a GitHub token against its repo (contracts/github-token.ts).
-//
-// The probes are scripts/token-probe-lib.mjs's, imported rather than copied:
-// one table of six, each a request whose status code says granted or missing
-// and whose write half aims at a target that does not exist, so nothing here
-// mutates the repo. What this module adds is the shape the window renders and
-// three rules the script has in its driver: a bound on each probe, a 403 that
-// the body or headers say is not about permissions reads `unknown`, and a
-// classic token's `workflow` scope is read off the header, not probed.
-
 import type { GithubGrant, GithubGrantId, GithubTokenVerdict } from "phoebe-agent/contracts";
 import {
   classifyProbe,
@@ -96,17 +86,12 @@ async function runProbe(
     try {
       const body = (await response.json()) as { message?: unknown };
       if (typeof body.message === "string") message = body.message;
-    } catch {
-      // A body that is not JSON says nothing the status did not.
-    }
+    } catch {}
     const state = classifyProbe(probe, response.status, {
       ...(message === undefined ? {} : { message }),
       ssoHeader: response.headers.get("x-github-sso"),
       rateLimitRemaining: response.headers.get("x-ratelimit-remaining"),
     }) as GithubGrant["state"];
-    // A classic or OAuth token answers the workflows probe 404 whether or not
-    // it may change workflow files, so the status proves nothing there. Its
-    // scopes say it outright, and they come back on the same response.
     const scopes = parseScopes(response.headers.get("x-oauth-scopes")) as string[] | null;
     if (
       probe.id === "workflows" &&

@@ -1,7 +1,3 @@
-// The lease's grammar (#418/#423): how a reason string is written, how the owner
-// is read back out of it at both grains, and how git's porcelain listing is
-// parsed.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   formatLeaseReason,
@@ -19,9 +15,6 @@ describe("formatLeaseReason", () => {
   });
 });
 
-// The unit grain (#423): what a unit compares its own lease against before it
-// takes a tree apart. A sibling unit of this very pipeline is as much someone
-// else as another pipeline is.
 describe("leaseHolder", () => {
   test("reads the whole owner, unit segment included", () => {
     expect(leaseHolder("pipeline=work#issues:issue%3A88 pid=42")).toBe("work#issues:issue%3A88");
@@ -43,9 +36,6 @@ describe("leasePipeline", () => {
     expect(leasePipeline("pipeline=intake pid=7")).toBe("intake");
   });
 
-  // The owner is `<pipeline>#<kind>:<ref>` since #423. The boot-time break
-  // reads only the pipeline segment, so it keeps clearing its own leases
-  // without being taught that units exist — and so will the stale-state sweep.
   test("reads only the pipeline segment of a unit-keyed owner", () => {
     expect(leasePipeline("pipeline=work#issues:issue%3A88 pid=42")).toBe("work");
     expect(leasePipeline("pipeline=intake#conflicts:pr%3A12 pid=9")).toBe("intake");
@@ -87,8 +77,6 @@ describe("parseWorktreeList", () => {
     ]);
   });
 
-  // A bare `git worktree lock` is still a lock. Reading it as unlocked would
-  // send the engine straight into the removal the lock exists to prevent.
   test("a lock with no reason is locked, not unlocked", () => {
     const [, , bare] = parseWorktreeList(porcelain);
     expect(bare?.reason).toBe("");

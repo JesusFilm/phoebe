@@ -1,8 +1,3 @@
-// The drain latch that turns a SIGTERM into a graceful "finish the current work
-// unit, then stop" for the persistent engine loop. Exercised through an injected
-// EventEmitter so the latch and its interruptible wait are tested without
-// sending real process signals.
-
 import { EventEmitter } from "node:events";
 import { describe, expect, test } from "vite-plus/test";
 import { installDrainSignal } from "./drain.ts";
@@ -44,7 +39,6 @@ describe("installDrainSignal", () => {
     const emitter = new EventEmitter();
     const drain = installDrainSignal(emitter, ["SIGTERM"]);
     emitter.emit("SIGTERM");
-    // A huge timeout would hang the test if wait() did not short-circuit.
     await drain.wait(60_000);
     drain.dispose();
   });
@@ -54,7 +48,7 @@ describe("installDrainSignal", () => {
     const drain = installDrainSignal(emitter, ["SIGTERM"]);
     const waited = drain.wait(60_000);
     emitter.emit("SIGTERM");
-    await waited; // resolves without sleeping out the 60s
+    await waited;
     expect(drain.requested).toBe(true);
     drain.dispose();
   });
@@ -67,9 +61,6 @@ describe("installDrainSignal", () => {
     drain.dispose();
   });
 
-  // The engine loop races a poll sleep against its in-flight units settling
-  // (#422), so it abandons waits it no longer cares about. An abandoned wait
-  // timing out must not take the live one's wake-up with it.
   test("an abandoned wait timing out still leaves a later wait wakeable", async () => {
     const emitter = new EventEmitter();
     const drain = installDrainSignal(emitter, ["SIGTERM"]);
@@ -78,7 +69,7 @@ describe("installDrainSignal", () => {
     await abandoned;
 
     emitter.emit("SIGTERM");
-    await live; // resolves without sleeping out the 60s
+    await live;
     expect(drain.requested).toBe(true);
     drain.dispose();
   });

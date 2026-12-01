@@ -1,37 +1,3 @@
-// Bootstrapper-only `gitIdentity` reader (#199).
-//
-// Mirrors `config-dir.ts` / `engine-source.ts` / `workspace-source.ts`:
-// `gitIdentity` is a bootstrapper concern the engine never reads
-// (`resolveConfig` drops it, the same as `engine`/`workspace`/`configDir`). It
-// declares how a repo's commits are attributed — "how should this repo's
-// commits be signed?" is a property of the repo, not of whichever deployment
-// happens to supervise it, so a `.env`-only answer means every deployment that
-// adopts the repo has to re-state it.
-//
-// **The precedence ladder** (#161's objection, answered). With this field there
-// are three channels; later wins:
-//
-//   1. the deployment-global base (`ENGINE_CHILD_BASE_KEYS` — the supervisor's
-//      own `GIT_*`, shared by every tenant it supervises)
-//   2. the App-mode bot fallback (`mintedEnv`, #161)
-//   3. **`gitIdentity`** — this repo's own declaration
-//   4. the tenant's co-located `.env` — this deployment's statement about
-//      *this* tenant
-//
-// One sentence: the config field outranks everything said deployment-wide and
-// is outranked by anything said about this tenant specifically. So no existing
-// deployment's attribution moves — a `.env` that sets `GIT_AUTHOR_*` today still
-// wins tomorrow — and a repo that declares nothing behaves byte-for-byte as it
-// does now.
-//
-// Solo collapses channels 1 and 4 into one: the container's env *is* the single
-// tenant's env-file, so it wins and the config only fills the gaps
-// ({@link fillGitIdentityGaps}). That is the same rule read from the other end.
-//
-// Both halves are required. #161 established that the email must be *exact* for
-// GitHub's commit→account linkage, so a name-only field would be a trap: it
-// would look like it worked and quietly attribute nothing.
-
 /** A repo's declared commit attribution. Both halves, always. */
 export type GitIdentity = { name: string; email: string };
 
@@ -62,9 +28,6 @@ export function validateGitIdentityField(value: unknown): GitIdentity {
     fail("needs a non-empty `email`", email);
   }
   const trimmedEmail = email.trim();
-  // Deliberately shallow: enough to catch a name pasted into the email slot or
-  // a `Name <addr>` mash-up, not an RFC validator. GitHub is the real authority
-  // on whether an address links to an account.
   if (!/^[^\s@]+@[^\s@]+$/.test(trimmedEmail)) {
     fail("`email` must be a bare address like `12345+login@users.noreply.github.com`", email);
   }
