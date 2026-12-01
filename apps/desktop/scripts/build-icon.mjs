@@ -238,11 +238,13 @@ function packIcns(frames) {
   return Buffer.concat([header, ...chunks]);
 }
 
+function keepRunningWhenWindowsClose() {}
+
 async function build() {
   const { app } = electron;
   app.commandLine.appendSwitch("force-device-scale-factor", "1");
   await app.whenReady();
-  app.on("window-all-closed", () => {});
+  app.on("window-all-closed", keepRunningWhenWindowsClose);
 
   await mkdir(outDir, { recursive: true });
   await mkdir(consolePublicDir, { recursive: true });
