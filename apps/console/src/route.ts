@@ -1,13 +1,3 @@
-// Where the console is, as one value read off the URL hash.
-//
-// The hash, not the path. The bundle is loaded from a custom scheme in the
-// companion (#522 §4), and a hash router needs nothing from whatever serves it:
-// it works identically off a `file://` document.
-//
-// Parsing is total: anything that is not a route this console answers reads as
-// home. A console that threw on a hand-typed hash would be a blank page where a
-// wrong URL should be a wrong page.
-
 import type { DeploymentTab } from "./tabs.ts";
 
 /**
@@ -22,13 +12,6 @@ export type Route =
   | { page: "settings" }
   | { page: "stats" }
   | { page: "setup" }
-  /**
-   * `console` is the remote's console (console-view.tsx), `#/r/<id>/console`:
-   * the view the rail opens, as it opens a local install's; the tabbed page
-   * is behind the gear, as a local install's is. `tenant` is a workspace
-   * child's slug, `#/r/<id>/console/<slug>`: the console on that tenant's
-   * lines, as a local workspace child's row opens it.
-   */
   | {
       page: "remote";
       deploymentId: string;

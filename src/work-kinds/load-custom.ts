@@ -1,14 +1,3 @@
-// Loading a tenant's custom work kinds (#350, flattened by #465): resolve each
-// non-built-in `kinds.<name>` entry — inline definition, path string, or a
-// `{ path, ...knobs, ...options }` block — into a definition, then assemble
-// the registry. Path modules load with the same dynamic-import machinery as the
-// config itself (native Node type-stripping), resolved against the config
-// file's directory — or, for a `phoebe-agent/` path, against the engine root:
-// that prefix is how a tenant declares a **catalog kind** (#473), a kind that
-// ships in the engine checkout and registers only on declaration. Editing a
-// kind module requires a restart: the reconcile watch fingerprints the config
-// file only (documented v1 limitation).
-
 import { statSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -42,9 +31,7 @@ export function resolveKindModulePath(modulePath: string, configDir: string): st
   const inCatalog = resolvePath(ENGINE_ROOT, modulePath.slice(CATALOG_KIND_PREFIX.length));
   try {
     if (statSync(inCatalog).isDirectory()) return join(inCatalog, "index.ts");
-  } catch {
-    // Absent: let the import below fail with the resolved path in its message.
-  }
+  } catch {}
   return inCatalog;
 }
 
@@ -72,10 +59,6 @@ async function importKindModule(
         `or a \`(config) => definition\` factory.`,
     );
   }
-  // A factory — the same shape the built-in modules use — gets the resolved
-  // config and, second, the block's options, so a kind can validate its options
-  // at registration and fail the boot (or `phoebe pipelines`) loudly rather
-  // than mid-unit. A plain object is the definition itself.
   return typeof exported === "function"
     ? ((
         exported as (

@@ -1,7 +1,3 @@
-// The engine's side of the report rail (#532): three fire-and-forget messages, a
-// null client when nothing is supervising, and a send that can never take the
-// engine down.
-
 import { describe, expect, test } from "vite-plus/test";
 import { createReportClient, REPORT_PASS, REPORT_RECORD, REPORT_STATUS } from "./report-client.ts";
 import type { StatusSnapshot } from "./contracts/status-snapshot.ts";

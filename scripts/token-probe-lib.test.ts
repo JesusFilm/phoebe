@@ -1,7 +1,3 @@
-// Tests for the pure half of the tenant-token verifier (#154, #214) — the
-// judgement calls the driver reports, exercised without a live GitHub token or
-// App key.
-
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -105,8 +101,6 @@ describe("PERMISSION_PROBES", () => {
     expect(writes.length).toBeGreaterThan(0);
     for (const probe of writes) {
       const path = probe.path("owner/repo");
-      // Either an issue/PR number far above any real one, or a ref creation
-      // whose sha is the all-zero (non-existent) object.
       const absentTarget = /\/(issues|pulls)\/9{7,}$/.test(path);
       const bogusSha = probe.body?.sha !== undefined && /^0{40}$/.test(probe.body.sha);
       expect(absentTarget || bogusSha).toBe(true);
@@ -114,15 +108,10 @@ describe("PERMISSION_PROBES", () => {
   });
 
   it("reads a permission refusal as missing and an absent resource as granted", () => {
-    // Verified against a live token, 2026-08-10: on a repo the token can write,
-    // PATCH issues/999999999 → 404, PATCH pulls/999999999 → 404, POST git/refs
-    // with an all-zero sha → 422 "Object does not exist" (and no ref created).
     expect(classifyProbe(byId.get("issues")!, 404)).toBe("granted");
     expect(classifyProbe(byId.get("pull_requests")!, 404)).toBe("granted");
     expect(classifyProbe(byId.get("contents")!, 422)).toBe("granted");
     expect(classifyProbe(byId.get("actions")!, 200)).toBe("granted");
-    // Observed 2026-11-12 with a token that may change workflow files: DELETE
-    // of the absent workflow file on the absent branch → 404 "Branch … not found".
     expect(classifyProbe(byId.get("workflows")!, 404)).toBe("granted");
     for (const probe of PERMISSION_PROBES) {
       if (probe.id === "metadata") continue;
@@ -247,17 +236,12 @@ describe("describeExpiry", () => {
   });
 
   it("accepts a numeric UTC offset and an ISO `Z`, not just the ` UTC` suffix", () => {
-    // `+0500` is 5 hours ahead, so the instant is 04:00Z.
     expect(describeExpiry("2026-09-30 09:00:00 +0500", now)!.iso).toBe("2026-09-30T04:00:00.000Z");
     expect(describeExpiry("2026-09-30 09:00:00 +05:00", now)!.iso).toBe("2026-09-30T04:00:00.000Z");
     expect(describeExpiry("2026-09-30 09:00:00 -0500", now)!.iso).toBe("2026-09-30T14:00:00.000Z");
     expect(describeExpiry("2026-09-30T09:00:00Z", now)!.iso).toBe("2026-09-30T09:00:00.000Z");
   });
 
-  // An absent header means "never expires". A header we cannot read means
-  // nothing of the sort — and reporting it as null would render as no expiry
-  // line at all, i.e. exactly the same as a non-expiring token. A token about
-  // to lapse would look fine.
   it("does not let an unreadable header masquerade as a non-expiring token", () => {
     const e = describeExpiry("not a date", now)!;
     expect(e).not.toBeNull();
@@ -342,7 +326,6 @@ describe("diagnose", () => {
     const d = diagnose({ grants: grants({ actions: "unknown" }), metadataStatus: 200 });
     expect(d.verdict).toBe("unknown");
     expect(d.unknown).toEqual(["Actions: Read-only"]);
-    // A wrong green is worse than a blank: an unproven grant must not certify.
     expect(d.ok).toBe(false);
   });
 
@@ -393,8 +376,6 @@ describe("diagnose", () => {
         unparsed: true,
       },
     });
-    // Never "expires in null day(s)": the advice must quote the raw header and
-    // send the operator to check by hand.
     expect(d.advice.join(" ")).not.toMatch(/null/);
     expect(d.advice.join(" ")).toMatch(/whenever/);
     expect(d.advice.join(" ")).toMatch(/could not (be )?parse|unreadable|by hand/i);

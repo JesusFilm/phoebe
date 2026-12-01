@@ -1,14 +1,3 @@
-// Starting an observer run on a local install (#938): one exec of `phoebe
-// observe` in its running container. The verb drops its ask for the
-// bootstrapper and returns on the ack (#937), so this waits seconds, not for
-// the run. The console's History tab then shows the run like any other unit.
-//
-// The verb prints prose, not JSON, so the answer is read off its exit and its
-// first line. Exit 0 printed `[phoebe] <detail>`: the run started. Anything
-// else printed `[phoebe] <why>` on stderr, and that is a refusal to show the
-// operator, whether the bootstrapper refused or never answered. An engine from
-// before #937 does not know the verb, and that reads as "too old" (null).
-
 import type { ObserveRequest, ObserveResponse } from "phoebe-agent/contracts";
 import {
   runCompose,
@@ -30,10 +19,8 @@ export function observeExecArgs(request: ObserveRequest): string[] {
   return args;
 }
 
-/** What an engine that predates `phoebe observe` prints when asked for it. */
 const UNKNOWN_VERB = /Unknown command `observe`/;
 
-/** The verb's own lead-in on a refusal, which the console already says in its own words. */
 const REFUSED_LEAD = /^the observer run was refused:\s*/;
 
 /**
@@ -72,7 +59,6 @@ export async function runContainerObserve(opts: {
   return { outcome: "refused", detail: said.length > 0 ? said : "the container did not say why" };
 }
 
-/** The first line the container said, without the `[phoebe]` every line of it carries. */
 function firstLine(text: string): string {
   const line = text.trim().split("\n")[0]?.trim() ?? "";
   return line.replace(/^\[phoebe\]\s*/, "");

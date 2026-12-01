@@ -1,8 +1,3 @@
-// The bench kind end to end against real git, the GitHub stub and a fake
-// `runBench`: an origin whose PR branches change the prompt, the governing
-// config or only `AGENTS.md`, the hub clone the engine works from, and a
-// runtime root holding the suite. The settings read runs the real child.
-
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -99,7 +94,6 @@ const ORIGIN_FILES: Record<string, string> = {
   "src/index.ts": "export {};\n",
 };
 
-/** The PR branches on origin, each one commit over main. */
 const BRANCHES: Record<string, Record<string, string>> = {
   "prompt-change": { "prompts/issues-prompt.md": PR_PROMPT, "AGENTS.md": "# AGENTS.md\n\nMore.\n" },
   "model-change": { "phoebe.config.ts": governingConfig("claude-opus-5-5") },
@@ -124,7 +118,6 @@ const SUITE: BenchSuite = {
   skipped: [],
 };
 
-/** An origin with PR branches, its hub clone, and a runtime root that is no git tree. */
 function fixture(opts: { suite?: boolean } = {}) {
   const base = mkdtempSync(join(root, "fx-"));
   const seed = join(base, "seed");
@@ -180,8 +173,6 @@ function config(
   );
 }
 
-// --- the fake bench ---------------------------------------------------------
-
 function agentRun(costUsd: number, tokens: number): AgentRunRecord {
   return {
     startedAt: "2026-11-25T12:00:00.000Z",
@@ -210,11 +201,6 @@ const RUN_ID = "2026-11-26T12-00-00-000Z";
 
 type BenchOpts = Parameters<typeof runBench>[0];
 
-/**
- * A `runBench` that runs nothing: `main` passes one fixture's test and `pr`
- * passes every one. It reads each contender's prompt file, as the real one
- * does before the first trial.
- */
 function fakeBench(opts: { interrupted?: boolean } = {}) {
   const calls: BenchOpts[] = [];
   const prompts: Record<string, string> = {};
@@ -310,8 +296,6 @@ function fakeBench(opts: { interrupted?: boolean } = {}) {
   };
   return { bench, calls, prompts };
 }
-
-// --- the harness ------------------------------------------------------------
 
 function labeled(number: number, headSha: string): LabeledPr {
   return {
@@ -419,8 +403,6 @@ function harness(opts: {
 
 const BENCH_BLOCK_OPTIONS = { suite: "bench/suite.json" };
 
-// --- registration -----------------------------------------------------------
-
 describe("registration", () => {
   test("registers as a scratch kind with its own placeholder prompt", () => {
     const definition = validateWorkKindDefinition(
@@ -451,8 +433,6 @@ describe("registration", () => {
     );
   });
 });
-
-// --- fetch and select -------------------------------------------------------
 
 describe("fetch and select", () => {
   test("one unit per labelled PR, and a PR already in flight is skipped", async () => {
@@ -490,8 +470,6 @@ describe("fetch and select", () => {
   });
 });
 
-// --- run --------------------------------------------------------------------
-
 describe("run", () => {
   test("a prompt change gets one comment with both contenders' figures, and loses its label", async () => {
     const h = harness({ branch: "prompt-change" });
@@ -501,7 +479,6 @@ describe("run", () => {
     const call = h.bench.calls[0]!;
     expect(call.benchConfig!.contenders.map((spec) => spec.name)).toEqual(["main", "pr"]);
     expect(h.bench.prompts).toEqual({ main: MAIN_PROMPT, pr: PR_PROMPT });
-    // The settings came from each tree's config, and did not change.
     for (const spec of call.benchConfig!.contenders) {
       expect([spec.provider, spec.model]).toEqual(["claude", "claude-sonnet-5-5"]);
     }
@@ -522,7 +499,6 @@ describe("run", () => {
     );
     expect(body).toContain("Total cost: $2.70.");
     expect(body).not.toContain("Judge verdicts");
-    // The PR touches AGENTS.md too, which bench does not measure.
     expect(body).toContain("This PR also changes `AGENTS.md`. Bench does not measure");
 
     expect(h.removed).toEqual([{ target: { objectType: "pr", id: 42 }, label: "phoebe:bench" }]);
@@ -599,7 +575,6 @@ describe("run", () => {
     const [main, pr] = h.bench.calls[0]!.benchConfig!.contenders;
     expect(main).toMatchObject({ name: "main", provider: "claude", model: "claude-sonnet-5-5" });
     expect(pr).toMatchObject({ name: "pr", provider: "claude", model: "claude-opus-5-5" });
-    // The prompt did not change, only the model.
     expect(h.bench.prompts["pr"]).toBe(MAIN_PROMPT);
 
     expect(h.childEnvs).toHaveLength(2);
@@ -626,7 +601,6 @@ describe("run", () => {
   });
 
   test("the kind never starts an agent, so no trial reaches a unit record", async () => {
-    // `NO_AGENT.run` throws; a run that reached it would reject.
     const h = harness({ branch: "prompt-change" });
     await expect(h.run()).resolves.toBeDefined();
   });

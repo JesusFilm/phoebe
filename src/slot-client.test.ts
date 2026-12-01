@@ -1,6 +1,3 @@
-// Engine slot-client tests (#59): request/grant/release over a mock IPC channel,
-// and the standalone (no-channel) unbrokered path.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   BrokerDisconnectedError,
@@ -18,8 +15,6 @@ function mockChannel(): ParentChannel & {
   listenerCount: () => number;
 } {
   const sent: unknown[] = [];
-  // Event-aware, like the real IPC channel: `message` and `disconnect` are
-  // distinct, so a `disconnect` handler never fires on an inbound message.
   const byEvent: Record<string, Set<(message: unknown) => void>> = {
     message: new Set(),
     disconnect: new Set(),
@@ -63,8 +58,6 @@ describe("createSlotClient", () => {
     const channel = mockChannel();
     const client = createSlotClient(channel)!;
     const pending = client.acquire();
-    // One `message` listener (the grant) + one `disconnect` listener (the
-    // supervisor-died settle path).
     expect(channel.listenerCount()).toBe(2);
     channel.emit({ type: SLOT_GRANTED });
     await pending;
@@ -77,7 +70,6 @@ describe("createSlotClient", () => {
     const pending = client.acquire();
     channel.emitDisconnect();
     await expect(pending).rejects.toBeInstanceOf(BrokerDisconnectedError);
-    // And it cleaned up after itself — no leaked listeners.
     expect(channel.listenerCount()).toBe(0);
   });
 
@@ -104,13 +96,11 @@ describe("createSlotClient", () => {
     const first = client.acquire().then(() => order.push(1));
     const second = client.acquire().then(() => order.push(2));
     const third = client.acquire().then(() => order.push(3));
-    // Three requests on the wire, and the wire format is unchanged.
     expect(channel.sent).toEqual([
       { type: SLOT_ACQUIRE },
       { type: SLOT_ACQUIRE },
       { type: SLOT_ACQUIRE },
     ]);
-    // Grants are fungible: nothing on them says which acquire they answer.
     channel.emit({ type: SLOT_GRANTED });
     channel.emit({ type: SLOT_GRANTED });
     channel.emit({ type: SLOT_GRANTED });
@@ -128,7 +118,6 @@ describe("createSlotClient", () => {
     channel.emit({ type: SLOT_GRANTED });
     await first;
     expect(resolved).toBe(1);
-    // The listeners stay attached for the acquire still outstanding.
     expect(channel.listenerCount()).toBe(2);
   });
 
@@ -149,7 +138,7 @@ describe("createSlotClient", () => {
     const first = client.acquire();
     channel.emit({ type: SLOT_GRANTED });
     await first;
-    channel.emit({ type: SLOT_GRANTED }); // nobody is waiting for this one
+    channel.emit({ type: SLOT_GRANTED });
     let resolved = false;
     const next = client.acquire().then(() => {
       resolved = true;

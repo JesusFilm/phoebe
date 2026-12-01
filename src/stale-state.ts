@@ -1,51 +1,3 @@
-// The stale-state sweep (#426) — what reclaims a pipeline's disk once no pipeline
-// answers for it.
-//
-// Renaming a pipeline, deleting one, or retiring a work kind leaves
-// `state/<pipeline>/`, kind-keyed scratch and read-only trees, and locked
-// worktrees behind with no owner and nobody to break their lease. #418 gave a
-// pipeline the right to break *its own* leases at boot; that does nothing for a
-// pipeline that no longer exists. This module is the second authorized
-// lease-breaker (#411 amends #403), and the only thing in the engine that
-// deletes disk a pipeline is not currently using.
-//
-// Four properties, all from #411:
-//
-//   - **Stateless.** Orphanhood is a diff of disk against the current pipeline
-//     enumeration, re-derived on every sweep. No cursors, no timestamps, no
-//     record of a previous sweep. State is orphaned iff its pipeline name — or,
-//     for kind-keyed state, its kind — is absent from the enumeration, so a
-//     `disabled` pipeline (still enumerated) is *stopped*, not orphaned; a rename is
-//     a delete plus a create; and a kind that moved to another pipeline keeps
-//     its scratch, because ownership moved rather than ended.
-//   - **Never load-bearing.** Every item is attempted on its own and one
-//     failure does not stop the next. A sweep that cannot run at all is
-//     reported and skipped — the supervisor spawns as if it had never run.
-//     Unknown state is never read as "everything is orphaned": a config that
-//     will not load throws out of {@link sweepStaleState} before a single
-//     deletion.
-//   - **Tiered.** The re-derivable tier goes without asking — leases, orphaned
-//     `state/<pipeline>/` directories, unowned scratch and read-only trees, and
-//     *clean* worktrees. A worktree that is dirty, or that carries commits
-//     `origin` does not have, is never auto-deleted: it is reported with its
-//     exact path and a one-line reclaim hint, because the alternative is
-//     deleting an agent's unpushed work to save a directory.
-//   - **The lease is the liveness invariant.** Worktrees are branch-keyed, so
-//     the name diff cannot classify them; the #418 lease can. A tree is locked
-//     for exactly the duration of its unit, so locked-by-a-live-pipeline is
-//     untouchable, and orphan-locked or unlocked is a candidate for the tier
-//     rules above. That is what finally collects the never-recurring-branch
-//     trees no mechanism reclaimed before.
-//
-// The stray `.<pid>.status.json.tmp` files `writeStatus` can leave behind are in
-// scope only *inside* an orphaned pipeline's directory, which is exactly where
-// this sweep reclaims them — with the directory itself, never on their own. The
-// sweep never reaches into a live pipeline's `state/` dir, where a tmp file between
-// write and rename is a healthy writer rather than litter (#411 decision 9).
-//
-// Credential leases are out of scope: they are spawn-channel IPC, nothing on
-// disk.
-
 import { existsSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { matchConfigFlag } from "./cli-flags.ts";
@@ -170,16 +122,6 @@ export function createWorktreeInspector(opts: {
   };
 }
 
-/**
- * How many commits in `dir` no `origin` ref has.
- *
- * Against the tree's *own* remote branch first: a pushed unit branch is
- * published work, and counting it as unpushed would protect every worktree the
- * engine ever made and leave the sweep with nothing to do. A branch origin has
- * never seen falls back to the default branch, where every commit on it is
- * genuinely unpublished, and a detached tree — every read-only workspace —
- * measures against the default branch it was cut from.
- */
 function aheadOfOrigin(dir: string, defaultBranch: string, git: GitRunner): number | null {
   const branch = worktreeBranch(dir, git);
   const ranges =
@@ -190,14 +132,11 @@ function aheadOfOrigin(dir: string, defaultBranch: string, git: GitRunner): numb
     try {
       const count = commitCount(dir, range, git);
       if (Number.isFinite(count)) return count;
-    } catch {
-      // The next range, or an unknown answer that protects the tree.
-    }
+    } catch {}
   }
   return null;
 }
 
-/** The branch checked out in `dir`, or null when it is detached (or unreadable). */
 function worktreeBranch(dir: string, git: GitRunner): string | null {
   try {
     const name = git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: dir }).trim();
@@ -207,7 +146,6 @@ function worktreeBranch(dir: string, git: GitRunner): string | null {
   }
 }
 
-/** Directory names directly under `dir`; empty when the directory is not there. */
 function childDirectories(dir: string): string[] {
   try {
     return readdirSync(dir, { withFileTypes: true })
@@ -218,7 +156,6 @@ function childDirectories(dir: string): string[] {
   }
 }
 
-/** The `.<pid>.status.json.tmp` files `writeStatus` leaves when it dies mid-write. */
 function strayStatusTmpFiles(dir: string): string[] {
   try {
     return readdirSync(dir, { withFileTypes: true })
@@ -229,13 +166,6 @@ function strayStatusTmpFiles(dir: string): string[] {
   }
 }
 
-/**
- * The path with every symlink resolved, or the absolute path when it does not
- * exist. git reports canonical paths in `worktree list`, while the data base
- * comes from config, so a symlinked data volume would otherwise make the two
- * spellings of one directory look like different places — and the sweep would
- * quietly find no worktrees at all.
- */
 function canonical(path: string): string {
   try {
     return realpathSync.native(path);
@@ -244,13 +174,11 @@ function canonical(path: string): string {
   }
 }
 
-/** Is `path` inside `root`? Guards the sweep against ever leaving the tenant's tree. */
 function isInside(root: string, path: string): boolean {
   const rel = relative(canonical(root), canonical(path));
   return rel.length > 0 && !rel.startsWith("..") && !rel.includes("\0");
 }
 
-/** The kind a read-only tree belongs to, or null when the path is not one. */
 function readonlyKind(worktreesDir: string, dir: string): string | null {
   const root = join(worktreesDir, READONLY_WORKTREES_SEGMENT);
   if (!isInside(root, dir)) return null;
@@ -259,7 +187,6 @@ function readonlyKind(worktreesDir: string, dir: string): string | null {
   return kind !== undefined && kind.length > 0 ? kind : null;
 }
 
-/** The hint a protected worktree is reported with — one line, runnable. */
 function reclaimHint(repoDir: string, dir: string): string {
   return (
     `inspect it, then \`git -C ${repoDir} worktree unlock ${dir}\` and ` +
@@ -267,25 +194,15 @@ function reclaimHint(repoDir: string, dir: string): string {
   );
 }
 
-/**
- * Classify one registered worktree. Returns null for a tree the sweep must not
- * touch — one a live pipeline holds, or one locked by someone whose lock reason
- * Phoebe did not write.
- */
 function classifyWorktree(
   entry: WorktreeEntry,
   ctx: { paths: PathsConfig; ownership: PipelineOwnership; inspector: WorktreeInspector },
 ): StaleItem | null {
   const { paths, ownership, inspector } = ctx;
-  // The clone itself is the first pipeline of `git worktree list`, and anything
-  // outside `worktrees/` is not this sweep's business whatever it is.
   if (!isInside(paths.worktreesDir, entry.dir)) return null;
 
   const owner = leasePipeline(entry.reason);
   if (entry.reason !== null && owner === null) {
-    // A lock Phoebe did not write is a deliberate act by someone else. Report
-    // it — an unexplained untouchable tree is worse than a noisy line — and
-    // leave it exactly as found.
     return {
       tier: "worktree",
       path: entry.dir,
@@ -336,14 +253,11 @@ function classifyWorktree(
 export function scanStaleState(deps: {
   paths: PathsConfig;
   ownership: PipelineOwnership;
-  /** Null when the tenant has no clone: the worktree tiers are then unreadable. */
   inspector: WorktreeInspector | null;
 }): StaleItem[] {
   const { paths, ownership, inspector } = deps;
   const items: StaleItem[] = [];
 
-  // `state/<pipeline>/` — the snapshot and anything else the pipeline wrote beside
-  // it. The clone lock is a live tenant-wide mechanism, not a pipeline's directory.
   for (const name of childDirectories(paths.stateDir)) {
     if (name === CLONE_LOCK_DIR || ownership.pipelines.has(name)) continue;
     const dir = join(paths.stateDir, name);
@@ -363,8 +277,6 @@ export function scanStaleState(deps: {
     }
   }
 
-  // `scratch/<kind>` — kind-keyed, so it follows the kind rather than the pipeline.
-  // A kind that moved to another pipeline is still owned and keeps its scratch.
   for (const kind of childDirectories(paths.scratchDir)) {
     if (ownership.kinds.has(kind)) continue;
     items.push({
@@ -384,17 +296,6 @@ export function scanStaleState(deps: {
     if (item !== null) items.push(item);
   }
 
-  // A read-only tree for a retired kind that git no longer knows about — the
-  // residue of a `worktree remove` that failed, or of a clone rebuilt under it.
-  // Only unowned kinds: an owned kind's directory is either registered (handled
-  // above) or being built right now by a live pipeline.
-  //
-  // The kind's trees sit one level down, at `readonly/<kind>/<ref>`, one per
-  // unit (#423), so "git has no record of it" has to hold for the whole subtree:
-  // a registered tree inside was classified on its own terms above, and deleting
-  // the kind directory would take one the sweep deliberately kept with it. Once
-  // those trees are gone the empty directory is nobody's, and the next sweep
-  // reclaims it.
   for (const kind of childDirectories(join(paths.worktreesDir, READONLY_WORKTREES_SEGMENT))) {
     if (ownership.kinds.has(kind)) continue;
     const dir = join(paths.worktreesDir, READONLY_WORKTREES_SEGMENT, kind);
@@ -443,9 +344,6 @@ export function applyStaleStateSweep(
     }
     try {
       if ((item.tier === "worktree" || item.tier === "readonly") && inspector !== null) {
-        // Through git, and through the lease: `release` drops the lock this
-        // sweep is authorized to break, then removes the tree and prunes the
-        // clone's administrative record of it.
         inspector.release(item.path);
       } else {
         rmSync(item.path, { recursive: true, force: true });

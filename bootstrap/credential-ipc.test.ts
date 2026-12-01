@@ -1,6 +1,3 @@
-// Credential IPC handler tests (#211): request/answer/blocked/cache behavior,
-// PAT arm no-op, warn-once over-budget, and cache reuse across child respawns.
-
 import { describe, expect, test, vi } from "vite-plus/test";
 import {
   CREDENTIAL_ANSWER,
@@ -126,11 +123,10 @@ describe("attachCredentialHandler", () => {
     const child = fakeChild();
     const cache: CredentialCache = new Map();
     const budgetMs = 120_000;
-    // Token expires before budget + margin can be covered.
     cache.set("acme/repo", {
       installationId: "inst-99",
       token: "ghs_stale",
-      expiresAtMs: Date.now() + budgetMs, // not enough (no margin)
+      expiresAtMs: Date.now() + budgetMs,
     });
     const mint = vi.fn(makeMint({ token: "ghs_fresh" }));
     attachCredentialHandler({
@@ -151,7 +147,6 @@ describe("attachCredentialHandler", () => {
     const child = fakeChild();
     const cache: CredentialCache = new Map();
     const errorMessages: string[] = [];
-    // Error message contains a token-like value — must not appear in the log.
     const mint: MintFn = async () => {
       throw new Error("ghs_SECRETVALUE GitHub API 503");
     };
@@ -170,7 +165,6 @@ describe("attachCredentialHandler", () => {
     expect(errorMessages).toHaveLength(1);
     const logMsg = errorMessages[0]!;
     expect(logMsg).toContain("Credential refresh failed");
-    // The error message (including any token-like value) must not appear in the log.
     expect(logMsg).not.toContain("ghs_");
     expect(logMsg).not.toContain("GitHub API 503");
   });
@@ -179,7 +173,6 @@ describe("attachCredentialHandler", () => {
     const cache: CredentialCache = new Map();
     const mint = vi.fn(makeMint({ token: "ghs_shared" }));
 
-    // First child mints and caches.
     const child1 = fakeChild();
     attachCredentialHandler({
       tenantId: "acme/repo",
@@ -192,7 +185,6 @@ describe("attachCredentialHandler", () => {
     await tick();
     expect(mint).toHaveBeenCalledOnce();
 
-    // Second child (after a crash-respawn) reuses the cached token.
     mint.mockClear();
     const child2 = fakeChild();
     attachCredentialHandler({
@@ -223,14 +215,13 @@ describe("attachCredentialHandler", () => {
       warn: (msg) => warnings.push(msg),
     });
 
-    // Budget over 60 min.
     const bigBudget = TOKEN_LIFETIME_MS + 1;
     child.emitMessage({ type: CREDENTIAL_REQUEST, budgetMs: bigBudget });
     await tick();
     expect(warnings).toHaveLength(1);
     const msg = warnings[0]!;
     expect(msg).toContain("60min installation token ceiling");
-    expect(msg).not.toContain("ghs_"); // no token in warning
+    expect(msg).not.toContain("ghs_");
   });
 
   test("only warns once per tenant across multiple over-budget requests", async () => {
@@ -246,7 +237,7 @@ describe("attachCredentialHandler", () => {
       mint: async () => ({
         installationId: "inst-1",
         token: "ghs_big",
-        expiresAtMs: Date.now() + 5_000, // very short so cache always misses
+        expiresAtMs: Date.now() + 5_000,
       }),
       warnedOverBudget,
       warn: (msg) => warnings.push(msg),
@@ -273,15 +264,11 @@ describe("attachCredentialHandler", () => {
       warn: (msg) => warnings.push(msg),
     });
 
-    // Default budget: 45 min timeout + 10 min = 55 min < 60 min.
     child.emitMessage({ type: CREDENTIAL_REQUEST, budgetMs: 55 * 60_000 });
     await tick();
     expect(warnings).toHaveLength(0);
   });
 
-  // The PAT arm's live read (#205): the handler re-reads the tenant's `.env` at
-  // each request and answers with the current token, so a rotated PAT reaches
-  // the running child at the next lease call site instead of via a relaunch.
   describe("readPatToken", () => {
     test("answers with the live PAT and never touches mint or the cache", async () => {
       const child = fakeChild();
@@ -410,7 +397,7 @@ describe("attachCredentialHandler", () => {
     });
 
     child.emitMessage({ type: CREDENTIAL_REQUEST, budgetMs: "not-a-number" });
-    child.emitMessage({ type: CREDENTIAL_REQUEST }); // missing field
+    child.emitMessage({ type: CREDENTIAL_REQUEST });
     await tick();
     expect(mint).not.toHaveBeenCalled();
     expect(child.sent).toHaveLength(0);

@@ -1,19 +1,3 @@
-// Which pipeline a log line belongs to, read off the tag the engine puts on it.
-//
-// The container's stdout is one stream for the whole deployment (#73), and every
-// line on it says where it came from (docs/operating.md, "Reading the logs"):
-//
-//   [phoebe] …                                          the bootstrapper
-//   [<deployment>:<owner>/<repo>:<pipeline>] …          one pipeline's engine
-//   [<deployment>:<owner>/<repo>:<pipeline>][<kind> <ref>] …   the same, on behalf of one unit
-//   [<deployment>:<owner>/<repo>:<pipeline>][<kind> <ref>][<provider>] …   the agent on that unit
-//
-// The console turns that into tabs: every pipeline seen is one, beside "all"
-// and the bootstrapper, and a workspace child opened from the rail gets a tab
-// for everything under its slug. An agent's lines open with its pipeline's
-// bracket, so they share that pipeline's tab (#686). Nothing here changes a line; the console shows
-// them as they came, and a tab only chooses which.
-
 /** Every line, whatever it says. */
 export const ALL_CHANNEL = "all";
 
@@ -53,7 +37,6 @@ export function tenantChannel(slug: string): string {
   return `${slug}:*`;
 }
 
-/** Whether a channel is one tenant's whole set rather than one pipeline's. */
 function isTenantChannel(channel: string): boolean {
   return channel.endsWith(":*");
 }
@@ -78,8 +61,6 @@ export function channelsIn(
   return [
     ALL_CHANNEL,
     ...(seen.has(BOOT_CHANNEL) ? [BOOT_CHANNEL] : []),
-    // The CLI's tab is there once a verb has run, beside the bootstrapper's:
-    // the two that are about the deployment rather than about a pipeline.
     ...(cli ? [CLI_CHANNEL] : []),
     ...(scope === null ? [] : [scope]),
     ...ordered,

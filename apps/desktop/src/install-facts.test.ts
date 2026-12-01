@@ -1,5 +1,3 @@
-// The three states a local install can be in, and where each one comes from.
-
 import path from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import type { CommandRunner } from "../../../src/deployment-compose.ts";
@@ -13,7 +11,6 @@ import {
 const DIR = "/repos/youtube-studio";
 const STORED = { dir: DIR, addedAt: "2026-09-18T09:00:00.000Z" };
 
-/** A folder holding whatever files the test names, and nothing else. */
 function folder(...files: string[]): (file: string) => boolean {
   const present = new Set([DIR, ...files.map((file) => path.join(DIR, file))]);
   return (file) => present.has(file);
@@ -21,13 +18,11 @@ function folder(...files: string[]): (file: string) => boolean {
 
 const INITIALISED = folder("phoebe.config.ts", path.join("container", "compose.yml"));
 
-/** A Dockerfile carrying the pin `upgrade` writes and reads (src/upgrade.ts). */
 function dockerfile(version: string | null): (file: string) => string {
   const pin = version === null ? "" : `ARG PHOEBE_AGENT_VERSION=${version}\n`;
   return () => `FROM node:24-bookworm-slim\n${pin}RUN npm i -g phoebe-agent\n`;
 }
 
-/** A Compose that answers `ps` with the rows given. */
 function compose(rows: unknown[], code = 0): CommandRunner {
   return () => Promise.resolve({ code, stdout: JSON.stringify(rows), stderr: "" });
 }
@@ -45,7 +40,6 @@ describe("what a folder is", () => {
 
     expect(facts.state).toBe("not-initialised");
     expect(facts.detail).toContain("workspace child");
-    // Said as a fact too, so the install tab can offer the deployment beside it.
     expect(facts.tenantOnly).toBe(true);
     const bare = await installFacts(STORED, { exists: folder() });
     expect(bare.tenantOnly).toBeUndefined();
@@ -144,8 +138,6 @@ describe("when Docker cannot be asked", () => {
   });
 
   test("never invents a fourth state", async () => {
-    // Three states and no fourth (#522 §7). Every path above lands on one of
-    // them, which is what lets the rail draw an install with three words.
     for (const deps of [
       { exists: folder() },
       { exists: INITIALISED, dockerPresent: false },
@@ -187,8 +179,6 @@ describe("what the folder says with no container", () => {
 
     expect(facts.configPath).toBe(path.join(DIR, "phoebe.config.ts"));
     expect(facts.configText).toBe("export default defineConfig({})\n");
-    // The writer's own format, so the fingerprint a window was shown is the
-    // one `config set` checks itself against (#503, #527 §11).
     expect(facts.configFingerprint).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(facts.envPresent).toBe(true);
   });
@@ -222,7 +212,6 @@ describe("what the folder says with no container", () => {
       configText: 'export default defineConfig({ repoSlug: "acme/a" })\n',
     });
     expect(facts.tenants?.[0]?.configFingerprint).toMatch(/^sha256:[0-9a-f]{64}$/);
-    // A child with no config yet is listed with nothing to show, not dropped.
     expect(facts.tenants?.[1]).toMatchObject({ dir: b, configText: null, configFingerprint: null });
   });
 
@@ -251,7 +240,6 @@ describe("what the folder says with no container", () => {
 
     const facts = await directoryFactsWithAccess(workspace, deps);
 
-    // The form is drawn from, and saved against, the file the tenant runs on.
     expect(facts.tenants?.[0]).toMatchObject({
       dir: a,
       configPath: governing,
@@ -260,7 +248,6 @@ describe("what the folder says with no container", () => {
     expect(facts.tenants?.[0]?.configFields?.some((field) => field.path === "readyLabel")).toBe(
       true,
     );
-    // The pointer says where the `.env` is; the config it points at does not.
     expect(asked[0]!.at(-1)).toBe(path.join(a, ".phoebe", ".env"));
     expect(facts.tenants?.[0]?.env).toEqual({
       path: path.join(a, ".phoebe", ".env"),
@@ -291,14 +278,12 @@ describe("what the folder says with no container", () => {
       platform: "linux",
       runner: (spec: { args: readonly string[] }) => {
         asked.push(spec.args);
-        // The first is its owner's alone; the probe has nothing to say of the second.
         return Promise.resolve({ code: 0, stdout: "0|1000 1000 600|0\n", stderr: "" });
       },
     };
 
     const facts = await directoryFactsWithAccess(workspace, deps);
 
-    // One child for the whole workspace, each file where its config puts it.
     expect(asked).toHaveLength(1);
     expect(asked[0]!.slice(-2)).toEqual([path.join(a, ".phoebe", ".env"), path.join(b, ".env")]);
     expect(facts.tenants?.[0]?.env).toEqual({
@@ -306,7 +291,6 @@ describe("what the folder says with no container", () => {
       access: "unreadable",
     });
     expect(facts.tenants?.[1]?.env).toBeUndefined();
-    // A solo install is not asked about at all.
     const solo = await directoryFactsWithAccess(RUNNING, { ...deps, exists: folder() });
     expect(solo.tenants).toBeUndefined();
     expect(asked).toHaveLength(1);
@@ -331,7 +315,6 @@ describe("what the folder says with no container", () => {
       { harness: "cursor", pin: { kind: "absent" } },
       { harness: "codex", pin: { kind: "absent" } },
     ]);
-    // No Dockerfile is no field, which is how a page knows not to draw the section.
     expect(
       directoryFacts(RUNNING, { exists: folder("phoebe.config.ts"), read: () => "x" }).harnessPins,
     ).toBeUndefined();
@@ -405,7 +388,6 @@ describe("which phoebe-agent the container is on", () => {
   });
 
   test("an unpinned Dockerfile has no version to state", async () => {
-    // The build takes whatever npm published last; there is no number here.
     const facts = await installFacts(STORED, {
       exists: INITIALISED,
       dockerPresent: false,
@@ -448,7 +430,6 @@ describe("a repo that is a workspace child at its root and a deployment in .phoe
     path.join(".phoebe", ".env"),
     path.join(".phoebe", "container", "compose.yml"),
   );
-  // Two configs: the tenant entry at the root, and the deployment's own below.
   const configs = (file: string): string =>
     file === path.join(DIR, ".phoebe", "phoebe.config.ts")
       ? 'const config = {\n  repoSlug: "acme/solo",\n};\nexport default config;\n'
@@ -575,9 +556,6 @@ describe("an install inside a WSL distro", () => {
   const WSL_DIR = `${B}${B}wsl.localhost${B}archlinux${B}home${B}mike${B}development`;
   const WSL_STORED = { dir: WSL_DIR, addedAt: "2026-09-22T09:00:00.000Z" };
 
-  // The folder as Windows shows it, and as the resolver re-spells it — the same
-  // set on Windows, two spellings on a POSIX test runner, where `resolve` treats
-  // the UNC path as relative. Both are answered so the test holds on either.
   function wslFolder(...files: string[]): (file: string) => boolean {
     const roots = [WSL_DIR, path.resolve(WSL_DIR)];
     const present = new Set(
@@ -587,7 +565,6 @@ describe("an install inside a WSL distro", () => {
   }
   const WSL_INITIALISED = wslFolder("phoebe.config.ts", path.join("container", "compose.yml"));
 
-  /** A Compose that records what it was asked to run and answers `ps` with `rows`. */
   function recording(rows: unknown[]): {
     runner: CommandRunner;
     seen: { file: string; args: readonly string[] }[];
@@ -623,8 +600,6 @@ describe("an install inside a WSL distro", () => {
       runner,
     });
 
-    // The path translation itself is wsl.test.ts's: on a POSIX test runner
-    // `resolve` re-spells the UNC path into something no distro has a name for.
     expect(facts.state).toBe("running");
     expect(seen[0]?.file).toBe("wsl.exe");
     expect(seen[0]?.args.slice(0, 2)).toEqual(["-d", "archlinux"]);

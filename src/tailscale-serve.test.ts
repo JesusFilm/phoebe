@@ -1,8 +1,3 @@
-// Serve reconciliation on the host arm (map #690): the three outcomes at the
-// probe, the refuse-on-foreign-mapping rule from #706, the certificate wait,
-// and a `tskey-` that never reaches any line — all against a scripted
-// `tailscale` and a fake fetch.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { CommandResult, CommandRunner } from "./deployment-compose.ts";
 import {
@@ -40,7 +35,6 @@ function serveConfig(mappings: Record<string, string>): string {
   return JSON.stringify({ TCP: { "443": { HTTPS: true } }, Web });
 }
 
-/** A `tailscale` that answers by argv. */
 function fakeCli(answers: {
   status?: CommandResult;
   serveStatus?: CommandResult;
@@ -63,7 +57,6 @@ function fakeCli(answers: {
 
 type Answer = { status: number; body?: unknown } | Error;
 
-/** A fetch that answers by URL; an Error is a transport failure. */
 function fakeFetch(answers: Record<string, Answer | Answer[]>): typeof fetch {
   const queue = new Map<string, Answer[]>();
   for (const [url, answer] of Object.entries(answers)) {
@@ -88,7 +81,6 @@ function deps(
   extra: Partial<ServeDeps> = {},
 ): ServeDeps & { logged: string[] } {
   const logged: string[] = [];
-  // A fake clock, so a wait never spends real time: `sleep` is what moves it.
   let clock = 0;
   return {
     now: () => clock,
@@ -225,7 +217,6 @@ describe("reconcileServe", () => {
     const cli = fakeCli({});
     const fetchFn = fakeFetch({
       [LOOPBACK]: { status: 200, body: OWN },
-      // Unreachable before the mapping, then the certificate lands on the second poll.
       [URL_443]: [
         new Error("ECONNREFUSED"),
         new Error("TLS handshake"),
@@ -240,8 +231,6 @@ describe("reconcileServe", () => {
   });
 
   test("waits for the container's listener before inspecting", async () => {
-    // `phoebe start` reconciles the moment `up -d` returns; the bootstrapper
-    // takes a few seconds to listen, and a one-shot probe would refuse the boot.
     const cli = fakeCli({});
     const fetchFn = fakeFetch({
       [LOOPBACK]: [
@@ -337,7 +326,6 @@ describe("reconcileServe", () => {
         stderr: "",
       },
     });
-    // The tailnet URL would even have said "unreachable" — the mapping check wins.
     const fetchFn = fakeFetch({ [LOOPBACK]: { status: 200, body: OWN } });
     const outcome = await reconcileServe(PORTS, deps(cli, fetchFn));
     expect(outcome.state).toBe("refused");

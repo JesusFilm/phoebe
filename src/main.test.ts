@@ -1,23 +1,3 @@
-// The engine's cycle, tested end to end: build an engine with `createEngine`,
-// hand it a GitHub stub and a git stub, and assert what one `--dry-run` pass
-// selects. This is the file the seam work (#279, #280) existed to make
-// possible — until it, `main.ts` had no test at all and the real bugs lived in
-// how it called the pure selectors, not in the selectors themselves.
-//
-// Most of it runs under `--dry-run`: the loop selects, prints what it would
-// execute, and breaks before the worktree, the agent or the push. That is what
-// makes selection testable on its own. The tests that have to watch an agent
-// child — what the engine puts on its lines — hand `createEngine` a fake spawn
-// instead, and nothing anywhere here reaches a real agent CLI.
-//
-// Two doubles carry the tests. `stubGitHub` (src/github-stub.ts) throws for
-// any method a test did not declare, so a cycle that reaches further than the
-// test says fails loudly instead of quietly finding no work. `stubGit` below
-// answers the three commands the selection path issues — `fetch origin`,
-// the `for-each-ref` branch-head read and the `rev-list --count` behind-check — and
-// records every call, so "no worktree, no push" is an assertion rather than a
-// hope.
-
 import { EventEmitter } from "node:events";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -90,13 +70,8 @@ import {
 } from "./unit-record.ts";
 import { RunTimeoutError } from "./run-timeout.ts";
 
-// ---------------------------------------------------------------------------
-// The world a cycle runs against
-// ---------------------------------------------------------------------------
-
 const PHOEBE_LOGIN = "phoebe-bot";
 
-/** A 40-hex SHA that reads back as its own label in a failure message. */
 function sha(label: string): Sha {
   return asSha(label.padEnd(40, "0"));
 }
@@ -115,10 +90,8 @@ function minimalUser(): PhoebeUserConfig {
   };
 }
 
-/** The deployment both harnesses name their engine, as a bootstrapper would (#686). */
 const DEPLOYMENT = "fleet";
 
-/** The tag every line this engine writes carries (#418, #686): deployment, slug, pipeline. */
 const TAG = "[fleet:acme/widget:work]";
 
 function anIssue(number: number, overrides: Partial<Issue> = {}): Issue {
@@ -132,13 +105,6 @@ function anIssue(number: number, overrides: Partial<Issue> = {}): Issue {
   };
 }
 
-/**
- * Records every label write a sweep makes, in the order it makes them. Shared
- * by the two sweeps that write labels — the feature-closes swap and the
- * stranded-unit re-arm — so both are read the same way, and so a sweep that
- * writes when it should be idempotent shows up as an entry nobody expected.
- * Any method a test does not declare still throws.
- */
 function labelWriteRecorder(): { writes: string[]; overrides: GitHubStubOverrides } {
   const writes: string[] = [];
   return {
@@ -157,22 +123,15 @@ function labelWriteRecorder(): { writes: string[]; overrides: GitHubStubOverride
   };
 }
 
-/**
- * One open PR as the cycle sees it. Branches are built with `issueBranch` so
- * the fixture and the parser agree on the prefix without either naming it.
- */
 type PrFixture = {
   number: number;
   issueNumber: number;
-  /** Overrides the derived `issueBranch` — how a feature's integration PR is declared. */
   headRefName?: BranchRef;
-  /** Overrides the default branch — how a feature member's base is declared. */
   baseRefName?: BranchRef;
   authorLogin?: string | null;
   mergeable?: string;
   mergeStateStatus?: string;
   headSha?: Sha;
-  /** Comment bodies, oldest first — where every watermark marker is read from. */
   comments?: string[];
   checkRuns?: WorkflowRunItem[];
   threads?: ReviewThread[];
@@ -190,11 +149,6 @@ function baseOf(pr: PrFixture): BranchRef {
   return pr.baseRefName ?? asBranchRef("main");
 }
 
-/**
- * The PR-facing half of the GitHub surface, derived from one list of PRs. The
- * issue-facing half (`listReadyIssues`, `issueBody`, `blockerPrState`) stays
- * with the test, so each test still declares what it depends on.
- */
 function prWorld(prs: readonly PrFixture[]): GitHubStubOverrides {
   const byNumber = (prNumber: PrNumber): PrFixture => {
     const pr = prs.find((candidate) => candidate.number === prNumber);
@@ -230,12 +184,10 @@ function prWorld(prs: readonly PrFixture[]): GitHubStubOverrides {
   };
 }
 
-/** A CI run that has finished red — enough for the checks kind to bite. */
 const RED_CI: WorkflowRunItem[] = [
   { workflowName: "CI", status: "completed", conclusion: "failure" },
 ];
 
-/** An unresolved review thread carrying one comment from a human. */
 function humanThread(createdAt: string): ReviewThread {
   return {
     isResolved: false,
@@ -244,7 +196,6 @@ function humanThread(createdAt: string): ReviewThread {
   };
 }
 
-/** The same, from a reviewer whose account has since been deleted. */
 function ghostThread(createdAt: string): ReviewThread {
   return {
     isResolved: false,
@@ -253,25 +204,13 @@ function ghostThread(createdAt: string): ReviewThread {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Running one cycle
-// ---------------------------------------------------------------------------
-
 type CycleResult = {
-  /** Everything the cycle printed, in order, across log/warn/error. */
   lines: string[];
-  /** Every `git` argv the cycle issued — the "executes nothing" evidence. */
   gitCalls: string[][];
-  /** Unit events emitted; a dry cycle must produce none. */
   events: UnitRef[];
-  /** Unit records the cycle wrote to its history (#926). */
   records: UnitRecordInput[];
 };
 
-/**
- * Swap the console for a recorder. The engine reports selection by printing,
- * so the printed lines are the observable behaviour of a dry cycle.
- */
 function captureConsole(): { lines: string[]; restore: () => void } {
   const lines: string[] = [];
   const original = { log: console.log, warn: console.warn, error: console.error };
@@ -291,13 +230,6 @@ function captureConsole(): { lines: string[]; restore: () => void } {
   };
 }
 
-/**
- * The git side of a cycle: the two commands a selection pass issues, plus a
- * record of every call. Shaped like `stubExec` in src/github-client.test.ts —
- * the double and its recording are one object, so a test can both answer git
- * and assert what git was asked to do.
- */
-/** Lock reasons keyed by worktree dir, read out of a porcelain listing. */
 function parseLeases(porcelain: string): Map<string, string> {
   const leases = new Map<string, string>();
   let dir: string | null = null;
@@ -308,7 +240,6 @@ function parseLeases(porcelain: string): Map<string, string> {
   return leases;
 }
 
-/** The porcelain listing those leases would produce. */
 function renderWorktrees(leases: ReadonlyMap<string, string>): string {
   return [...leases]
     .map(([dir, reason]) => `worktree ${dir}\nHEAD ${"2".repeat(40)}\nlocked ${reason}\n`)
@@ -327,35 +258,20 @@ function stubGit(
   const git: GitRunner = (args) => {
     calls.push([...args]);
     if (args[0] === "fetch") return "";
-    // `rev-list --count origin/<branch>..origin/<upstream>` — how far a branch
-    // has fallen behind. Undeclared branches are current, which is what every
-    // test that never mentions a feature wants.
     if (args[0] === "rev-list") {
       const branch = (args[2] ?? "").split("..")[0]?.replace(/^origin\//, "") ?? "";
       return `${behind[branch] ?? 0}\n`;
     }
-    // Worktree plumbing answers emptily rather than throwing: an executing
-    // cycle (the workspace tests below) reaches it, and a stub that threw here
-    // would send `removeWorktree` down its rmSync fallback against a real path.
-    // The worktree lease (#418). `lock`/`unlock` mutate what `list` answers,
-    // so a cycle that takes a lease and then tears its tree down sees the
-    // lease it actually took — a static listing would let a release that never
-    // unlocks pass. The rest of the worktree plumbing answers emptily rather
-    // than throwing, since an executing cycle reaches it.
     if (args[0] === "worktree") {
       if (args[1] === "list") return renderWorktrees(leases);
       if (args[1] === "lock") leases.set(String(args[4]), String(args[3]));
       if (args[1] === "unlock") leases.delete(String(args[2]));
       return "";
     }
-    // `status --porcelain` — what the readonly workspace's boundary check
-    // (#397) asks of a tree the engine is about to delete.
     if (args[0] === "status") return dirtyPaths.map((path) => ` M ${path}`).join("\n");
-    // `for-each-ref --format=... refs/remotes/origin/<branch>` — the branch-head read.
     if (args[0] === "for-each-ref") {
       const refname = args[2] ?? "";
       const branch = refname.replace(/^refs\/remotes\/origin\//, "");
-      // A branch origin deleted: the pruning fetch left no ref, so no line (#1010).
       if (gone.includes(branch)) return "";
       const found = shas[branch];
       if (!found) throw new Error(`stubGit: no sha declared for \`git ${args.join(" ")}\``);
@@ -368,37 +284,22 @@ function stubGit(
 
 async function runCycle(opts: {
   github: GitHubStubOverrides;
-  /** This engine's config — the whole point of #280 is that it is an argument. */
   config?: Partial<PhoebeUserConfig>;
-  /** The SHA `refs/remotes/origin/<ref>` is at, keyed by ref. */
   shas?: Record<string, Sha>;
   env?: NodeJS.ProcessEnv;
   run?: Partial<EngineRunOptions>;
-  /** Custom kinds to register beside the built-ins (#303). */
   customKinds?: LoadedCustomKind[];
-  /** Drive an executing cycle (with `run.dryRun: false`) rather than a dry one. */
   inContainer?: boolean;
-  /** How many commits the default branch is ahead of each branch, keyed by branch. */
   behind?: Record<string, number>;
-  /** Root for this engine's derived tenant paths — a tmpdir when a test lets one be written. */
   dataBase?: string;
-  /** Paths `git status --porcelain` reports as changed in any worktree. */
   dirtyPaths?: readonly string[];
-  /** What `git worktree list --porcelain` answers — the worktree leases (#418). */
   worktreeList?: string;
-  /** Branches the pruning fetch removed: no remote-tracking ref to read (#1010). */
   gone?: readonly string[];
-  /** Which pipeline this engine is (#418); defaults to the reserved `work`. */
   pipeline?: string;
-  /** The deployment's name (#686); null builds the engine without one. */
   deployment?: string | null;
-  /** A fake agent spawn, for a cycle that has to reach the agent child (#675). */
   spawnAgent?: SpawnAgent;
-  /** The snapshot writer's boot-time half (#670), when a test watches for the call. */
   forgetInherited?: () => void;
-  /** Where the cycle's unit records land, for a test whose cycle rejects (#926). */
   records?: UnitRecordInput[];
-  /** Where the cycle's git argv lands, for a test whose cycle rejects (#1024). */
   gitCalls?: string[][];
 }): Promise<CycleResult> {
   const { git: stub, calls: gitCalls } = stubGit(
@@ -435,8 +336,6 @@ async function runCycle(opts: {
     clock: { sleep: () => Promise.resolve(), now: () => new Date("2026-08-19T00:00:00Z") },
     drain: {
       requested: false,
-      // A dry cycle breaks out of the loop rather than polling. Throwing keeps
-      // a regression that reaches here a failed test instead of a hung suite.
       wait: () => Promise.reject(new Error("drain.wait: a dry cycle must not poll")),
       dispose: () => {},
     },
@@ -461,19 +360,12 @@ async function runCycle(opts: {
   return { lines: captured.lines, gitCalls, events, records };
 }
 
-/** The one line a dry cycle prints for the unit it picked, or undefined. */
 function selection(result: CycleResult): string | undefined {
   return result.lines.find((line) => line.startsWith("[fleet:acme/widget:work] Would execute:"));
 }
 
-// ---------------------------------------------------------------------------
-
-// The stub holds no state and needs no suite of its own, but every test below
-// leans on this one property — an undeclared call must fail rather than answer
-// emptily — so it is pinned here, once.
 describe("the stub's declared surface", () => {
   test("a method the test did not stub throws, naming itself", async () => {
-    // The `issues` kind reaches `listReadyIssues`; nothing here supplies it.
     await expect(runCycle({ github: {}, config: { workOrder: ["issues"] } })).rejects.toThrow(
       /listReadyIssues\(\) was called, but this test did not stub it/,
     );
@@ -610,10 +502,6 @@ describe("processingLabel skips", () => {
   });
 });
 
-// A deleted account has no login. Nothing else in the cycle has no login either
-// — Phoebe's own is always resolved before it is compared against — so `null` is
-// nobody, and the selectors must read it that way rather than as "the same
-// author as whoever else is missing one".
 describe("comments with no author", () => {
   test("reviews: a ghost reviewer's comment is feedback, not the PR author's own", async () => {
     const result = await runCycle({
@@ -663,7 +551,6 @@ describe("comments with no author", () => {
 });
 
 describe("work order", () => {
-  /** One world with work waiting in three kinds at once. */
   function contestedWorld(): GitHubStubOverrides {
     return {
       ...prWorld([
@@ -715,13 +602,6 @@ describe("work order", () => {
   });
 });
 
-// The idle report is rendered from the record `selectFirstWorkUnit` returns, so
-// there is one answer to "what is workable this cycle?" rather than two. These
-// tests still assert twice — `selection()` for the pick, the reported line for
-// the explanation — because the two are different observations of that one
-// answer. The checks message names three causes at once, so the pair of tests
-// below — one skipped, one workable off the same fixture — is what says *which*
-// cause bit.
 describe("watermark skips", () => {
   const conflictedPr: PrFixture = {
     number: 21,
@@ -841,20 +721,7 @@ describe("stacked-blocker skips", () => {
   });
 });
 
-// One cycle's issue bodies are gathered per work kind and merged into a single
-// map, and the stack selectors read that map to tell a real conflict from an
-// expected divergence. `conflicts` *assigned* the map where `checks` and
-// `reviews` merged into it, so any workOrder fetching conflicts second threw
-// away every body gathered before it — and a body the selectors cannot find
-// reads as "not stacked" (orchestrator.ts:609 coerces a miss to ""). The
-// default order hides it: conflicts fetches first, into a map that is empty
-// anyway.
 describe("issue bodies survive every work order", () => {
-  /**
-   * Two PRs, both stacked on the same blocker and neither workable for it: #21
-   * conflicts, #22 fails CI. Fetching conflicts last must not cost #22 the body
-   * that makes it stacked.
-   */
   function stackedWorld(): GitHubStubOverrides {
     return {
       ...prWorld([
@@ -897,16 +764,7 @@ describe("issue bodies survive every work order", () => {
   });
 });
 
-// The idle report walks this engine's `workOrder`, not an order of its own. The
-// two used to be separate walks and could name different kinds — the report
-// reaching a kind the loop would never have got to, or stopping before the kind
-// it actually chose (docs/research/engine-runtime-seam.md, ticket D).
 describe("the idle report follows workOrder", () => {
-  /**
-   * Two kinds with work waiting and neither workable, for opposite reasons: the
-   * conflicting PR is stacked on a blocker that has an open PR, and the ready
-   * ticket waits on a blocker nobody has started.
-   */
   function blockedWorld(): GitHubStubOverrides {
     return {
       ...prWorld([{ number: 21, issueNumber: 7, mergeable: "CONFLICTING" }]),
@@ -955,8 +813,6 @@ describe("the idle report follows workOrder", () => {
       config: { workOrder: ["issues"] },
       github: {
         listReadyIssues: () => [],
-        // `conflicts` is absent from workOrder, so nothing may reach the PR
-        // surface at all — every method here is unstubbed and would throw.
       },
     });
 
@@ -982,16 +838,9 @@ describe("an empty cycle", () => {
   });
 });
 
-// The un-stick sweep is the one part of a cycle a dry run must not reach, so
-// these run wet: `--run-once` with no work waiting, which sweeps, finds nothing
-// to do, and exits before any execution gate. The two callers of the sweep — a
-// live tenant and a disabled one — differ only in which units they clear and
-// what they say, so both are pinned here.
 describe("the un-stick sweep", () => {
-  /** A wet `--run-once` cycle: it sweeps, finds no work, and exits. */
   function sweepCycle(github: GitHubStubOverrides, config?: Partial<PhoebeUserConfig>) {
     return runCycle({
-      // A PAT arm, so the cycle does not try to mint an App token on its way in.
       env: { GH_TOKEN: "a-token" },
       config: { workOrder: ["issues"], ...config },
       github: { listReadyIssues: () => [], ...github },
@@ -999,7 +848,6 @@ describe("the un-stick sweep", () => {
     });
   }
 
-  /** One quarantined unit, with the escalation comment that recorded `baseline`. */
   function quarantined(id: number, baseline: string, currentBaseline: string): QuarantinedUnit {
     return {
       target: { objectType: "issue", id },
@@ -1008,7 +856,6 @@ describe("the un-stick sweep", () => {
     };
   }
 
-  /** Records the writes the sweep makes; anything it does not stub still throws. */
   function writeRecorder(): { writes: string[]; overrides: GitHubStubOverrides } {
     const writes: string[] = [];
     return {
@@ -1042,7 +889,6 @@ describe("the un-stick sweep", () => {
   });
 
   test("a unit whose content has not moved keeps its label", async () => {
-    // Every write method is unstubbed, so touching this unit at all would throw.
     const result = await sweepCycle({
       listQuarantinedIssues: () => [quarantined(7, "body:same", "body:same")],
       listQuarantinedPrs: () => [],
@@ -1085,7 +931,6 @@ describe("the un-stick sweep", () => {
 });
 
 describe("the stale-stack sweep", () => {
-  /** An issue belonging to no feature — what the sweep reads to place a PR. */
   function unaffiliated(issueNumber: number): IssueGraphNode {
     return {
       number: issueNumber,
@@ -1097,7 +942,6 @@ describe("the stale-stack sweep", () => {
     };
   }
 
-  /** A wet `--run-once` cycle: it sweeps, finds no work, and exits. */
   function sweepCycle(github: GitHubStubOverrides) {
     return runCycle({
       env: { GH_TOKEN: "a-token" },
@@ -1200,7 +1044,6 @@ describe("the stale-stack sweep", () => {
   });
 
   test("a stacked PR whose blocker still has an open PR is left alone", async () => {
-    // unstackPr and retargetPr not stubbed — any call would throw.
     await sweepCycle({
       listNativelyStackedPrs: () => [
         {
@@ -1239,10 +1082,6 @@ describe("the stale-stack sweep", () => {
   });
 
   test("dissolving one stack retargets all members whose blocker completed in the same sweep", async () => {
-    // Two PRs in the same stack: PR #23 (deeper, base = issue-8) and PR #22
-    // (above it, base = issue-5). Both blockers completed. The stack is dissolved
-    // when PR #22 is processed first; PR #23 comes back not-in-stack and must
-    // still be retargeted.
     const writes: string[] = [];
     await sweepCycle({
       listNativelyStackedPrs: () => [
@@ -1263,7 +1102,6 @@ describe("the stale-stack sweep", () => {
           writes.push(`unstack ${prNumber}`);
           return { unstacked: true, stackNumber: 3 };
         }
-        // Stack already dissolved when PR #23 is processed.
         return { unstacked: false, reason: "not-in-stack" };
       },
       retargetPr: (prNumber, base) => {
@@ -1286,12 +1124,7 @@ describe("the stale-stack sweep", () => {
   });
 });
 
-// A feature branch is long-lived by construction, so `main` moves under it and
-// nothing about GitHub's mergeability read says so until the drift has already
-// become a conflict pile. `conflicts` therefore selects the integration PR on
-// distance from the default branch, and `reviews` stands off it entirely (#382).
 describe("keeping the feature branch current with the default branch", () => {
-  /** The integration PR for feature #341, as the janitors' listing returns it. */
   const integrationPr: PrFixture = {
     number: 99,
     issueNumber: 341,
@@ -1320,8 +1153,6 @@ describe("keeping the feature branch current with the default branch", () => {
     });
 
     expect(selection(result)).toBeUndefined();
-    // Zero candidates, so the kind reports nothing rather than reporting a skip:
-    // a caught-up feature is not news.
     expect(result.lines.join("\n")).not.toContain("conflicting PR(s)");
   });
 
@@ -1334,8 +1165,6 @@ describe("keeping the feature branch current with the default branch", () => {
     });
 
     expect(selection(result)).toBeUndefined();
-    // The knob is read before git is: a tenant that switched the catch-up off
-    // does not pay for the distance question either.
     expect(result.gitCalls.map((args) => args[0])).not.toContain("rev-list");
   });
 
@@ -1356,7 +1185,6 @@ describe("keeping the feature branch current with the default branch", () => {
       "[fleet:acme/widget:work] 1 conflicting PR(s) skipped (unchanged failure watermark).",
     );
 
-    // The same branch is workable again the moment the default branch moves.
     const retried = await runCycle({
       config: { workOrder: ["conflicts"] },
       shas: { main: MAIN_HEAD_MOVED },
@@ -1376,8 +1204,6 @@ describe("keeping the feature branch current with the default branch", () => {
     });
 
     expect(selection(result)).toBeUndefined();
-    // Not "skipped" either: reviewing the human's review of the feature is not
-    // work Phoebe declines this cycle, it is work that is never hers.
     expect(result.lines.join("\n")).not.toContain("review-feedback PR(s)");
   });
 
@@ -1393,13 +1219,7 @@ describe("keeping the feature branch current with the default branch", () => {
   });
 });
 
-// The feature-closes sweep runs wet, before selection, and keeps each live
-// feature's integration PR body listing one `Closes #N` per member PR that has
-// merged into the feature branch — the only way merging that PR into the
-// default branch closes the whole set (#380). The same pass swaps
-// processingLabel for mergedLabel on each of those members (#449).
 describe("the feature-closes sweep", () => {
-  /** A wet `--run-once` cycle: it sweeps, finds no work, and exits. */
   function sweepCycle(github: GitHubStubOverrides) {
     return runCycle({
       env: { GH_TOKEN: "a-token" },
@@ -1409,20 +1229,16 @@ describe("the feature-closes sweep", () => {
     });
   }
 
-  /** A merged member PR, and the labels its issue wears when the sweep reads it. */
   type MemberFixture = { issueNumber: number; labels: string[] };
 
-  /** A member mid-flight: claimed by the run that opened the PR that has now merged. */
   function claimedMember(issueNumber: number): MemberFixture {
     return { issueNumber, labels: ["ready-for-agent", "processing"] };
   }
 
-  /** The same member after a cycle has swapped its labels. */
   function landedMember(issueNumber: number): MemberFixture {
     return { issueNumber, labels: ["ready-for-agent", "merged-to-feature"] };
   }
 
-  /** One live feature: integration PR #99 on the branch for feature #341. */
   function featureWorld(opts: {
     body: string;
     mergedMembers: readonly MemberFixture[];
@@ -1473,13 +1289,10 @@ describe("the feature-closes sweep", () => {
       ...overrides,
     });
 
-    // Add first, remove second: a failure between the two leaves the member
-    // wearing both labels rather than neither.
     expect(writes).toEqual([
       "add-label issue #381 merged-to-feature",
       "remove-label issue #381 processing",
     ]);
-    // readyLabel is the human's and is never touched.
     expect(writes.join("\n")).not.toContain("ready-for-agent");
     expect(result.lines).toContain(
       `[fleet:acme/widget:work] Member #381 landed on ${featureBranch(341)} — ` +
@@ -1494,8 +1307,6 @@ describe("the feature-closes sweep", () => {
       ...featureWorld({ body: "Part of #341.", mergedMembers: [claimedMember(381)], bodies }),
       ...first.overrides,
     });
-    // The stub holds no state, so the second cycle's world declares what the
-    // first one wrote: the new body, and the member wearing its new label.
     const second = labelWriteRecorder();
     await sweepCycle({
       ...featureWorld({ body: bodies[0]!, mergedMembers: [landedMember(381)], bodies }),
@@ -1507,7 +1318,6 @@ describe("the feature-closes sweep", () => {
   });
 
   test("a member whose Closes line a human wrote is still marked landed", async () => {
-    // No body edit is owed — the line is already there — and the label still is.
     const bodies: string[] = [];
     const { writes, overrides } = labelWriteRecorder();
     await sweepCycle({
@@ -1569,9 +1379,6 @@ describe("the feature-closes sweep", () => {
   });
 
   test("a feature whose integration PR is no longer open is not swept", async () => {
-    // The listing is open-only, so a retired feature drops out before any read
-    // of its members — which is the whole reason nothing has to clear the label
-    // when the integration PR merges (#450).
     const bodies: string[] = [];
     let membersRead = false;
     const { writes, overrides } = labelWriteRecorder();
@@ -1591,7 +1398,6 @@ describe("the feature-closes sweep", () => {
   });
 
   test("a feature whose members have not merged is left alone", async () => {
-    // updatePrBody is stubbed to fail the test if it is reached.
     await sweepCycle({
       listFeatureIntegrationPrs: () => [
         { number: asPrNumber(99), featureIssueNumber: 341, body: "Part of #341.", labels: [] },
@@ -1622,8 +1428,6 @@ describe("the feature-closes sweep", () => {
         if (featureIssueNumber === 7) throw new Error("gh exploded");
         return [{ number: asPrNumber(22), headRefName: issueBranch(381) }];
       },
-      // #381 was marked on an earlier cycle, so the swap owes it nothing and
-      // every label write here would be a bug.
       issueLabels: () => ["merged-to-feature"],
       updatePrBody: (prNumber, body) => {
         bodies.push(`${prNumber}:${body}`);
@@ -1647,26 +1451,16 @@ describe("the feature-closes sweep", () => {
   });
 });
 
-// The 2026-09-04 hang, pinned end to end (#488). Fourteen members of one
-// feature sat open wearing `processing` after their PRs had merged into the
-// feature branch: GitHub honours a closing keyword only on the default branch,
-// so nothing closed them, and `processing` was the only thing keeping the queue
-// from handing the finished work out again. Three worlds walk the whole route a
-// member takes — claimed, landed, retired — as three run-once cycles, each one
-// declaring what the last one left behind. Writes and printed lines only; no
-// engine internals, and no state carried by the stub between cycles.
 describe("the member lifecycle", () => {
   const FEATURE = 341;
   const MEMBER = 381;
   const MEMBER_PR = 400;
   const INTEGRATION_PR = 99;
 
-  /** The member as the queue lists it, wearing whatever this world put on it. */
   function member(labels: readonly string[]): Issue {
     return anIssue(MEMBER, { labels: [...labels], body: `Part of #${FEATURE}.` });
   }
 
-  /** A wet `--run-once` cycle over one hand-declared world. */
   function cycle(github: GitHubStubOverrides) {
     return runCycle({
       env: { GH_TOKEN: "a-token" },
@@ -1682,7 +1476,6 @@ describe("the member lifecycle", () => {
     });
   }
 
-  /** The feature's integration PR, open with `body`. */
   function integrationPr(body: string): GitHubStubOverrides {
     return {
       listFeatureIntegrationPrs: () => [
@@ -1692,9 +1485,6 @@ describe("the member lifecycle", () => {
   }
 
   test("claimed: the member is mid-run, and nothing is written about it", async () => {
-    // The member wears the claim, its PR is open against the feature branch, and
-    // the integration PR has nothing new to close. Both sweeps see the member,
-    // and both are meant to leave it exactly as it is.
     const { writes, overrides } = labelWriteRecorder();
     const result = await cycle({
       ...overrides,
@@ -1715,9 +1505,6 @@ describe("the member lifecycle", () => {
   });
 
   test("landed: the Closes line is written and the labels swap in order", async () => {
-    // The member's PR has merged into the feature branch. `blockerPrState`
-    // still finds it — a merged PR is not a deleted one — so the stranded sweep
-    // passes over the member and the feature-closes sweep does the marking.
     const bodies: string[] = [];
     const { writes, overrides } = labelWriteRecorder();
     const result = await cycle({
@@ -1743,8 +1530,6 @@ describe("the member lifecycle", () => {
 
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toContain(`Closes #${MEMBER}`);
-    // Add before remove: a failure between the two must leave the member
-    // wearing both labels, never neither.
     expect(writes).toEqual([
       `add-label issue #${MEMBER} merged-to-feature`,
       `remove-label issue #${MEMBER} processing`,
@@ -1760,10 +1545,6 @@ describe("the member lifecycle", () => {
   });
 
   test("retired: the integration PR merged, and Phoebe writes nothing at all", async () => {
-    // GitHub's `Closes` cascade closed the member the moment the integration PR
-    // reached the default branch, which takes both of them out of every listing
-    // Phoebe makes — all of them are open-only. Nothing is left to write, and
-    // every write method is unstubbed here, so any attempt at one throws.
     const result = await cycle({
       listFeatureIntegrationPrs: () => [],
       listReadyIssues: () => [],
@@ -1773,8 +1554,6 @@ describe("the member lifecycle", () => {
       },
     });
 
-    // The stub names itself in the message it throws, so this covers every
-    // write method at once — the labels, the PR body and the comments.
     expect(result.lines.join("\n")).not.toContain("stubGitHub:");
     expect(result.lines.join("\n")).not.toContain(`#${MEMBER}`);
     expect(result.lines).toContain(`${TAG} ${RUN_ONCE_NOTHING_MESSAGE}`);
@@ -1797,23 +1576,13 @@ describe("--dry-run", () => {
     expect(selection(result)).toBe(
       `[fleet:acme/widget:work] Would execute: conflict fix for PR #21 (${issueBranch(7)}).`,
     );
-    // No worktree, no push: discovery reads origin and nothing else. Every
-    // GitHub write is unstubbed, so one attempted comment would have thrown.
     expect(result.gitCalls.map((args) => args[0])).toEqual(["fetch", "for-each-ref"]);
-    // Nothing was started, so nothing was observed as started.
     expect(result.events).toEqual([]);
-    // And nothing ran, so the unit history stays empty (#926).
     expect(result.records).toEqual([]);
   });
 });
 
-// The stranded-unit sweep runs wet, before selection, and re-arms any issue
-// that carries processingLabel but has no open or merged Phoebe PR — issues
-// whose run ended without producing one (crash, kill, timeout). Like the
-// un-stick and stale-stack sweeps, the other two sweeps are allowed to fail
-// silently when their methods go unstubbed.
 describe("the stranded-unit sweep", () => {
-  /** A wet `--run-once` cycle: sweeps, finds no work to select, then exits. */
   function sweepCycle(github: GitHubStubOverrides, config?: Partial<PhoebeUserConfig>) {
     return runCycle({
       env: { GH_TOKEN: "a-token" },
@@ -1823,15 +1592,10 @@ describe("the stranded-unit sweep", () => {
     });
   }
 
-  /** A claimed `issues` ticket: processingLabel beside the queue label it was selected by. */
   function claimed(number: number, extraLabels: string[] = []): Issue {
     return anIssue(number, { labels: ["processing", "ready-for-agent", ...extraLabels] });
   }
 
-  /**
-   * The shared label recorder plus the quarantine and comment writes only this
-   * sweep makes; any un-declared method still throws.
-   */
   function writeRecorder(): { writes: string[]; overrides: GitHubStubOverrides } {
     const { writes, overrides } = labelWriteRecorder();
     return {
@@ -2002,14 +1766,10 @@ describe("the stranded-unit sweep", () => {
       blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: false }),
     });
 
-    // Count resets to 1 — newer foreign activity is treated as fresh start
     expect(writes).toContain(`comment issue #7 ${buildUnitTimeoutMarker(1)}`);
     expect(writes).not.toContain(`unit-label issue #7 ${PHOEBE_QUARANTINE_LABEL}`);
   });
 
-  // #753: nothing in the engine removes a queue label, so a claimed ticket
-  // without one was claimed, or stripped, by a person. Re-arming it would
-  // mean guessing a queue, and putting `readyLabel` back would overrule them.
   test("a claimed ticket wearing no queue label is left for a person", async () => {
     const { writes, overrides } = writeRecorder();
     const result = await sweepCycle({
@@ -2037,7 +1797,6 @@ describe("the stranded-unit sweep", () => {
   });
 
   test("a claimed issue whose run opened a PR is left alone", async () => {
-    // removeIssueLabel not stubbed — any call would throw.
     await sweepCycle({
       listLabeledIssues: () => [claimed(7)],
       blockerPrState: () => ({ hasOpenPr: true, openPrNumber: asPrNumber(99), hasMergedPr: false }),
@@ -2097,8 +1856,6 @@ describe("the stranded-unit sweep", () => {
     );
   });
 
-  // #817: a run that said it needs a human is labelled phoebe:blocked, not
-  // re-armed, and that counts no unproductive run against the ticket.
   describe("a run that left a blocked marker", () => {
     function blockedInputs(extra: { body: string; authorLogin: string }[] = []) {
       return () => ({
@@ -2178,12 +1935,7 @@ describe("the stranded-unit sweep", () => {
   });
 });
 
-// The map's invariant (#303): after boot-time registration, the engine cannot
-// tell built-in from custom. These cycles drive a tenant-authored kind through
-// the same walk the built-ins use — same selection line, same idle report,
-// same free-string skip rendering — with nothing in the engine special-cased.
 describe("a custom kind in the walk", () => {
-  /** A stale-PR nudger: selects the oldest open PR, or reports why not. */
   function nudgeKind(opts: { workable: boolean }): LoadedCustomKind {
     const definition: AnyWorkKindDefinition = {
       name: "nudge",
@@ -2296,9 +2048,6 @@ describe("a custom kind in the walk", () => {
     );
   });
 
-  // Reporting is outside the failure contract that makes `fetch` and `run`
-  // cycle-fatal: a custom kind is authored code, and words it failed to produce
-  // must not take the engine down.
   test("a report.idle that throws falls back to the engine's wording", async () => {
     const kind = nudgeKind({ workable: false });
     kind.definition.report.idle = () => {
@@ -2333,14 +2082,6 @@ describe("a custom kind in the walk", () => {
   });
 });
 
-// The engine-prepared workspace, in all three declared modes. It is prepared on
-// first read of `ctx.workspace.dir`, not up front (#356); `scratch` is a plain
-// directory with no clone and no git state (#358), and `readonly` is a worktree
-// detached at the default branch, with no branch to push (#397). These are the only
-// tests that let a unit actually execute — the container marker is injected
-// rather than read — because "what did the engine build?" is a question about
-// the run path, not the selection path.
-/** A tenant data root a test may actually write to, removed afterwards. */
 function tenantRoot(): string {
   const root = mkdtempSync(join(tmpdir(), "phoebe-workspace-test-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
@@ -2348,7 +2089,6 @@ function tenantRoot(): string {
 }
 
 describe("the run workspace", () => {
-  /** What a run saw when it read `ctx.workspace.dir` and `ctx.workspace.scratch`. */
   type WorkspaceSighting = {
     mode: string;
     dir: string;
@@ -2358,13 +2098,10 @@ describe("the run workspace", () => {
     scratchEntries?: string[];
   };
 
-  /** A custom kind that executes, recording whether and what it read. */
   function workspaceKind(opts: {
     readsDir: boolean;
     mode?: WorkspaceMode;
-    /** Also read the handle's scratch dir, and leave a draft in it (#423). */
     writesScratch?: boolean;
-    /** Override the unit ref, for the paths a kind-owned ref has to survive. */
     ref?: string;
   }): {
     kind: LoadedCustomKind;
@@ -2431,12 +2168,9 @@ describe("the run workspace", () => {
       ...(opts.dirtyPaths !== undefined ? { dirtyPaths: opts.dirtyPaths } : {}),
       github: {
         ...prWorld([{ number: 44, issueNumber: 4 }]),
-        // The boot-time login cross-check (#346) runs on an executing cycle.
         resolveLogin: () => PHOEBE_LOGIN,
         newestUnitMarkerAuthor: () => PHOEBE_LOGIN,
       },
-      // A token puts the engine on the PAT arm; without one it takes the app
-      // arm and refuses the cycle for want of GH_APP_ID.
       env: { GH_TOKEN: "t" },
       inContainer: true,
       run: { runOnce: true, dryRun: false },
@@ -2444,7 +2178,6 @@ describe("the run workspace", () => {
     return { result, seen };
   }
 
-  /** Worktree calls that build or tear one down — not the boot-time lease read (#418). */
   const worktreeMutations = (calls: readonly string[][]): string[][] =>
     calls.filter((args) => args[0] === "worktree" && args[1] !== "list");
 
@@ -2456,8 +2189,6 @@ describe("the run workspace", () => {
       { kind: "nudge", id: "pr:44" },
     ]);
     expect(seen).toEqual([]);
-    // The unit ran to completion without a single worktree command — the churn
-    // the eager workspace used to cost every unit, built-ins included.
     expect(worktreeMutations(result.gitCalls)).toEqual([]);
   });
 
@@ -2486,9 +2217,6 @@ describe("the run workspace", () => {
     expect(seen[0]?.exists).toBe(true);
     expect(seen[0]?.entries).toEqual([]);
     expect(seen[0]?.dir).toBe(join(dataBase, "acme/widget/scratch/nudge/pr%3A44"));
-    // No clone, no branch, no worktree plumbing: that is the whole point of the
-    // mode, and the assertion that separates it from a worktree that happens to
-    // look empty under the git stub.
     expect(worktreeMutations(result.gitCalls)).toEqual([]);
   });
 
@@ -2518,10 +2246,6 @@ describe("the run workspace", () => {
     expect(seen[0]?.entries).toEqual([]);
   });
 
-  // `readonly` (#397): the same worktree the `worktree` arm prepares, detached
-  // at the default branch. The mode's whole claim is what it does *not* build —
-  // no branch to commit onto, none created in the clone — so the assertions are
-  // about the argv, plus the one thing the engine does check.
   test("a readonly kind gets a detached worktree of the default branch, per unit", async () => {
     const { result, seen } = await executeNudge({ readsDir: true, mode: "readonly" });
 
@@ -2560,12 +2284,9 @@ describe("the run workspace", () => {
         "nudge pr:44: the readonly workspace was modified (2 changed file(s)",
       ),
     );
-    // Warned, not blocked: the unit still completed.
     expect(result.events).toHaveLength(2);
   });
 
-  // The scratch every handle carries (#423). The mode still names the git
-  // shape; where a kind may write is no longer part of that choice.
   test("a readonly kind gets somewhere to write beside its reading room", async () => {
     const dataBase = tenantRoot();
     const { seen } = await executeNudge({
@@ -2577,7 +2298,6 @@ describe("the run workspace", () => {
 
     expect(seen[0]?.scratch).toBe(join(dataBase, "acme/widget/scratch/nudge/pr%3A44"));
     expect(seen[0]?.scratchEntries).toEqual(["draft.md"]);
-    // The two are different places: the reading room is the detached tree.
     expect(seen[0]?.scratch).not.toBe(seen[0]?.dir);
   });
 
@@ -2605,8 +2325,6 @@ describe("the run workspace", () => {
     expect(seen[0]?.scratch).toBe(seen[0]?.dir);
   });
 
-  // A ref is a kind's own string: nothing in the engine parses one, so nothing
-  // in the engine may assume it is path-shaped either.
   test("a ref carrying / and % lands on one directory of its own", async () => {
     const dataBase = tenantRoot();
     const { seen } = await executeNudge({
@@ -2621,11 +2339,7 @@ describe("the run workspace", () => {
   });
 });
 
-// The whole-unit run deadline (#359): the budget now races against the whole
-// `definition.run`, not just the agent spawn. `ctx.signal` carries the
-// AbortSignal so cooperative kinds can stop early; the engine races regardless.
 describe("the run deadline signal", () => {
-  /** A custom kind that records whatever signal it received on `ctx`. */
   function signalCapturingKind(): { kind: LoadedCustomKind; signals: AbortSignal[] } {
     const signals: AbortSignal[] = [];
     const definition: AnyWorkKindDefinition = {
@@ -2675,10 +2389,6 @@ describe("the run deadline signal", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// What a pipeline owns on disk (#418)
-// ---------------------------------------------------------------------------
-
 describe("the stdout tag", () => {
   test("every line an engine writes carries deployment, slug and pipeline", async () => {
     const result = await runCycle({
@@ -2719,14 +2429,7 @@ describe("the stdout tag", () => {
   });
 });
 
-// Since #418 a tenant runs one engine process per pipeline, so two pipelines on
-// the same provider used to pour their agent output into one indistinguishable
-// stream (#675). The tag builder is pinned in run-agent.test.ts; what is pinned
-// here is the wiring — that the deployment and pipeline reaching the bracket are
-// the ones the engine was built with, so an agent line opens with the engine's
-// own bracket (#686), not one a call site hardcoded.
 describe("what an agent's own lines carry", () => {
-  /** An agent that says one thing on each stream and exits clean. */
   function chattyAgent(): SpawnAgent {
     return () => {
       const listeners = new Map<string, ((...args: never[]) => void)[]>();
@@ -2757,7 +2460,6 @@ describe("what an agent's own lines carry", () => {
     };
   }
 
-  /** A scratch kind whose whole run is one `ctx.agent.run()`. */
   function agentKind(
     promptFile: string,
     runOpts: Parameters<WorkKindRunCtx["agent"]["run"]>[0] = {},
@@ -2785,7 +2487,6 @@ describe("what an agent's own lines carry", () => {
     return { name: "nudge", definition, options: undefined };
   }
 
-  /** Run one unit of that kind through a real `createEngine`, on `pipeline`. */
   async function agentLines(
     pipeline?: string,
     opts: { spawnAgent?: SpawnAgent; runOpts?: Parameters<typeof agentKind>[1] } = {},
@@ -2811,7 +2512,6 @@ describe("what an agent's own lines carry", () => {
     return result.lines;
   }
 
-  /** The lines the agent wrote, told apart from the engine's by the provider bracket. */
   const fromAgent = (lines: string[]): string[] => lines.filter((line) => line.includes("[claude"));
 
   test("an agent line opens with the bracket the pipeline's own lines use", async () => {
@@ -2846,9 +2546,6 @@ describe("what an agent's own lines carry", () => {
   });
 });
 
-// The fetch prunes (#1010), so a PR merged with its branch deleted after it
-// was picked has no remote-tracking ref left. The PR workflow reads that as the
-// PR being gone, not as a crash, and builds no tree a push would bring back.
 describe("a PR workflow on a branch origin deleted", () => {
   test("ends before the worktree, the agent and onResult", async () => {
     const dataBase = tenantRoot();
@@ -2916,9 +2613,6 @@ describe("a PR workflow on a branch origin deleted", () => {
   });
 });
 
-// #1024: the hub clone's local branch is not the PR. An issue kind's
-// `-B <branch> … origin/main` can have reset it to the default branch, so the
-// PR workflow's tree comes from origin's tip, with no local-first lookup.
 describe("a PR workflow's worktree", () => {
   test("is the branch reset to origin/<branch>", async () => {
     const dataBase = tenantRoot();
@@ -2972,10 +2666,7 @@ describe("a PR workflow's worktree", () => {
         inContainer: true,
         run: { runOnce: true, dryRun: false },
       });
-    } catch {
-      // The install fails on purpose, after the tree is built, so the agent
-      // never starts; the unit's failure ends the --run-once cycle.
-    }
+    } catch {}
 
     const adds = gitCalls.filter((args) => args[0] === "worktree" && args[1] === "add");
     expect(adds).toHaveLength(1);
@@ -2984,10 +2675,7 @@ describe("a PR workflow's worktree", () => {
   });
 });
 
-// #1026: an issue picked up again while its PR is open starts from the PR's
-// head, so the agent sees the PR's commits and its push is a fast-forward.
 describe("an issue run's worktree", () => {
-  /** The `worktree add` argv one executing issues cycle issued. */
   async function issueWorktreeAdds(openPr: number | null): Promise<string[][]> {
     const gitCalls: string[][] = [];
     try {
@@ -3011,9 +2699,7 @@ describe("an issue run's worktree", () => {
         inContainer: true,
         run: { runOnce: true, dryRun: false },
       });
-    } catch {
-      // The install fails on purpose, after the tree is built.
-    }
+    } catch {}
     return gitCalls.filter((args) => args[0] === "worktree" && args[1] === "add");
   }
 
@@ -3031,15 +2717,9 @@ describe("an issue run's worktree", () => {
   });
 });
 
-// The unit history (#926): every unit that completes, fails or times out leaves
-// one record, carrying what its agent runs reported. The writer and its rotation
-// are pinned in unit-record.test.ts and the stream parsing in usage.test.ts;
-// what is pinned here is the wiring — that a unit run through a real
-// `createEngine` hands the writer the record its settlement describes.
 describe("the unit history", () => {
   const PROMPT = "Nudge PR {{DEFAULT_BRANCH}}.";
 
-  /** A Claude assistant line: one tool call, and the usage its message opened with. */
   const toolLine = JSON.stringify({
     type: "assistant",
     message: {
@@ -3055,7 +2735,6 @@ describe("the unit history", () => {
     },
   });
 
-  /** Claude's terminal line, trimmed from a live run (#915). */
   const resultLine = JSON.stringify({
     type: "result",
     subtype: "success",
@@ -3076,7 +2755,6 @@ describe("the unit history", () => {
     result: "done",
   });
 
-  /** An agent that writes `lines` and then exits with `exitCode`, or never exits when null. */
   function scriptedAgent(lines: readonly string[], exitCode: number | null): SpawnAgent {
     return () => {
       const listeners = new Map<string, ((...args: never[]) => void)[]>();
@@ -3097,14 +2775,11 @@ describe("the unit history", () => {
         stderr: { on: (event, l) => on(`stderr:${event}`, l as never) },
         stdin: { write: () => {}, end: () => {} },
         on: (event: string, l) => on(`child:${event}`, l as never),
-        // A kill the child ignores, so a timed-out run is still going when its
-        // unit is recorded — the case the surviving usage exists for.
         kill: () => true,
       };
     };
   }
 
-  /** A scratch kind whose run is one agent run, then whatever `after` does. */
   function agentKind(
     promptFile: string,
     after: () => void | WorkKindRunResult = () => {},
@@ -3141,7 +2816,6 @@ describe("the unit history", () => {
     return { name: "nudge", definition, options: undefined };
   }
 
-  /** Run one `--run-once` unit of that kind and return the records it wrote. */
   async function unitRecords(opts: {
     agent: SpawnAgent;
     env?: NodeJS.ProcessEnv;
@@ -3193,7 +2867,6 @@ describe("the unit history", () => {
       detail: null,
       provider: "claude",
       prNumber: 44,
-      // A scratch directory is no git tree, so there is no head to name.
       branch: null,
       headSha: null,
     });
@@ -3282,7 +2955,6 @@ describe("the unit history", () => {
     expect(records[0]).toMatchObject({ outcome: "failed", detail: "push rejected" });
   });
 
-  /** Cursor's per-call usage line and terminal result, as its bundle writes them (#915). */
   const cursorUsageLine = JSON.stringify({
     type: "usage",
     subtype: "model_call",
@@ -3303,7 +2975,6 @@ describe("the unit history", () => {
     usage: { inputTokens: 12, outputTokens: 30, cacheReadTokens: 900, cacheWriteTokens: 40 },
   });
 
-  /** A Codex command item and the turn total it reports (#915). */
   const codexToolLine = JSON.stringify({
     type: "item.started",
     item: { id: "item_0", type: "command_execution", command: "ls" },
@@ -3319,7 +2990,6 @@ describe("the unit history", () => {
     },
   });
 
-  /** A unit killed by a 20 ms budget, for the timeout cases. */
   const killedBy = (agent: string) => ({
     env: { PHOEBE_AGENT: agent, PHOEBE_RUN_TIMEOUT_MS: "20" },
     github: {
@@ -3406,7 +3076,6 @@ describe("the unit history", () => {
 });
 
 describe("sweeps scoped to the pipeline's kinds", () => {
-  /** A wet `--run-once` cycle that selects nothing, so only the sweeps run. */
   function sweepCycle(opts: {
     github: GitHubStubOverrides;
     config?: Partial<PhoebeUserConfig>;
@@ -3421,7 +3090,6 @@ describe("sweeps scoped to the pipeline's kinds", () => {
     });
   }
 
-  /** A kind that gathers nothing, so a pipeline can schedule work without units. */
   function idleKind(name: string): LoadedCustomKind {
     return {
       name,
@@ -3439,16 +3107,11 @@ describe("sweeps scoped to the pipeline's kinds", () => {
     };
   }
 
-  // The acceptance case: the sweep that re-arms issues must not run at all from
-  // a pipeline that works no issues, or it hands a sibling's in-flight ticket back
-  // to the queue.
   test("a pipeline that schedules no issue kind lists no claimed issue", async () => {
     const result = await sweepCycle({
       config: { workOrder: ["conflicts"] },
       github: {
         openPrs: () => [],
-        // Every listing the issue-side sweeps would reach is left unstubbed:
-        // the stub throws on an undeclared call, so reaching one fails here.
         resolveLogin: () => PHOEBE_LOGIN,
         newestUnitMarkerAuthor: () => PHOEBE_LOGIN,
         listQuarantinedPrs: () => [],
@@ -3528,10 +3191,6 @@ describe("sweeps scoped to the pipeline's kinds", () => {
     expect(rearmed).toEqual([8]);
   });
 
-  // #753's review: a `dependencies` pipeline beside the main one. Each pipeline
-  // sees only its own custom kinds, so the main pipeline does not know the
-  // dependency label; it must still leave a dependency ticket alone, and the
-  // dependency pipeline must leave a mid-run `issues` ticket alone.
   describe("a custom issue kind in a pipeline of its own", () => {
     const DEPENDENCIES = "phoebe:dependencies";
     const dependenciesKind: LoadedCustomKind = {
@@ -3595,10 +3254,6 @@ describe("sweeps scoped to the pipeline's kinds", () => {
       expect(added).toEqual([]);
     });
 
-    // #862, reproducing #858: a retry bundle whose only bump dropped left no
-    // PR, and the sweep re-armed it three times into quarantine. The
-    // implementer's comment now ends with the blocked line, so its one run
-    // parks the ticket and counts nothing unproductive.
     test("a dependency ticket whose every bump dropped is parked, not re-armed", async () => {
       const added: string[] = [];
       const removed: string[] = [];
@@ -3647,7 +3302,6 @@ describe("sweeps scoped to the pipeline's kinds", () => {
 describe("the worktree lease at the unit boundary", () => {
   const WORKSPACE_DIR = "/data/repos/acme/widget/worktrees/phoebe-workspace";
 
-  /** A `git worktree list --porcelain` answer with one leased workspace tree. */
   const leasedBy = (reason: string): string =>
     [
       "worktree /data/repos/acme/widget/repo",
@@ -3661,7 +3315,6 @@ describe("the worktree lease at the unit boundary", () => {
       "",
     ].join("\n");
 
-  /** A kind that reads its workspace, so the engine has to build the worktree. */
   function workspaceReader(): LoadedCustomKind {
     return {
       name: "nudge",
@@ -3727,8 +3380,6 @@ describe("the worktree lease at the unit boundary", () => {
     );
   });
 
-  // The whole point: the sibling's tree survives. The old teardown would have
-  // fallen through to a recursive delete on git's refusal.
   test("a unit whose tree another pipeline leases is skipped, not failed", async () => {
     const result = await leaseCycle(leasedBy("pipeline=work pid=999"), "intake");
 
@@ -3740,7 +3391,6 @@ describe("the worktree lease at the unit boundary", () => {
     ).toBe(true);
     expect(result.gitCalls).not.toContainEqual(["worktree", "remove", "--force", WORKSPACE_DIR]);
     expect(result.lines.some((line) => line.includes("Failed executing"))).toBe(false);
-    // No work happened, so the unit history has nothing to say (#926).
     expect(result.records).toEqual([]);
   });
 
@@ -3760,16 +3410,6 @@ describe("the worktree lease at the unit boundary", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Rolling top-up: several units in flight inside one pipeline (#422)
-// ---------------------------------------------------------------------------
-
-/**
- * A drain latch the test drives by hand. `wait` never times out on its own, so
- * the loop only moves when the test says so — `tick()` wakes an idle poll,
- * `request()` drains — and a pass that neither settles a unit nor is ticked is
- * a hung test rather than a flaky one.
- */
 function manualDrain(): DrainSignal & { request(): void; tick(): void } {
   let requested = false;
   const wakers = new Set<() => void>();
@@ -3799,34 +3439,19 @@ function manualDrain(): DrainSignal & { request(): void; tick(): void } {
   };
 }
 
-/** One work kind whose units block in `run` until the test releases them. */
 type GatedKind = {
   kind: LoadedCustomKind;
-  /** Refs whose `run` has been entered, in admission order. */
   started: string[];
-  /** Let one running unit finish; `error` makes it finish by throwing. */
   release(ref: string, error?: Error): Promise<void>;
-  /** Put one more unit on the kind's list, for the next gather to see. */
   offer(id: number): void;
 };
 
-/**
- * A kind offering one unit per entry of `refs`, each blocking in `run`. It is
- * the instrument every test below uses: the engine's concurrency is observable
- * as which units are inside `run` at the same moment.
- *
- * `ignoresInFlight` models the careless kind the contract has to survive — its
- * `select` always offers its first ref, whatever is already running.
- */
 function gatedKind(opts: {
   refs: readonly number[];
   ignoresInFlight?: boolean;
-  /** The GitHub object each unit declares; omitted ⇒ the unit declares none. */
   target?: (id: number) => WorkUnitGitHubTarget;
   name?: string;
-  /** Which workspace the kind declares; a plain directory, and no git, by default. */
   workspace?: WorkspaceMode;
-  /** Run inside `run` before the unit blocks — where a test touches its workspace. */
   onRun?: (ref: string, ctx: WorkKindRunCtx) => void;
 }): GatedKind {
   const name = opts.name ?? "gated";
@@ -3873,9 +3498,6 @@ function gatedKind(opts: {
         },
         run: (unit: { ref: string }, ctx: WorkKindRunCtx) => {
           started.push(unit.ref);
-          // Handed out once: a real kind stops offering a unit it has worked,
-          // and without that the gate would re-offer the same ref forever.
-          // Before `onRun`, which is allowed to throw.
           const at = refs.indexOf(Number(unit.ref.slice(2)));
           if (at !== -1) refs.splice(at, 1);
           opts.onRun?.(unit.ref, ctx);
@@ -3893,30 +3515,20 @@ function gatedKind(opts: {
   };
 }
 
-/** An engine running `kinds` for real, with the drain latch the test drives. */
 function concurrentEngine(opts: {
-  /** Anything that carries a loaded kind — the gated one, or #424's hanging one. */
   kinds: readonly { kind: LoadedCustomKind }[];
   concurrency: number;
   workOrder?: readonly string[];
   github?: GitHubStubOverrides;
   credentialClient?: CredentialClient;
   slotClient?: SlotClient;
-  /** The deployment report's rail (#532), when a test watches what it hears. */
   reportClient?: ReportClient;
-  /** Root for the derived tenant paths — a tmpdir when a test lets one be written. */
   dataBase?: string;
-  /** Wrap the git stub, to see what the engine asked of it (#423). */
   git?: (base: GitRunner) => GitRunner;
-  /** Extra environment, over the token every engine here starts with. */
   env?: NodeJS.ProcessEnv;
-  /** The `status.json` this engine boots on — what a previous child left (#670). */
   inherited?: StatusSnapshot;
-  /** Manual runs the bootstrapper forwards (#937). */
   manualRuns?: ManualRunInbox;
-  /** The spend hold the bootstrapper sends (#990). */
   spendHold?: SpendHoldState;
-  /** The unit history writer, wired the way the entry point wires it (#928). */
   recordUnit?: RecordUnit;
 }): {
   drain: ReturnType<typeof manualDrain>;
@@ -3998,8 +3610,6 @@ function concurrentEngine(opts: {
       console.log = record;
       console.warn = record;
       console.error = record;
-      // Also on the way out of a test that threw mid-loop, so one failure does
-      // not silence the rest of the file.
       onTestFinished(restore);
       try {
         await engine.runLoop();
@@ -4010,16 +3620,12 @@ function concurrentEngine(opts: {
   };
 }
 
-/** Give the loop room to run its passes up to its next await on the test. */
 async function settle(): Promise<void> {
   for (let i = 0; i < 50; i++) await Promise.resolve();
 }
 
 describe("the deployment report's rail", () => {
   test("every completed pass is reported, carrying this pipeline's cadence", async () => {
-    // #532/#507: the supervisor cannot know a pipeline's poll interval — it is
-    // declared on the pipeline and overlaid by env, both resolved in here — and
-    // without the pass itself an engine whose loop has stopped looks idle forever.
     const gated = gatedKind({ refs: [1] });
     const passes: number[] = [];
     const engine = concurrentEngine({
@@ -4046,8 +3652,6 @@ describe("the deployment report's rail", () => {
 
 describe("manual runs (#937)", () => {
   test("an arrival ends the idle wait, and the kind takes the run in its fetch", async () => {
-    // The test drain never times out on its own, so a loop that only woke on
-    // the poll interval would sit idle here for good.
     const gated = gatedKind({ refs: [] });
     const taken: unknown[] = [];
     const definition = gated.kind.definition;
@@ -4084,7 +3688,6 @@ describe("manual runs (#937)", () => {
 
     expect(taken).toEqual([null, run]);
     expect(gated.started).toEqual(["u:1"]);
-    // Taken once: the inbox holds nothing for the next pass.
     expect(inbox.take("gated")).toBeNull();
 
     await gated.release("u:1");
@@ -4119,7 +3722,6 @@ describe("the spend hold (#990)", () => {
       },
     });
     gated.offer(2);
-    // The settle wakes the loop for a pass, which the hold turns away.
     await gated.release("u:1");
     await settle();
     expect(gated.started).toEqual(["u:1"]);
@@ -4127,7 +3729,6 @@ describe("the spend hold (#990)", () => {
     expect(said).toHaveLength(1);
     expect(said[0]).toContain("`spend.ceiling.usd24h`");
 
-    // The release ends the wait, so admission resumes without a poll interval.
     channel.emit("message", { type: SPEND_RELEASE });
     await settle();
     expect(gated.started).toEqual(["u:1", "u:2"]);
@@ -4170,9 +3771,6 @@ describe("the spend hold (#990)", () => {
   });
 });
 
-// #670: a child killed mid-unit never settles it, and the snapshot only drops
-// a unit on that unit's own settling event. So the file a new child boots on can
-// claim work nobody is doing — and until this, kept claiming it for good.
 describe("a snapshot inherited from a child that is gone", () => {
   const abandonedConflicts: StatusSnapshot = {
     tenant: "acme/widget",
@@ -4209,7 +3807,6 @@ describe("a snapshot inherited from a child that is gone", () => {
     const loop = engine.loop();
     await settle();
 
-    // Nothing is in flight, and the snapshot — and so the report — now says so.
     expect(engine.status()?.currentUnits).toEqual([]);
     expect(reported.at(-1)?.currentUnits).toEqual([]);
     expect(engine.status()?.lastError).toBe("push rejected");
@@ -4221,9 +3818,6 @@ describe("a snapshot inherited from a child that is gone", () => {
     await loop;
   });
 
-  // #928: killed mid-unit and restarted, the pipeline's history says so. The
-  // first engine admits a unit and never settles it; the second boots on the
-  // snapshot it left.
   test("a unit the killed child was running becomes one abandoned record", async () => {
     const gated = gatedKind({ refs: [1] });
     const first = concurrentEngine({
@@ -4290,7 +3884,6 @@ describe("a snapshot inherited from a child that is gone", () => {
     const loop = engine.loop();
     await settle();
 
-    // The reset ran once, at boot. It is not a filter on what the loop admits.
     expect(engine.status()?.currentUnits.map((current) => current.unit.id)).toEqual(["u:1"]);
 
     engine.drain.request();
@@ -4300,9 +3893,6 @@ describe("a snapshot inherited from a child that is gone", () => {
   });
 
   test("a dry run leaves the snapshot alone", async () => {
-    // `--dry-run` is how an agent previews selection from inside the container,
-    // against the same state dir, while the real child has a unit running. That
-    // unit is not abandoned, and a preview must not say it is.
     let calls = 0;
     await runCycle({
       config: { workOrder: ["issues"] },
@@ -4317,15 +3907,11 @@ describe("a snapshot inherited from a child that is gone", () => {
   });
 
   test("nor does --run-once, which may be a second process beside the daemon", async () => {
-    // `docker compose run --rm phoebe --run-once` is a second container on the
-    // same data volume, with a supervisor of its own. Clearing here would hide
-    // the daemon's live unit from the report for the rest of that unit's run.
     let calls = 0;
     await runCycle({
       config: { workOrder: ["issues"] },
       github: {
         listReadyIssues: () => [],
-        // The boot-time login cross-check (#346) runs on an executing cycle.
         resolveLogin: () => PHOEBE_LOGIN,
         newestUnitMarkerAuthor: () => PHOEBE_LOGIN,
       },
@@ -4347,7 +3933,6 @@ describe("rolling top-up inside one pipeline", () => {
     const loop = engine.loop();
     await settle();
 
-    // Both entered `run`, and the snapshot says so with a start time each.
     expect(gated.started).toEqual(["u:1", "u:2"]);
     const running = engine.status()?.currentUnits ?? [];
     expect(running.map((current) => current.unit.id)).toEqual(["u:1", "u:2"]);
@@ -4383,7 +3968,6 @@ describe("rolling top-up inside one pipeline", () => {
     const loop = engine.loop();
     await settle();
 
-    // No `tick()` between the two: the settle is what wakes the pass.
     await gated.release("u:1", new Error("push rejected"));
     await settle();
     expect(gated.started).toEqual(["u:1", "u:2"]);
@@ -4395,8 +3979,6 @@ describe("rolling top-up inside one pipeline", () => {
   });
 
   test("a settle that lands while a sibling admission is blocked still wakes the pass", async () => {
-    // #456: `u:1` finishes while the pass is parked inside `acquire()` for
-    // `u:2`, so no waker is registered to hear it. The latch has to carry it.
     const gated = gatedKind({ refs: [1, 2] });
     const grants: Array<() => void> = [];
     let acquires = 0;
@@ -4406,7 +3988,6 @@ describe("rolling top-up inside one pipeline", () => {
       slotClient: {
         acquire: () => {
           acquires += 1;
-          // The second unit of the first pass waits on the test for its slot.
           if (acquires === 2) return new Promise<void>((resolve) => grants.push(resolve));
           return Promise.resolve();
         },
@@ -4425,8 +4006,6 @@ describe("rolling top-up inside one pipeline", () => {
     grants[0]?.();
     await settle();
 
-    // No `tick()` anywhere: had the settle been dropped, the pass that admitted
-    // `u:2` would be asleep for a poll interval and `u:3` would still be waiting.
     expect(gated.started).toEqual(["u:1", "u:2", "u:3"]);
 
     engine.drain.request();
@@ -4436,9 +4015,6 @@ describe("rolling top-up inside one pipeline", () => {
   });
 
   test("a settle latched with nothing left in flight wakes the idle pass", async () => {
-    // The `inFlight.size === 0` branch of the wait: the unit settles while the
-    // pass is held at its top-of-poll credential lease, and by the time the pass
-    // reaches the wait there is nothing running to register a waker against.
     const gated = gatedKind({ refs: [1] });
     const held: Array<() => void> = [];
     let holdLeases = false;
@@ -4456,7 +4032,6 @@ describe("rolling top-up inside one pipeline", () => {
     await settle();
     expect(gated.started).toEqual(["u:1"]);
 
-    // Park the next pass at its first lease, then let the only running unit go.
     holdLeases = true;
     engine.drain.tick();
     await settle();
@@ -4464,8 +4039,6 @@ describe("rolling top-up inside one pipeline", () => {
     await gated.release("u:1");
     await settle();
 
-    // That pass finds no work and waits with nothing in flight. The latch is
-    // what gets it round again — the second held lease is the proof it did.
     held[0]?.();
     await settle();
     expect(held).toHaveLength(2);
@@ -4502,7 +4075,6 @@ describe("rolling top-up inside one pipeline", () => {
   test("two units on the same GitHub object are never in flight together", async () => {
     const gated = gatedKind({
       refs: [1, 2],
-      // Distinct refs, one shared PR — exactly what admission must refuse.
       target: () => ({ objectType: "pr", id: 7 }),
     });
     const engine = concurrentEngine({ kinds: [gated], concurrency: 2 });
@@ -4550,7 +4122,6 @@ describe("rolling top-up inside one pipeline", () => {
       exited = true;
     });
     await settle();
-    // Neither unit has finished, so neither has the loop.
     expect(exited).toBe(false);
 
     await gated.release("u:1");
@@ -4588,13 +4159,9 @@ describe("rolling top-up inside one pipeline", () => {
     const engine = concurrentEngine({
       kinds: [gated],
       concurrency: 2,
-      // `issues` is in the order so the pipeline owns issue-shaped objects and the
-      // stranded sweep actually runs; it offers nothing itself.
       workOrder: ["gated", "issues"],
       github: {
         listReadyIssues: () => [],
-        // Claimed only once its unit is running: the first pass sweeps before
-        // it admits anything, and an issue nobody holds is fair game.
         listLabeledIssues: () =>
           gated.started.length > 0
             ? [anIssue(88, { labels: ["processing", "ready-for-agent"] })]
@@ -4607,7 +4174,6 @@ describe("rolling top-up inside one pipeline", () => {
     await settle();
     expect(gated.started).toEqual(["u:88"]);
 
-    // A second pass, with the unit still between its claim and its first push.
     engine.drain.tick();
     await settle();
     expect(rearmed).toEqual([]);
@@ -4636,8 +4202,6 @@ describe("rolling top-up inside one pipeline", () => {
       credentialClient: {
         requestLease: () => {
           leases += 1;
-          // 1 and 2 are the first pass's top-of-poll and its admission; 3 is
-          // the second pass's top-of-poll; 4 is the admission that fails.
           if (leases >= 4) return Promise.reject(new CredentialRefreshBlockedError());
           return Promise.resolve(`t${leases}`);
         },
@@ -4647,15 +4211,11 @@ describe("rolling top-up inside one pipeline", () => {
     await settle();
     expect(gated.started).toEqual(["u:1"]);
 
-    // A second unit appears, and the lease that would admit it fails.
     gated.offer(2);
     engine.drain.tick();
     await settle();
 
     expect(gated.started).toEqual(["u:1"]);
-    // The cell was not cleared, so the running unit still has a token — and no
-    // slot was taken for the unit that was never admitted, so none was given
-    // back either.
     expect(engine.env["GH_TOKEN"]).toBe("t3");
     expect(slots).toEqual({ acquired: 1, released: 0 });
 
@@ -4666,18 +4226,8 @@ describe("rolling top-up inside one pipeline", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Per-unit isolation under concurrency (#423)
-// ---------------------------------------------------------------------------
-//
-// #422 put several units in flight inside one pipeline and left them sharing
-// everything below the pipeline: one lease owner, one directory per kind, one
-// inherited stdout. These are the tests that they no longer do.
-
 describe("per-unit isolation under concurrency", () => {
   test("two units of one pipeline never both hold a worktree; the second is skipped", async () => {
-    // Both declare `worktree`, so both want the one engine-named workspace
-    // tree — the collision the pipeline's `concurrency` used to make possible.
     const gated = gatedKind({
       refs: [1, 2],
       workspace: "worktree",
@@ -4688,14 +4238,11 @@ describe("per-unit isolation under concurrency", () => {
     await settle();
 
     expect(gated.started).toEqual(["u:1", "u:2"]);
-    // The second says whose tree it is, so an operator reading the log knows
-    // what it is waiting for rather than just that something went wrong.
     expect(
       engine.lines.some(
         (line) => line.includes("Skipped gated u:2") && line.includes("work#gated:u%3A1"),
       ),
     ).toBe(true);
-    // Skipped, not failed: the unit comes back next cycle.
     expect(engine.lines.some((line) => line.includes("Failed executing"))).toBe(false);
 
     engine.drain.request();
@@ -4721,9 +4268,6 @@ describe("per-unit isolation under concurrency", () => {
     const loop = engine.loop();
     await settle();
 
-    // u:1's own preparation clears whatever a killed predecessor left, then
-    // takes the lease. What must not happen is anything after that, which is
-    // where the old teardown's recursive delete would have taken the tree apart.
     const afterLease = worktreeCalls.slice(
       worktreeCalls.findIndex((args) => args[1] === "lock") + 1,
     );
@@ -4732,7 +4276,6 @@ describe("per-unit isolation under concurrency", () => {
     engine.drain.request();
     await gated.release("u:1");
     await loop;
-    // And the release happened once u:1 was done with it.
     expect(worktreeCalls.filter((args) => args[1] === "remove").length).toBeGreaterThan(1);
   });
 
@@ -4752,8 +4295,6 @@ describe("per-unit isolation under concurrency", () => {
 
     expect(dirs.get("u:1")).toBe(join(dataBase, "acme/widget/scratch/gated/u%3A1"));
     expect(dirs.get("u:2")).toBe(join(dataBase, "acme/widget/scratch/gated/u%3A2"));
-    // The claim in full: the second unit's preparation did not clear the first
-    // unit's work, which one kind-keyed directory would have.
     expect(readdirSync(dirs.get("u:1") ?? "")).toEqual(["draft.md"]);
     expect(readdirSync(dirs.get("u:2") ?? "")).toEqual(["draft.md"]);
 
@@ -4787,8 +4328,6 @@ describe("per-unit isolation under concurrency", () => {
     await loop;
   });
 
-  // The output half of the same problem: with two units running, a line that
-  // says nothing about which unit produced it is a line an operator cannot use.
   test("every git line carries the unit that caused it, and none goes unstamped", async () => {
     const printed: string[] = [];
     const gated = gatedKind({
@@ -4799,8 +4338,6 @@ describe("per-unit isolation under concurrency", () => {
     const engine = concurrentEngine({
       kinds: [gated],
       concurrency: 2,
-      // Every unit fetches the clone before it prepares its tree, so both units
-      // reach an inheriting git call even though only one gets the tree.
       git: (base) => (args, opts) => {
         if (args[0] === "fetch") opts?.echo?.("remote: Counting objects: 12, done.");
         return base(args, opts);
@@ -4826,35 +4363,13 @@ describe("per-unit isolation under concurrency", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Units the engine cannot see: the in-memory quarantine (#424)
-// ---------------------------------------------------------------------------
-
-/**
- * A kind whose one unit always hangs, so every pass that admits it ends in a
- * whole-unit timeout. It is the shape #424 exists for: no `github` target, so
- * the label path has nowhere to write and the count lives in the engine's
- * memory instead.
- *
- * `state` is what a test moves — the unit's `revision`, for the mid-count
- * hand-over the `github` target it gains, and `offers`, how many further passes
- * may admit it. Left null, every pass admits it, which is what a test driving
- * the ref all the way to the threshold wants; set, the timeout count is exact,
- * so a test can flip the rest of `state` at a count it chose rather than racing
- * the 1ms run budget. `honoursQuarantine` picks between the two kinds the engine
- * has to survive: one that filters `ctx.quarantined` in `select`, and the
- * careless one that does not.
- */
 function hangingKind(opts: { name?: string; ref?: string; honoursQuarantine?: boolean } = {}): {
   kind: LoadedCustomKind;
-  /** Refs handed to `run`, in admission order — one entry per timed-out pass. */
   started: string[];
-  /** What `ctx.quarantined` held at each `select`, oldest first. */
   seen: string[][];
   state: {
     revision: string | undefined;
     target: WorkUnitGitHubTarget | undefined;
-    /** Passes still allowed to admit the unit; null is "as many as it takes". */
     offers: number | null;
   };
 } {
@@ -4906,7 +4421,6 @@ function hangingKind(opts: { name?: string; ref?: string; honoursQuarantine?: bo
             total: 1,
           };
         },
-        // Never settles: the unit's wall-clock budget is what ends the run.
         run: (unit: { ref: string }) => {
           started.push(unit.ref);
           return new Promise<void>(() => {});
@@ -4916,11 +4430,6 @@ function hangingKind(opts: { name?: string; ref?: string; honoursQuarantine?: bo
   };
 }
 
-/**
- * Wait, in real time, until `check` holds. The timeout path races a real timer,
- * so these tests cannot drive it by flushing microtasks the way the rolling
- * top-up ones do.
- */
 async function waitUntil(check: () => boolean, what: string): Promise<void> {
   for (let attempt = 0; attempt < 400; attempt++) {
     if (check()) return;
@@ -4929,7 +4438,6 @@ async function waitUntil(check: () => boolean, what: string): Promise<void> {
   throw new Error(`timed out waiting for ${what}`);
 }
 
-/** A one-millisecond run budget, and the threshold this suite counts against. */
 function quarantineEnv(k: number): NodeJS.ProcessEnv {
   return { PHOEBE_RUN_TIMEOUT_MS: "1", PHOEBE_MAX_UNPRODUCTIVE_RUNS: String(k) };
 }
@@ -4945,11 +4453,8 @@ describe("the in-memory quarantine for units with no GitHub target", () => {
       "the quarantined pick to be dropped",
     );
 
-    // Two timeouts, and the third pass never reached `run`.
     expect(hanging.started).toEqual(["thread:1", "thread:1"]);
-    // The kind was told, on the very pass where it offered the unit anyway.
     expect(hanging.seen.at(-1)).toEqual(["thread:1"]);
-    // And the operator is told twice: at the drop, and in the idle report.
     expect(
       engine.lines.some((line) =>
         line.includes("1 opaque thread(s) skipped (quarantined in memory)."),
@@ -4971,7 +4476,6 @@ describe("the in-memory quarantine for units with no GitHub target", () => {
     );
 
     expect(hanging.started).toEqual(["thread:1", "thread:1"]);
-    // Nothing was dropped at admission: the kind never offered the unit again.
     expect(engine.lines.some((line) => line.includes("quarantined in memory — dropped"))).toBe(
       false,
     );
@@ -4991,13 +4495,10 @@ describe("the in-memory quarantine for units with no GitHub target", () => {
     await waitUntil(() => drops() === 1, "the quarantined pick to be dropped");
     expect(hanging.started).toHaveLength(2);
 
-    // The thread has a new message: the content advanced, so the count is void.
     hanging.state.revision = "ts:2";
     engine.drain.tick();
     await waitUntil(() => drops() === 2, "the re-admitted unit to reach K again");
 
-    // Two more timeouts before the second quarantine, and the first of them
-    // counted as a first: the count started over rather than carrying.
     expect(hanging.started).toHaveLength(4);
     expect(engine.lines.filter((line) => line.includes("timed out 1×"))).toHaveLength(2);
 
@@ -5007,8 +4508,6 @@ describe("the in-memory quarantine for units with no GitHub target", () => {
 
   test("a ref that gains a GitHub target hands over to the label path at one", async () => {
     const hanging = hangingKind();
-    // Two timeouts and no more, so the hand-over below happens at a count this
-    // test picked rather than at whatever the 1ms budget got through first.
     hanging.state.offers = 2;
     const posted: { id: number; body: string }[] = [];
     const engine = concurrentEngine({
@@ -5024,15 +4523,12 @@ describe("the in-memory quarantine for units with no GitHub target", () => {
 
     await waitUntil(() => hanging.started.length === 2, "the timeouts with no target");
 
-    // The unit's PR now exists, so the label path owns the write half from here.
     hanging.state.target = { objectType: "pr", id: 7 };
     hanging.state.offers = 1;
     engine.drain.tick();
     await waitUntil(() => posted.length > 0, "the first timeout marker");
 
     expect(posted[0]).toEqual({ id: 7, body: buildUnitTimeoutMarker(1) });
-    // The in-memory entry went with it: nothing carried over, and the ref never
-    // reached the threshold, so `ctx.quarantined` stayed empty throughout.
     expect(hanging.seen.every((refs) => refs.length === 0)).toBe(true);
 
     engine.drain.request();
@@ -5040,21 +4536,12 @@ describe("the in-memory quarantine for units with no GitHub target", () => {
   });
 });
 
-// The livelock the accrual decision (#452) left standing, walked end to end
-// (#488): a member claimed and then dropped by a feature scaffold that throws
-// never opens a PR, so every cycle re-arms it and hands it straight back out.
-// The stranded sweep already counts those runs — this is the test that the
-// count actually reaches K and stops the churn, over the real `issues` kind
-// rather than a stand-in. It needs the persistent loop: `--run-once` rethrows a
-// failed unit, so it cannot host a route that fails four times.
 describe("a claim whose run throws before any PR accrues to quarantine", () => {
   const FEATURE = 341;
   const MEMBER = 381;
-  /** Runs the member gets before the count reaches `maxUnproductiveRuns`. */
   const RUNS = 3;
   const BASELINE = "body:aabbcc";
 
-  /** One issue as the membership walk reads it. */
   function graphNode(issueNumber: number, overrides: Partial<IssueGraphNode> = {}): IssueGraphNode {
     return {
       number: issueNumber,
@@ -5070,10 +4557,6 @@ describe("a claim whose run throws before any PR accrues to quarantine", () => {
   test("the K-th run writes the quarantine label and the escalation comment", async () => {
     const writes: string[] = [];
     const records: UnitRecordInput[] = [];
-    // The world, advanced by the writes the engine makes. The claim is on from
-    // a run's label add until the re-arm takes it off, and each timeout marker
-    // posted is the one the next count reads back. Each claim is settled as its
-    // run settles (#985), so the sweep that opens the next pass finds nothing.
     let claimed = false;
     let markers = 0;
     let quarantined = false;
@@ -5135,8 +4618,6 @@ describe("a claim whose run throws before any PR accrues to quarantine", () => {
           issueNumber === MEMBER
             ? graphNode(MEMBER, { parentNumber: FEATURE })
             : graphNode(issueNumber, { labels: ["phoebe:feature"] }),
-        // The feature is live with no integration PR yet — which is precisely what
-        // the run below fails to change.
         featureIntegrationPr: () => null,
         createFeatureBranch: () => {
           throw new Error("feature scaffolding exploded");
@@ -5147,9 +4628,6 @@ describe("a claim whose run throws before any PR accrues to quarantine", () => {
 
     await waitUntil(() => records.length === RUNS, "the member's third run to be recorded");
 
-    // The whole route, in order: three claims that die in the scaffolding, a
-    // re-arm and a marker after each, and the quarantine on the K-th of them —
-    // not before.
     const claim = `add-label issue #${MEMBER} processing`;
     const rearm = `remove-label issue #${MEMBER} processing`;
     expect(writes).toEqual([
@@ -5172,12 +4650,9 @@ describe("a claim whose run throws before any PR accrues to quarantine", () => {
           cause: "unproductive",
         }),
     ]);
-    // Three runs, each one dying in the scaffolding before it could open a PR —
-    // which is the whole reason the count had anything to accrue.
     expect(
       engine.lines.filter((line) => line.includes(`Failed executing issue #${MEMBER}`)),
     ).toHaveLength(RUNS);
-    // And the history says which run did it (#985).
     expect(records.map((record) => [record.outcome, record.quarantined])).toEqual([
       ["failed", false],
       ["failed", false],
@@ -5189,11 +4664,6 @@ describe("a claim whose run throws before any PR accrues to quarantine", () => {
   });
 });
 
-// #985: a run that returns without throwing but leaves its issue claimed with no
-// PR used to read `completed`, and the sweep's count and quarantine landed on no
-// record at all. The claim is now settled as the unit settles, and the record
-// carries what the count made of it. A custom issue-keyed kind stands in for
-// `issues`, whose no-commit route needs a real worktree.
 describe("an issue-keyed run that ends with its claim on and no PR", () => {
   const TICKET = 12;
   const BASELINE = "body:aabbcc";
@@ -5222,7 +4692,6 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
           skipped: [],
           total: offered ? 1 : 0,
         }),
-        // Claims the ticket, then returns having opened nothing.
         run: (_unit: unknown, ctx: WorkKindRunCtx) => {
           offered = false;
           ctx.github.addIssueLabel(TICKET, "processing");
@@ -5348,19 +4817,16 @@ describe("the idle report prints only on change", () => {
     const idleLines = (): string[] =>
       engine.lines.filter((line) => line.includes("No work this cycle — idle."));
 
-    // The unit finishes, and the pass that finds nothing left says so.
     await gated.release("u:1");
     await settle();
     expect(idleLines()).toHaveLength(1);
 
-    // Two more quiet passes say nothing: the state has not changed.
     engine.drain.tick();
     await settle();
     engine.drain.tick();
     await settle();
     expect(idleLines()).toHaveLength(1);
 
-    // Work, then quiet again — and the same report is due once more.
     gated.offer(2);
     engine.drain.tick();
     await settle();
@@ -5400,7 +4866,6 @@ describe("the idle report prints only on change", () => {
     await settle();
     expect(skips()).toHaveLength(1);
 
-    // The kind's own words changed, so the report is worth printing again.
     reason.text = "the reporter answered";
     engine.drain.tick();
     await settle();

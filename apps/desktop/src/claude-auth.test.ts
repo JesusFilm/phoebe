@@ -45,11 +45,6 @@ describe("what the log says about Claude Code's sign-in", () => {
     ).toEqual([{ slug: "acme/a", state: "not-logged-in", text: "Not logged in · Run /login" }]);
   });
 
-  // The agent took the pipeline's bracket in #686 and before that had its own,
-  // with the pipeline segment arriving in #675. A tail can hold lines from any
-  // of the three, and all read to the same tenant: one Claude token serves every
-  // pipeline on it, so a pipeline that got past the refusal says the token is
-  // good for all of them.
   test("the bracket reads in every shape the engine has written, and the tenant is the key", () => {
     expect(readClaudeAuth(["[acme/a:claude] Not logged in · Run /login"])).toEqual([
       { slug: "acme/a", state: "not-logged-in", text: "Not logged in · Run /login" },

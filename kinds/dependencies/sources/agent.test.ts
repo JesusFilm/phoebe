@@ -1,7 +1,3 @@
-// The agent fallback source: what the agent writes to scratch is checked
-// against the candidate contract, a bad record is dropped and counted, and a
-// run that leaves nothing is a failed source rather than a throw.
-
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -109,7 +105,6 @@ describe("runAgentSource", () => {
     };
     const h = harness({ writes: JSON.stringify([noTarget, gradle, badSeverity, docker]) });
     const result = await runAgentSource(h.ctx, { claimed: [] });
-    // A dropped record may have been a finding, so the answer is partial (#898).
     expect(result).toEqual({ ok: true, candidates: [gradle, docker], partial: true });
     expect(h.logged).toEqual([
       "agent source: kept 2 record(s), dropped 2 (record 0: target must be a non-empty string; " +
@@ -204,8 +199,6 @@ describe("parseAgentCandidates", () => {
   });
 });
 
-// #860: on 2026-11-13 four scans of one commit gave the same pins different
-// `depType` and `updateType` values, and each answer filed a different bundle.
 describe("what the engine decides, not the agent", () => {
   const claude = {
     manager: "dockerfile",

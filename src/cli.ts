@@ -1,27 +1,4 @@
 #!/usr/bin/env node
-
-// `phoebe` bin — the packaged CLI consumers invoke via
-// `npx phoebe-agent [flags]` (or a pinned `phoebe` script). Recognises two
-// modes:
-//
-//   phoebe init [dir]   Scaffold a consumer-owned runtime (config, prompts,
-//                       .env.example, container templates, gitignore).
-//                       Skips existing files — safe to re-run.
-//   phoebe [flags]      Run the engine. Loads the consumer's
-//                       `phoebe.config.ts`, overlays `PHOEBE_*` env vars,
-//                       installs the resolved config, then hands off to main.
-//
-// This stays the only *supported* programmatic surface: there is no exported
-// `run(config)`. That keeps every consumer on the same load/resolve/install
-// pipeline and leaves the door open to CLI-only concerns (init/pin scaffolding,
-// log formatting) without breaking a library API.
-//
-// Amended by #552, recorded in docs/adr/0001-host-verbs-are-an-embedding-seam.md:
-// each host verb also exists as `run<Verb>(opts)`, an in-process entry that
-// returns a typed outcome and writes through an injected io. That is an internal
-// seam for the companion, which ships the package and the app at one version
-// (#527 §3) — not a public API, and not a second way to run the engine.
-
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -62,27 +39,8 @@ import { purgeTenant, TRUST_DOMAIN_NOTE } from "./tenant-commands.ts";
 
 type ParsedArgs = { configPath: string | undefined; help: boolean; forward: string[] };
 
-/** The boolean flags `runEngine` reads out of the forwarded array. */
 const ENGINE_FLAGS = new Set(["--run-once", "--dry-run"]);
 
-/**
- * Extract `--config <path>` / `--config=<path>` / `-c <path>` and `--help`/`-h`
- * from argv, forwarding the engine's own boolean flags (`--run-once`,
- * `--dry-run`) on to `runEngine`.
- *
- * An unrecognised flag is rejected rather than forwarded, matching
- * {@link parseInitArgs}: the engine reads its flags with `argv.includes(...)`, so
- * anything it does not know is silently dropped — a typo like `--dry-runn`, or a
- * flag that used to exist, would otherwise run the *opposite* of what was asked
- * with no diagnostic. `--repo <owner/repo>` is the reason this matters now: it
- * selected a nested tenant's config until 0.4.0, and must fail loudly rather
- * than survive as a no-op alias (#169).
- */
-/**
- * This package's own version, for self-diagnosing error messages. Best-effort:
- * unreadable/odd packaging yields null rather than masking the error being
- * reported.
- */
 function installedVersion(): string | null {
   try {
     const raw = readFileSync(new URL("../package.json", import.meta.url), "utf8");
@@ -109,9 +67,6 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
       i += config.consumed - 1;
       continue;
     }
-    // `--pipeline <name>` selects which pipeline of this tenant's work to run (#415).
-    // Forwarded rather than consumed: `runEngine` reads the same flag back for
-    // the pipeline's poll cadence and its log line.
     const pipeline = matchPipelineFlag(argv, i);
     if (pipeline !== undefined) {
       forward.push(...argv.slice(i, i + pipeline.consumed));
@@ -122,22 +77,12 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
       throw new Error(`Unknown flag \`${arg}\` for \`phoebe\`. See \`phoebe --help\`.`);
     }
     if (arg === "boot") {
-      // `boot` is real but lives a layer up: bootstrap/cli.ts dispatches it to
-      // `runBoot` before delegating here, so through the packaged bin this
-      // branch is unreachable. It exists for a *direct* engine invocation
-      // (`node src/cli.ts boot`), where the generic unknown-command error
-      // below would absurdly list `boot` among the known commands.
       throw new Error(
         "`boot` is a bootstrapper command — run it via the packaged `phoebe` bin, which " +
           "supervises the engine as a child. The engine CLI cannot boot itself.",
       );
     }
     if (arg !== undefined && !arg.startsWith("-")) {
-      // A bare word is an intended subcommand, never an engine flag — every
-      // dispatchable verb was consumed before this parser ran. Forwarding it
-      // used to fall through to the engine-run path, so a verb this version
-      // does not know (or a typo) died deep in config validation with an error
-      // about tenant fields instead of naming the actual problem.
       const version = installedVersion();
       throw new Error(
         `Unknown command \`${arg}\` for \`phoebe\`${version === null ? "" : ` (phoebe-agent v${version})`}. ` +
@@ -396,7 +341,6 @@ Providers (solo and workspace):
 Solo/workspace: existing files are left untouched. Tenant: refuses to overwrite.
 `;
 
-/** Pull `--flag value` / `--flag=value` / bare `--flag` and positionals apart. */
 function parseCommandArgs(argv: readonly string[]): {
   positionals: string[];
   flags: Record<string, string | true>;
@@ -416,7 +360,6 @@ function parseCommandArgs(argv: readonly string[]): {
     }
     const name = arg.slice(2);
     const next = argv[i + 1];
-    // `--url X` takes a value; `--with-prompts` / `--yes` / `--from-config` are boolean.
     if (name === "url" && next !== undefined && !next.startsWith("--")) {
       flags[name] = next;
       i += 1;
@@ -427,7 +370,6 @@ function parseCommandArgs(argv: readonly string[]): {
   return { positionals, flags };
 }
 
-/** `phoebe purge <owner/repo> --yes` — wipe a removed tenant's retained data. */
 async function runPurgeCli(argv: readonly string[]): Promise<void> {
   const { positionals, flags } = parseCommandArgs(argv);
   const slug = positionals[0];
@@ -499,7 +441,6 @@ export function assertNotConfigPointer(
   try {
     governing = governingConfigFor(configPath, userConfig as Record<string, unknown>, exists);
   } catch {
-    // A malformed `configDir` is `resolveConfig`'s to report, in its own words.
     return;
   }
   if (governing === configPath) return;
@@ -510,10 +451,8 @@ export function assertNotConfigPointer(
   );
 }
 
-/** The provider the workspace root's image runs, read off its Dockerfile; null when there is none to read. */
 function rootImageProvider(rootDir: string): ProviderName | null {
   try {
-    // A Dockerfile scaffolded before the markers existed installs Cursor alone.
     return (
       providerForImage(readFileSync(join(rootDir, "container", "Dockerfile"), "utf8")) ?? "cursor"
     );
@@ -522,7 +461,6 @@ function rootImageProvider(rootDir: string): ProviderName | null {
   }
 }
 
-/** The crash reporter for the config under cwd, or the silent one (#474). */
 async function reporterForCwd(): Promise<CrashReporter> {
   try {
     return await createCrashReporterForConfig(resolveConfigPath(undefined, process.cwd()), {
@@ -533,21 +471,11 @@ async function reporterForCwd(): Promise<CrashReporter> {
   }
 }
 
-/**
- * Run an operator command, reporting a throw to the crash reporter before it
- * propagates (#474). The report never changes the exit path: the send is
- * awaited only up to its own short timeout, and a failed send is silent. A
- * command that fails by exit code rather than by throwing — `upgrade` refusing
- * the flip, `migrate` recording a failed migration — reports that itself,
- * naming the stage, because only it knows which.
- */
 async function withCrashReport(phase: CrashPhase, run: () => Promise<void>): Promise<void> {
   let reporter = await reporterForCwd();
   try {
     await run();
   } catch (error) {
-    // `upgrade` may have written the consent block during the run, so a
-    // reporter that was silent going in is read once more before reporting.
     if (!reporter.enabled) reporter = await reporterForCwd();
     await reporter.report({ phase, level: "error", error });
     throw error;
@@ -573,8 +501,6 @@ export async function runCli(): Promise<void> {
     }
     if (parsed.profile === "tenant") {
       const rootDir = parsed.rootDir ?? process.cwd();
-      // The tenant runs on the workspace root's image (#869), so it names a
-      // provider that image installs. No readable root Dockerfile: the default.
       const defaultProvider = rootImageProvider(rootDir);
       const result = runInit({
         targetDir: parsed.targetDir,
@@ -600,18 +526,10 @@ export async function runCli(): Promise<void> {
           `To opt in, add beside \`engine\` in ${rootDir}/phoebe.config.ts:\n` +
           `  reporting: { maintainers: true },\n`,
       );
-      // Trust-domain note on every run — fires exactly when co-tenancy matters
-      // (#61): a second tenant is being added to one container.
       process.stderr.write(`\n${TRUST_DOMAIN_NOTE}\n`);
       return;
     }
-    // The one consent question (#474), asked on a TTY before the scaffold is
-    // written so the answer lands in the config as `reporting.maintainers`.
-    // Non-TTY writes `false`. A refusal such as "config already exists" is a
-    // skip in the report, not a throw, so it is never reported.
     const consent = (await promptReportingConsent()) ?? false;
-    // The second question (#869): which agent CLIs the image installs. The
-    // flag answers it without a terminal; with neither, the default.
     const providers = parsed.providers ?? (await promptProviders()) ?? [...DEFAULT_INIT_PROVIDERS];
     const reporter = createCrashReporter({
       reporting: { maintainers: consent },
@@ -630,8 +548,6 @@ export async function runCli(): Promise<void> {
         reportingMaintainers: consent,
         providers,
       });
-      // Said only when this run wrote the Dockerfile: a re-run that kept an
-      // existing one installed nothing it was asked for.
       const wroteImage = report.created.includes("container/Dockerfile");
       process.stdout.write(
         formatInitReport(report, parsed.targetDir) +
@@ -649,72 +565,42 @@ export async function runCli(): Promise<void> {
     return;
   }
 
-  // `status` is the one verb for "is it alive and what is it doing" (#533): it
-  // reads the deployment report in the container and, on the host, execs itself
-  // through Compose the way `start` and `stop` do. `list` is the deprecated
-  // alias that prints its fleet section (#508 §3) — two verbs reading the same
-  // matrix from different sources is the disagreement #501 rejected. Lazy like
-  // its host-side neighbours, so the engine-run path loads no Compose plumbing.
   if (args[0] === "status" || args[0] === "list") {
     const { runStatusCli } = await import("./status.ts");
     return await runStatusCli(args.slice(1), args[0] === "list" ? "list" : "status");
   }
-  // Unit history (#930): the records on the data volume, read in the container
-  // and exec'd into it from the host, like `status`. Lazy like its neighbours.
   if (args[0] === "history") {
     const { runHistoryCli } = await import("./history-command.ts");
     return await runHistoryCli(args.slice(1));
   }
-  // A manual observer run (#937): an ask through the bootstrapper's drop in the
-  // container, exec'd into it from the host. Lazy like its neighbours.
   if (args[0] === "observe") {
     const { runObserveCli } = await import("./observe-command.ts");
     return await runObserveCli(args.slice(1));
   }
-  // The effective config (#531): every setting with its value and its source.
-  // Lazy like its neighbours — a plain engine run never loads it.
   if (args[0] === "config") {
     const { runConfigCli } = await import("./config-command.ts");
     return await runConfigCli(args.slice(1));
   }
-  // The tenant secret store (#504): set, clear and list. Lazy for the same
-  // reason as its neighbours, and doubly so — a set pulls doctor in behind it.
   if (args[0] === "secret") {
     const { runSecretCli } = await import("./secret-command.ts");
     const result = await runSecretCli(args.slice(1));
-    // A set whose doctor run found a failing check: the write landed and is
-    // reported as landing; the exit code is doctor's, so a script that rotates a
-    // key notices the deployment is unhappy about it.
     if (result !== undefined && !result.doctorOk) process.exitCode = 1;
     return;
   }
-  // `purge` acts on the data volume in-container and loads no engine config (#95).
   if (args[0] === "purge") return await runPurgeCli(args.slice(1));
 
-  // Operator commands: upgrade moves the deployment between versions; doctor
-  // reports whether the version it is on works; stop / start drive the Compose
-  // container from the host (#186 / #187). Lazy imports keep the plain
-  // engine-run path from loading their bootstrap / Docker dependencies.
   if (args[0] === "upgrade") {
     const { runUpgradeCli } = await import("./upgrade.ts");
     return await withCrashReport("upgrade", () => runUpgradeCli(args.slice(1)));
   }
   if (args[0] === "doctor") {
     const { runDoctorCli } = await import("./doctor.ts");
-    // The command itself throwing, never its findings: a failed check is a
-    // report with exit 1, and exit codes are not exceptions.
     return await withCrashReport("doctor", () => runDoctorCli(args.slice(1)));
   }
-  // The supervisor's one question about a tenant's config (#417): which pipelines it
-  // declares, and their fingerprints. Lazy like its neighbours — the
-  // engine-run path never loads it.
   if (args[0] === "pipelines") {
     const { runPipelinesCli } = await import("./pipeline-enumerate.ts");
     return await runPipelinesCli(args.slice(1));
   }
-  // Reclaiming disk no pipeline owns (#426): the supervisor's pre-spawn and
-  // post-drain sweep, and an operator's hand run. Lazy for the same reason as
-  // its neighbours.
   if (args[0] === "sweep-state") {
     const { runSweepStateCli } = await import("./stale-state.ts");
     return await runSweepStateCli(args.slice(1));
@@ -731,9 +617,6 @@ export async function runCli(): Promise<void> {
     const { runStartCli } = await import("./start.ts");
     return await runStartCli(args.slice(1));
   }
-  // The two session verbs (map #690): mint a pairing code, and list or revoke
-  // the sessions it made. Each runs either side of the container wall. Lazy
-  // like their neighbours.
   if (args[0] === "pair") {
     const { runPairCli } = await import("./pair.ts");
     return await runPairCli(args.slice(1));
@@ -742,16 +625,11 @@ export async function runCli(): Promise<void> {
     const { runSessionsCli } = await import("./sessions.ts");
     return await runSessionsCli(args.slice(1));
   }
-  // The host arm's hand-off of the tailnet URL into the container (map #690):
-  // `phoebe start` execs this after reconciling Serve. In-container only.
   if (args[0] === "remote-url") {
     const { runRemoteUrlCli } = await import("./remote-url.ts");
     return await runRemoteUrlCli(args.slice(1));
   }
 
-  // The offline replay benchmark (#939, #940, #941): in the container it selects
-  // fixtures, runs trials or reprints a report; on the host it starts a one-off
-  // container. Lazy like its neighbours.
   if (args[0] === "bench") {
     const { runBenchCli } = await import("./bench-command.ts");
     return await runBenchCli(args.slice(1));
@@ -763,10 +641,6 @@ export async function runCli(): Promise<void> {
     return;
   }
 
-  // A direct engine run (`--run-once` / `--dry-run`) has no tenant selector:
-  // it loads the config under cwd (or `--config`). A boot-spawned child runs
-  // with cwd = its tenant dir, so a workspace child is reached by running from
-  // that child's directory. `phoebe boot` (the supervisor) never gets here.
   const configPath = resolveConfigPath(parsed.configPath, process.cwd());
   const userConfig = await loadUserConfig(configPath);
   assertNotWorkspaceRoot(userConfig, configPath);
@@ -774,30 +648,12 @@ export async function runCli(): Promise<void> {
   const overlaid = applyEnvOverlay(userConfig, process.env);
   const tenant = resolveConfig(overlaid, { dataBase: resolveDataBase(process.env) });
   warnDeprecatedPipelineAliases(overlaid);
-  // Flatten the selected pipeline onto the tenant config (#415): `workOrder`,
-  // `workKinds` and `promptFiles` now describe this pipeline, so the registry
-  // loader, the orchestrator and the prompt check all keep reading the fields
-  // they always read. An unknown `--pipeline` throws here, before any GitHub
-  // call. Absent the flag, the pipeline is `work`.
   const resolved = selectPipeline(tenant, parsePipelineName(parsed.forward));
-  // The engine takes the config as an argument (#280); the holder is still
-  // installed because `orchestrator.ts` — which the engine and the `gh` client
-  // both call into — still reads its fields through the Proxy.
   setResolvedConfig(resolved);
-  // Assemble the work-kind registry (#303): built-ins plus this tenant's
-  // custom kinds, whose module paths resolve against the config's directory.
-  // Installed after the config holder — kind modules may not import it, but
-  // built-in factories read pure orchestrator helpers that do.
   const registry = await createWorkKindRegistry(resolved, dirname(configPath));
   await runEngine(resolved, parsed.forward, registry);
 }
 
-// Run the engine only when this module is invoked directly (`node …/src/cli.ts`)
-// — how the engine runs standalone. The bootstrapper reaches it by importing
-// `runCli` (bootstrap/cli.ts), so this guard stays dormant there; tests import
-// `parseCliArgs` without triggering the pipeline for the same reason. `argv[1]`
-// is realpath'd so a symlinked entry still matches `import.meta.url`, which Node
-// resolves through symlinks.
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   runCli().catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);

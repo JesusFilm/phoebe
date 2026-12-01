@@ -1,6 +1,3 @@
-// The spend hold's receiving half (#990): what a pipeline makes of the two
-// messages. The loop that acts on it is src/main.test.ts.
-
 import { EventEmitter } from "node:events";
 import { describe, expect, test } from "vite-plus/test";
 import type { SpendHold } from "./contracts/spend.ts";
@@ -60,7 +57,6 @@ describe("the spend hold state", () => {
     expect(released).toBe(1);
     expect(logged).toEqual(["Spend hold released — admitting units again."]);
 
-    // A release with nothing held is not news.
     channel.emit("message", { type: SPEND_RELEASE });
     expect(released).toBe(1);
   });

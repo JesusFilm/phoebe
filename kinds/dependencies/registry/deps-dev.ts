@@ -1,10 +1,3 @@
-// deps.dev v3 `GetPackage`: a package's versions with their publish dates. The
-// native source reads its target version and `publishedAt` from here. v3 has
-// no batch form, so a pass costs one GET per package; the response says
-// `cache-control: public, max-age=3600`, and the cache honours it, so the
-// hourly security pass and the daily updates pass share one GET per package
-// per hour (docs/research/renovate-extraction-spike.md, question 5).
-
 import {
   requestJson,
   systemClock,
@@ -42,7 +35,6 @@ const SCHEME: Record<DepsDevSystem, VersionScheme> = {
   pypi: "pep440",
 };
 
-/** PEP 503: lower case, and every run of `-`, `_` and `.` becomes one `-`. */
 function normaliseName(system: DepsDevSystem, name: string): string {
   return system === "pypi" ? name.toLowerCase().replace(/[-_.]+/g, "-") : name;
 }

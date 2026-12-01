@@ -1,14 +1,3 @@
-// The Cargo row. A project is a workspace root, a directory holding Cargo.toml
-// and Cargo.lock, and it covers every member. `cargo metadata --no-deps` names
-// the members and what each declares; a second `cargo metadata`, with the
-// resolve graph, says which version Cargo.lock holds for each declaration.
-//
-// The resolve run passes `--locked`, so a lockfile that is behind its
-// manifests fails the listing rather than being rewritten in the read-only
-// checkout, and `--all-features`, so an optional dependency resolves whether
-// or not a default feature turns it on. It downloads the crates it reads into
-// CARGO_HOME, not into the checkout.
-
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { DepType } from "../candidate.ts";
@@ -28,13 +17,11 @@ import {
 } from "./common.ts";
 import type { ListedDependency, Row, RowDeps, RowResult } from "./row.ts";
 
-/** How crates.io names itself in `cargo metadata`, over git and over the sparse index. */
 const CRATES_IO = new Set([
   "registry+https://github.com/rust-lang/crates.io-index",
   "sparse+https://index.crates.io/",
 ]);
 
-/** Cargo's dependency kinds by section. A build dependency ships in the build. */
 const DEP_TYPES: Record<string, DepType> = { normal: "prod", build: "prod", dev: "dev" };
 
 function kindOf(value: unknown): string {
@@ -47,7 +34,6 @@ function records(value: unknown): Json[] {
 
 type Metadata = { root: string; members: Json[]; packages: Map<string, Json>; nodes: Json[] };
 
-/** The parts of `cargo metadata` the row reads, with paths relative to the checkout. */
 function readMetadata(checkout: string, value: unknown): RowResult<Metadata> {
   if (!isRecord(value) || typeof value["workspace_root"] !== "string") {
     return { ok: false, problem: "cargo metadata printed no workspace_root" };
@@ -71,7 +57,6 @@ function manifestOf(checkout: string, member: Json): string | null {
   return path === undefined ? null : checkoutPath(checkout, path);
 }
 
-/** Each member's resolved crates.io packages, by manifest path, then by name and kind. */
 function resolvedVersions(checkout: string, meta: Metadata): Map<string, Map<string, string>> {
   const byManifest = new Map<string, Map<string, string>>();
   for (const member of meta.members) {
@@ -122,7 +107,6 @@ export function cargoRow(deps: RowDeps): Row {
         async workspacesOf(root) {
           const meta = await metadata(checkout, root, NO_DEPS);
           if (!meta.ok) return meta;
-          // A member holding a Cargo.lock of its own still resolves in its workspace.
           if (meta.value.root !== root) return { ok: true, value: null };
           const paths = meta.value.members.flatMap((m) => manifestOf(checkout, m) ?? []);
           return { ok: true, value: paths };
@@ -145,7 +129,6 @@ export function cargoRow(deps: RowDeps): Row {
         for (const dep of records(member["dependencies"])) {
           const name = str(dep, "name");
           const source = str(dep, "source");
-          // Path, git and other registries' crates are not on crates.io.
           if (name === undefined || source === undefined || !CRATES_IO.has(source)) continue;
           const kind = kindOf(dep["kind"]);
           const depType = DEP_TYPES[kind] ?? "prod";
@@ -154,7 +137,6 @@ export function cargoRow(deps: RowDeps): Row {
             unresolved.push(`${path}: ${name}`);
             continue;
           }
-          // The same crate under two targets' tables is one dependency.
           const entry = { package: name, current, depType, workspace: path };
           listed.set(JSON.stringify(entry), entry);
         }
@@ -164,7 +146,6 @@ export function cargoRow(deps: RowDeps): Row {
     },
 
     async audit(manifest) {
-      // `cargo audit` with no cargo-audit installed is a cargo error, not a missing command.
       const output = await deps.run(
         "cargo-audit",
         ["audit", "--json"],

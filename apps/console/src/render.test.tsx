@@ -1,11 +1,3 @@
-// What the rail and the install's pages actually put on screen.
-//
-// Rendered to static markup rather than into a DOM, which needs no browser and no
-// jsdom: these are pure components over what they are handed, so the markup is
-// the whole output. Where a test has to press something and watch what the
-// component then holds, it goes in a file of its own that mounts into jsdom
-// (console-clear.test.tsx).
-
 import { describe, expect, test } from "vite-plus/test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DEPLOYMENT_SCHEMA } from "phoebe-agent/contracts";
@@ -49,8 +41,6 @@ describe("the installs on the rail", () => {
   );
 
   test("the stopped install has a start shortcut; the running one pause, stop and restart", () => {
-    // one is running, two is stopped, three has nothing to start.
-    // The button's own classes come first and ours last, so the attribute ends in it.
     expect(markup.match(/rail-action"/g)).toHaveLength(4);
     expect(markup).toMatch(/two[\s\S]*?class="[^"]*rail-action[^"]*"[^>]*aria-label="Start two"/);
     for (const label of ["Pause one", "Stop one", "Restart one"]) {
@@ -58,7 +48,6 @@ describe("the installs on the rail", () => {
     }
     expect(markup).not.toContain('aria-label="Start one"');
     expect(markup).not.toMatch(/aria-label="(Start|Pause|Stop|Restart) three"/);
-    // An icon, named for a screen reader by the button and hidden from it itself.
     expect(markup).toMatch(/class="[^"]*rail-action[^"]*"[^>]*>\s*<svg[^>]*aria-hidden="true"/);
   });
 
@@ -75,7 +64,6 @@ describe("the installs on the rail", () => {
 
     expect(busy).toMatch(/<svg[^>]*class="[^"]*animate-spin[^"]*"[^>]*aria-label="Working on one"/);
     expect(busy).not.toContain('aria-label="Pause one"');
-    // The other entries keep their shortcuts.
     expect(busy).toContain('aria-label="Start two"');
   });
 
@@ -107,7 +95,6 @@ describe("the installs on the rail", () => {
     expect(mixed).toMatch(
       /title="Linux, in the archlinux WSL distro"[^>]*>\s*<svg[^>]*data-host="wsl"/,
     );
-    // Before the environment has answered, a local install's host is not known.
     expect(markup).toMatch(/title="Host not reported yet"[^>]*>\s*<svg[^>]*lucide-monitor/);
   });
 
@@ -121,7 +108,6 @@ describe("the installs on the rail", () => {
       expect(withGear, name).toContain(`aria-label="Settings for ${name}"`);
     }
     expect(withGear.match(/rail-gear"/g)).toHaveLength(3);
-    // Without a way to open a page there is no gear to press.
     expect(markup).not.toContain("rail-gear");
   });
 
@@ -171,7 +157,6 @@ describe("the installs on the rail", () => {
       />,
     );
 
-    // One chevron: the solo install has nothing to open out.
     expect(closed.match(/rail-chevron"/g)).toHaveLength(1);
     expect(closed).toContain('aria-expanded="false"');
     expect(closed).toContain('aria-label="Expand ws"');
@@ -180,16 +165,11 @@ describe("the installs on the rail", () => {
 
     expect(opened).toContain('aria-expanded="true"');
     expect(opened).toMatch(/class="rail-children"/);
-    // The slug labels a child when it has one, the folder otherwise; the fleet
-    // says what each is doing, and a folder the fleet does not know says so.
     expect(opened).toMatch(
       /class="mark attention"[^>]*><\/span><span class="label">acme\/a<\/span><span class="rail-problems">[\s\S]*?<\/span><span class="word">held/,
     );
-    // What is wrong shows without opening anything: one error on the held child,
-    // counted again on the workspace's own line with the fleet's size.
     expect(opened).toMatch(/class="rail-problem error" aria-label="1 error"/);
     expect(opened).toMatch(/class="rail-summary">2 tenants<span class="rail-problems"/);
-    // One summary where there are two installs: a solo one has no fleet to sum.
     expect(closed.match(/class="rail-summary"/g)).toHaveLength(1);
     expect(opened).toContain("Error — held:");
     expect(opened).toMatch(
@@ -226,11 +206,9 @@ describe("the installs on the rail", () => {
     expect(rail).toMatch(
       /class="rail-child-row current" data-folder="\/repos\/ws\/b"><button[^>]*title="\/repos\/ws\/b"/,
     );
-    // The folder on each row is what the right-click opens (context-menu.ts).
     expect(rail).toMatch(/class="rail-entry[^"]*" data-folder="\/repos\/ws"/);
     expect(rail).toContain('data-folder="/repos/ws/a"');
 
-    // Without a page to open there is no gear on a child.
     const bare = renderToStaticMarkup(
       <Rail
         surface="companion"
@@ -295,8 +273,6 @@ describe("the companion's own update on the rail", () => {
   });
 
   test("says nothing when there is nothing to say", () => {
-    // Checking, nothing newer, a feed nobody could read, and the platforms that
-    // do not update at all: four states, no line on the rail (#525 §3).
     for (const update of [
       { kind: "checking" },
       { kind: "current" },
@@ -309,11 +285,6 @@ describe("the companion's own update on the rail", () => {
 });
 
 describe("the install tab", () => {
-  /**
-   * The tab with the buttons, rendered on its own. The page lands a running
-   * install on overview (#526), and which verbs an install is offered is a
-   * question about this tab rather than about where the page opened.
-   */
   function tab(overrides: Parameters<typeof install>[0] = {}) {
     const subject = install(overrides);
     return renderToStaticMarkup(
@@ -361,7 +332,6 @@ describe("the install tab", () => {
     expect(markup).toContain("<code>phoebe start</code>");
     expect(markup).toContain("finished");
     expect(markup).toContain("Open its output in the console");
-    // The lines themselves are the console's, under cli.
     expect(markup).not.toContain("[phoebe] Started.");
     expect(tab()).toContain("Nothing has run on this install yet.");
   });
@@ -392,7 +362,6 @@ describe("the install tab", () => {
 
   test("says forgetting deletes nothing, because a Forget button reads like one that does", () => {
     expect(tab()).toContain("Nothing on disk is deleted");
-    // And asks before it does anything: the first press is a question.
     expect(tab()).toMatch(/<button type="button" class="quiet">Forget<\/button>/);
     expect(tab()).not.toContain('class="confirm"');
   });
@@ -407,11 +376,9 @@ describe("the install tab", () => {
     expect(markup).toContain(">Run it on its own too<");
     expect(markup).not.toContain(">Init<");
     expect(markup).toContain("It stays a tenant either way.");
-    // The offer opens the tab: it comes before the install's own section.
     expect(markup.indexOf('aria-label="Run it on its own"')).toBeLessThan(
       markup.indexOf("<h2>This install</h2>"),
     );
-    // A folder that is nobody's tenant is offered init, and no second deployment.
     expect(tab({ state: "not-initialised" })).not.toContain("Run it on its own too");
   });
 
@@ -419,8 +386,6 @@ describe("the install tab", () => {
     const markup = tab({ state: "stopped", containerVersion: "0.12.1" });
 
     expect(markup).toContain("container 0.12.1");
-    // Every verb an install in this state is offered is still offered, and none
-    // of them is disabled by the skew.
     const verbs = /<div class="verbs">(.*?)<\/div>/.exec(markup)?.[1] ?? "";
     expect(verbs).toContain('<button type="button">Start</button>');
     expect(verbs).toContain('<button type="button">Check for upgrades</button>');
@@ -510,9 +475,6 @@ describe("a local install's page", () => {
   });
 
   test("a stopped install does not render the report the window is still holding", () => {
-    // The event carries one — main read it while the container was up, and the
-    // window has held it since. Four tabs are shut over it and not one of the
-    // report's numbers is on the page (#526).
     const markup = page({ state: "stopped" }, { facts: install({ state: "running" }) });
 
     expect(markup).not.toContain("1/2 in use");
@@ -528,9 +490,6 @@ describe("a local install's page", () => {
   test("a stopped install opens on config with no line about the other tabs", () => {
     const markup = page({ state: "stopped" }, {});
 
-    // The rail's shortcut and the install tab are one click away; a sentence
-    // saying so on every stopped install was noise (#526 asked for a pointer,
-    // the rail now is one).
     expect(markup).not.toContain("Nothing is running, so config");
     expect(markup).toContain("defineConfig");
   });
@@ -576,13 +535,10 @@ describe("a local install's page", () => {
     expect(markup).toContain('aria-label="Tenants"');
     expect(markup).toContain('<span class="tenant-label">acme/a</span>');
     expect(markup).toContain('title="Open the config of acme/a"');
-    // A tenant's config is its own page's, so none of it is drawn here.
     expect(markup).not.toContain("repoSlug: &quot;acme/a&quot;");
     expect(markup).not.toContain("Change one field in");
-    // The child with no config is listed and says so rather than being dropped.
     expect(markup).toContain('<span class="tenant-label">b</span>');
     expect(markup).toContain("no phoebe.config.ts in /repos/ws/b");
-    // The root keeps its own config above them.
     expect(markup.indexOf("<h2>Change one field</h2>")).toBeLessThan(
       markup.indexOf('aria-label="Tenants"'),
     );
@@ -623,7 +579,6 @@ describe("the two local writes on screen (#557)", () => {
     const markup = page({ state: "stopped" }, {});
 
     expect(markup).toContain("Change one field");
-    // The fingerprint rides in the request; it is nothing a person reads.
     expect(markup).not.toContain("sha256:0f1e2d3c4b5a6978");
     expect(markup).toContain("pipelines.work.pollIntervalMs");
   });
@@ -644,7 +599,6 @@ describe("the two local writes on screen (#557)", () => {
     expect(markup).not.toContain("Change one field");
   });
 
-  /** The install tab alone, which is where the secret form lives. */
   function secretTab(overrides: Parameters<typeof install>[0] = {}) {
     return renderToStaticMarkup(
       <InstallTab
@@ -806,10 +760,8 @@ describe("a tenant's own config page", () => {
     const markup = page("/repos/ws/a");
 
     expect(markup).toContain('aria-label="Repository in acme/a"');
-    // No path and fingerprint line over the form: the page already says whose it is.
     expect(markup).not.toContain("sha256:aa");
     expect(markup).toMatch(/aria-label="repoSlug"[^>]*value="acme\/a"/);
-    // None of the workspace's own page comes along.
     expect(markup).not.toContain('aria-label="This project"');
     expect(markup).not.toContain('class="tabs"');
   });
@@ -844,13 +796,10 @@ describe("a tenant's own config page", () => {
     expect(markup).toContain('aria-label="The container cannot read this tenant&#x27;s .env"');
     expect(markup).toContain("/repos/ws/a/.phoebe/.env");
     expect(markup).toContain("Let the container read it");
-    // Above the config, not under it.
     expect(markup.indexOf("Let the container read it")).toBeLessThan(markup.indexOf("<h2>Config"));
-    // A readable file, a missing one and no answer at all warn about nothing.
     expect(page("/repos/ws/b", locked)).not.toContain("Let the container read it");
     expect(page("/repos/ws/a")).not.toContain("Let the container read it");
 
-    // And the rail shows it on a workspace that is not even running.
     const rail = renderToStaticMarkup(
       <Rail
         surface="companion"

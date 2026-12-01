@@ -1,24 +1,3 @@
-// The container's own output, kept in memory for a paired device (map #690).
-//
-// The container is log-stateless by decision (#73): nothing it prints goes to
-// its volume, and Docker holds what the host collects. A device over the API
-// has no Docker to ask, so the bootstrapper keeps the last lines here — the
-// same bound the companion keeps per followed install — and serves them off
-// `GET /api/logs` (remote-api.ts). Nothing here reaches disk, and nothing here
-// redacts: the lines are kept as printed, and the listener redacts on the way
-// out (redact-output.ts), so a value learned after a line was printed still
-// covers it.
-//
-// Two sources, handled two ways. The bootstrapper's own lines are seen by
-// wrapping `process.stdout.write` and `process.stderr.write`: the bytes still
-// go where they went, and a copy is cut into lines here. Children are piped
-// through (spawn-engine.mjs): with inherited stdio their lines never pass this
-// process, so the spawner hands each chunk to a source here, and the source
-// writes whole lines on to the real descriptor — whole lines, so two children
-// printing at once cannot tear each other mid-line on the way to Docker, which
-// inherited stdio guaranteed at the kernel and a pipe through one process
-// otherwise would not.
-
 import { StringDecoder } from "node:string_decoder";
 import { MAX_LOG_LINES } from "../src/contracts/container-logs.ts";
 
@@ -59,8 +38,6 @@ export function createOutputTap(
   const held: string[] = [];
   const listeners = new Set<(line: string) => void>();
 
-  // The real writes, bound once, so a child's bytes go to the descriptor and
-  // not back through the wrapper that feeds the ring.
   const real = {
     stdout: streams.stdout.write.bind(streams.stdout),
     stderr: streams.stderr.write.bind(streams.stderr),
@@ -72,13 +49,10 @@ export function createOutputTap(
     for (const listener of listeners) {
       try {
         listener(line);
-      } catch {
-        // A listener is a stream; a dead one drops itself on close.
-      }
+      } catch {}
     }
   };
 
-  /** One stream's line cutter: a decoder for split multi-byte characters, and the tail. */
   const cutter = (
     onLine: (line: string) => void,
   ): { feed: (chunk: string | Uint8Array) => void; flush: () => void } => {
@@ -113,8 +87,6 @@ export function createOutputTap(
       return () => listeners.delete(listener);
     },
     source() {
-      // One cutter per stream: a child's stderr tail must not be glued onto
-      // its stdout's next line.
       const out = cutter((line) => {
         real.stdout(`${line}\n`);
         keep(line);

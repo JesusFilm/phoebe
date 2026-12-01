@@ -1,6 +1,3 @@
-// The selection policy: release age per update type (patch 3, minor 7, major
-// 14 days), the skips, the undated rule, and the severity ordering.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { Advisory, Candidate } from "./candidate.ts";
 import { describeMinSeverity, isMature, overThreshold, selectionReason } from "./policy.ts";
@@ -71,8 +68,6 @@ describe("isMature", () => {
     expect(isMature({ ...today, advisories: [advisory({ fixedIn: "v4.17.21" })] }, NOW)).toBe(true);
   });
 
-  // Review on #771: the wait is what catches a hijacked publish, so an
-  // advisory must not carry a release newer than its fix past it.
   test("a release newer than the fix waits like any other", () => {
     const fresh = candidate({
       current: "1.2.4",

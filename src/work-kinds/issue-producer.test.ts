@@ -1,8 +1,3 @@
-// Unit tests for the engine-owned claim write in issueProducerKind (#365).
-// Focus: the `claimIssue` path — addIssueLabel call, label-not-found self-heal,
-// and abort on any other failure. The selection-side processingLabel filter is
-// tested in src/orchestrator.test.ts (selectIssue, unresolvedBlockerNumbers).
-
 import { describe, expect, test } from "vite-plus/test";
 import { asPrNumber } from "../branded.ts";
 import { resolveConfig } from "../config-schema.ts";
@@ -11,10 +6,6 @@ import { isLabelNotFoundError } from "../gh-error.ts";
 import { issueProducerKind, type IssueProducerUnit } from "./issue-producer.ts";
 import type { WorkKindCtx, WorkKindRunCtx } from "./definition.ts";
 import { issueBranch, type Issue } from "../orchestrator.ts";
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 const BASE_CONFIG = resolveConfig({
   repoSlug: "acme/widget",
@@ -40,7 +31,6 @@ function anIssueUnit(number: number): IssueProducerUnit {
   };
 }
 
-/** Minimal WorkKindRunCtx for testing the claim path. */
 function makeCtx(overrides: {
   issueLabels?: (issueNumber: number) => string[];
   addIssueLabel?: (issueNumber: number, label: string) => void;
@@ -66,7 +56,6 @@ function makeCtx(overrides: {
     inFlight: new Set<string>(),
     quarantined: new Set<string>(),
     log: () => {},
-    // WorkKindGitHub — we only need issueLabels, addIssueLabel, and createLabel
     github: new Proxy({} as WorkKindRunCtx["github"], {
       get(_target, prop) {
         if (prop === "issueLabels") return issueLabels ?? (() => []);
@@ -96,7 +85,6 @@ function makeCtx(overrides: {
   };
 }
 
-/** Build the kind and return its `run` method for direct testing. */
 function buildRun(
   listIssues: () => never[],
 ): (unit: IssueProducerUnit, ctx: WorkKindRunCtx) => Promise<void> {
@@ -114,8 +102,6 @@ function buildRun(
   };
 }
 
-// Construct the label-not-found error that isLabelNotFoundError expects:
-// a SpawnSyncReturns-style object with stderr carrying the GitHub message.
 function labelNotFoundError(): Error {
   const err = new Error('gh: Label not found: "processing"') as Error & {
     stderr: string;
@@ -123,10 +109,6 @@ function labelNotFoundError(): Error {
   err.stderr = 'GraphQL: Label not found: "processing" (addLabelsToLabelable)';
   return err;
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 describe("isLabelNotFoundError", () => {
   test("matches the GitHub GraphQL error text", () => {
@@ -169,7 +151,6 @@ describe("claim write in issueProducerKind.run", () => {
       addIssueLabel: (_issueNumber, _label) => {
         callCount++;
         if (callCount === 1) throw labelNotFoundError();
-        // second call succeeds
       },
       createLabel: (name) => {
         writes.push(`create:${name}`);
@@ -241,7 +222,6 @@ describe("claim write in issueProducerKind.run", () => {
     let agentRan = false;
     let addLabelCalled = false;
     const ctx = makeCtx({
-      // Simulate: another run already claimed the issue before we enter run()
       issueLabels: () => [BASE_CONFIG.processingLabel],
       addIssueLabel: () => {
         addLabelCalled = true;
@@ -258,10 +238,6 @@ describe("claim write in issueProducerKind.run", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Feature arm: select() routing and run() branch/PR lifecycle (#379)
-// ---------------------------------------------------------------------------
-
 function anIssue(number: number, overrides: Partial<Issue> = {}): Issue {
   return {
     number,
@@ -277,7 +253,6 @@ function liveFeature(issueNumber: number, title = "My feature"): Feature {
   return { issueNumber, title, branch: featureBranch(issueNumber) };
 }
 
-/** Minimal WorkKindCtx for select() testing. */
 function makeSelectCtx(featureFor: (n: number) => Feature | null): WorkKindCtx {
   return {
     kind: "issues",

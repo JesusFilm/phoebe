@@ -1,7 +1,3 @@
-// The PR body and comments the `skill-updates` kind writes (#877). The kind
-// writes the facts (what moved, what was skipped, what was overwritten); the
-// agent pass writes the behaviour summary and the flags. The marker goes last.
-
 import { renderMarker, renderNewerMarker } from "./plan.ts";
 import type { SyncReport } from "./sync.ts";
 
@@ -26,11 +22,8 @@ export function renderBody(opts: {
   to: string;
   lockPath: string;
   report: SyncReport;
-  /** The agent's per-skill summary, or null when it wrote none. */
   summary: string | null;
-  /** The lines the agent flagged, or null when it flagged none. */
   flags: string | null;
-  /** Vendored paths the agent changed and the kind put back. */
   reverted: readonly string[];
 }): string {
   const { source, report } = opts;

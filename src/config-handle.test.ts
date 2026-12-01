@@ -1,18 +1,3 @@
-// Tests for the parser-based config-edit substrate.
-//
-// Contracts:
-//   * resolveConfigObject supports all scaffolded and documented config forms.
-//   * All refusals in the closed set have one fixture test each.
-//   * Two refusals are "silent failure" cases — they must be tests, not prose:
-//     spread in the object (naive read returns undefined → duplicate key on write)
-//     shorthand property (naive read returns identifier text, not the value)
-//   * editConfigAppendWorkKind edits the real workOrder, ignoring comments.
-//   * editConfigMoveField relocates a field's source range — comments inside it
-//     included — and refuses anything computed or spread rather than moving it.
-//   * editConfigGetField / setField / removeField have happy-path coverage.
-//   * ConfigRefusal is detected by isConfigRefusal; plain Record is not.
-//   * configHandle delegates to the edit functions.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   ConfigRefusal,
@@ -30,13 +15,8 @@ import {
   workKindInstruction,
 } from "./config-handle.ts";
 
-// ------------------------------------------------------------------ fixtures
-
-/** Standard multi-line config in the templates/examples form. */
 const MINIMAL = (extra = ""): string =>
   `import type { PhoebeUserConfig } from "phoebe-agent";\n\nconst config: PhoebeUserConfig = {\n  repoSlug: "acme/test",\n  repoUrl: "https://github.com/acme/test.git",\n  installCommand: "npm ci",\n  checkCommand: "npm run check",\n  testCommand: "npm test",${extra}\n};\n\nexport default config;\n`;
-
-// ------------------------------------------------------------------ supported config forms
 
 describe("resolveConfigObject — supported forms", () => {
   test("const + type annotation + export default (templates/examples form)", () => {
@@ -125,12 +105,8 @@ describe("resolveConfigObject — supported forms", () => {
   });
 });
 
-// ------------------------------------------------------------------ closed refusal set
-
 describe("refusal set — spread in the config object (silent failure case)", () => {
   test("refuses when config object contains a spread element", () => {
-    // Silent failure: a key present via the spread reads as undefined, so a
-    // naive migration would add a duplicate key. The parser catches this.
     const content = `const BASE = { installCommand: "npm ci" };\nconst config = { ...BASE, repoSlug: "x/y" };\nexport default config;\n`;
     const result = editConfigGetField(content, "repoSlug");
     expect(result.ok).toBe(false);
@@ -145,8 +121,6 @@ describe("refusal set — spread in the config object (silent failure case)", ()
 
 describe("refusal set — shorthand property (silent failure case)", () => {
   test("setField refuses a shorthand property (value is the identifier, not a literal)", () => {
-    // Silent failure: reading a shorthand returns the identifier name as text,
-    // not the runtime value. The parser catches this via prop.shorthand.
     const content = `const repoSlug = "x/y";\nconst config = { repoSlug };\nexport default config;\n`;
     const result = editConfigSetField(content, "repoSlug", "new-org/repo");
     expect(result.ok).toBe(false);
@@ -159,7 +133,6 @@ describe("refusal set — shorthand property (silent failure case)", () => {
     if (!result.ok) return;
     expect(result.found).toBe(true);
     if (!result.found) return;
-    // The raw value is the identifier name "repoSlug" — a non-literal
     expect(result.raw).toBe("repoSlug");
     expect(result.literal).toBeUndefined();
   });
@@ -167,8 +140,6 @@ describe("refusal set — shorthand property (silent failure case)", () => {
 
 describe("refusal set — export { default } from", () => {
   test("refuses when the module re-exports default from another module", () => {
-    // `export { default } from "..."` is an ExportNamedDeclaration, not
-    // ExportDefaultDeclaration, so there is no local default export to resolve.
     const content = `export { default } from "./other-config.ts";\n`;
     const result = editConfigGetField(content, "repoSlug");
     expect(result.ok).toBe(false);
@@ -199,8 +170,6 @@ describe("refusal set — conditional default export", () => {
 
 describe("refusal set — no default export", () => {
   test("refuses when there is no default export and no named config export", () => {
-    // A completely unexported local variable — neither `export default` nor
-    // `export const config = ...` — is refused.
     const content = `const myConfig = { repoSlug: "x/y" };\n`;
     const result = editConfigGetField(content, "repoSlug");
     expect(result.ok).toBe(false);
@@ -259,8 +228,6 @@ describe("refusal set — config.x = ... mutation after the literal", () => {
     expect(result.reason).toContain("mutated");
   });
 });
-
-// ------------------------------------------------------------------ appendWorkKind — happy paths
 
 describe("editConfigAppendWorkKind — single-line arrays", () => {
   test("appends to a non-empty array (no trailing comma)", () => {
@@ -340,7 +307,6 @@ describe("editConfigAppendWorkKind — multi-line arrays", () => {
 
 describe("editConfigAppendWorkKind — commented-out workOrder", () => {
   test("edits the real array, not the commented-out one", () => {
-    // The regex substrate matched inside // comment blocks; the parser does not.
     const content = [
       `import type { PhoebeUserConfig } from "phoebe-agent";`,
       ``,
@@ -362,13 +328,10 @@ describe("editConfigAppendWorkKind — commented-out workOrder", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
-    // The comment block is untouched byte-for-byte
     expect(result.content).toContain(`//   workOrder: ["issue", "conflict"],`);
 
-    // The real array was edited
     expect(result.content).toContain(`workOrder: ["issue", "checks", "research"]`);
 
-    // The commented-out array was NOT edited (still has original text)
     expect(result.content).not.toContain(`workOrder: ["issue", "conflict", "research"]`);
   });
 });
@@ -414,8 +377,6 @@ describe("editConfigAppendWorkKind — refusals", () => {
   });
 });
 
-// ------------------------------------------------------------------ getField
-
 describe("editConfigGetField", () => {
   test("returns found=false when the key is absent", () => {
     const result = editConfigGetField(MINIMAL(), "workOrder");
@@ -457,8 +418,6 @@ describe("editConfigGetField", () => {
   });
 });
 
-// ------------------------------------------------------------------ setField
-
 describe("editConfigSetField", () => {
   test("overwrites an existing string literal", () => {
     const content = MINIMAL();
@@ -475,12 +434,10 @@ describe("editConfigSetField", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.content).toContain(`readyCommand: "pnpm run ready"`);
-    // Other fields unchanged
     expect(result.content).toContain(`repoSlug: "acme/test"`);
   });
 
   test("refuses to overwrite a shorthand property", () => {
-    // `{ repoSlug }` is a shorthand: the value node is the identifier itself.
     const shorthand = `const repoSlug = "x/y";\nconst config = { repoSlug };\nexport default config;\n`;
     const result = editConfigSetField(shorthand, "repoSlug", "new/repo");
     expect(result.ok).toBe(false);
@@ -498,8 +455,6 @@ describe("editConfigSetField", () => {
     expect(result.content).not.toContain("as const");
   });
 });
-
-// ------------------------------------------------------------------ removeField
 
 describe("editConfigRemoveField", () => {
   test("removes an existing field from a multi-line object", () => {
@@ -521,8 +476,6 @@ describe("editConfigRemoveField", () => {
   });
 
   test("removes first property when object brace and property share a line", () => {
-    // repoSlug and the opening brace are on the same line — the multiline
-    // whole-line path must not delete the brace and everything before it.
     const content = `const config = { repoSlug: "x/y",\n  workOrder: ["checks"],\n};\nexport default config;\n`;
     const result = editConfigRemoveField(content, "repoSlug");
     expect(result.ok).toBe(true);
@@ -532,8 +485,6 @@ describe("editConfigRemoveField", () => {
     expect(result.content).toContain("const config");
   });
 });
-
-// ------------------------------------------------------------------ ConfigRefusal and isConfigRefusal
 
 describe("ConfigRefusal and isConfigRefusal", () => {
   test("isConfigRefusal returns true for ConfigRefusal instance", () => {
@@ -557,8 +508,6 @@ describe("ConfigRefusal and isConfigRefusal", () => {
   });
 });
 
-// ------------------------------------------------------------------ workKindInstruction
-
 describe("workKindInstruction", () => {
   test("includes the kind name and file reference", () => {
     const instr = workKindInstruction("research");
@@ -566,8 +515,6 @@ describe("workKindInstruction", () => {
     expect(instr).toContain("phoebe.config.ts");
   });
 });
-
-// ------------------------------------------------------------------ configHandle
 
 describe("configHandle", () => {
   test("appendWorkKind delegates to editConfigAppendWorkKind (smoke test)", () => {
@@ -600,8 +547,6 @@ describe("configHandle", () => {
   });
 });
 
-// ------------------------------------------------------------------ moveField
-
 describe("editConfigMoveField", () => {
   test("creates the destination blocks and leaves every other byte alone", () => {
     const content = MINIMAL(`\n  workOrder: ["conflicts", "checks"],`);
@@ -619,7 +564,6 @@ describe("editConfigMoveField", () => {
       ].join("\n"),
     );
     expect(result.content).not.toContain("workOrder");
-    // Untouched: the import, the five required fields, the export.
     expect(result.content).toContain(`import type { PhoebeUserConfig } from "phoebe-agent";`);
     expect(result.content).toContain(`  testCommand: "npm test",`);
     expect(result.content).toContain(`export default config;`);
@@ -797,8 +741,6 @@ describe("editConfigMoveField — refusals", () => {
   });
 });
 
-// ------------------------------------------------------------------ listKeys
-
 describe("editConfigListKeys", () => {
   test("lists a nested block's keys in source order", () => {
     const content = MINIMAL(`\n  promptFiles: {\n    issue: "a.md",\n    conflict: "b.md",\n  },`);
@@ -820,8 +762,6 @@ describe("editConfigListKeys", () => {
     expect(result.ok).toBe(false);
   });
 });
-
-// ------------------------------------------------------------------ setFieldAt
 
 describe("editConfigSetFieldAt", () => {
   test("overwrites a nested literal and leaves every other byte alone", () => {

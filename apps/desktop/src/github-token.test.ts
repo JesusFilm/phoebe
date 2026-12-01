@@ -1,11 +1,8 @@
-// The six probes, read into a verdict the window can draw.
-
 import { describe, expect, test } from "vite-plus/test";
 import { repoSlugArg, verifyGithubToken } from "./github-token.ts";
 
 type Answer = { status: number; body?: unknown; headers?: Record<string, string> };
 
-/** A GitHub that answers each path with what the test says, and records what it was asked. */
 function github(answers: Record<string, Answer>) {
   const asked: { method: string; url: string; body: string | null; auth: string | null }[] = [];
   const fetchFn: typeof fetch = (input, init) => {
@@ -70,11 +67,9 @@ describe("verifyGithubToken", () => {
     expect(verdict.grants[1]!.label).toBe("Contents: Read and write");
     expect(verdict.grants[5]!.label).toBe("Workflows: Read and write");
 
-    // The write probes aim at nothing: an all-zero sha and an issue that is not there.
     const refs = asked.find((call) => call.url.endsWith("/git/refs"))!;
     expect(refs.method).toBe("POST");
     expect(refs.body).toContain("0000000000000000000000000000000000000000");
-    // The workflows probe deletes a file that is not there, on a branch that is not there.
     const workflow = asked.find((call) => call.url.includes("/contents/.github/workflows/"))!;
     expect(workflow.method).toBe("DELETE");
     expect(JSON.parse(workflow.body!)).toMatchObject({

@@ -1,9 +1,3 @@
-// `phoebe upgrade` contracts: argv parsing, release-tag discovery over
-// ls-remote output, ref classification, the strict-literal config rewrite (the
-// risky half — every refusal path is pinned here), the --check verdict, and the
-// migration ordering guarantee (migrations run from the target checkout before
-// engine.ref is written).
-
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -77,8 +71,6 @@ describe("parseUpgradeArgs", () => {
     expect(parseUpgradeArgs(["--config", "cfg.ts"]).configPath).toBe("cfg.ts");
     expect(parseUpgradeArgs(["--config=cfg.ts"]).configPath).toBe("cfg.ts");
     expect(() => parseUpgradeArgs(["--config"])).toThrow(/requires a path/);
-    // Shared with every other `--config` parser (#460): the next flag is not
-    // the path, so `--check` is not swallowed as one.
     expect(() => parseUpgradeArgs(["--config", "--check"])).toThrow(/requires a path/);
   });
 
@@ -144,7 +136,6 @@ export default config;
     expect(result.previousRef).toBe("v0.3.1");
     expect(result.content).toContain('engine: { source: "github", ref: "v0.3.2" }');
     expect(result.content).not.toContain("v0.3.1");
-    // Nothing else moved.
     expect(result.content.replace("v0.3.2", "v0.3.1")).toBe(scaffold);
   });
 
@@ -314,7 +305,6 @@ describe("buildCheckReport", () => {
       installedCli: "0.5.0-rc.1",
       latestCli: "0.4.0",
     });
-    // Non-X.Y.Z installed version falls back to inequality…
     expect(report.cli.behind).toBe(true);
     const ahead = buildCheckReport({
       source: { source: "github", ref: "v0.4.0", repo: "JesusFilm/phoebe" },
@@ -322,7 +312,6 @@ describe("buildCheckReport", () => {
       installedCli: "0.5.0",
       latestCli: "0.4.0",
     });
-    // …but a plain newer version compares by ordering, not string inequality.
     expect(ahead.cli.behind).toBe(false);
     expect(ahead.ok).toBe(true);
   });
@@ -340,8 +329,6 @@ describe("buildCheckReport", () => {
   });
 });
 
-// ------------------------------------------------------------------ migration ordering
-
 const SCAFFOLD = `import type { PhoebeUserConfig } from "phoebe-agent";
 
 const config: PhoebeUserConfig = {
@@ -352,7 +339,6 @@ const config: PhoebeUserConfig = {
 export default config;
 `;
 
-/** ls-remote output that validates a release tag ref. */
 const VALID_LS_REMOTE = "aabb1234cc\trefs/tags/v0.3.2\n";
 
 function makeTempConfig(): string {
@@ -439,12 +425,9 @@ describe("upgradeEngineHalf migration ordering", () => {
       token: undefined,
       io,
     });
-    // A refusal is a value the CLI turns into exit 1, not an exit code the
-    // half sets behind its caller's back (#552).
     expect(moved).toEqual({ kind: "refused", stage: "migrate" });
     expect(readFileSync(configPath, "utf8")).toBe(originalContent);
     expect(io._stderr.some((line) => line.includes("migrations failed"))).toBe(true);
-    // Reported by stage rather than by throw (#474): the command exits 1.
     expect(io._faults).toEqual(["migrate: the target engine's migrations failed (exit 1)"]);
   });
 
@@ -473,7 +456,6 @@ describe("upgradeEngineHalf migration ordering", () => {
     let contentAtMigrateTime: string | null = null;
     const io = makeIo({
       runMigrations: () => {
-        // Capture the config content at the moment migrations run
         contentAtMigrateTime = readFileSync(configPath, "utf8");
         return 0;
       },
@@ -486,14 +468,10 @@ describe("upgradeEngineHalf migration ordering", () => {
       token: undefined,
       io,
     });
-    // At migration time, the pin was still at v0.3.1 (pre-flip)
     expect(contentAtMigrateTime).toContain('ref: "v0.3.1"');
-    // After flip, the config now shows v0.3.2
     expect(readFileSync(configPath, "utf8")).toContain('ref: "v0.3.2"');
   });
 });
-
-// --------------------------------------------------------- Dockerfile pin helpers
 
 const DOCKERFILE_PINNED = `FROM node:24\nARG PHOEBE_AGENT_VERSION=0.7.1\nRUN npm install -g phoebe-agent@\${PHOEBE_AGENT_VERSION}\n`;
 const DOCKERFILE_UNPINNED = `FROM node:24\nRUN npm install -g phoebe-agent\n`;
@@ -541,8 +519,6 @@ describe("rewriteDockerfilePin", () => {
     expect(dockerfileEditInstruction("0.7.2")).toBe("ARG PHOEBE_AGENT_VERSION=0.7.2");
   });
 });
-
-// --------------------------------------------------- buildCheckReport with Dockerfile
 
 describe("buildCheckReport with Dockerfile pin", () => {
   const SOURCE = { source: "github" as const, ref: "v0.4.0", repo: "JesusFilm/phoebe" };
@@ -602,8 +578,6 @@ describe("buildCheckReport with Dockerfile pin", () => {
     expect(report.cli.behind).toBe(true);
   });
 });
-
-// ------------------------------------------------------- upgradeCliHalf Dockerfile
 
 function makeCliIo(overrides: {
   dockerfileContent?: string | null;

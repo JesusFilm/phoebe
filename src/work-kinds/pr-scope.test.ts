@@ -1,12 +1,3 @@
-// Per-kind PR scope, through the three janitors themselves (#655).
-//
-// The point of the field is that the kinds disagree: one listing, holding a
-// Phoebe PR and a `renovate/` one, and a tenant that admits the bot's branches
-// to `checks` alone. So each kind's `fetch` is driven over the same stub listing
-// and asked which PRs it came back with — the narrowing is in the fetch plumbing
-// all three share (pr-stack.ts), and this is what pins that each one applies its
-// own scope rather than the tenant's.
-
 import { describe, expect, test } from "vite-plus/test";
 import { asBranchRef, asPrNumber, asSha, type BranchRef } from "../branded.ts";
 import { resolveConfig, type PhoebeUserConfig, type WorkKindsField } from "../config-schema.ts";
@@ -29,12 +20,6 @@ function configWith(over: Partial<PhoebeUserConfig>) {
   });
 }
 
-/**
- * One listing, two PRs, and a world each kind would want to work: red CI and an
- * unresolved review thread on both, and a merge state that conflicts for the
- * `conflicts` kind and is clean for the two that refuse a conflicting PR. So
- * whether a kind gathers a PR turns on scope and nothing else.
- */
 function ctxFor(
   kind: string,
   opts: { workKinds?: WorkKindsField; prScope?: PhoebeUserConfig["prScope"] },
@@ -85,7 +70,6 @@ function ctxFor(
   } as unknown as WorkKindCtx;
 }
 
-/** The PR numbers a kind's fetch came back with. */
 async function gathered(
   kindFor: (config: ReturnType<typeof configWith>) => AnyWorkKindDefinition,
   kind: string,

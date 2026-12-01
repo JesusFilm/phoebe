@@ -1,14 +1,6 @@
-// Definition validation (#350 Q5/Q7): required members present, functions are
-// functions, `workspace` a known value. Built-in definitions pass through this
-// too at registration — cheap, and it enforces the can't-tell-built-in-from-
-// custom invariant mechanically. `at` carries the error voice: config-path for
-// custom kinds (`kinds.<name>`), the built-in's name otherwise.
-
 import { validateDeclaredEnv } from "./declared-env.ts";
 import type { AnyWorkKindDefinition, WorkspaceMode, WorkUnitKey } from "./definition.ts";
 
-// Typed against the union so the runtime check and the compile-time mode can
-// only drift in one direction: a value here that is not a mode fails to build.
 const WORKSPACE_VALUES = [
   "worktree",
   "scratch",
@@ -24,12 +16,6 @@ function fail(at: string, problem: string): never {
 export function validateWorkKindDefinition(
   candidate: unknown,
   at: string,
-  /**
-   * The tenant's `providerEnv` values, which the declared-key check treats as
-   * reserved (#425). Passed by registry assembly, which is the only caller that
-   * knows the resolved config; defaulting to none keeps the rest of the
-   * validation callable without one.
-   */
   providerKeys: readonly string[] = [],
 ): AnyWorkKindDefinition {
   if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate)) {
@@ -103,9 +89,6 @@ export function validateWorkKindDefinition(
   }
 
   const definition = candidate as AnyWorkKindDefinition;
-  // Last, so the shape checks above have already run: the declared-key rules
-  // (reserved names, `agentEnv ⊆ requiredEnv`) live in declared-env.ts, which
-  // owns the vocabulary and raises in the same `at`-prefixed voice.
   validateDeclaredEnv(definition, at, providerKeys);
   return definition;
 }

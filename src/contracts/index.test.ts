@@ -1,9 +1,3 @@
-// The hand-written mirror, checked (#528 §"A runtime value added here has to be
-// mirrored by hand in index.mjs"). index.ts is what a type-checker reads and
-// index.mjs is what an installed consumer's `import` actually loads, so a value
-// that exists in one and not the other is a bug nobody sees until a console
-// crashes in production on `undefined`.
-
 import { describe, expect, test } from "vite-plus/test";
 import { ALERT_CONDITIONS as typedConditions } from "./alerts.ts";
 import {
@@ -46,8 +40,6 @@ describe("the config-edit closed set", () => {
 
 describe("the companion's bridge global", () => {
   test("is the same name on both sides", () => {
-    // The preload writes this global and the console bundle reads it; the two
-    // ship together, so the only way they can disagree is through this file.
     expect(shippedGlobal).toBe(typedGlobal);
   });
 });
@@ -63,8 +55,6 @@ describe("the verb run's constants", () => {
   });
 
   test("only the verbs whose child the companion holds can be cancelled (#527 §2)", () => {
-    // `start` and `stop` drive Compose through an injected runner, so the
-    // companion has the child to signal. Nothing else does — see verb-run.ts.
     expect([...typedCancellable].sort()).toEqual(["start", "stop"]);
   });
 });

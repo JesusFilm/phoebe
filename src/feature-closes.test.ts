@@ -1,7 +1,3 @@
-// The integration PR's `Closes` block (#380): which issue a merged member PR
-// speaks for, and the body edit that records it exactly once however many
-// cycles sweep over the same set.
-
 import { describe, expect, test } from "vite-plus/test";
 import { asBranchRef, asPrNumber } from "./branded.ts";
 import {
@@ -13,12 +9,10 @@ import {
 } from "./feature-closes.ts";
 import { issueBranch } from "./orchestrator.ts";
 
-/** A merged member PR on the Phoebe branch for `issueNumber`. */
 function member(prNumber: number, issueNumber: number) {
   return { number: asPrNumber(prNumber), headRefName: issueBranch(issueNumber) };
 }
 
-/** The `Closes` lines a body carries, in order. */
 function closesLines(body: string): string[] {
   return body.split("\n").filter((line) => line.startsWith("Closes #"));
 }
@@ -49,7 +43,6 @@ describe("withClosesSection", () => {
     expect(update?.body).toContain(CLOSES_SECTION_START);
     expect(update?.body).toContain(CLOSES_SECTION_END);
     expect(update?.body).toContain("Closes #381");
-    // The body Phoebe opened the PR with is still there, above the block.
     expect(update?.body.indexOf("Part of #341.")).toBeLessThan(
       update?.body.indexOf(CLOSES_SECTION_START) ?? -1,
     );
@@ -89,8 +82,6 @@ describe("withClosesSection", () => {
   });
 
   test("keeps a line a human added inside the block rather than rewriting it away", () => {
-    // Phoebe only ever appends: a short read of the merged list must not drop
-    // what the block already promises to close.
     const body = [CLOSES_SECTION_START, "", "Closes #999", "", CLOSES_SECTION_END].join("\n");
     const update = withClosesSection(body, [381])!;
     expect(closesLines(update.body)).toEqual(["Closes #999", "Closes #381"]);
@@ -98,19 +89,14 @@ describe("withClosesSection", () => {
 
   test("reads a line a hand edit left trailing blanks on", () => {
     const first = withClosesSection("Part of #400.", [416, 415])!;
-    // CRLF from the web UI, and the two spaces of a Markdown hard break.
     const handEdited = first.body.replaceAll("\n", "\r\n").replace("Closes #415", "Closes #415  ");
     expect(withClosesSection(handEdited, [416, 415])).toBeNull();
   });
 });
 
-// A stacked member merges into its blocker's branch, not the feature branch, so
-// the sweep never sees it and a human records it by hand under the block —
-// integration PR #430 carried three such lines (#418, #422, #423).
 describe("withClosesSection, with a human's Closes lines below the block", () => {
   const stray = ["Closes #418", "Closes #422", "Closes #423"];
 
-  /** The #430 shape: Phoebe's block, then a human's note and their own lines. */
   function bodyLikePr430(): string {
     const withBlock = withClosesSection("Part of #400.", [416, 415])!.body;
     return [
@@ -153,12 +139,9 @@ describe("withClosesSection, with a human's Closes lines below the block", () =>
   });
 });
 
-// The swap picker (#449, ticket #486): which merged members are still owed the
-// `processing` → `mergedLabel` swap the sweep performs beside the `Closes` line.
 describe("membersToMark", () => {
   const MERGED = "merged-to-feature";
 
-  /** A merged member's issue, as the picker reads it. */
   function landed(issueNumber: number, ...labels: string[]) {
     return { issueNumber, labels };
   }

@@ -1,5 +1,3 @@
-// What `companion.json` keeps, and what it refuses to lose.
-
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,10 +11,8 @@ import {
   updateInstall,
 } from "./companion-file.ts";
 
-/** The scratch directories this file made, removed after each test. */
 const scratchDirs: string[] = [];
 
-/** A path to a `companion.json` in a directory of this test's own. */
 function scratch(): string {
   const dir = mkdtempSync(path.join(tmpdir(), "phoebe-companion-"));
   scratchDirs.push(dir);
@@ -48,8 +44,6 @@ describe("reading", () => {
   });
 
   test("refuses a file that does not parse instead of starting empty over the top of it", () => {
-    // Starting empty would lose the operator's install list to a stray editor
-    // save, silently. Main turns this throw into a refusal naming the path.
     const file = scratch();
     writeFileSync(file, "{ installs: [", "utf8");
 
@@ -102,7 +96,6 @@ describe("the install list", () => {
   });
 
   test("adding the same folder twice leaves one entry with its first date", () => {
-    // The operator asking twice means they want it there, which it is.
     const once = addInstall(emptyCompanionFile(), "/repos/one", AT);
     const twice = addInstall(once, "/repos/one", "2026-09-19T09:00:00.000Z");
 
@@ -122,8 +115,6 @@ describe("the install list", () => {
   });
 
   test("holds no fact about an install beyond where it is and when it arrived", () => {
-    // Every other fact is derived on read (#527 §12). A state written here is a
-    // state that goes stale the moment someone runs `docker stop` in a terminal.
     const contents = addInstall(emptyCompanionFile(), "/repos/one", AT);
 
     expect(Object.keys(contents.installs[0]!).sort()).toEqual(["addedAt", "dir"]);
@@ -169,7 +160,6 @@ describe("an install's own settings", () => {
     );
     expect(() => updateInstall(two, "/repos/one", { dir: "repos/three" })).toThrow(/full path/);
     expect(() => updateInstall(two, "/repos/nine", { label: "x" })).toThrow(/not an install/);
-    // Pointing at itself is not a clash.
     expect(updateInstall(two, "/repos/one", { dir: "/repos/one" }).installs).toEqual(two.installs);
   });
 

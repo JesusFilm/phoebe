@@ -1,21 +1,3 @@
-// What is true about a local install right now (#527 §12, #522 §7).
-//
-// Three states and no fourth: **running**, **stopped**, **not initialised**.
-// The relay's connected / dark / unseen verdicts are a remote reader's
-// inference from silence, and there is no silence to read here — the container
-// is a process on this machine and Compose answers about it directly.
-//
-// Every one of these facts is derived on each read and none is stored. That is
-// the rule `companion.json` is built around, and it is why a folder the operator
-// initialised in a terminal shows up as initialised in the window without the
-// companion being told.
-//
-// The version is derived the same way and from the same place `upgrade` moves:
-// the `ARG PHOEBE_AGENT_VERSION` pin in `container/Dockerfile` (#525 §6). That
-// is the `phoebe-agent` the image is built from, so it is what runs in there —
-// and reading the file rather than the container means a stopped install still
-// says which version it is stopped on, which is exactly when an operator asks.
-
 import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import type { InstallDirectoryFacts, LocalInstall } from "phoebe-agent/contracts";
@@ -40,13 +22,8 @@ import { tenantFilesOf } from "./tenant-files.ts";
 import { workspaceBlockOf, workspaceChildren } from "./workspace-children.ts";
 import { wslLocationOf, wslRunner } from "./wsl.ts";
 
-/** The config file at the root of an install. */
 const CONFIG_FILE = "phoebe.config.ts";
 
-/**
- * The engine refs a form offers: the tip, and the release this companion is.
- * The version is a build-time define, so a test run has only the tip to offer.
- */
 const OFFER = {
   engineRefs:
     typeof __COMPANION_VERSION__ === "string" ? ["main", `v${__COMPANION_VERSION__}`] : ["main"],
@@ -83,15 +60,9 @@ export async function installFacts(
   deps: FactsDeps = {},
 ): Promise<LocalInstall> {
   const exists = deps.exists ?? existsSync;
-  // A folder inside a WSL distro reads like any other; only Docker differs, and
-  // for that every command below runs inside the distro (wsl.ts).
   const wsl = wslLocationOf(stored.dir);
-  // The deployment's files may sit one folder down in `.phoebe/`
-  // (deployment-dir.ts); every fact about the deployment is read from there.
   const root = deploymentDirOf(stored.dir, exists);
   const read = deps.read ?? ((file: string) => readFileSync(file, "utf8"));
-  // A workspace root lists its children, found the way the bootstrapper finds
-  // them (workspace-children.ts), so the rail can open the root out.
   const block = workspaceBlockOf(configSource(root.dir, exists, read));
   const workspace =
     block === null
@@ -105,9 +76,6 @@ export async function installFacts(
         };
   const base = {
     dir: stored.dir,
-    // The operator's label when they gave one; else the folder's name. A WSL
-    // folder is named by its Linux path's last segment: the same word on every
-    // platform, where `basename` would need Windows's separator to see it.
     name:
       stored.name ??
       (wsl === null ? path.basename(stored.dir) : wsl.dir.split("/").pop() || wsl.distro),
@@ -138,8 +106,6 @@ export async function installFacts(
 
   const versioned = { ...base, containerVersion: containerVersion(deployment.containerDir, deps) };
 
-  // This machine's PATH says nothing about a distro's. A WSL install asks its
-  // own Compose, and a distro with no Docker answers for itself below.
   if (deps.dockerPresent === false && wsl === null) {
     return {
       ...versioned,
@@ -163,18 +129,10 @@ export async function installFacts(
     if (row !== undefined && isContainerRunning(row)) return { ...versioned, state: "running" };
     return { ...versioned, state: "stopped" };
   } catch (error) {
-    // A daemon that is not up, a compose file that does not parse, a JSON line
-    // that is not JSON. All of them mean the same thing for the rail — nothing
-    // is running — and differ only in what to tell the operator.
     return { ...versioned, state: "stopped", detail: firstLine(messageOf(error)) };
   }
 }
 
-/**
- * The version pinned in this install's Dockerfile, or null when there is none to
- * read. Never throws: an unreadable Dockerfile is a version the tab does not
- * state, and the local arm refuses nothing on a version either way (#525 §6).
- */
 function containerVersion(containerDir: string, deps: FactsDeps): string | null {
   const read = deps.readFile ?? ((file: string) => readFileSync(file, "utf8"));
   let pin: DockerfilePin;
@@ -186,7 +144,6 @@ function containerVersion(containerDir: string, deps: FactsDeps): string | null 
   return pin.kind === "pinned" ? pin.version : null;
 }
 
-/** The root config's text, or null when there is none to read. */
 function configSource(
   dir: string,
   exists: (file: string) => boolean,
@@ -240,17 +197,9 @@ export function directoryFacts(
   try {
     if (exists(configPath)) configText = read(configPath);
   } catch {
-    // A config that cannot be read reads as one that is not there. The state on
-    // the install already says the folder is not initialised, and a second
-    // rendering of the same fault helps nobody.
     configText = null;
   }
 
-  // A workspace's children, each config read the same way. The list is the
-  // install's own (workspace-children.ts), so a folder that is not one of its
-  // children is never read here. The config is the one the child runs on,
-  // which a pointer at its root may have put in its asset directory
-  // (tenant-files.ts).
   const tenants = (install.workspace?.children ?? []).map((child) => {
     const childPath = tenantFilesOf(child.dir, { exists, read }).configPath;
     let text: string | null = null;
@@ -290,11 +239,6 @@ export function directoryFacts(
   };
 }
 
-/**
- * What the install's Dockerfile says about each agent CLI, as a field to spread
- * in. Nothing at all when there is no Dockerfile to read: a tenant's folder, or
- * a folder not initialised yet.
- */
 function harnessPinsOf(
   root: string,
   exists: (file: string) => boolean,
@@ -334,10 +278,6 @@ export async function directoryFactsWithAccess(
   };
 }
 
-/**
- * Compose can be wordy about a daemon that is down, and the rail has one line.
- * The first is the sentence; the rest is the stack behind it.
- */
 function firstLine(text: string): string {
   const line = text.trim().split("\n")[0]?.trim() ?? "";
   return line.length > 0 ? line : "the container's state could not be read";

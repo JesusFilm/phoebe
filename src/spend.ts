@@ -1,18 +1,3 @@
-// Spend limits (#990, decision #978): the `spend` block's validation, and the
-// evaluation the bootstrapper runs beside the history summary.
-//
-// Everything here is a pure function of a config block, a summary, the records
-// under it and a clock. The bootstrapper evaluates at boot, on each new unit
-// record and hourly, which are the moments it sums the history anyway
-// (bootstrap/deployment-state.ts). It writes the answer into the report and
-// sends the hold to the pipelines it covers. No reader evaluates it again.
-//
-// Two measures. `usd` is the `costUsd.api` total and nothing else, so a
-// subscription estimate, money nobody was billed, never trips a limit. `tokens`
-// is input plus output tokens from every provider. Cache reads and writes are
-// left out: they are not what a provider's rate limit or bill is built on, and
-// a cached prompt counted again on every turn would swamp the figure.
-
 import type {
   SpendCrossing,
   SpendField,
@@ -50,8 +35,6 @@ export const SPEND_LIMITS: Readonly<
 export function spendLimitKey(measure: SpendMeasure, window: SpendWindow): SpendLimitKey {
   return `${measure}${window}` as SpendLimitKey;
 }
-
-// --- config -----------------------------------------------------------------
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -168,8 +151,6 @@ export function spendLimitPath(
   return `${block}.${level}.${key}`;
 }
 
-// --- measures ---------------------------------------------------------------
-
 /** The four figures a set of limits is weighed against. */
 export type SpendTotals = Record<SpendLimitKey, number>;
 
@@ -203,7 +184,6 @@ export function addTotals(a: SpendTotals, b: SpendTotals): SpendTotals {
   return out;
 }
 
-/** Float sums of cents drift, the same rounding the summary uses. */
 function roundUsd(value: number): number {
   return Math.round(value * 1e6) / 1e6;
 }
@@ -247,8 +227,6 @@ export function estimateRelease(opts: {
   return Math.max(last + opts.windowMs, opts.asOf);
 }
 
-// --- evaluation -------------------------------------------------------------
-
 /**
  * When each ceiling was first seen reached, so a hold's `since` stays put
  * across the re-evaluations that follow. Kept in the bootstrapper's memory: a
@@ -288,14 +266,11 @@ export type ScopeEvaluation = { holds: SpendHold[]; warnings: SpendCrossing[] };
  */
 export function evaluateSpend(opts: {
   scope: SpendScope;
-  /** Distinguishes two tenants' or two pipelines' clocks. */
   clockKey: string;
   limits: SpendField | undefined;
   totals: SpendTotals;
-  /** The records under the totals, for the release estimate. */
   records: readonly UnitRecord[];
   asOf: number;
-  /** When the figures were observed, for a new hold's `since`; defaults to `asOf`. */
   observedAt?: number;
   clock: SpendClock;
 }): ScopeEvaluation {

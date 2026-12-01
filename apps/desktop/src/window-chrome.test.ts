@@ -7,7 +7,6 @@ import {
   type KeyInput,
 } from "./window-chrome.ts";
 
-/** A key going down, with Ctrl unless the test says otherwise. */
 function key(name: string, mods: Partial<KeyInput> = {}): KeyInput {
   return {
     type: "keyDown",
@@ -115,14 +114,11 @@ describe("the stock menu's keys, kept without it", () => {
   });
 
   test("everything else reaches the page", () => {
-    // The page's own copy, paste and typing.
     expect(chromeShortcutFor(key("c"), "win32", true)).toBeNull();
     expect(chromeShortcutFor(key("v"), "linux", true)).toBeNull();
     expect(chromeShortcutFor(key("r", { control: false }), "win32", true)).toBeNull();
-    // Alt and the key going up are not the shortcut.
     expect(chromeShortcutFor(key("r", { alt: true }), "win32", true)).toBeNull();
     expect(chromeShortcutFor(key("r", { type: "keyUp" }), "win32", true)).toBeNull();
-    // macOS has its menu for these.
     expect(chromeShortcutFor(key("r"), "darwin", true)).toBeNull();
   });
 });

@@ -1,12 +1,3 @@
-// tailscaled's LocalAPI over the socket the sidecar shares (map #690, read in
-// #692 and verified live against `v1.104.1`).
-//
-// On the sidecar arm the daemon's socket sits in `/var/run/phoebe`, the
-// directory both services mount, and uid 10001 may read from it: `IsReadonlyConn`
-// gives a stranger uid 200 on status and `GET serve-config`, 403 on anything
-// that writes. Two requirements and no token: `Host: local-tailscaled.sock`
-// (Node's default Host is refused 403) and no `Origin` or `Referer`.
-
 import { request as httpRequest } from "node:http";
 
 /** The daemon's socket, as `TS_SOCKET` names it in the sidecar overlay. */
@@ -15,7 +6,6 @@ export const TAILSCALED_SOCKET = "/var/run/phoebe/tailscaled.sock";
 /** The Host header LocalAPI requires on a Unix socket. */
 export const LOCALAPI_HOST = "local-tailscaled.sock";
 
-/** How long one LocalAPI call may take. The daemon answers from memory. */
 const LOCALAPI_TIMEOUT_MS = 5_000;
 
 export type LocalApiResponse = { status: number; body: string };

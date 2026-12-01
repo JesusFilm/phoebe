@@ -1,10 +1,3 @@
-// Reachability, as the companion derives it (map #690, decided in #697): the
-// pure state machine behind the four words a remote's row can say, the retry
-// ladder, and the four endings a descriptor read tells apart. No I/O and no
-// clock of its own — the supervisor in apps/desktop owns the stream and the
-// timers and hands this the facts — so every transition is tested with a
-// number for `now`.
-
 import type { BlockedReason, Reachability } from "phoebe-agent/contracts";
 
 /** Silence on a stream that comments every 25 s means the socket is dead. */

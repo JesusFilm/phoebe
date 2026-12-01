@@ -1,7 +1,3 @@
-// The supervisor (map #690, #697) against a fake deployment and a clock the
-// test owns: the descriptor before every open, the 60 s idle abort, the ladder
-// a 503 climbs, the four blocked endings, and the resets.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { StoredReport } from "phoebe-agent/contracts";
 import { createRemoteSupervisor, type SupervisorReading } from "./remote-supervisor.ts";
@@ -11,7 +7,6 @@ const URL_ = "https://phoebe.tail1.ts.net";
 
 type Answer = { status: number; body?: unknown } | "stream" | Error;
 
-/** A deployment the test scripts: what the descriptor says and what the stream does. */
 function deployment(opts: { descriptor?: () => Answer; events?: () => Answer }) {
   const calls: string[] = [];
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
@@ -37,9 +32,7 @@ function deployment(opts: { descriptor?: () => Answer; events?: () => Answer }) 
           init?.signal?.addEventListener("abort", () => {
             try {
               controller.error(new DOMException("aborted", "AbortError"));
-            } catch {
-              // Already closed.
-            }
+            } catch {}
           });
           controller.enqueue(encoder.encode(": connected\n\n"));
         },
@@ -57,9 +50,7 @@ function deployment(opts: { descriptor?: () => Answer; events?: () => Answer }) 
   return {
     calls,
     fetchFn,
-    /** Push bytes down the open stream. */
     send: (text: string) => streams.at(-1)!.enqueue(new TextEncoder().encode(text)),
-    /** End the stream from the deployment's side. */
     close: () => streams.at(-1)!.close(),
   };
 }
@@ -94,13 +85,10 @@ function harness(
     onHeard: (at, report) => heard.push({ at, report }),
     onReading: (reading) => readings.push(reading),
   });
-  /** Let the promise chain settle. */
   const settle = async (): Promise<void> => {
     for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
   };
-  /** The pending timers' delays. */
   const pending = (): number[] => [...timers.values()].map((timer) => timer.ms);
-  /** Fire the first pending timer with this delay. */
   const fire = async (ms: number): Promise<void> => {
     const entry = [...timers.entries()].find(([, timer]) => timer.ms === ms);
     if (entry === undefined) throw new Error(`no timer of ${ms} ms among ${pending().join(", ")}`);
@@ -157,7 +145,6 @@ describe("the stream", () => {
     h.clock.now += 60_000;
     await h.fire(60_000);
     expect(last(h).reachability).toBe("dark");
-    // Climbs the ladder like any other failure.
     expect(h.pending()).toContain(3_000);
     h.supervisor.stop();
   });

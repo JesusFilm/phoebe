@@ -1,8 +1,3 @@
-// The dependencies implementer kind: it registers from a catalog declaration,
-// lists only issues carrying its own label, claims with the processing label
-// and never the ready label, and hands the engine the issue's marker to end a
-// PR body with.
-
 import { existsSync } from "node:fs";
 import { describe, expect, test } from "vite-plus/test";
 import { resolveConfig, type PhoebeUserConfig } from "../../src/config-schema.ts";
@@ -36,7 +31,6 @@ function issue(number: number, labels: string[], body = `| table |\n\n${MARKER}\
   return { number, title: `Deps ${number}`, body, labels, createdAt: "2026-11-01T00:00:00Z" };
 }
 
-/** A run ctx whose GitHub answers only what the kind is allowed to ask. */
 function ctxFor(
   config: ReturnType<typeof resolveConfig>,
   issues: Issue[],
@@ -146,8 +140,6 @@ describe("claiming", () => {
     ]);
   });
 
-  // #862: a ticket whose every bump dropped is parked under phoebe:blocked,
-  // and selection must pass over it until the label comes off.
   test("passes over a ticket parked under phoebe:blocked", async () => {
     const { config, entry } = await registered({ path: "phoebe-agent/kinds/dependencies-work" });
     const kind = entry!.definition;

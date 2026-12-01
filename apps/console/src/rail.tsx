@@ -1,17 +1,3 @@
-// The rail — every install, always on screen.
-//
-// This is why variant C won the web prototype (#509): "is everything alive" is
-// the first question the map asks, and the rail answers it from whatever page
-// the operator is on. So it takes every install on this machine and renders
-// them all, and the page beside it is none of its business.
-//
-// A local entry opens its console; the gear on it opens the install's tabbed
-// page (#555). A workspace opens out to its children.
-//
-// Under the list sits the one line that is about the window itself: a newer
-// companion, when there is one (#525 §3). It says nothing at all until there is
-// something to click — a check that found nothing is not news.
-
 import { useState } from "react";
 import type {
   CompanionUpdate,
@@ -104,83 +90,43 @@ export function Rail({
   onStats,
 }: {
   surface: Surface;
-  /** The deployments paired over Tailscale (map #690): one section per host. */
   remotes?: readonly RemoteRecord[];
-  /** The remote whose page is open, by deployment id. */
   selectedRemote?: string | null;
   now?: Date;
-  /** This machine's Tailscale: off is a line above the host sections. Null until asked. */
   tailscale?: { running: boolean; detail: string } | null;
-  /** The paired record behind each local install, by directory: the chip on the local row. */
   localJoins?: Readonly<Record<string, RemoteRecord>>;
-  /** The folder behind each record, by deployment id: the chip on the remote row. */
   remoteJoins?: Readonly<Record<string, LocalInstall>>;
-  /** A remote row: its console, as a local row opens its own. */
   onRemote?: (deploymentId: string) => void;
-  /** The gear on a remote row: its tabbed page. Without it there is no gear. */
   onRemoteSettings?: (deploymentId: string) => void;
   onAddRemote?: () => void;
-  /** Pair again, from a blocked row. */
   onPairAgain?: (record: RemoteRecord) => void;
-  /** The chip on a local row: open the same deployment's remote route. */
   onOpenRemoteRoute?: (record: RemoteRecord) => void;
-  /** The remotes with a fleet verb in flight, by deployment id: the shortcuts give way to a spinner. */
   busyRemotes?: ReadonlySet<string>;
-  /** A remote row's shortcuts: the fleet's start and pause over the API (remote-routes.ts). */
   onRemoteAction?: (record: RemoteRecord, action: RemoteAction) => void;
-  /** A remote workspace's child row: the console on that tenant's lines. */
   onRemoteChild?: (record: RemoteRecord, child: RailChild) => void;
-  /** The tenant whose lines the open remote console shows, by slug. */
   selectedRemoteChild?: string | null;
-  /** The installs on this machine. Empty in a browser, which has none. */
   installs?: LocalInstall[];
-  /** The install whose page is open, by directory. */
   selected?: string | null;
-  /** The companion's own update. Null in a browser, which updates with a reload. */
   update?: CompanionUpdate | null;
-  /** The installs with a verb run in flight, by directory (run-activity.ts). */
   busy?: ReadonlySet<string>;
-  /** The latest read per install, by directory: what a workspace's children are doing. */
   reports?: Readonly<Record<string, LocalReportEvent>>;
-  /** How many updates are on offer per install, by directory (update-alert.tsx). */
   updates?: Readonly<Record<string, number>>;
-  /** What is wrong with each install itself, by directory: a container running as root. */
   problems?: Readonly<Record<string, readonly RailProblem[]>>;
-  /** The companion's `process.platform`: which host a local install runs on. */
   platform?: string;
-  /** The workspaces opened out to their children to begin with, by directory. */
   defaultExpanded?: ReadonlySet<string>;
   onSelect?: (dir: string) => void;
-  /** The gear: the install's tabbed page. Without it there is no gear. */
   onSettings?: (dir: string) => void;
-  /** A workspace child: the console on the child's lines. */
   onChild?: (dir: string, child: RailChild) => void;
-  /** The gear on a workspace child: that tenant's own config. */
   onChildSettings?: (dir: string, child: RailChild) => void;
-  /** The tenant whose config is open, by folder. */
   selectedChild?: string | null;
-  /** The entry shortcuts. Absent in a browser, which has no local arm. */
   onAction?: (dir: string, action: InstallAction) => void;
   onAdd?: () => void;
-  /**
-   * The brand: home. The hash does the moving; this is for when the hash is
-   * already home's and setting it again changes nothing, so the open install
-   * is closed here as well (as `onAdd` does).
-   */
   onHome?: () => void;
   onDownload?: () => void;
   onRestart?: () => void;
-  /**
-   * Every deployment as the stats see it (#933): what the stats button's card
-   * adds up. The button is there only with `onStats`.
-   */
   stats?: readonly StatsDeployment[];
-  /** The stats button: the fleet stats page. Absent in a browser, which knows no deployments. */
   onStats?: () => void;
 }) {
-  // Which workspaces are opened out to their children. Closed to begin with:
-  // a rail of six workspaces opened out is a list, not a rail.
-  // The host every non-WSL local install shares: this machine.
   const companionHost = platform === undefined ? null : hostOfProcessPlatform(platform);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => defaultExpanded ?? new Set());
   return (
@@ -267,12 +213,6 @@ export function Rail({
   );
 }
 
-/**
- * The machines on the tailnet (map #690, #699): one section per remote host,
- * headed by its hostname, holding every deployment paired there; then the one
- * way to add another. Tailscale off on this machine is a line above them all,
- * since nothing below it can be reached until it is on.
- */
 function MachineSections({
   sections,
   selected,
@@ -296,7 +236,6 @@ function MachineSections({
   tailscale: { running: boolean; detail: string } | null;
   joins: Readonly<Record<string, LocalInstall>>;
   busy: ReadonlySet<string>;
-  /** The workspaces opened out to their children, by deployment id. */
   expanded: ReadonlySet<string>;
   onToggle: (deploymentId: string) => void;
   onRemote?: (deploymentId: string) => void;
@@ -356,17 +295,6 @@ function MachineSections({
   );
 }
 
-/**
- * One paired record on the rail, drawn as a local row is (map #690): the
- * host's mark and the name, the state under it, the shortcuts and the gear at
- * the edge, a workspace's chevron and its children. Connected looks like a
- * local row with its counts; reconnecting keeps them and adds a spinner; dark
- * replaces them with how long; blocked is a warning-tone row with the reason
- * and pair again. The name opens the console and the gear the tabbed page.
- * The shortcuts are the fleet's pause and start over the API, and only a
- * session with `operate` has them (remote-routes.ts, `remoteActions`): what
- * the pairing did not grant is not drawn, rather than drawn disabled.
- */
 function RemoteEntry({
   row,
   current,
@@ -384,13 +312,10 @@ function RemoteEntry({
 }: {
   row: RemoteRow;
   current: boolean;
-  /** The tenant whose lines the open console shows, by slug. */
   selectedChild: string | null;
-  /** A fleet verb is in flight on this remote: the shortcuts give way to a spinner. */
   busy: boolean;
   expanded: boolean;
   onToggle: () => void;
-  /** The folder on this machine behind this record, when there is one. */
   joined: LocalInstall | null;
   onRemote?: (deploymentId: string) => void;
   onRemoteSettings?: (deploymentId: string) => void;
@@ -406,8 +331,6 @@ function RemoteEntry({
   const workspace = remoteIsWorkspace(row.reading);
   const children = workspace ? remoteChildren(row.reading) : [];
   const actions = onRemoteAction === undefined ? [] : remoteActions(row);
-  // The fleet under a workspace, summed, as a local workspace's row sums its
-  // own: while connected, or when something under it is wrong regardless.
   const summed = workspaceSummary(children);
   const summary =
     row.tone === "connected" || (summed !== null && summed.errors + summed.warnings > 0)
@@ -554,7 +477,6 @@ function RemoteEntry({
                 <button
                   type="button"
                   className={`rail-child${child.enabled === false ? " disabled" : ""}`}
-                  // The path on the deployment, and under it everything the badges count.
                   title={[child.dir, ...child.problems.map(problemLine)].join("\n")}
                   onClick={() => onRemoteChild?.(record, child)}
                 >
@@ -577,15 +499,6 @@ function RemoteEntry({
 
 const NO_BUSY: ReadonlySet<string> = new Set();
 
-/**
- * The brand, at the top of the rail, and the way home: the mark beside the
- * name, as the wheat ear sits beside WHEAT in youtube-studio's sidebar. The
- * mark is apps/desktop's, copied under src/assets by its build-icon script.
- *
- * The row and the link are two elements because in the companion the row is
- * the window's titlebar (#788): the row drags the window, and a drag region
- * takes no clicks, so the link inside it is cut out of it.
- */
 function RailBrand({ surface, onHome }: { surface: Surface; onHome?: () => void }) {
   return (
     <header className="rail-brand">
@@ -601,14 +514,6 @@ function RailBrand({ surface, onHome }: { surface: Surface; onHome?: () => void 
   );
 }
 
-/**
- * The foot of the rail: a bare gear onto the console's own settings
- * (settings-page.tsx), where T3 Code keeps its. A control, not a place on the
- * rail, so it never reads as selected. The app's settings, not an install's:
- * those are behind the gear on the install's own entry. Beside it, the stats
- * button (#933): totals across every deployment on hover, the fleet stats page
- * on click.
- */
 function RailFoot({
   stats,
   onStats,
@@ -626,14 +531,6 @@ function RailFoot({
   );
 }
 
-/**
- * The companion's own update, in one line at the foot of the rail.
- *
- * Three states have something to say and the rest do not. Checking, nothing
- * newer, and a feed nobody could read are all "carry on"; an unsupported
- * companion — macOS until signing lands, or one run from a checkout — is told
- * about a new build by the release page rather than by this line (#525 §3).
- */
 function UpdateNotice({
   update,
   onDownload,
@@ -679,11 +576,6 @@ function UpdateNotice({
   }
 }
 
-/**
- * One local install. A button rather than a div, because it is the one rail
- * entry that goes somewhere — and a thing you click should be a thing a keyboard
- * can reach.
- */
 function InstallEntry({
   install,
   current,
@@ -705,49 +597,31 @@ function InstallEntry({
 }: {
   install: LocalInstall;
   current: boolean;
-  /** The paired record with this install's deployment id, when there is one (map #690). */
   joined?: RemoteRecord | null;
-  /** The chip: open that record's route. */
   onOpenRemoteRoute?: (record: RemoteRecord) => void;
-  /** A verb run is in flight on this install: the shortcuts give way to a spinner. */
   busy: boolean;
-  /** How many updates the last check found on offer. */
   updates?: number;
-  /** What is wrong with the install itself, as the entry's own badges. */
   problems?: readonly RailProblem[];
-  /** Where it runs: this machine's host, or a WSL distro. Null while the host is unknown. */
   host: HostPlatform | null;
-  /** A workspace's children, read against its report; empty for a solo install. */
   children: RailChild[];
   expanded: boolean;
   onToggle: () => void;
   onSelect?: (dir: string) => void;
-  /** The gear: the install's tabbed page. */
   onSettings?: (dir: string) => void;
-  /** A child row: the console on that child's lines. */
   onChild?: (dir: string, child: RailChild) => void;
-  /** A child's gear: that tenant's own config. */
   onChildSettings?: (dir: string, child: RailChild) => void;
-  /** The child whose config is open, by folder. */
   selectedChild: string | null;
-  /** The shortcuts: start on a stopped install; pause, stop and restart on a running one. */
   onAction?: (dir: string, action: InstallAction) => void;
 }) {
   const reading = installReading(install);
   const actions = onAction === undefined ? [] : installActions(install);
   const workspace = install.workspace !== undefined;
-  // The fleet under it, summed, so a closed workspace still says what is wrong.
-  // A stopped one has nothing to sum unless the host found something: a `.env`
-  // the container cannot read is as true stopped as running.
   const summed = workspaceSummary(children);
   const summary =
     install.state === "running" || (summed !== null && summed.errors + summed.warnings > 0)
       ? summed
       : null;
-  // Where it runs, as T3 Code's project list marks each project with its host.
   const platformTitle = hostTitle(host, install.wsl?.distro);
-  // The folder, for the right-click: Open folder and Open in terminal
-  // (context-menu.ts). A tenant's row carries its own, further down.
   const folderAttribute = { [FOLDER_ATTRIBUTE]: install.dir };
   return (
     <div
@@ -773,7 +647,6 @@ function InstallEntry({
       <button
         type="button"
         className="rail-select"
-        // A long name is cut to the line (console.css); the whole of it on hover.
         title={install.name}
         aria-current={current ? "page" : undefined}
         onClick={() => onSelect?.(install.dir)}
@@ -804,9 +677,6 @@ function InstallEntry({
         </div>
       </button>
       {busy ? (
-        // Something is running on this install and its end is what changes the
-        // shortcuts, so until then there is one thing to show: that it is going.
-        // Turning, unless the OS asked for less motion, in which case it fades.
         <span className="rail-actions">
           <Spinner
             className="rail-spinner motion-safe:animate-spin motion-reduce:animate-pulse"
@@ -816,12 +686,6 @@ function InstallEntry({
           />
         </span>
       ) : (
-        // The shortcuts: one click from the rail, without opening the page
-        // first. The page opens anyway, so the run's output has somewhere to
-        // land (local-install.ts, `installActions`). Coss UI's button, ghost
-        // and icon-sized, as T3 Code draws its own. The gear is the install's
-        // settings: the tabbed page, where init, start, upgrade, secrets, the
-        // report's tabs and forget live. The name itself opens the console.
         <span className="rail-actions">
           {actions.map((action) => {
             const [Icon, label] = ACTION_ICONS[action];
@@ -866,8 +730,6 @@ function InstallEntry({
         </div>
       )}
       {summary === null ? null : (
-        // A line of its own under the entry, the width of the rail: beside the
-        // name it has the shortcuts for neighbours and is cut to nothing.
         <div className="rail-summary">
           {summary.text}
           <ProblemBadges
@@ -891,7 +753,6 @@ function InstallEntry({
                 <button
                   type="button"
                   className={`rail-child${child.enabled === false ? " disabled" : ""}`}
-                  // The folder, and under it everything the badges are counting.
                   title={[child.dir, ...child.problems.map(problemLine)].join("\n")}
                   onClick={() => onChild?.(install.dir, child)}
                 >
@@ -926,16 +787,10 @@ function InstallEntry({
 
 const NO_PROBLEMS: readonly RailProblem[] = [];
 
-/** One problem as a line of hover text. */
 function problemLine(problem: RailProblem): string {
   return `${problem.level === "error" ? "Error" : "Warning"} — ${problem.text}`;
 }
 
-/**
- * How many errors and warnings, as two small counts with an icon each. Nothing
- * at all when there are none: a rail of zeroes is a rail nobody reads, and the
- * rows that do carry one stand out because the rest carry nothing.
- */
 function ProblemBadges({
   errors,
   warnings,
@@ -970,7 +825,6 @@ function ProblemBadges({
   );
 }
 
-/** Each shortcut's icon and the verb it is read as. Lucide, as T3 Code draws. */
 const ACTION_ICONS: Record<InstallAction | RemoteAction, [typeof Play, string]> = {
   start: [Play, "Start"],
   pause: [Pause, "Pause"],

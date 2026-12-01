@@ -1,6 +1,3 @@
-// Deployment Compose plumbing (#186): discovery, argv construction, env-file
-// gating, and Compose ps parsing — the seam `phoebe stop` / `phoebe start` share.
-
 import { describe, expect, test } from "vite-plus/test";
 import { DEFAULT_DRAIN_TIMEOUT_MS } from "../bootstrap/supervise-fleet.ts";
 import {

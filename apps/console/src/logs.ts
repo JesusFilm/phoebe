@@ -1,10 +1,3 @@
-// The logs pane's state, with no React in it (#73: the container keeps no logs
-// of its own; these are Docker's, followed over the bridge).
-//
-// One bounded list of lines, the channels they came in on, where a clear left
-// off, and one ending. The bound is the same one main keeps, so a pane never
-// holds more than main would hand a pane opened late.
-
 import { MAX_LOG_LINES } from "phoebe-agent/contracts";
 import type { RunLine, VerbRun } from "phoebe-agent/contracts";
 import { ALL_CHANNEL, channelOf, inChannel } from "./logs-channels.ts";
@@ -98,7 +91,6 @@ export function drawnLines(view: LogsView, channel: string): string[] {
   return drawn;
 }
 
-/** Every mark `dropped` lines down, floored at zero: the oldest lines are gone. */
 function shifted(marks: ClearMarks, dropped: number): ClearMarks {
   const moved = new Map<string, number>();
   for (const [scope, mark] of marks) moved.set(scope, Math.max(0, mark - dropped));

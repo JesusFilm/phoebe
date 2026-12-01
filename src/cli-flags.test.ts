@@ -1,8 +1,3 @@
-// The one contract behind `--config`/`-c` and `--pipeline` (#460). Each
-// subcommand parser has its own tests for the argv it accepts around these two;
-// what is pinned here is the part they now share, including the strictness that
-// used to be one parser's private habit: a `-`-prefixed word is never a value.
-
 import { describe, expect, test } from "vite-plus/test";
 import { matchConfigFlag, matchPipelineFlag } from "./cli-flags.ts";
 

@@ -1,14 +1,3 @@
-// What the console's header says about the pipelines behind its tabs.
-//
-// The console is the container's output, and output says what happened. What
-// is happening now, and what is wrong, are in the install's report: which
-// pipeline has a unit in flight and what kind of unit it is, which one is
-// wedged or crash-looping, which tenant is held. This reads those off the same
-// report the rail does, keyed the way the tabs are (logs-channels.ts), so a tab
-// and the header above it can carry them.
-//
-// Pure. console-view.tsx draws it.
-
 import type { DeploymentReport, LocalInstall, LocalReportEvent } from "phoebe-agent/contracts";
 import { harnessPin, providerOf } from "./harness.ts";
 import {
@@ -75,7 +64,6 @@ export function telemetryProblems(report: DeploymentReport): RailProblem[] {
 export function consoleStatus(
   install: LocalInstall,
   event: LocalReportEvent | null,
-  /** What is wrong with the install itself rather than with a tenant of it: its container, its image. */
   ofInstall: readonly RailProblem[] = [],
 ): ConsoleStatus {
   const reading = readReport(renderableReport(install, event));
@@ -85,8 +73,6 @@ export function consoleStatus(
   const channels = new Map<string, ChannelStatus>();
   const workspace = install.workspace !== undefined;
 
-  // What the host knows, by slug: the rail's rows on a workspace, where each
-  // child's `.env` and provider have been checked; the one config on a solo.
   const rows = workspace ? workspaceChildren(install, event) : [];
   const soloProvider = workspace ? null : providerOf(event?.directory.configFields);
   const soloWarnings: RailProblem[] =
@@ -128,8 +114,6 @@ export function consoleStatus(
   }
 
   if (workspace) {
-    // Every child the workspace lists, in the fleet or not, each problem said
-    // with whose it is: the header speaks for all of them at once.
     for (const row of rows) {
       const whose = row.slug === null ? row.label : channelLabel(tenantChannel(row.slug));
       for (const problem of row.problems) {
@@ -144,11 +128,8 @@ export function consoleStatus(
     problems.push(...soloWarnings);
   }
 
-  // The install's own first: a container that cannot run a unit at all is the
-  // cause under whatever each tenant goes on to report.
   problems.unshift(...ofInstall);
   if (report !== null) problems.push(...telemetryProblems(report));
-  // Errors ahead of warnings across the whole install, each level in the order found.
   const errors = problems.filter((problem) => problem.level === "error");
   const warnings = problems.filter((problem) => problem.level !== "error");
   return { working, problems: [...errors, ...warnings], channels };

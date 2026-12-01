@@ -1,17 +1,3 @@
-// Attributable child output (#423).
-//
-// One engine process used to run one unit, so a child that inherited the
-// engine's stdout was unambiguous: whatever it printed, it printed on behalf of
-// the only thing running. A pipeline with `concurrency` above 1 breaks that.
-// Two `git fetch`es and two installs write to one terminal, their lines
-// interleave, and nothing in the stream says which unit produced which — the
-// operator reads a merge conflict and cannot tell whose it is.
-//
-// So the inheriting children stop inheriting. They pipe, and every line they
-// produce is stamped with the unit it belongs to before the engine prints it.
-// The two callers are the git runner (see `withOutputPrefix` in git-model.ts)
-// and the configured install command, below.
-
 import { spawn } from "node:child_process";
 
 /**
@@ -66,8 +52,6 @@ export function runCommandPrefixed(opts: {
       stdio: ["ignore", "pipe", "pipe"],
     });
 
-    // One buffer per stream: a line is only complete once its newline arrives,
-    // and a chunk boundary lands mid-line often enough to matter.
     const buffers = { stdout: "", stderr: "" };
     const take = (stream: "stdout" | "stderr", chunk: Buffer | string): void => {
       const pending = buffers[stream] + chunk.toString();
@@ -84,12 +68,6 @@ export function runCommandPrefixed(opts: {
       }
     };
 
-    // `close` waits for every pipe to reach EOF, and a command that leaves a
-    // background process holding one never gets there. So settling is guarded
-    // and reachable three ways: the clean `close`, the timeout, and an `exit`
-    // that has not produced a `close` shortly after — the last of which is what
-    // an install spawning a daemon looks like, and what the synchronous runner
-    // this replaced returned from.
     let settled = false;
     const finish = (outcome: () => void): void => {
       if (settled) return;
@@ -127,5 +105,4 @@ export function runCommandPrefixed(opts: {
   });
 }
 
-/** How long an exited command's pipes may stay open before we stop waiting. */
 const ORPHANED_PIPE_GRACE_MS = 1_000;

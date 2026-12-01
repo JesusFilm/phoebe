@@ -1,13 +1,3 @@
-// What a bench run ends with (#941; spec #925, decisions #921): one row per
-// contender, saved as `bench/<runId>/report.json`, printed by `bench run --json`
-// and reprinted by `phoebe bench report <runId>`.
-//
-// Its own module because it is the one bench file meant for readers outside the
-// engine: a CI step that compares two runs, a console, a script. They read this
-// shape and never the trial lines it was computed from.
-//
-// `v` moves only when an existing reader would misread a report.
-
 import type {
   BenchBaselineGate,
   BenchContender,

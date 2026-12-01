@@ -1,22 +1,3 @@
-// The `pipelines` subcommand (#417): the one question the bootstrapper asks a
-// materialized engine checkout about a tenant's config.
-//
-// The supervisor spawns one child per (tenant × pipeline), so it needs the pipeline
-// names before it can spawn anything — but it must not learn to read the
-// `pipelines` block itself. `bootstrap/boot.ts` imports `loadUserConfig` from
-// the *npm package*, so everything the bootstrapper understands about a config
-// is pinned to the installed launcher version; parsing pipelines there would mean an
-// npm release per pipeline knob, which is exactly what the engine-source design
-// exists to avoid (#401). So the engine answers instead, and the supervisor
-// diffs opaque strings.
-//
-// One pipeline of the answer is `{ name, disabled, priority, concurrency,
-// needsClone, env, fingerprint }` — everything the supervisor needs to spawn,
-// order, throttle, scrub and relaunch a pipeline, and nothing about what the pipeline
-// does. `env` is the declared-key half (#425): key *names*, never values, since
-// the supervisor already holds the tenant's `.env` and only needs to know which
-// of those keys this pipeline is allowed to see.
-
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { matchConfigFlag } from "./cli-flags.ts";
@@ -88,28 +69,10 @@ export type PipelineEnumeration = {
 /** What the subcommand prints for `--probe`: capability, not a tenant's pipelines. */
 export type PipelineProbe = { version: number; supported: true };
 
-/** The workspace modes that mean "this pipeline wants the tenant's clone". */
 const CLONE_WORKSPACE_MODES: ReadonlySet<WorkspaceMode> = new Set(["worktree", "readonly"]);
 
-/**
- * The two knobs that are hot at every scope (#402/#407): the supervisor acts on
- * a change to either without relaunching the pipeline, so a fingerprint that moved
- * with them would relaunch it anyway and make the hotness a lie. Stripped at
- * every nesting level because `disabled` is declarable on the pipeline *and* on each
- * of its kinds.
- */
 const HOT_KEYS: ReadonlySet<string> = new Set(["disabled", "priority"]);
 
-/**
- * Canonical JSON: object keys sorted, `undefined` members dropped, hot keys
- * stripped wherever they appear. Stable across processes, which is what lets
- * two boots of the same config produce the same fingerprint.
- *
- * Functions serialize as their source. A config may declare a work kind inline,
- * definition members and all, and an edited `run` body is a genuine change to
- * what the pipeline does — hashing the shape around it and calling that "unchanged"
- * would leave the edit running until something else moved.
- */
 function canonicalJson(value: unknown): string {
   if (typeof value === "function") return JSON.stringify(String(value));
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
@@ -131,8 +94,6 @@ function canonicalJson(value: unknown): string {
  * one pipeline, and the supervisor fans those out to every pipeline of the tenant.
  */
 export function pipelineFingerprint(name: string, pipeline: ResolvedPipeline): string {
-  // `spend` is hot too (#990), but only at the pipeline's own level: a kind's
-  // config is free to name a field `spend`, and an edit there is a real change.
   const cold = { ...pipeline, spend: undefined };
   return createHash("sha256")
     .update(canonicalJson({ name, pipeline: cold }))
@@ -140,20 +101,6 @@ export function pipelineFingerprint(name: string, pipeline: ResolvedPipeline): s
     .slice(0, 16);
 }
 
-/**
- * Enumerate the tenant's pipelines. Every pipeline's work-kind registry is assembled on
- * the way past, which is what makes `needsClone` and `env` derivable — and what
- * makes a factory kind that self-checks its prompt files (#408) fail *here*, at
- * enumeration, where the supervisor reads it as a tenant-level fault rather
- * than discovering it one spawn later.
- */
-/**
- * Walk the tenant's pipelines, assembling each one's work-kind registry, and collect
- * what `visit` makes of them. The resolved pipeline config is installed before each
- * registry is assembled, the same ordering the engine-run path uses
- * (src/cli.ts), so a custom kind's factory sees the config it would see at run
- * time — which also makes this sequential by construction.
- */
 async function mapPipelines<T>(
   config: PhoebeConfig,
   configDir: string,
@@ -161,7 +108,6 @@ async function mapPipelines<T>(
     name: string;
     pipeline: ResolvedPipeline;
     registry: WorkKindRegistry;
-    /** The tenant config flattened onto this pipeline, as its engine child holds it. */
     rowConfig: PhoebeConfig;
   }) => T,
 ): Promise<T[]> {
@@ -181,7 +127,6 @@ async function mapPipelines<T>(
   return out;
 }
 
-/** The scheduled kinds of one pipeline, paired with their definitions. */
 function scheduledKindsOf(
   config: PhoebeConfig,
   name: string,
@@ -248,10 +193,6 @@ export async function enumeratePipelines(
   configDir: string,
 ): Promise<EnumeratedPipeline[]> {
   return await mapPipelines(config, configDir, ({ name, pipeline, registry }) => {
-    // Every kind the pipeline owns, disabled ones included: `disabled` is hot, and a
-    // hot knob must not flip a fact the supervisor provisions against. A pipeline
-    // that switches its last worktree kind off keeps its clone until something
-    // cold moves.
     const owned = pipelineOwnedKinds({ pipelines: config.pipelines, name, pipeline });
     const scheduled = scheduledKindsOf(config, name, pipeline, registry);
     return {
@@ -263,10 +204,6 @@ export async function enumeratePipelines(
         const mode = registry.get(kind)?.definition.workspace;
         return mode !== undefined && CLONE_WORKSPACE_MODES.has(mode);
       }),
-      // `env`, unlike `needsClone`, is scoped to the kinds the pipeline *schedules*:
-      // it is the reach of a live credential, and a kind switched off reads
-      // nothing. That makes `env` move with a hot `disabled`, which is right —
-      // the supervisor rebuilds the scrub from the enumeration it just read.
       env: declaredEnvKeys(scheduled),
       kinds: scheduled.map((kind) => kind.name),
       ...(pipeline.spend !== undefined ? { spend: pipeline.spend } : {}),
@@ -329,11 +266,6 @@ whether it needs the tenant's git clone, the env keys and kinds it schedules, an
 when the pipeline's cold config does. The supervisor reads it; nothing else does.
 `;
 
-/**
- * Refuse to enumerate a workspace root. Pipelines live inside a tenant, so a root
- * carries no `pipelines` block by construction — enumerating one would report
- * a single default `work` pipeline for a config that runs no work at all.
- */
 function assertTenantConfig(userConfig: { workspace?: unknown }, configPath: string): void {
   if (userConfig.workspace === undefined) return;
   throw new Error(
@@ -358,8 +290,6 @@ export async function runPipelinesCli(argv: readonly string[]): Promise<void> {
     process.stdout.write(`${JSON.stringify(probe)}\n`);
     return;
   }
-  // Boot hands this the governing config already; a run by hand in a tenant
-  // whose root is a pointer is sent to the same file (#663).
   const configPath = await followConfigPointer(resolveConfigPath(parsed.configPath, process.cwd()));
   const userConfig = await loadUserConfig(configPath);
   assertTenantConfig(userConfig, configPath);

@@ -1,16 +1,3 @@
-// Repo-governance guard for the pnpm workspace (#529, decided in #521).
-//
-// The workspace exists so apps can live beside the published package. The
-// property that matters is what it must *not* change: `phoebe-agent` stays at
-// the root, publishes the same tarball, and gains no dependency on anything
-// under `apps/`. The assertions below pin that boundary plus the three settings
-// the apps rely on — the linker, electron's build allowance, and the root gate
-// building every app.
-//
-// Sibling of container-image.test.ts, and under `src/` for the same reason:
-// test files never ship (package.json `files` excludes `**/*.test.ts`) and
-// `vp test` already covers this tree.
-
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -22,7 +9,6 @@ function read(relPath: string): string {
   return readFileSync(join(repoRoot, relPath), "utf8");
 }
 
-/** A YAML file with `#` comment lines stripped — assert against instructions. */
 function settingsOnly(source: string): string {
   return source
     .split("\n")
@@ -38,7 +24,6 @@ const rootManifest = JSON.parse(read("package.json")) as {
   dependencies?: Record<string, string>;
 };
 
-/** Every `apps/*` package manifest, by directory name. Empty until one lands. */
 function appManifests(): Array<{ dir: string; manifest: Record<string, unknown> }> {
   let entries: string[];
   try {
@@ -73,8 +58,6 @@ describe("pnpm-workspace.yaml", () => {
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line !== "" && !line.startsWith("#"));
-    // An entry set to `false` is a script somebody read and decided not to run,
-    // which pnpm wants said out loud. Only a `true` lets anything execute.
     expect(entries.filter((entry) => entry.endsWith(": true"))).toEqual(["electron: true"]);
     expect(entries.every((entry) => /: (true|false)$/.test(entry))).toBe(true);
   });
@@ -88,19 +71,12 @@ describe("the root ready gate", () => {
   });
 
   test("keeps a build task for `-r build` to find", () => {
-    // `vp run -r <task>` exits non-zero when no package in the workspace
-    // defines the task, so the root holds a build script of its own until an
-    // app under apps/* brings a real one.
     expect(rootManifest.scripts.build).toBeTruthy();
   });
 });
 
 describe("the published package is unaffected by the workspace", () => {
   test("`files` reaches nothing under apps/", () => {
-    // `files` entries are packlist rules, not paths — a broad `**/*` or a
-    // negated `!apps/**` would pass a check against the raw entries while
-    // still changing what ships. Assert against the tarball npm actually
-    // resolves instead.
     const dryRun = execFileSync("npm", ["pack", "--dry-run", "--json"], {
       cwd: repoRoot,
       encoding: "utf8",

@@ -1,6 +1,3 @@
-// Pairing codes (map #690, #695): alphabet, length, formatting, the
-// normalisation table, single use, expiry, and the cap of eight.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   CODE_LIFETIME_MS,

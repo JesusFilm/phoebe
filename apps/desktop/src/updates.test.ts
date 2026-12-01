@@ -1,12 +1,8 @@
-// The update rules: a check whenever asked, nothing downloaded without a click,
-// and two companions that do not update at all.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { CompanionUpdate } from "phoebe-agent/contracts";
 import { RELEASES_PAGE, type FeedChoice, type UpdateFeed } from "./update-feed.ts";
 import { CHECK_EVERY_MS, createCompanionUpdates, type UpdaterControls } from "./updates.ts";
 
-/** An updater that records what it was asked to do and answers nothing. */
 function fakeUpdater() {
   const calls: string[] = [];
   const feeds: UpdateFeed[] = [];
@@ -32,7 +28,6 @@ function fakeUpdater() {
   return { updater, calls, feeds };
 }
 
-/** A packaged Linux companion — the case where updates happen. */
 function updates(
   choice: FeedChoice = { kind: "latest" },
   over: { platform?: string; packaged?: boolean; feed?: () => Promise<FeedChoice> } = {},
@@ -123,7 +118,6 @@ describe("the launch check", () => {
     const { arm } = updates(undefined, { feed });
     arm.available("0.14.0");
     const pending = arm.check();
-    // check() returned before the feed was read; the download starts under it.
     await arm.download();
     await pending;
 

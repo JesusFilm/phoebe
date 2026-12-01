@@ -1,28 +1,3 @@
-// The six tabs one deployment has, rendered (#509, #526, #556, #931).
-//
-// Every component here takes a narrowed report and a connection card and draws
-// them. None of them knows whether the report came off a relay's stream or out
-// of a container on this machine over the desktop bridge, which is the point:
-// the local read loop emits the relay's own `report` event, so there is one set
-// of tabs and no arm to branch on.
-//
-// The connection card is the single exception, and it has to be. "Connected for
-// three hours" under a fingerprint and "the container on this machine is up" are
-// different facts an operator acts on differently, so the page that knows which
-// arm it is builds the card and passes it down.
-//
-// What a tab does with nothing is as designed as what it does with a report. A
-// deployment with no readable report has five tabs that say what they need and
-// one — config — that still works, because config is a file and a file is
-// readable with nothing running (#526).
-//
-// The write affordances come in the same way the connection card does: as
-// something the page that knows its arm hands down (`writes`). What a local
-// install offers is a form that writes this machine; what a remote one offers is
-// the same edit sealed and sent. The **receipt** those two produce is one shape
-// and renders through one component here (#527 §11, §16), so a refusal reads the
-// same either way — which is the point of the fingerprint being on both arms.
-
 import { useState, type ReactNode } from "react";
 import type { EditReceipt } from "phoebe-agent/contracts";
 import { age } from "./facts.ts";
@@ -58,28 +33,13 @@ export function DeploymentTabPanel({
   tab: DeploymentTab;
   reading: ReportReading;
   connection: ConnectionCard;
-  /** The config this arm can read, or null when it has not been read yet. */
   config: ConfigReading | null;
   now: Date;
-  /** What to say on a tab with no report — the arm's own words. */
   empty: ReactNode;
-  /**
-   * What this arm lets an operator change, drawn under the tab it belongs to.
-   * `doctor` is the run-doctor control, where the arm has one.
-   */
   writes?: { config?: ReactNode; secrets?: ReactNode; doctor?: ReactNode };
-  /** Drawn under the overview's cards: the Devices panel (map #690). */
   overview?: ReactNode;
-  /**
-   * How this arm reads unit history (#931), and a stable name for what it
-   * reads. Without it the History tab says this page cannot read history.
-   * `observe` is how it starts an observer run (#938); the tab's button shows
-   * only with it, and only for a tenant the report says declares the observer.
-   */
   history?: { reader: HistoryReader; scope: string; observe?: ObserveRunner };
-  /** Switches the page to another tab: the overview's feed links to the History tab. */
   onTab?: (tab: DeploymentTab) => void;
-  /** The report is the last one received, not a current one: grey it (map #690). */
   frozen?: boolean;
 }) {
   if (tab === "config") return <ConfigTab config={config} writes={writes.config} />;
@@ -174,12 +134,6 @@ const TAB_HEADINGS: Record<DeploymentTab, string> = {
   config: "Config",
 };
 
-/**
- * The top of the overview (#932): the 7-day card off the report's summary, with
- * the spend limits beside its figures (#991), and under it the units that need a look, which is the one part that reads records.
- * A report with no summary gets the card's own word for that and no feed, since
- * a deployment that cannot sum its units cannot list them either.
- */
 function OverviewHistory({
   reading,
   now,
@@ -209,12 +163,6 @@ function OverviewHistory({
   );
 }
 
-/**
- * The overview: where this deployment is reached, what engine it is running, and
- * where it stands with a relay. Under the history card, the connection card
- * comes first because it is the question an operator who just opened the page
- * is asking.
- */
 function OverviewTab({
   reading,
   connection,
@@ -313,15 +261,6 @@ function OverviewTab({
   );
 }
 
-/**
- * One row per (tenant × pipeline) cell — the same matrix the fleet page draws as
- * a bar, with the words spelled out. Every value is a fact the deployment
- * derived and wrote down (#501); nothing here is recomputed.
- *
- * Each row's last three columns are its unit history over 7 days, and the row
- * opens into the full breakdown the report carries for it (#932). The first
- * row arrives open.
- */
 function PipelinesTab({
   reading,
   now,
@@ -331,8 +270,6 @@ function PipelinesTab({
 }) {
   const cells = cellsOf(reading.report);
   const children = childrenOf(reading.report);
-  // Null until the operator opens or closes a row: until then the first row is
-  // open, whenever the cells arrive.
   const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null);
   const open = chosen ?? new Set(cells[0] === undefined ? [] : [cells[0].id]);
   const toggle = (id: string): void => {
@@ -424,11 +361,6 @@ function PipelinesTab({
   );
 }
 
-/**
- * Doctor: what the last run found, with its age, and the control that asks for
- * another where the arm has one. A report with no section says so rather than
- * showing an empty pass — an empty checklist reads as ten checks that passed.
- */
 function DoctorTab({
   reading,
   now,
@@ -492,7 +424,6 @@ function DoctorTab({
   );
 }
 
-/** Secrets are write-only by decision (#504): there is nothing to read back. */
 function SecretsTab({ writes }: { writes?: ReactNode }) {
   return (
     <section>
@@ -506,10 +437,6 @@ function SecretsTab({ writes }: { writes?: ReactNode }) {
   );
 }
 
-/**
- * The config, as the file holds it. Readable with nothing running, which is why
- * it is the one tab a stopped install keeps (#526).
- */
 function ConfigTab({ config, writes }: { config: ConfigReading | null; writes?: ReactNode }) {
   if (config === null) {
     return (
@@ -532,7 +459,6 @@ function ConfigTab({ config, writes }: { config: ConfigReading | null; writes?: 
   return (
     <section>
       <h2>Config</h2>
-      {/* A page that can write brings its own view of the file, form first. */}
       {writes ?? <pre className="config mono">{config.text}</pre>}
     </section>
   );

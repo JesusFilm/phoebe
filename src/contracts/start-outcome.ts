@@ -1,7 +1,3 @@
-// What a start did, as a closed union. Lives here rather than in src/start.ts
-// so a console can render the result of a start without loading the Compose
-// driver that produces it (#527 §4).
-
 /**
  * What `phoebe start` did about Serve on the host arm (map #690), when the
  * config names that arm. Absent on the sidecar arm, where containerboot owns

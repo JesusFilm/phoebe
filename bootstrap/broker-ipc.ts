@@ -1,14 +1,3 @@
-// The supervisor side of the concurrency broker's IPC (#59) — the adapter that
-// maps an engine child's slot messages onto the in-memory `SlotBroker`.
-//
-// Each workspace-mode engine child is spawned with an IPC channel (spawn-engine.mjs
-// `spawnEngineChild`) and runs `createSlotClient(process)` (src/slot-client.ts).
-// This binds one child's channel to the shared broker: an acquire request blocks
-// until the broker grants a slot, then the grant is sent back; a release frees
-// it; and — crucially — the child's *exit* reclaims every slot it held plus any
-// queued request, so a crash / OOM / drain can never permanently shrink the cap
-// (#59/#72). The broker is the single fairness authority across all children.
-
 import { SLOT_ACQUIRE, SLOT_GRANTED, SLOT_RELEASE } from "../src/slot-client.ts";
 import type { SlotBroker } from "./slot-broker.ts";
 
@@ -45,11 +34,6 @@ export function attachBroker(opts: {
 }): void {
   const { owner, broker, child } = opts;
 
-  // Send the grant with an error-first callback so a child that exited while the
-  // grant was queued fails here as a handled no-op instead of an unhandled
-  // channel-closed `'error'` that would crash the supervisor. The child's `exit`
-  // handler (below) has already — or will shortly — `reclaim` its slot, so a
-  // dropped grant leaks nothing.
   const grant = (): void =>
     child.send?.({ type: SLOT_GRANTED }, (error) => {
       if (error) broker.reclaim(owner);

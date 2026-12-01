@@ -1,28 +1,3 @@
-// Per-tenant filesystem layout, derived from the repo slug.
-//
-// A multi-tenant Phoebe deployment nests every tenant's persistent state under
-// a single slug-keyed root on the shared `phoebe-data` volume (#62):
-//
-//   /data/repos/<owner>/<repo>/
-//       repo/         the private clone (origin hub)
-//       worktrees/    per-unit git worktrees; readonly/<kind>/<ref>/ holds the
-//                     detached read-only workspaces (#397/#423)
-//       state/        reserved per-tenant state (supervisor status.json, #73)
-//       scratch/      plain-directory workspaces (#358), <kind>/<ref>/ per unit
-//                     (#423), cleared per run
-//
-// The base (`/data/repos`) is a deployment-global constant in the container;
-// `PHOEBE_DATA_DIR` overrides it for host/dev. Derivation is a pure function of
-// (slug, base), so it is trivially unit-testable and the ~15 `config.paths.*`
-// readers in the engine are unchanged — only the value's origin moved off the
-// user config (#58: `paths` leaves `PhoebeUserConfig`; it is now a resolved,
-// derived field).
-//
-// The shared engine checkout and the deployment-global crash-loop state live at
-// `/data/engine` (#60), *outside* this per-tenant namespace — see
-// bootstrap/crash-loop.ts. Rooting tenant data at `/data/repos` (not bare
-// `/data/<slug>`) keeps any tenant slug from ever colliding with `engine`.
-
 import { join } from "node:path";
 import type { PathsConfig } from "./config-schema.ts";
 

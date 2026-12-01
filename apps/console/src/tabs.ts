@@ -1,16 +1,3 @@
-// The six tabs one deployment has, and which of them can say anything (#509,
-// #526, #931).
-//
-// Arm-neutral on purpose. A remote deployment's tabs are fed by the report the
-// relay forwarded; a local install's by the report main read out of the
-// container over the desktop bridge (#556). Neither of those facts is in this
-// module, and neither is in the components that render against it — which is the
-// whole point of the local read loop emitting the relay's own `report` event.
-//
-// What is here is the rule for when a tab has nothing: a deployment with no
-// readable report has five empty tabs and one that still works, because config
-// is the one thing that can be read off the disk with nothing running (#526).
-
 import type { ConfigFieldFacts } from "phoebe-agent/contracts";
 
 /** In the order the tab strip draws them. */

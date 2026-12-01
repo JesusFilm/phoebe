@@ -1,20 +1,3 @@
-// Reading the report a deployment wrote.
-//
-// The companion's read loop hands over `state/deployment.json` as an opaque body
-// with its `schema` integer hoisted (#556). So the console is the first thing in
-// the chain to look inside, and it is looking at bytes written by a deployment
-// that may be running a different engine than this console expects. Two
-// consequences shape this module.
-//
-// **The schema decides, not the fields.** `schema` moves when a field's meaning
-// changes in a way an older reader would misread (deployment.ts). A report
-// stamped with a schema this console does not know is not read at all. Guessing
-// would be worse than a blank tab.
-//
-// **A known schema is still checked.** The body arrived from a process this one
-// does not control, so every section is narrowed before it is indexed. Anything
-// missing reads as absent rather than throwing.
-
 import { DEPLOYMENT_SCHEMA } from "phoebe-agent/contracts";
 import type {
   ChildLiveness,

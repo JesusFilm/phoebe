@@ -1,30 +1,3 @@
-// `state/sessions.json` on the data volume: the devices paired with this
-// deployment (map #690, decided in #696). The relay's `devices.ts` moved onto
-// the volume, almost line for line, plus the two things a volume shared with
-// tenant children makes necessary.
-//
-// **The token is never written down.** What the deployment keeps is
-// `SHA-256(token)`, so a copy of this file is not a set of working bearers. The
-// token exists once, in the body of the pair response, and after that only in
-// the companion's keyring.
-//
-// **`id` is not derived from the hash.** Revoking names a session by `id`, and
-// that name travels to a page and back.
-//
-// **The limit the store has to own.** Tenant children share uid 10001 with the
-// bootstrapper, so hashing keeps a copy of the file from being a set of
-// bearers, but it does not keep a child from *appending* a row whose hash it
-// chose. No key or HMAC mends that: anything the bootstrapper can read, a child
-// can read. So the bootstrapper keeps the last bytes it wrote, and a file that
-// differs on the next read sets `tampered`, which the report carries and the
-// doctor `remote` check fails on. Across a relaunch it cannot tell, and says
-// nothing. Every row shows in the devices list, so a forged one is on the page
-// the owner looks at.
-//
-// **Expiry has no sweep timer.** A row past `expiresAt` cannot authenticate
-// (the 401 says `expired`), is dropped on the next write, and until then is
-// listed as expired — an expired row is still worth being able to revoke.
-
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -135,14 +108,12 @@ export function bearerToken(header: string | undefined): string | undefined {
   return match === null ? undefined : match[1];
 }
 
-/** Two digests, compared without leaking where they first differ. */
 function sameDigest(stored: string, presented: string): boolean {
   const a = Buffer.from(stored, "hex");
   const b = Buffer.from(presented, "hex");
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** The record without its hash — what a page is allowed to see. */
 function publicOf(record: SessionRecord): SessionRow {
   const { tokenHash: _hash, ...row } = record;
   return row;
@@ -162,12 +133,10 @@ export function createSessions(dataBase: string, deps: SessionsDeps = {}): Sessi
     });
   const random = deps.random ?? randomBytes;
 
-  /** The bytes this process last wrote, or null before it has written any. */
   let lastWritten: string | null = null;
   let tampered = false;
   let warnedMalformed = false;
 
-  /** A missing, unreadable or malformed file is a deployment nobody paired. */
   function read(): SessionsFile {
     let raw: string;
     try {
@@ -191,7 +160,6 @@ export function createSessions(dataBase: string, deps: SessionsDeps = {}): Sessi
     }
   }
 
-  /** Expired rows are dropped here, on the way to disk, and nowhere else. */
   function write(file: SessionsFile, now: Date): void {
     const kept = file.sessions.filter((row) => !isExpired(row, now));
     const content = `${JSON.stringify({ sessions: kept }, null, 2)}\n`;
@@ -207,8 +175,6 @@ export function createSessions(dataBase: string, deps: SessionsDeps = {}): Sessi
 
   return {
     issue(issue, now) {
-      // 256 bits from the CSPRNG. Opaque on purpose: a bearer the deployment can
-      // look up is a bearer that can be revoked.
       const token = random(32).toString("base64url");
       const row: SessionRow = {
         id: random(16).toString("base64url"),

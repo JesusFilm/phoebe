@@ -1,14 +1,3 @@
-// The settings page: the console's own preferences, behind the gear at the foot
-// of the rail (`#/settings`), the way T3 Code keeps its settings behind the gear
-// at the foot of its sidebar.
-//
-// Everything here is the operator's and about this window: the console's
-// colours, whether the desktop is told about alerts, and what this companion is
-// running on. Nothing about a deployment lives here; a deployment's settings are
-// its own tabbed page (install-page.tsx), behind the gear on its rail entry.
-// A plain browser has no companion behind it, so it gets the page with the one
-// thing that is still true of it.
-
 import type { CSSProperties } from "react";
 import type { CompanionEnvironment, CompanionUpdate } from "phoebe-agent/contracts";
 import { ConsoleThemePicker } from "./console-theme-picker.tsx";
@@ -46,18 +35,14 @@ export function SettingsPage({
   onRestartUpdate,
 }: {
   surface: Surface;
-  /** What main found on this machine, or null before it answered. */
   environment: CompanionEnvironment | null;
-  /** Whether the OS is dark now, for what "System" comes out as in the preview. */
   systemDark: boolean;
   notifications: boolean;
   onNotifications?: (wanted: boolean) => void;
   consoleTheme: ConsoleThemeChoice;
   onConsoleTheme?: (choice: ConsoleThemeChoice) => void;
-  /** Check every install's agent versions on a timer (update-alert.tsx). */
   autoCheckUpdates?: boolean;
   onAutoCheckUpdates?: (wanted: boolean) => void;
-  /** The companion's own update, as main knows it. Null before it answered. */
   update?: CompanionUpdate | null;
   onCheckUpdate?: () => void;
   onDownloadUpdate?: () => void;
@@ -186,12 +171,6 @@ export function SettingsPage({
   );
 }
 
-/**
- * Where the companion's own update stands, as one row with the one button that
- * is the next step. The rail's foot says the same for the three states worth
- * interrupting for; this row also says "up to date", which is what a person
- * who came to the settings page to ask is here for.
- */
 function CompanionUpdateRow({
   update,
   onCheck,

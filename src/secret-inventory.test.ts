@@ -1,7 +1,3 @@
-// The secrets inventory the report carries (#550): which keys get a line, where
-// each one says its value came from, and the reason a key that cannot be set
-// carries instead of a button.
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,9 +67,6 @@ describe("one tenant's keys", () => {
   });
 
   test("and never the value, nor a piece of one", async () => {
-    // The whole promise of write-only, as one assertion: no value, no last four,
-    // no hash, no length. The store's plaintext is on the volume and this is the
-    // object that leaves the container.
     setSecret({ stateDir: stateDir(), key: "ANTHROPIC_API_KEY", value: "sk-live-abcd1234" });
 
     const section = await tenantSecrets(tenant(), deps());
@@ -124,9 +117,6 @@ describe("one tenant's keys", () => {
 
 describe("the keys a console may not set", () => {
   test("the App credentials are listed, with why, rather than hidden", async () => {
-    // Hiding them would leave an operator searching the page for a key they can
-    // see is in use. The reason is the sentence `phoebe secret set` refuses
-    // with, so the page and the shell agree.
     const section = await tenantSecrets(
       tenant(),
       deps({ GH_APP_ID: "123456", GH_APP_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----" }),
@@ -145,9 +135,6 @@ describe("the keys a console may not set", () => {
   });
 
   test("a stale store entry no kind declares any more carries the fallback", async () => {
-    // It is still the value a child would hold, so it gets a line — and it is
-    // off the catalogue, so a console cannot rotate it. The refusal names the
-    // two ways out: declare it in a work kind, or edit the `.env`.
     setSecret({ stateDir: stateDir(), key: "RETIRED_KIND_TOKEN", value: "left-behind" });
 
     const section = await tenantSecrets(tenant(), deps());

@@ -1,23 +1,3 @@
-// Migration m004: rename maxUnitTimeouts → maxUnproductiveRuns in phoebe.config.ts.
-//
-// maxUnitTimeouts was renamed in #367 because, after that change, the old name
-// was a lie: the counter tracks consecutive unproductive runs (no PR produced),
-// not just timeouts. The field still works under the old name as a deprecated
-// alias, so correctness is not affected — this migration is for tidiness and
-// to silence the deprecation path in resolveConfig.
-//
-// detect returns null for:
-//   - no config file
-//   - maxUnproductiveRuns already present AND maxUnitTimeouts absent (fully migrated)
-//   - maxUnitTimeouts absent and maxUnproductiveRuns absent (using the default — nothing to rename)
-//
-// When both keys are present, the migration removes maxUnitTimeouts (the new key
-// wins). If maxUnitTimeouts has a non-literal value in that case, a ConfigRefusal
-// asks the operator to remove the deprecated key by hand.
-//
-// When only maxUnitTimeouts is present with a non-literal value (no new key yet),
-// a ConfigRefusal tells the operator the exact two-field edit to make by hand.
-
 import {
   ConfigRefusal,
   editConfigGetField,
@@ -45,16 +25,13 @@ export const renameMaxUnitTimeoutsMigration: Migration = {
     const oldField = editConfigGetField(content, OLD_KEY);
 
     if (newField.ok && newField.found) {
-      // New key is already present. If old key is also present, remove it.
       if (!oldField.ok || !oldField.found) return null;
       const oldValue = oldField.literal === undefined ? NaN : (oldField.literal as number);
       return { content, value: oldValue, removeOnly: true } satisfies DetectData;
     }
 
-    // Not explicitly set — using the default, nothing to rename
     if (!oldField.ok || !oldField.found) return null;
 
-    // Non-literal value: the field is set but we cannot safely rewrite it
     if (oldField.literal === undefined) {
       return { content, value: NaN, removeOnly: false } satisfies DetectData;
     }

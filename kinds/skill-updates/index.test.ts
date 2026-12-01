@@ -1,7 +1,3 @@
-// The skill-updates kind end to end against real git: a fixture upstream with
-// tags, an origin holding a lock and its vendored skills, and the hub clone the
-// engine works from. GitHub is an in-memory PR list behind the kind's seam.
-
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
@@ -96,9 +92,7 @@ type Fixture = {
   upstream: string;
   origin: string;
   hub: string;
-  /** Commit the upstream tree with `files` changed, and tag it when `tag` is given. */
   release(files: Record<string, string | null>, tag?: string, at?: Date): string;
-  /** The vendored skill folders in origin's lock, at whatever main holds. */
   checkout(ref: string): string;
 };
 
@@ -123,10 +117,6 @@ const V1_4_0: Record<string, string | null> = {
   "skills/eng/epsilon/SKILL.md": "# epsilon\nv1\n",
 };
 
-/**
- * Build an upstream at `v1.3.2` and an origin vendoring `alpha`, `beta`,
- * `gamma` and `delta` from it, pinned by tag or (with `pin: "commit"`) by SHA.
- */
 function fixture(
   opts: { pin?: "tag" | "commit" | "sha"; version?: number; at?: Date; localEdit?: boolean } = {},
 ): Fixture {
@@ -261,7 +251,6 @@ type Harness = {
   logged: string[];
   clock: { now: Date };
   agent: { pass: AgentPass | null; calls: Record<string, string>[] };
-  /** Fetch, then run every unit the scan yielded. Returns the units run. */
   cycle(): Promise<SkillUnit[]>;
 };
 
@@ -337,7 +326,6 @@ function harness(fx: Fixture, block: Record<string, unknown> = {}): Harness {
   };
 }
 
-/** Land the source branch on main, as a person merging the PR would. */
 function merge(fx: Fixture, h: Harness, pr: number): void {
   git(fx.hub, ["fetch", "--quiet", "origin"]);
   git(fx.hub, ["push", "--quiet", "origin", `origin/${BRANCH}:refs/heads/main`]);
@@ -384,16 +372,13 @@ describe("a tag-pinned source", () => {
     );
     const lock = lockAt(co);
     expect(lock["alpha"]).toMatchObject({ ref: "v1.4.0", commit: v140 });
-    // A moved skill is found by folder name and its skillPath follows it.
     expect(lock["beta"]).toMatchObject({ ref: "v1.4.0", skillPath: "skills/core/beta/SKILL.md" });
 
-    // Ignored and removed skills stay as they were.
     expect(lock["gamma"]).toMatchObject({ ref: "v1.3.2" });
     expect(readFileSync(join(co, ".agents/skills/gamma/SKILL.md"), "utf8")).toBe("# gamma\nv1\n");
     expect(lock["delta"]).toMatchObject({ ref: "v1.3.2" });
     expect(existsSync(join(co, ".agents/skills/delta/SKILL.md"))).toBe(true);
 
-    // Added and removed upstream skills are in the body and nowhere else.
     expect(existsSync(join(co, ".agents/skills/epsilon"))).toBe(false);
     expect(lock["epsilon"]).toBeUndefined();
     expect(pr!.body).toMatch(/## Added upstream[\s\S]*`epsilon`/);
@@ -401,13 +386,11 @@ describe("a tag-pinned source", () => {
     expect(pr!.body).toMatch(/`gamma`: in `ignore`/);
     expect(pr!.body).toMatch(/`beta` \| moved from `skills\/eng\/beta\/SKILL.md`/);
 
-    // The agent was handed the diff and the paths it may not touch.
     expect(h.agent.calls).toHaveLength(1);
     expect(h.agent.calls[0]!["RENAMED_SKILLS"]).toContain("beta");
     expect(h.agent.calls[0]!["VENDORED_PATHS"]).toContain(".agents/skills/alpha");
     expect(h.agent.calls[0]!["VENDORED_PATHS"]).not.toContain(".agents/skills/local");
 
-    // Inside the window nothing runs again.
     expect(await h.cycle()).toEqual([]);
   });
 
@@ -429,9 +412,6 @@ describe("a tag-pinned source", () => {
     expect(lockAt(fx.checkout(`origin/${BRANCH}`))["alpha"]).toMatchObject({ ref: "v2.0.0" });
   });
 
-  // #1010: GitHub deletes a merged PR's branch, and the hub clone kept its old
-  // remote-tracking ref. The push lease named that SHA, which origin no longer
-  // held, so every later update for the source was rejected as stale info.
   test("a merged update whose branch origin deleted: the next update recreates the branch and opens a PR", async () => {
     const fx = fixture();
     fx.release(V1_4_0, "v1.4.0");
@@ -496,7 +476,6 @@ describe("a tag-pinned source", () => {
 
     const co = fx.checkout(`origin/${BRANCH}`);
     expect(readFileSync(join(co, ".agents/skills/alpha/SKILL.md"), "utf8")).toBe("# alpha\nv2.1\n");
-    // Rebuilt from main, not stacked on the old head.
     expect(() => git(co, ["merge-base", "--is-ancestor", firstHead, "HEAD"])).toThrow();
   });
 

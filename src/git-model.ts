@@ -1,8 +1,3 @@
-// Origin-hub git model: a private clone owns all local git state, work units
-// run in worktrees off it, finished branches push straight to origin. Every
-// function takes the clone directory explicitly so tests can run against a
-// temp clone.
-
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -40,23 +35,10 @@ export const defaultGit: GitRunner = (args, opts) => {
     encoding: "utf8",
     ...(opts?.cwd ? { cwd: opts.cwd } : {}),
     ...(opts?.stdio ? { stdio: opts.stdio } : {}),
-    // A network git call on the supervisor's event loop (reconcile's `ls-remote`)
-    // must not block it forever on a hung remote — the caller bounds it.
     ...(opts?.timeout ? { timeout: opts.timeout } : {}),
   }) as unknown as string;
 };
 
-/**
- * Run git with both streams piped, hand every line to `echo`, and keep
- * `execFileSync`'s contract: return stdout, throw on anything but exit 0.
- *
- * Synchronous like the rest of the model, so the output arrives as one block
- * when the command ends rather than as it is produced. That is the cost of
- * attributable output for a call that used to inherit the terminal, and these
- * are all short commands — fetch, push, worktree administration. The one long
- * inheriting call, the first `clone`, is not a unit's and keeps its live
- * stream.
- */
 function gitCapturing(
   args: string[],
   opts: { cwd?: string; timeout?: number },
@@ -119,10 +101,6 @@ export function ensureClone(
   git: GitRunner = defaultGit,
 ): void {
   if (existsSync(join(opts.repoDir, ".git"))) {
-    // `git config --get` exits non-zero when the key is unset, which `defaultGit`
-    // surfaces as a throw. An unreadable origin is not the configured `repoUrl`,
-    // so treat it as an absent origin and fall through to the refusal below —
-    // reaching the explicit `<none>` message rather than a raw `Command failed`.
     let origin = "";
     try {
       origin = git(["config", "--get", "remote.origin.url"], { cwd: opts.repoDir }).trim();
@@ -143,11 +121,6 @@ export function ensureClone(
   git(["clone", opts.repoUrl, opts.repoDir], { stdio: "inherit" });
 }
 
-// GitHub's git endpoint blips too (HTTP 504 mid-negotiation reads as
-// `fatal: expected 'acknowledgments'`). The runner inherits stdio, so there is
-// no stderr to tell a blip from a real failure — but a fetch is idempotent, so
-// every failure is worth the same two retries. A persistent cause (auth, a
-// gone remote) still fails ~10s later into the caller's existing recovery.
 const FETCH_RETRY_SCHEDULE_MS = [2_000, 8_000];
 
 /**
@@ -207,8 +180,6 @@ export function originBranchSha(
   git: GitRunner = defaultGit,
 ): Sha {
   const ref = `refs/remotes/origin/${branch}`;
-  // A pattern also matches the refs below it (`origin/a` matches `origin/a/b`),
-  // so the line is picked by its exact refname.
   const line = git(["for-each-ref", "--format=%(refname) %(objectname)", ref], { cwd: repoDir })
     .split("\n")
     .find((entry) => entry.startsWith(`${ref} `));
@@ -278,12 +249,6 @@ export function dirtyFileCount(worktreeDir: string, git: GitRunner = defaultGit)
     .filter((line) => line.trim().length > 0).length;
 }
 
-// --- The worktree lease (#418) -----------------------------------------------
-// `git worktree lock` is the lease's enforcement, not a flag beside it: a
-// locked tree refuses `worktree remove --force` (it wants a second `-f`) and
-// `worktree prune` skips it. The reason string's grammar lives in
-// worktree-lease.ts.
-
 /** Take the lease on `worktreeDir`, stamping `reason` on it. */
 export function lockWorktree(
   repoDir: string,
@@ -306,9 +271,7 @@ export function unlockWorktree(
 ): void {
   try {
     git(["worktree", "unlock", worktreeDir], { cwd: repoDir, stdio: "ignore" });
-  } catch {
-    // Already unlocked, or already gone.
-  }
+  } catch {}
 }
 
 /** Every worktree registered on the clone, with the lock reason each carries. */
@@ -316,12 +279,6 @@ export function listWorktrees(repoDir: string, git: GitRunner = defaultGit): Wor
   return parseWorktreeList(git(["worktree", "list", "--porcelain"], { cwd: repoDir }));
 }
 
-/**
- * Resolve a path for comparison against git's listing, which prints each tree's
- * real absolute path. `realpathSync` is what makes a symlinked data root
- * compare equal; a path that does not exist yet falls back to lexical
- * resolution.
- */
 function comparablePath(path: string): string {
   try {
     return realpathSync(path);
@@ -385,9 +342,7 @@ export function removeWorktree(
   }
   try {
     git(["worktree", "prune"], { cwd: repoDir, stdio: "ignore" });
-  } catch {
-    // Best-effort.
-  }
+  } catch {}
 }
 
 export function commitCount(
@@ -425,7 +380,6 @@ export function pushBranchWithLease(
 
 export type TrailerRewriteOutcome = "rewritten" | "nothing" | "skipped-merges" | "failed";
 
-/** Single-quote `value` for POSIX `sh` — the only shell `git rebase --exec` runs through. */
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
@@ -481,9 +435,7 @@ export function appendTrailerToCommits(
   } catch {
     try {
       git(["rebase", "--abort"], { cwd: worktreeDir, stdio: "ignore" });
-    } catch {
-      // Nothing to abort — the rebase never started.
-    }
+    } catch {}
     return "failed";
   }
 }

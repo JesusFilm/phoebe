@@ -1,13 +1,3 @@
-// The two local secret writers (#527 §8, #557).
-//
-// Contracts:
-//   * Which writer is a reading of the install's state, not a choice.
-//   * The container writer pipes the value on stdin — never in argv, where
-//     `/proc/<pid>/cmdline` would hand it to any process on the host.
-//   * The host writer edits the `.env` in place: an existing line is replaced
-//     where it stands, a new key is appended, and the rest of the file survives.
-//   * Nothing either writer returns, prints or throws carries the value.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   hostEnvPathFor,
@@ -22,7 +12,6 @@ import {
 
 const SECRET = "ghp_a_value_nobody_should_see";
 
-/** An io that keeps every line, so a test can assert on what was *not* said. */
 function recordingIo() {
   const lines: string[] = [];
   return {

@@ -1,18 +1,3 @@
-// What the uv, poetry and pip rows share. A Python project's current versions
-// are the ones it pinned: the lockfile's for a pyproject.toml under uv.lock or
-// poetry.lock, the `==` pins of a requirements file. Nothing reads an
-// installed environment, since a detector's checkout is read-only and nothing
-// installs into it, so `pip list` would describe the machine and not the
-// project. The manifest says which packages are direct and of what type.
-// Packages list under their PEP 503 name, as uv.lock, pip-audit and
-// Renovate's `packageName` all write them, so `PyYAML` lists as `pyyaml`.
-//
-// TOML goes through the interpreter's own `tomllib` (Python 3.11 and later),
-// which turns each file into JSON; uv finds that interpreter when it is
-// installed, else `python3` is used. The audit hands every pinned version to
-// `pip-audit` as a requirements file of its own, outside the checkout, with
-// pip's resolver off, so it installs nothing either.
-
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
@@ -51,7 +36,6 @@ for path in sys.argv[1:]:
 json.dump(out, sys.stdout, default=str)
 `;
 
-/** The oldest Python whose standard library reads TOML. */
 const PYTHON_REQUEST = ">=3.11";
 
 /**
@@ -121,7 +105,6 @@ export type Declared = { name: string; depType: DepType };
 function requirementNames(list: unknown, depType: DepType): Declared[] {
   if (!Array.isArray(list)) return [];
   return list.flatMap((entry) => {
-    // A dependency group's `{ include-group = "…" }` lists under its own group.
     const parsed = typeof entry === "string" ? parseRequirement(entry) : null;
     return parsed === null ? [] : [{ name: parsed.name, depType }];
   });
@@ -152,7 +135,6 @@ export function pep621Declared(doc: Json): Declared[] {
   ];
 }
 
-/** A poetry declaration no registry serves: a path, a git repository, a URL. */
 function poetryRegistry(spec: unknown): boolean {
   if (typeof spec === "string") return true;
   if (Array.isArray(spec)) return spec.some(poetryRegistry);
@@ -253,9 +235,6 @@ export function underRoot(manifest: Manifest): {
   const root = dirOf(manifest.path);
   return { cwd: join(manifest.checkout, root), relativePath: (path) => posix.relative(root, path) };
 }
-
-// ---------------------------------------------------------------------------
-// The audit
 
 /**
  * `pip-audit --format json` over the pinned versions: one dependency per pin,

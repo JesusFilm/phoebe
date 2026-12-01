@@ -1,23 +1,3 @@
-// The sender half of OTLP forwarding (#993): each unit record an engine child
-// reports becomes one POST to the collector the environment names
-// (bootstrap/otlp.ts has the switch and the mapping).
-//
-// Only the bootstrapper sends, and only records that land while it runs: there
-// is no backfill, and nothing is queued on disk. #73 made the container
-// log-stateless, and a spool of undelivered traces would be the first log it
-// kept. So delivery is best-effort with one retry:
-//
-//   - 429, 502, 503 and 504 are retried once, after `Retry-After` when the
-//     collector sends one. So is a dropped connection.
-//   - Anything else is dropped: a 400 will be a 400 again, and a partial success
-//     must not be retried, by the OTLP spec.
-//
-// What happened is counted, and the counts ride in the deployment report's
-// bootstrapper section as `telemetry`, so a console can say sends are failing
-// without anyone reading the container's output.
-//
-// Nothing here may throw into the supervisor, and no send is awaited by it.
-
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TelemetryReport } from "../src/contracts/deployment.ts";
@@ -33,7 +13,6 @@ export const OTLP_RETRY_DEFAULT_MS = 1_000;
 /** The longest `Retry-After` honoured; a longer one is cut to this. */
 export const OTLP_RETRY_MAX_MS = 30_000;
 
-/** The statuses worth one retry, by the OTLP spec. */
 const RETRYABLE = new Set([429, 502, 503, 504]);
 
 export type TelemetryForwarderDeps = {
@@ -87,13 +66,11 @@ export function retryAfterMs(header: string | null, now: Date): number {
   return Math.min(OTLP_RETRY_MAX_MS, Math.max(0, ms));
 }
 
-/** How one attempt ended. */
 type Attempt =
   | { kind: "sent" }
   | { kind: "retry"; error: string; waitMs: number }
   | { kind: "dropped"; error: string };
 
-/** The rejected-span count of a partial success, or 0 for a whole one. */
 function rejectedSpans(body: string): { rejected: number; message: string } {
   try {
     const parsed = JSON.parse(body) as {
@@ -105,12 +82,10 @@ function rejectedSpans(body: string): { rejected: number; message: string } {
       message: parsed.partialSuccess?.errorMessage ?? "",
     };
   } catch {
-    // An empty or non-JSON 200 is a whole success: there is nothing rejected to read.
     return { rejected: 0, message: "" };
   }
 }
 
-/** A fetch failure's cause, by code when it has one. Never the request: its headers hold the credential. */
 function describeFailure(error: unknown): string {
   if (error instanceof Error) {
     if (error.name === "TimeoutError" || error.name === "AbortError") {
@@ -137,9 +112,7 @@ export function createTelemetryForwarder(deps: TelemetryForwarderDeps): Telemetr
   const changed = (): void => {
     try {
       deps.onChange?.();
-    } catch {
-      // The report is the supervisor's business; a send is not where it fails.
-    }
+    } catch {}
   };
 
   const attempt = async (body: string): Promise<Attempt> => {
@@ -157,9 +130,7 @@ export function createTelemetryForwarder(deps: TelemetryForwarderDeps): Telemetr
     let text = "";
     try {
       text = await response.text();
-    } catch {
-      // A body that will not read leaves the status to decide.
-    }
+    } catch {}
     if (response.ok) {
       const { rejected, message } = rejectedSpans(text);
       if (rejected > 0) {

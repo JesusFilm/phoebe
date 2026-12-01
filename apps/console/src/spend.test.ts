@@ -1,7 +1,3 @@
-// Spend limits as the console reads them off a report (#991): one row per
-// limit key and owner, a tenant's limits once however many cells carry them,
-// and each hold beside the pipeline it holds.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { CellSpend, SpendHold } from "phoebe-agent/contracts";
 import { spendRowsOver, spendViewOf } from "./spend.ts";

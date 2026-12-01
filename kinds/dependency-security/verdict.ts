@@ -1,31 +1,3 @@
-// The verdict on a security ticket that needs a manifest fix, and what the
-// detector does with a "not affected" one (ADR 0005).
-//
-// The implementer never closes an issue or touches a label. When it finds
-// the tenant is not exposed, it comments its evidence under `## Verdict` with
-// the verdict marker on a line of its own, and the blocked marker last so the
-// stranded sweep parks the ticket at once. The next scan reads the comment:
-//
-//   - no advisory on the ticket is critical: the scan closes the issue as not
-//     planned and takes `phoebe:blocked` off. That is a dismissal. The closed
-//     issue vetoes its rows like any other, so it stands until a new advisory
-//     lands on the package or a person reopens it;
-//   - one is critical: the scan takes the routing label off and leaves the
-//     ticket parked. A maintainer decides. An advisory counts as critical when
-//     the ticket's body says so or when this scan's sources do: one re-rated
-//     from high since the ticket was filed keeps its id, so the body still
-//     reads high and the closed issue would veto the row that is now critical.
-//
-// Either way the scan's own comment carries an acknowledgement marker, and a
-// verdict older than the newest acknowledgement is spent. A person who reopens
-// a dismissed issue has overruled it, and the scan must not close it again.
-// The acknowledgement is written first: a close that fails after it leaves a
-// parked ticket for a person, where a close that succeeded before a failed
-// acknowledgement would be repeated on every reopen.
-//
-// Only Phoebe's own comments count, so a passer-by on a public repository
-// cannot dismiss an advisory by pasting the marker.
-
 import { PHOEBE_BLOCKED_LABEL } from "../../src/blocked.ts";
 import type { MentioningIssue } from "../../src/github-client.ts";
 import type { WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
@@ -40,8 +12,6 @@ export const VERDICT_MARKER = "<!-- phoebe-verdict not-affected -->";
 /** The line the scan writes once it has acted on a verdict. */
 export const VERDICT_ACK_MARKER = "<!-- phoebe-verdict-ack -->";
 
-// Anchored to the start of a line, as the blocked marker is, so a quoted copy
-// of an old comment is not read as a fresh verdict.
 const VERDICT_RE = /^<!--\s*phoebe-verdict\s+not-affected\s*-->/im;
 const ACK_RE = /^<!--\s*phoebe-verdict-ack\s*-->/im;
 

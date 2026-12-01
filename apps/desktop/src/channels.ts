@@ -1,7 +1,3 @@
-// The IPC channels the preload calls and main answers. Internal to this package:
-// the console bundle never sees a channel name, only the typed bridge that
-// `phoebe-agent/contracts` declares.
-
 import type { DesktopBridgeError } from "phoebe-agent/contracts";
 
 export const BRIDGE_CHANNELS = {

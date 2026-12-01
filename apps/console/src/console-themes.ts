@@ -1,17 +1,3 @@
-// The console's colour themes: terminal palettes for the log display
-// (console-view.tsx), the operator's to choose (companion.json's
-// `preferences.consoleTheme`).
-//
-// A theme is what a terminal emulator's is: a background, a foreground, a dim
-// tone for what is secondary, and the sixteen ANSI colours. The lines the
-// container prints are drawn on it (log-line.tsx): the engine's tags in colours
-// taken from the palette by role, and any escape codes an agent's own output
-// carries in the palette's ANSI colours, the way a terminal would show them.
-// "System" is not a theme but a choice: Phoebe's own light or dark, whichever
-// the OS is. The rest are well-known schemes at their published values, so an
-// operator who lives in Nord or Solarized in a terminal gets the same colours
-// here.
-
 /** The sixteen ANSI colours, in the order the codes count them. */
 export type AnsiPalette = readonly [
   string,
@@ -402,7 +388,6 @@ export function consoleThemeProperties(theme: ConsoleTheme): Record<string, stri
     "--console-dim": theme.dim,
     "--console-panel": theme.panel,
     "--console-accent": theme.ansi[TAG_ROLES.boot],
-    // The header's own signals, in the theme's green, yellow and red.
     "--console-ok": theme.ansi[2],
     "--console-warn": theme.ansi[3],
     "--console-fail": theme.ansi[1],

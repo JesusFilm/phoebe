@@ -1,56 +1,3 @@
-// The live deployment report (#532) — the bootstrapper's in-memory model of
-// what this whole deployment is doing, and the thing that writes
-// `state/deployment.json` when it moves.
-//
-// Everything the report says is already known somewhere in `phoebe boot`; what
-// was missing was one place holding all of it at once. This is that place. It
-// is fed from four directions:
-//
-//   - **The supervision loop's hooks** — the live pipeline matrix each poll, and
-//     the engine-axis reconcile as it starts.
-//   - **The spawn wrapper boot already owns** — a child being spawned, being
-//     asked to drain, and exiting. Those three moments are the whole of a
-//     child's lifecycle, and boot sees each of them without the supervisor
-//     needing a hook for it.
-//   - **The engine's IPC** (bootstrap/engine-report-ipc.ts) — each child's
-//     completed passes, its `status.json` writes, and each unit record it
-//     appends to its history.
-//   - **Read at publish time** — the crash-loop record, the broker's numbers,
-//     and whatever is on the tenants' disks that the live matrix does not
-//     account for.
-//   - **The doctor runner** (bootstrap/doctor-runner.ts) — the last report it
-//     got back, the run it has in flight, the last attempt that produced
-//     nothing.
-//
-// Two rules keep it honest.
-//
-// **Derivation happens here, once.** A pipeline's state and its `wedged?`
-// verdict are computed through src/pipeline-listing.ts — the one owner of both —
-// and written into the file. A consumer renders them; `phoebe status`, the
-// console and the companion cannot disagree about a pipeline because none of
-// them decides anything.
-//
-// **A pass is not news.** A completed pass updates the pass clock in memory and
-// publishes nothing: on a healthy idle pipeline it would rewrite the file every
-// poll interval forever. What gets published is the *verdict* that clock feeds,
-// when it flips — which the fleet poll re-derives anyway (#507).
-//
-// **History is summed on its own clock** (#929). Each cell's unit history is
-// read off disk and summed at boot, when that pipeline reports a new record, and
-// on the hourly tick boot drives through `refreshHistory`. Never on an ordinary
-// publish: the summary is stamped `asOf`, and a stamp that moved on every
-// snapshot write would make every publish a change.
-//
-// **Spend limits are weighed with the history** (#990). Every publish weighs
-// each live cell's tenant and pipeline limits against the summaries as last
-// summed, so the verdict moves exactly when the history or the limits do. A
-// ceiling reached is a hold on the cell and a message to the pipelines it
-// covers, through `onSpendHolds`.
-//
-// Nothing here may throw into the supervisor. A deployment that cannot write its
-// own report is a deployment with a reporting fault, not a deployment that
-// should stop working.
-
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { HEALTHY_RUN_MS } from "./crash-loop.ts";
@@ -132,7 +79,6 @@ export const HISTORY_REFRESH_MS = 60 * 60 * 1000;
 export type EngineReport =
   | { kind: "pass"; pollIntervalMs: number | null }
   | { kind: "status"; snapshot: StatusSnapshot }
-  /** A unit record was appended to this pipeline's history. */
   | { kind: "record" };
 
 /**
@@ -300,36 +246,22 @@ export type DeploymentState = {
 type ChildRecord = {
   pipeline: SupervisedPipeline;
   state: ChildState;
-  /** When it entered {@link state}, in ms. */
   since: number;
   spawnedAt: number;
   restarts: number;
   crashLooping: boolean;
   lastExit: ChildExit | null;
   lastPassAt: number | null;
-  /** The cadence this pipeline reported; the default until its first pass. */
   pollIntervalMs: number;
-  /** The snapshot its engine last wrote, as handed over rather than re-read. */
   snapshot: StatusSnapshot | null;
 };
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
-/**
- * The reconcile section with the last applied edit's id on it. Stamped at
- * publish rather than carried in the live state: the id outlives the reconcile
- * it set going, and a console reading an idle deployment still wants to know
- * which edit it settled on.
- */
 function withLastEdit(state: ReconcileState, lastEditId: string | null): ReconcileState {
   return lastEditId === null ? state : { ...state, lastEditId };
 }
 
-/**
- * How a tenant names itself in the config section when the engine never got to
- * answer for it: its slug if discovery recovered one, else its directory. The
- * engine's own rows name themselves — `repoSlug`, or the config's path.
- */
 function nameOf(tenant: { slug: string | null; dir: string }): string {
   return tenant.slug ?? tenant.dir;
 }
@@ -360,45 +292,16 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
   };
   let reconcile: ReconcileState = { phase: "idle", since: iso(now()) };
   let remote: RemoteStatus = UNCONFIGURED_REMOTE;
-  // "Never": a deployment that has not run doctor yet says so, rather than
-  // leaving the section out and making every reader handle its absence.
   let doctor: Omit<DoctorSection, "updatedAt"> = { report: null, at: null, trigger: null };
-  // Null, not empty: "nobody has looked yet" and "this deployment has no
-  // secrets" are different answers, and only one of them is true at boot.
   let secrets: Omit<SecretsSection, "updatedAt"> | null = null;
   let last: DeploymentReport | null = null;
-  /** The running engine's collector — set by `noteEngine`, dropped with the launch. */
   let collector: ConfigCollector | null = null;
-  /** The config section as it stands: already ordered, already inside its budget. */
   let config: { tenants: TenantEffectiveConfig[]; omitted: number } = { tenants: [], omitted: 0 };
-  /**
-   * Each cell's unit records as last read, cut to the longest window. A cell
-   * missing here is read on the next publish; dropping one is how a new record
-   * or the hourly tick asks for a re-read.
-   */
   const unitRecords = new Map<string, UnitRecord[]>();
-  /** The summaries as last computed, every one at the same `asOf`. */
   let histories: { cells: Map<string, HistorySummary>; fleet: HistorySummary } | null = null;
-  /** When each reached ceiling was first seen, so a hold's `since` stays put. */
   const spendClock = createSpendClock();
-  /** The holds the last publish computed, handed to `onSpendHolds`. */
   let spendHolds: ReadonlyMap<string, SpendHold> = new Map();
 
-  /**
-   * Re-read every tenant's effective config and re-fit the section.
-   *
-   * Called from the two hooks that can move it — the poll's pipeline matrix and
-   * the hold list — never from `publish`, because a cache miss here spawns an
-   * engine process per tenant and `publish` runs on every child's every status
-   * write. The collector answers from its cache unless a tenant's config or
-   * `.env` actually moved, so a steady fleet pays a stat per tenant per poll.
-   *
-   * A held tenant carries its discovery error rather than the resolution it had
-   * before it was held (#501 §5): the settings of a tenant nobody can read are
-   * unknown, and the last good ones are the most convincing way to be wrong.
-   * A tenant nothing has asked yet — the window before the first engine is
-   * materialized — has no row at all rather than a manufactured one.
-   */
   const refreshConfig = (): void => {
     const heldById = new Map(holds.map((hold) => [hold.id, hold] as const));
     const rows: { id: string; row: TenantEffectiveConfig }[] = [];
@@ -432,7 +335,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
     config = boundConfigRows(rows.map((entry) => entry.row));
   };
 
-  /** The tenant a cell belongs to, with the facts `phoebe list` shows for it. */
   const factsFor = (
     tenant: { id: string; dir: string; envPath: string; slug: string | null },
     held: HeldTenant | undefined,
@@ -442,9 +344,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
     path: tenant.dir,
     held: held !== undefined,
     reason: held?.reason ?? null,
-    // A hold that landed before the config was readable never recovered a slug;
-    // one that landed after (a failed enumeration, a failed mint) did. That is
-    // the same test `phoebe list` lights a held row's columns from (#140).
     configValid: held === undefined || tenant.slug !== null,
     envPresent: exists(tenant.envPath),
     retainedData: tenant.slug !== null && exists(join(deps.dataBase, tenant.slug)),
@@ -481,16 +380,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
     snapshot: opts.snapshot,
   });
 
-  /**
-   * The fleet matrix: every live pipeline, plus whatever is on the tenants'
-   * disks that no live pipeline accounts for.
-   *
-   * A directory with no live pipeline behind it is `stale` — a renamed or
-   * deleted pipeline whose snapshot outlived it — except under a held tenant
-   * running nothing, where the pipeline set is exactly what could not be read
-   * and the honest provenance is `disk`. Same three-way answer `phoebe list`
-   * gives, from the same evidence.
-   */
   const buildFleet = (at: number): { tenants: TenantFacts[]; cells: FleetCell[] } => {
     const heldById = new Map(holds.map((hold) => [hold.id, hold] as const));
     const tenants = new Map<
@@ -538,8 +427,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
       for (const name of listStateDirs(stateDir)) {
         if (known.has(name)) continue;
         const snapshot = readSnapshot(statusPathFor(stateDir, name));
-        // An empty directory says nothing about a pipeline a held tenant may or
-        // may not declare; a stale one is worth reporting whatever it holds.
         if (snapshot === null && source === "disk") continue;
         cells.push(
           cellFor({
@@ -563,14 +450,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
     return { tenants: rows.sort(byId), cells: cells.sort(byId) };
   };
 
-  /**
-   * The fleet with every cell's history summary on it, and the fleet's own.
-   *
-   * Summaries are recomputed only when the records under them were re-read or
-   * the cell set moved, and then all of them at once, at one `asOf`: the fleet
-   * total is a sum of the cells, and a total stamped at a different moment from
-   * its parts would not add up.
-   */
   const withHistory = (
     fleet: { tenants: TenantFacts[]; cells: FleetCell[] },
     at: number,
@@ -587,7 +466,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
       const slug = cell.tenant.slug;
       const records =
         slug === null ? [] : readUnits(derivePaths(slug, deps.dataBase).stateDir, cell.pipeline);
-      // Only the longest window is ever summed, so the rest is not worth holding.
       const since = at - HISTORY_WEEK_MS;
       unitRecords.set(
         cell.id,
@@ -612,16 +490,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
     };
   };
 
-  /**
-   * Every live cell a `spend` block covers, with its hold and the warning limits
-   * it has reached (#990). A tenant's figures are the sum of all its cells,
-   * stale ones included, since that is what the tenant spent; a pipeline's are
-   * its own. The two scopes are weighed apart, and the ceiling that lets go last
-   * is the cell's hold.
-   *
-   * Only an enumerated cell can be held: a stale one has no process to hold and
-   * no limits of its own.
-   */
   const withSpend = (cells: FleetCell[], asOf: number, observedAt: number): FleetCell[] => {
     const pipelines = new Map(live.map((pipeline) => [pipeline.id, pipeline] as const));
     const tenantTotals = new Map<string, SpendTotals>();
@@ -690,10 +558,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
   const livenessOf = (at: number): ChildLiveness[] => {
     const rows: ChildLiveness[] = [];
     for (const record of children.values()) {
-      // A child that has been up past the healthy window has proved itself, so
-      // it is no longer crash-looping — the same moment the supervisor's own
-      // universality bookkeeping clears the mark. Banked on the record rather
-      // than recomputed, so the mark survives the exit that follows.
       if (record.state === "running" && at - record.spawnedAt >= healthyRunMs) {
         record.crashLooping = false;
       }
@@ -710,10 +574,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
     return rows.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   };
 
-  /**
-   * Hand the holds on. A receiver that throws is its own fault and logs its own
-   * failures (bootstrap/spend-hold.ts); it must not cost the report its write.
-   */
   const tellSpendHolds = (): void => {
     try {
       deps.onSpendHolds?.(spendHolds);
@@ -747,9 +607,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
           tenants: config.tenants,
           omitted: config.omitted,
         },
-        // Absent, not empty, when nothing keeps a ledger: an empty list is a
-        // deployment that has been edited and committed since, which is a
-        // different fact from one that cannot tell you either way.
         ...(deps.edits !== undefined ? { edits: deps.edits() } : {}),
         secrets,
       };
@@ -762,8 +619,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
       deps.onWriteError?.(error);
       return;
     }
-    // Outside the try: a listener that throws on the way to a socket is not a
-    // failure to write the report, and must not be reported as one.
     deps.onReport?.();
   };
 
@@ -772,9 +627,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
       engine = { ref: next.ref, sha: next.sha, quarantinedSha: next.quarantinedSha };
       if (next.config !== undefined) {
         collector = next.config;
-        // A new checkout is a new answer, so the section is re-read here rather
-        // than left until the next poll: a reconcile onto a different engine is
-        // exactly when an operator is watching the report.
         refreshConfig();
       }
       publish();
@@ -794,18 +646,12 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
         since: at,
         spawnedAt: at,
         restarts: previous?.restarts ?? 0,
-        // Sticky across a respawn: a pipeline that keeps dying instantly is
-        // crash-looping between attempts as much as during them.
         crashLooping: previous?.crashLooping ?? false,
         lastExit: previous?.lastExit ?? null,
         lastPassAt: null,
         pollIntervalMs: previous?.pollIntervalMs ?? PIPELINE_DEFAULTS.pollIntervalMs,
-        // The snapshot on disk is the old process's last word. Dropping it here
-        // would blank a working pipeline's cell for a whole poll; keeping it is
-        // what the file itself would have said anyway.
         snapshot: previous?.snapshot ?? null,
       });
-      // A fleet that is spawning again is a fleet that has finished reconciling.
       if (reconcile.phase === "reconciling") reconcile = { phase: "idle", since: iso(at) };
       publish();
     },
@@ -815,8 +661,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
       if (record === undefined || record.state !== "running") return;
       record.state = "draining";
       record.since = now();
-      // A child we stopped is a child whose next start is ours to make; its death
-      // is evidence about nothing.
       record.crashLooping = false;
       publish();
     },
@@ -838,9 +682,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
 
     noteEngineReport(pipelineId, report) {
       if (report.kind === "record") {
-        // The file is the copy that counts, so the cell is re-read rather than
-        // handed the record. Not gated on a live child: the record is on disk
-        // whatever became of the process that wrote it.
         unitRecords.delete(pipelineId);
         publish();
         return;
@@ -852,8 +693,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
         if (report.pollIntervalMs !== null && report.pollIntervalMs > 0) {
           record.pollIntervalMs = report.pollIntervalMs;
         }
-        // Deliberately no publish: see the header. The clock feeds a verdict the
-        // next poll re-derives, and a pass by itself is not news.
         return;
       }
       record.snapshot = report.snapshot;
@@ -872,9 +711,6 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
 
     notePipelines(pipelines) {
       live = [...pipelines];
-      // A pipeline the matrix no longer names is a pipeline this deployment no
-      // longer runs: drop its liveness rather than reporting a child nobody will
-      // ever respawn. Anything it left on disk comes back as a stale cell.
       const named = new Set(live.map((pipeline) => pipeline.id));
       const orphaned: string[] = [];
       for (const id of children.keys()) if (!named.has(id)) orphaned.push(id);

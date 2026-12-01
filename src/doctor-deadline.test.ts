@@ -1,10 +1,6 @@
-// Doctor's internal deadline (#507 §7): what a check that does not finish in
-// time turns into, and what the clock must never do to the run around it.
-
 import { describe, expect, test } from "vite-plus/test";
 import { createDeadline, noDeadline, DOCTOR_DEADLINE_MS } from "./doctor-deadline.ts";
 
-/** A promise that never settles — the check this whole module exists for. */
 function hangs<T>(): Promise<T> {
   return new Promise<T>(() => {});
 }
@@ -40,9 +36,6 @@ describe("createDeadline", () => {
     });
     expect(await deadline.race(slow)).toEqual({ done: false });
 
-    // The fetch the run stopped waiting for finally gives up. Nothing is
-    // listening any more, and an unhandled rejection here would take the whole
-    // doctor process down with it.
     reject(new Error("socket hang up"));
     await new Promise((resolve) => setTimeout(resolve, 5));
   });

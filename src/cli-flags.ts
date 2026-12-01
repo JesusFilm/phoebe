@@ -1,33 +1,12 @@
-// The two value flags every `phoebe` subcommand parser needs (#460): `--config`
-// (with `-c`) and `--pipeline`. Each parser owns its own argv loop — they accept
-// different words and word different unknown-argument errors — but the flags
-// themselves have to mean one thing across all of them. Held apart, they drifted:
-// `--pipeline --dry-run` was a name in `parseCliArgs` and an error in
-// `parsePipelineName`, and nothing said which was the contract.
-//
-// So the loops stay where they are and the flags move here, as matchers a loop
-// asks about one argv position. A matcher returns what it consumed rather than
-// mutating an index, which is what lets `parseCliArgs` forward the original
-// words on to the engine while `parsePipelineName` reads the value out of them.
-
 /** A value flag matched at one argv position: its value, and how many words it ate. */
 export type FlagMatch = { value: string; consumed: 1 | 2 };
 
 type ValueFlagSpec = {
-  /** The `--long` form, which also fixes the `--long=<value>` spelling. */
   long: string;
-  /** The single-letter alias, where the flag has one. */
   short?: string;
-  /** What the value is, for the error: "a path argument (e.g. `--config x.ts`)". */
   requirement: string;
 };
 
-/**
- * Match `spec` at `argv[index]`, or return undefined when a different word sits
- * there. A value that starts with `-` is refused rather than taken: the next
- * flag is never the value, and swallowing it silently drops the flag the user
- * did type. An empty `--long=` is refused for the same reason.
- */
 function matchValueFlag(
   spec: ValueFlagSpec,
   argv: readonly string[],

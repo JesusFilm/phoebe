@@ -34,7 +34,6 @@ describe("a tenant's settings", () => {
 
     expect(field(source, "defaultBranch")).toMatchObject({ state: "unset", default: "main" });
     expect(field(source, "defaultBranch")).not.toHaveProperty("value");
-    // No default to state is no default stated.
     expect(field(source, "checkCommand")).not.toHaveProperty("default");
   });
 
@@ -56,14 +55,10 @@ describe("a tenant's settings", () => {
       listAlternative: true,
       listPrefill: ["phoebe/"],
     });
-    // The prefill is this config's own prefix when it states one.
     const renamed = config('  branchPrefix: "bot/",\n  prScope: "all",');
     expect(field(renamed, "prScope")?.listPrefill).toEqual(["bot/"]);
-    // A computed prefix has a value nobody here can read, so the box starts
-    // empty rather than on the shipped default's guess at it.
     const computed = config('  branchPrefix: process.env.PREFIX!,\n  prScope: "all",');
     expect(field(computed, "prScope")?.listPrefill).toEqual([]);
-    // Nothing else in the catalogue claims it.
     expect(field(source, "draftPrs")).not.toHaveProperty("listAlternative");
   });
 
@@ -127,7 +122,6 @@ describe("a provider's key name", () => {
       });
       expect(field(source, "providerEnv.claude", role)?.locked).toBeDefined();
     }
-    // The providers the file leaves alone get no row.
     expect(field(source, "providerEnv.codex")).toBeUndefined();
   });
 
@@ -141,7 +135,6 @@ describe("a provider's key name", () => {
           raw: block,
         });
       }
-      // The rest of the form stands.
       expect(field(source, "repoSlug")).toMatchObject({ state: "set" });
     }
   });
@@ -164,8 +157,6 @@ describe("a workspace root's settings", () => {
   });
 
   test("the engine is open, each row by its own way in", () => {
-    // Where it comes from is a choice of two; the repository offers the default
-    // and takes any; both are written by `config set`, which is let into them.
     expect(field(ROOT, "engine.source", "workspace")).toMatchObject({
       type: "enum",
       values: ["github", "local"],
@@ -178,7 +169,6 @@ describe("a workspace root's settings", () => {
       suggestions: ["JesusFilm/phoebe"],
     });
     expect(LOCAL_OPEN_PATHS).toEqual(["engine.source", "engine.repo"]);
-    // The ref moves with `upgrade`, and offers the refs the caller knows.
     expect(field(ROOT, "engine.ref", "workspace")).toMatchObject({
       state: "set",
       value: "main",

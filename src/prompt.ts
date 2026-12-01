@@ -1,33 +1,13 @@
-// Prompt template rendering: {{KEY}} argument substitution plus !`command`
-// shell expansion, executed in the work unit's worktree. The marker trick is
-// ported from Sandcastle's PromptPreprocessor: shell blocks present in the raw
-// template are marked *before* argument substitution, so `!`...`` patterns
-// arriving via substituted values are treated as data, never executed.
-//
-// Prompt file paths (`config.promptFiles.*`) resolve against the runtime root
-// (process cwd) — the consumer checkout on the host, `/etc/phoebe` in the
-// container where compose mounts `phoebe.config.ts` and `prompts/`. They do
-// not walk the installed package; `phoebe init` copies shipped prompts into
-// the runtime root for that reason.
-
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { REVIEWS_FAILURE_HEADING, type PhoebeConfig } from "./config-schema.ts";
 
 export type PromptArgs = Record<string, string>;
 
-/** Where a `promptFiles.*` entry lands: absolute as-is, relative off the root. */
 function promptFilePath(promptPath: string, runtimeRoot: string): string {
   return isAbsolute(promptPath) ? promptPath : resolve(runtimeRoot, promptPath);
 }
 
-/**
- * Whether a resolved path is a prompt the engine could actually load. A regular
- * file, not merely something that exists: a *directory* passes an existence
- * check and then throws `EISDIR` when the work unit reads it — the fail-at-use
- * mode the startup check exists to remove. Follows symlinks, so a symlinked
- * prompt is fine.
- */
 function isLoadablePromptFile(absolute: string): boolean {
   try {
     return statSync(absolute).isFile();
@@ -113,10 +93,6 @@ export function buildDefaultPromptArgs(config: PhoebeConfig): PromptArgs {
     TEST_COMMAND: config.testCommand,
     READY_COMMAND: config.readyCommand,
     DEFAULT_BRANCH: config.defaultBranch,
-    // The base of the PR under work, when there is one. The default branch is
-    // the right answer for every PR but a feature member (#392), and a kind
-    // that knows better overrides it per callsite — a default here is what lets
-    // any template name the base without a per-kind guard.
     BASE_BRANCH: config.defaultBranch,
     BRANCH_PREFIX: config.branchPrefix,
     READY_LABEL: config.readyLabel,
@@ -127,10 +103,6 @@ export function buildDefaultPromptArgs(config: PhoebeConfig): PromptArgs {
   };
 }
 
-/**
- * Marker inserted between `!` and the opening backtick for shell blocks that
- * appear in the raw template. Only marked blocks are executed.
- */
 const SHELL_BLOCK_MARKER = "\x01";
 
 const SHELL_BLOCK_PATTERN = /!`([^`]+)`/g;

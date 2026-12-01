@@ -1,20 +1,3 @@
-// The work-kind contract (#303/#348/#349): one self-contained definition
-// object per kind — name, prompt, eligibility, reporting, and the
-// `fetch`/`select`/`run` triple — registered at boot and walked by the engine.
-// After registration the engine cannot tell a built-in from a tenant-authored
-// kind: `workOrder`, `workKinds` override blocks, `PHOEBE_<KIND>_*` env vars,
-// quarantine, slots, deadlines, and the prompt-existence check all apply
-// uniformly. Every shape in this file is judged against that sentence.
-//
-// Everything a kind can reach arrives on `ctx`. That is not a style choice but
-// a loading constraint: tenant configs (and the kind modules they point at) are
-// loaded from a container mount with no reachable `node_modules`, so kind code
-// can never value-import engine helpers — type-only imports of this module's
-// types (re-exported through the `phoebe-agent` package) are the whole surface
-// a tenant author gets, and `satisfies WorkKindDefinition<G, U>` is how a
-// tenant module types itself. `defineWorkKind` is a *value* and therefore an
-// in-engine convenience for built-ins only.
-
 import type { BranchRef, PrNumber, Sha } from "../branded.ts";
 import type { PhoebeConfig } from "../config-schema.ts";
 import type { Feature } from "../feature-branch.ts";
@@ -485,12 +468,6 @@ export type WorkKindDefinition<G = unknown, U extends WorkUnitShape = WorkUnitSh
  */
 export type WorkKindRunResult = { summary?: string };
 
-/**
- * A definition as the registry holds it: type-erased. `any` rather than
- * `unknown` because the erased functions must stay callable with the values
- * the registry round-trips through its `unknown` gathered slots.
- */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AnyWorkKindDefinition = WorkKindDefinition<any, any>;
 
 /**

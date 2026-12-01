@@ -1,29 +1,3 @@
-// The `skill-updates` catalog kind (#877, ADR 0004): it keeps the skills a
-// repository vendors under `skills-lock.json` in step with upstream, one PR per
-// source. It is one kind rather than the dependency feature's detector and
-// worker: the PR is where a person reviews a skill bump, so an issue first
-// would be a second place to say the same thing.
-//
-// It ships in the engine and registers only when a tenant declares it
-// (`path: "phoebe-agent/kinds/skill-updates"`), so it may value-import engine
-// helpers where a tenant module could not.
-//
-// Shape:
-//   - `fetch` scans once per `every` window, kept in memory like the
-//     dependency detectors. A scan reads the lock off the default branch,
-//     works out each source's next ref with `git ls-remote` (or a treeless
-//     clone, for a SHA-pinned source), reads the PRs on the source's branch,
-//     and yields one unit per source with something to do. Units not yet run
-//     wait in memory until the next scan replaces them;
-//   - `run` syncs in the engine (./sync.ts), runs the agent pass over the
-//     result, puts back anything it changed under a vendored path, checks the
-//     hashes, force-pushes the source's branch and opens or rewrites its PR;
-//   - the record is GitHub: the PRs on a source's branch. An open one is the
-//     PR to refresh, and one closed unmerged vetoes the ref its marker names.
-//
-// The kind never merges. Vendored skills are instructions every agent in the
-// repo follows, so a person reads every bump.
-
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -111,7 +85,6 @@ export function createSkillUpdatesKind(
   let lastScanAt: number | null = null;
   const pending = new Map<string, SkillUnit>();
 
-  /** The units one source yields this scan: none, or one. */
   function planSource(
     entry: SkillSource,
     ctx: WorkKindCtx,
@@ -181,7 +154,6 @@ export function createSkillUpdatesKind(
     };
   }
 
-  /** One scan: read the lock off the default branch and plan every source in it. */
   function scan(ctx: WorkKindCtx): SkillUnit[] {
     const repoDir = ctx.config.paths.repoDir;
     let text: string;
@@ -220,13 +192,11 @@ export function createSkillUpdatesKind(
     return units;
   }
 
-  /** Point out a newer ref on a PR someone else has pushed to. */
   function notify(unit: SkillUnit, pr: number, prs: SkillPrs, ctx: WorkKindRunCtx): void {
     prs.comment(pr, renderNewerComment(unit.source, unit.to));
     ctx.log(`PR #${pr} has commits from someone else; commented that ${shortRef(unit.to)} is out.`);
   }
 
-  /** Sync, agent pass, revert, hash check, push, PR. */
   async function bump(
     unit: SkillUnit,
     ctx: WorkKindRunCtx,
@@ -395,7 +365,6 @@ export function createSkillUpdatesKind(
     },
 
     async run(unit, ctx) {
-      // Taken off the list first: a run that fails waits for the next scan.
       pending.delete(unit.ref);
       const prs = makePrs(ctx);
       if (unit.action === "notify") {
@@ -427,19 +396,13 @@ function commit(tree: string, subject: string): void {
   git(["commit", "--quiet", "--no-verify", "-m", subject], tree);
 }
 
-/** A file's trimmed text, or null when it is missing or blank. */
 function readText(path: string): string | null {
   if (!existsSync(path)) return null;
   const text = readFileSync(path, "utf8").trim();
   return text === "" ? null : text;
 }
 
-/**
- * Put every guarded path back as the sync commit left it, keeping whatever
- * else the agent did, committed or not. Returns the guarded paths it changed.
- */
 function revertGuarded(tree: string, synced: string, guarded: readonly string[]): string[] {
-  // The agent's commits, if any, become uncommitted changes over the sync commit.
   git(["reset", "--quiet", "--soft", synced], tree);
   git(["add", "--all"], tree);
   const changed = git(["diff", "--cached", "--name-only", "-z", synced], tree)

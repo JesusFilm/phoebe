@@ -1,29 +1,3 @@
-// Builds Phoebe's icon: writes assets/icon/phoebe.svg from the geometry below,
-// renders every PNG size with Electron's own Chromium, then packs phoebe.ico
-// and phoebe.icns. Both container formats are a header around plain PNG
-// frames, so no image library is involved, and Electron is already a dev
-// dependency here, so no browser is downloaded for the job.
-//
-//   vp run build-icon        (or: node scripts/build-icon.mjs)
-//
-// Run under plain Node, the script relaunches itself inside Electron. Run under
-// Electron, it renders. `ELECTRON_RUN_AS_NODE` is cleared for the relaunch,
-// because some agent harnesses set it and it would turn the relaunch back into
-// Node.
-//
-// The mark: an olive sprig. Phoebe is named for the deacon of Cenchreae who
-// carried Paul's letter to Rome (Romans 16:1-2); the olive branch is the
-// messenger's, carried by the dove to say the waters had gone down. It is
-// drawn the way the wheat ear in JesusFilm/youtube-studio is: one object in
-// one colour, its parts separated by gaps of the tile rather than by outlines,
-// so the two marks sit together as siblings. The sprig is drawn off-axis on
-// purpose: one curved stem rooted bottom-left and leaning up-right, leaves
-// alternating sides at uneven intervals and lengths, two olives at the base.
-//
-// The mark's painted bounding box is measured in Chromium and translated to
-// the tile's centre, so the geometry can change without the centring going
-// stale.
-
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -41,12 +15,9 @@ const TILE = "#0F766E";
 const MARK = "#D9FBEE";
 const CORNER = Math.round(SIZE * 0.22);
 
-// ---- geometry -------------------------------------------------------------
-
 const deg = (d) => (d * Math.PI) / 180;
 const fmt = (n) => Math.round(n * 10) / 10;
 
-/** An almond-shaped leaf centred on (cx, cy), its long axis at `angle`. */
 function leaf(cx, cy, angle, halfLength, halfWidth) {
   const c = Math.cos(angle);
   const s = Math.sin(angle);
@@ -59,15 +30,8 @@ function leaf(cx, cy, angle, halfLength, halfWidth) {
   ].join(" ");
 }
 
-// Where the stem's base sits on the tile before centring. The measured
-// centring below moves the whole mark, so this only has to be roughly right.
 const BASE = { x: 90, y: 440 };
 
-/**
- * The mark: the stem is one quadratic curve from the base, bending up and to
- * the right; each leaf sits at a fraction `t` along it, splayed off the
- * tangent there. Stroke paths are the stem; the rest are filled.
- */
 function buildMark() {
   const p0 = BASE;
   const p1 = { x: p0.x + 115, y: p0.y - 198 };
@@ -88,7 +52,6 @@ function buildMark() {
     stroke: true,
   });
 
-  // [t along the stem, side, half-length, half-width, splay from the tangent]
   const leaves = [
     [0.18, -1, 80, 38, 52],
     [0.3, 1, 70, 34, 46],
@@ -100,13 +63,11 @@ function buildMark() {
   for (const [t, side, halfLength, halfWidth, splay] of leaves) {
     const p = at(t);
     const angle = tangentAt(t) + side * deg(splay);
-    // Push the leaf outward so its inner tip sits on the stem.
     const cx = p.x + (halfLength - 8) * Math.cos(angle);
     const cy = p.y + (halfLength - 8) * Math.sin(angle);
     paths.push({ d: leaf(cx, cy, angle, halfLength, halfWidth) });
   }
 
-  // Two olives on the inside of the bend, near the base.
   for (const [t, dist, r] of [
     [0.07, 58, 24],
     [0.16, 96, 20],
@@ -122,12 +83,6 @@ function buildMark() {
   return paths;
 }
 
-/**
- * The paths as SVG elements. The stem is a stroke in the mark colour; every
- * leaf and olive is filled in it and outlined in the gap colour, painted under
- * the fill, so where one lies over the stem or a neighbour a gap of the tile
- * shows between them.
- */
 function markBody(fill, gap, indent) {
   return buildMark()
     .map((p) =>
@@ -149,10 +104,6 @@ ${markBody(MARK, TILE, "    ")}
 `;
 }
 
-/**
- * The mark alone, no tile, for any background: the sprig in one colour, with
- * the gaps between its parts cut through to transparency by a mask.
- */
 function buildMarkSvg(box, colour) {
   const pad = 4;
   const x = Math.floor(box.left - pad);
@@ -169,8 +120,6 @@ ${markBody("#fff", "#000", "    ")}
 `;
 }
 
-// ---- rendering ------------------------------------------------------------
-
 const PNG_SIZES = [16, 32, 48, 64, 128, 180, 256, 512];
 
 const page = (body) =>
@@ -186,13 +135,11 @@ async function withWindow(width, height, html, fn) {
     frame: false,
     webPreferences: { offscreen: true },
   });
-  // A file rather than a data: URL, which the offscreen window refused to load.
   const dir = await mkdtemp(path.join(os.tmpdir(), "phoebe-icon-"));
   const file = path.join(dir, "page.html");
   await writeFile(file, html);
   try {
     await win.loadFile(file);
-    // One frame after load, so the offscreen surface has painted.
     await new Promise((resolve) => setTimeout(resolve, 150));
     return await fn(win);
   } finally {
@@ -201,7 +148,6 @@ async function withWindow(width, height, html, fn) {
   }
 }
 
-/** The painted bounding box of the mark group, stroke included. */
 async function measureMark(svg) {
   return withWindow(SIZE, SIZE, page(svg), (win) =>
     win.webContents.executeJavaScript(`(() => {
@@ -216,7 +162,6 @@ async function measureMark(svg) {
   );
 }
 
-/** The offset that puts a measured box at the tile's centre. */
 function centringOffset(box) {
   return {
     x: SIZE / 2 - (box.left + box.right) / 2,
@@ -225,7 +170,6 @@ function centringOffset(box) {
 }
 
 function pngSize(png) {
-  // IHDR follows the 8-byte signature and the 4-byte length + "IHDR" type.
   return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
 }
 
@@ -251,25 +195,22 @@ async function renderPngs(svg) {
   return pngs;
 }
 
-// ---- containers -----------------------------------------------------------
-
-/** ICO: a directory of PNG frames. Windows accepts PNG payloads since Vista. */
 function packIco(frames) {
   const header = Buffer.alloc(6);
-  header.writeUInt16LE(0, 0); // reserved
-  header.writeUInt16LE(1, 2); // type: icon
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(1, 2);
   header.writeUInt16LE(frames.length, 4);
   const dir = [];
   const blobs = [];
   let offset = 6 + 16 * frames.length;
   for (const [size, png] of frames) {
     const entry = Buffer.alloc(16);
-    entry.writeUInt8(size >= 256 ? 0 : size, 0); // 0 means 256
+    entry.writeUInt8(size >= 256 ? 0 : size, 0);
     entry.writeUInt8(size >= 256 ? 0 : size, 1);
-    entry.writeUInt8(0, 2); // palette
-    entry.writeUInt8(0, 3); // reserved
-    entry.writeUInt16LE(1, 4); // colour planes
-    entry.writeUInt16LE(32, 6); // bits per pixel
+    entry.writeUInt8(0, 2);
+    entry.writeUInt8(0, 3);
+    entry.writeUInt16LE(1, 4);
+    entry.writeUInt16LE(32, 6);
     entry.writeUInt32LE(png.length, 8);
     entry.writeUInt32LE(offset, 12);
     dir.push(entry);
@@ -279,9 +220,7 @@ function packIco(frames) {
   return Buffer.concat([header, ...dir, ...blobs]);
 }
 
-/** ICNS: a sequence of typed PNG chunks under a single header. */
 function packIcns(frames) {
-  // OSType codes for PNG payloads by pixel size.
   const types = { 16: "icp4", 32: "icp5", 64: "icp6", 128: "ic07", 256: "ic08", 512: "ic09" };
   const chunks = [];
   for (const [size, png] of frames) {
@@ -299,16 +238,10 @@ function packIcns(frames) {
   return Buffer.concat([header, ...chunks]);
 }
 
-// ---- main -----------------------------------------------------------------
-
 async function build() {
   const { app } = electron;
-  // Offscreen frames follow the display's scale factor otherwise, and a 2x
-  // display would hand back a 32px bitmap for the 16px frame.
   app.commandLine.appendSwitch("force-device-scale-factor", "1");
   await app.whenReady();
-  // Each frame gets a window of its own and closes it; without this, Electron
-  // takes the first close for the last one and quits the script mid-way.
   app.on("window-all-closed", () => {});
 
   await mkdir(outDir, { recursive: true });
@@ -321,8 +254,6 @@ async function build() {
   await writeFile(path.join(outDir, "phoebe.svg"), svg);
   const mark = buildMarkSvg(centred, TILE);
   await writeFile(path.join(outDir, "phoebe-mark.svg"), mark);
-  // The console's copy, beside the wordmark at the head of the rail (rail.tsx).
-  // Under src/ so Vite bundles it, since the console cannot import from here.
   await writeFile(path.join(consoleAssetsDir, "phoebe-mark.svg"), mark);
   await writeFile(path.join(outDir, "phoebe-mono.svg"), buildMarkSvg(centred, "#000"));
 
@@ -339,8 +270,6 @@ async function build() {
     packIcns([16, 32, 64, 128, 256, 512].map((s) => [s, pngs.get(s)])),
   );
 
-  // The console's favicon set. Vite copies public/ to the bundle root, and the
-  // companion serves it from there over the console scheme.
   await writeFile(path.join(consolePublicDir, "favicon.svg"), svg);
   await writeFile(path.join(consolePublicDir, "favicon-32.png"), pngs.get(32));
   await writeFile(path.join(consolePublicDir, "apple-touch-icon.png"), pngs.get(180));
@@ -355,7 +284,6 @@ if (process.versions.electron && typeof electron !== "string") {
     electron.app.exit(1);
   });
 } else {
-  // Under Node, `electron` resolves to the path of the binary. Relaunch inside it.
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const child = spawn(electron, [fileURLToPath(import.meta.url)], { stdio: "inherit", env });

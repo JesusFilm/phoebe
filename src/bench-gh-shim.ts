@@ -1,22 +1,3 @@
-// The `gh` a bench trial sees (#940; spec #925). `bench run` puts a `gh` on the
-// trial's PATH that runs this file, so the agent and the prompt's `!` expansions
-// can call `gh` as they do in production, and nothing they do reaches GitHub:
-//
-//   - reads of the fixture's issue are served from the suite's snapshot, so the
-//     agent sees the issue as it stood when Phoebe's PR opened
-//   - writes (`pr create`, `issue comment`, `api -X POST`, …) are appended to
-//     the trial's would-have file and answered with a plausible success, so the
-//     agent carries on the way it would have
-//   - every other read answers the way an empty repository would, or fails
-//     with a message saying the trial is offline
-//
-// The trial's environment holds no GitHub credential, so even a call that
-// slipped past this file to the real `gh` could not authenticate.
-//
-// Run as `node bench-gh-shim.ts <stateDir> <gh argv…>`. `<stateDir>` holds the
-// snapshot `bench run` wrote and receives the would-have lines. Imports nothing
-// from the engine but types, so a call costs one Node start.
-
 import { spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -55,7 +36,6 @@ export type GhShimIo = {
   jq: (json: string, filter: string) => { stdout: string; code: number } | null;
 };
 
-/** Subcommands that write, by group. Everything here is recorded and answered. */
 const WRITES: Record<string, ReadonlySet<string>> = {
   issue: new Set([
     "comment",
@@ -94,7 +74,6 @@ const WRITES: Record<string, ReadonlySet<string>> = {
   cache: new Set(["delete"]),
 };
 
-/** Reads that answer as an empty repository would: nothing open, nothing found. */
 const EMPTY_LISTS: Record<string, ReadonlySet<string>> = {
   issue: new Set(["list"]),
   pr: new Set(["list"]),
@@ -104,7 +83,6 @@ const EMPTY_LISTS: Record<string, ReadonlySet<string>> = {
   search: new Set(["issues", "prs", "code", "commits", "repos"]),
 };
 
-/** Flags that take a value, so the parser does not read the value as a positional. */
 const VALUE_FLAGS = new Set([
   "-R",
   "--repo",
@@ -194,25 +172,21 @@ function flagValues(parsed: ParsedGh, ...names: string[]): string[] {
   return names.flatMap((name) => parsed.flags.get(name) ?? []);
 }
 
-/** The issue number a `gh issue view` argument names: `12`, `#12`, or an issue URL. */
 function issueArg(arg: string | undefined): number | null {
   if (arg === undefined) return null;
   const match = /^#?(\d+)$/.exec(arg) ?? /\/(?:issues|pull)\/(\d+)(?:[/?#].*)?$/.exec(arg);
   return match === null ? null : Number(match[1]);
 }
 
-/** The `owner/repo` an issue URL names, or null for a bare number. */
 function urlRepo(arg: string | undefined): string | null {
   const match = /^https?:\/\/github\.com\/([^/]+\/[^/]+)\/(?:issues|pull)\/\d+/.exec(arg ?? "");
   return match === null ? null : match[1]!;
 }
 
-/** Whether an argument is a URL rather than a bare number. */
 function isUrl(arg: string | undefined): boolean {
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(arg ?? "");
 }
 
-/** `-R` values come as `owner/repo` or `HOST/owner/repo`; only github.com is the snapshot's host. */
 function repoSlug(value: string): string | null {
   const parts = value.split("/");
   if (parts.length === 2) return value;
@@ -221,7 +195,6 @@ function repoSlug(value: string): string | null {
   return null;
 }
 
-/** Whether `-R`/`--repo` and an issue URL, when given, name the snapshot's repository. */
 function namesSnapshotRepo(parsed: ParsedGh, snapshot: GhShimSnapshot): boolean {
   const arg = parsed.positionals[2];
   if (isUrl(arg) && urlRepo(arg) === null) return false;
@@ -237,7 +210,6 @@ function issueUrl(snapshot: GhShimSnapshot, number: number): string {
   return `https://github.com/${snapshot.repo}/issues/${number}`;
 }
 
-/** The fixture's issue as `gh issue view --json` names its fields. */
 function issueJson(snapshot: GhShimSnapshot): Record<string, unknown> {
   const { issue } = snapshot.fixture;
   return {
@@ -267,7 +239,6 @@ function pick(object: Record<string, unknown>, fields: string): Record<string, u
   return out;
 }
 
-/** `--json`/`--jq` output, the way gh prints it. */
 function jsonOutput(value: unknown, parsed: ParsedGh, io: GhShimIo): GhShimAnswer {
   const json = JSON.stringify(value);
   const filter = flag(parsed, "--jq", "-q");
@@ -324,7 +295,6 @@ function notFoundIssue(number: number): GhShimAnswer {
   };
 }
 
-/** The text a write's body file held, read now: the file may be gone by the time anyone reads the record. */
 function bodyFileOf(parsed: ParsedGh, group: string, io: GhShimIo): string | undefined {
   const paths: string[] = [];
   if (group === "api") {
@@ -345,7 +315,6 @@ function bodyFileOf(parsed: ParsedGh, group: string, io: GhShimIo): string | und
   return text.length > BODY_FILE_MAX ? text.slice(0, BODY_FILE_MAX) : text;
 }
 
-/** What a write prints on success, so an agent reading the output carries on. */
 function writeOutput(
   snapshot: GhShimSnapshot,
   group: string,
@@ -382,7 +351,6 @@ function record(
   };
 }
 
-/** `gh api`: a write when it says so or carries fields, as gh itself decides. */
 function answerApi(
   argv: readonly string[],
   parsed: ParsedGh,
@@ -509,10 +477,6 @@ function systemJq(json: string, filter: string): { stdout: string; code: number 
   return { stdout: ran.stdout, code: ran.status ?? 1 };
 }
 
-/**
- * The first `BODY_FILE_MAX` bytes of a file, never the whole of it. A stream
- * (`drain`) is read to its end with the rest dropped, so the writer can finish.
- */
 function readPrefix(path: string, drain: boolean): string | null {
   let fd: number;
   try {

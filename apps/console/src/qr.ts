@@ -1,21 +1,8 @@
-// A QR encoder for one thing: the pairing link, drawn on the install tab so a
-// phone can scan it (map #690, #695). Byte mode, error-correction level L,
-// versions 1 to 10, all eight masks scored — the standard's own algorithm, kept
-// small because it has one caller and one input shape. No dependency: the
-// console ships nothing it does not have to.
-//
-// The output is a matrix of booleans; `qrSvg` draws it. Anything over 271
-// bytes is refused rather than cut, since a link cut short is a link that
-// pairs nothing.
-
-/** Byte-mode capacity at level L, by version. */
 const CAPACITY = [0, 17, 32, 53, 78, 106, 134, 154, 192, 230, 271] as const;
 
-/** Error-correction codewords per block and blocks per version, level L. */
 const EC_PER_BLOCK = [0, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18] as const;
 const BLOCKS = [0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4] as const;
 
-/** Alignment pattern centres, by version. */
 const ALIGNMENT: readonly (readonly number[])[] = [
   [],
   [],
@@ -30,7 +17,6 @@ const ALIGNMENT: readonly (readonly number[])[] = [
   [6, 28, 52],
 ];
 
-/** Total codewords a version holds, from its size and function patterns. */
 function totalCodewords(version: number): number {
   const size = version * 4 + 17;
   let modules = size * size - 3 * 64 - 2 * (size - 16) - 31;
@@ -39,8 +25,6 @@ function totalCodewords(version: number): number {
   if (version >= 7) modules -= 36;
   return Math.floor(modules / 8);
 }
-
-// ── GF(256) with the QR polynomial ────────────────────────────────────────
 
 const EXP = new Uint8Array(512);
 const LOG = new Uint8Array(256);
@@ -60,7 +44,6 @@ export function gfMultiply(a: number, b: number): number {
   return EXP[LOG[a]! + LOG[b]!]!;
 }
 
-/** The generator polynomial for `degree` error-correction codewords. */
 function generator(degree: number): number[] {
   let poly = [1];
   for (let i = 0; i < degree; i++) {
@@ -89,8 +72,6 @@ export function rsRemainder(data: readonly number[], degree: number): number[] {
   return remainder;
 }
 
-// ── the symbol ────────────────────────────────────────────────────────────
-
 export type QrMatrix = { size: number; modules: boolean[][]; version: number; mask: number };
 
 /** The smallest version that holds `bytes`, or null past the last one. */
@@ -101,7 +82,6 @@ export function versionFor(length: number): number | null {
   return null;
 }
 
-/** The data codewords: mode, count, the bytes, the terminator, padding. */
 function dataCodewords(bytes: Uint8Array, version: number): number[] {
   const bits: number[] = [];
   const push = (value: number, width: number): void => {
@@ -121,7 +101,6 @@ function dataCodewords(bytes: Uint8Array, version: number): number[] {
   return words;
 }
 
-/** Data split into blocks, each with its error correction, then interleaved. */
 function interleave(data: readonly number[], version: number): number[] {
   const blocks = BLOCKS[version]!;
   const ecLength = EC_PER_BLOCK[version]!;
@@ -182,7 +161,6 @@ function alignment(grid: Grid, cx: number, cy: number): void {
   }
 }
 
-/** Every function pattern, and the room reserved for format and version bits. */
 function functionPatterns(grid: Grid, version: number): void {
   const { size } = grid;
   for (let i = 0; i < size; i++) {
@@ -202,8 +180,6 @@ function functionPatterns(grid: Grid, version: number): void {
       if (!corner) alignment(grid, cx, cy);
     }
   }
-  // Format bits, written for real once the mask is chosen; reserved now. Row
-  // and column 6 are the timing patterns' and stay theirs.
   for (let i = 0; i < 8; i++) {
     if (i !== 6) {
       set(grid, 8, i, false);
@@ -222,7 +198,6 @@ function functionPatterns(grid: Grid, version: number): void {
   }
 }
 
-/** The BCH remainder the format and version bits carry. */
 function bch(value: number, poly: number): number {
   let remainder = value;
   const degree = Math.floor(Math.log2(poly));
@@ -269,7 +244,6 @@ function writeVersion(grid: Grid, version: number): void {
   }
 }
 
-/** The codewords, zig-zagged into every module no function pattern holds. */
 function writeData(grid: Grid, codewords: readonly number[]): void {
   const { size } = grid;
   let bit = 0;
@@ -318,7 +292,6 @@ function applyMask(grid: Grid, mask: number): void {
   }
 }
 
-/** The standard's four penalties, so the mask chosen is the one a reader likes. */
 function penalty(grid: Grid): number {
   const { size, modules } = grid;
   let score = 0;

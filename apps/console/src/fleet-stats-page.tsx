@@ -1,10 +1,3 @@
-// The rail's stats button and the fleet stats page it opens (#933). Variant D
-// of the #919 prototype: a chart icon beside the settings gear that shows
-// totals across every deployment on a timed hover, and a page in the main pane
-// on click.
-//
-// What is added up and how is fleet-stats.ts. This file draws it.
-
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChartNoAxesColumn } from "lucide-react";
 import type { HistoryRecord, HistoryWindow } from "phoebe-agent/contracts";
@@ -73,8 +66,6 @@ function RangeToggle({
     </div>
   );
 }
-
-// ───────────────────────────── the button ─────────────────────────────
 
 /**
  * The chart icon at the rail's foot, in the gear's 28 px box. Resting on it
@@ -148,7 +139,6 @@ export function StatsButton({
   );
 }
 
-/** The four figures, the card's and the page's. API spend and the estimate side by side, never summed. */
 function Headline({
   deployments,
   range,
@@ -211,7 +201,6 @@ function OutcomeLine({ window }: { window: HistoryWindow }) {
   return <>{parts.length === 0 ? "every unit completed" : parts.join(" · ")}</>;
 }
 
-/** One row per deployment: its own figures, or why it is not in the totals. */
 function DeploymentRows({
   deployments,
   range,
@@ -295,20 +284,12 @@ function Unfinished({ count }: { count: number }) {
   return count === 0 ? <>0</> : <span className="chip fail">{count}</span>;
 }
 
-// ───────────────────────────── the page ─────────────────────────────
-
-/** What reading one deployment's records for the window came to. */
 type RecordsState =
   | { kind: "reading" }
   | { kind: "read"; records: HistoryRecord[]; capped: boolean }
   | { kind: "too-old" }
   | { kind: "failed"; message: string };
 
-/**
- * Every deployment's records for the window, read once per range and set of
- * deployments. Only deployments that report a summary are asked: one that is
- * too old has no history to read.
- */
 function useWindowRecords(
   deployments: readonly StatsDeployment[],
   readerOf: (arm: StatsArm) => HistoryReader | null,
@@ -378,7 +359,6 @@ export function FleetStatsPage({
   now,
 }: {
   deployments: readonly StatsDeployment[];
-  /** How to read one deployment's history; null when this console cannot. */
   readerOf: (arm: StatsArm) => HistoryReader | null;
   now: Date;
 }) {
@@ -549,11 +529,6 @@ export function FleetStatsPage({
   );
 }
 
-/**
- * Every deployment's spend limits over the window on show, each beside its
- * figure, and every pipeline a ceiling holds whatever its window (#991).
- * Nothing at all when no deployment sets a limit.
- */
 function FleetSpendLimits({
   deployments,
   range,
@@ -596,7 +571,6 @@ function FleetSpendLimits({
   );
 }
 
-/** A model's cost by basis: never one figure made of both. */
 function ModelCost({ api, estimate }: { api: number; estimate: number }) {
   if (api === 0 && estimate === 0) return <span className="muted">tokens only</span>;
   return (
@@ -612,7 +586,6 @@ function ModelCost({ api, estimate }: { api: number; estimate: number }) {
   );
 }
 
-/** Seven columns, one per day, completed units under the ones that did not complete. */
 function DayChart({ records, now }: { records: readonly HistoryRecord[]; now: Date }) {
   const days = unitsPerDay(records, now);
   const most = Math.max(1, ...days.map((day) => day.completed + day.didNotComplete));

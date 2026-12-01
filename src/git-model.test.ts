@@ -1,13 +1,3 @@
-// Exercises the origin-hub git model against a real temp repo standing in for
-// the container's /data/repo clone.
-//
-// No git *transport* runs live here (clone, fetch, push): on Git for Windows
-// every local-path transport spawns MSYS sh for the pack handshake, and that
-// sh dies with a cygwin shared-memory error under the vp task runner's
-// process tree. The temp repo gets its `origin/main` ref written directly,
-// worktree/commit operations run against real git, and transport commands are
-// asserted through the injectable GitRunner seam.
-
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,7 +42,6 @@ const IDENTITY = [
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", [...IDENTITY, ...args], { cwd, encoding: "utf8" });
 
-/** Same shape as the production default runner, with test identity config. */
 const testGit: GitRunner = (args, opts) =>
   execFileSync("git", [...IDENTITY, ...args], {
     encoding: "utf8",
@@ -60,7 +49,6 @@ const testGit: GitRunner = (args, opts) =>
     ...(opts?.stdio ? { stdio: opts.stdio } : {}),
   }) as unknown as string;
 
-/** Records invocations instead of running them. */
 function spyGit(): { runner: GitRunner; calls: Array<{ args: string[]; cwd?: string }> } {
   const calls: Array<{ args: string[]; cwd?: string }> = [];
   return {
@@ -85,8 +73,6 @@ beforeAll(() => {
   writeFileSync(join(repoDir, "README.md"), "seed\n");
   git(repoDir, "add", ".");
   git(repoDir, "commit", "-m", "seed");
-  // Write the remote-tracking ref directly instead of fetching over a live
-  // transport (see the header comment).
   git(repoDir, "update-ref", "refs/remotes/origin/main", "HEAD");
 });
 
@@ -120,8 +106,6 @@ describe("git model", () => {
     expect(existsSync(worktreeDir)).toBe(false);
   });
 
-  // The read-only workspace (#397). Detachment is the don't-push contract in
-  // full: no ref to push, and none created in the clone either.
   test("detached worktree checks out the ref on no branch and creates no ref", () => {
     const worktreeDir = join(worktreesDir, "readonly", "auditor");
     const refsBefore = git(repoDir, "for-each-ref", "--format=%(refname)").trim();
@@ -146,8 +130,6 @@ describe("git model", () => {
     writeFileSync(join(worktreeDir, "README.md"), "and edited here\n");
     expect(dirtyFileCount(worktreeDir, testGit)).toBe(2);
 
-    // Committing hides the change from `git status`, which is why the boundary
-    // check asks `commitCount` as well.
     git(worktreeDir, "add", ".");
     git(worktreeDir, "commit", "-m", "work with nowhere to go");
     expect(dirtyFileCount(worktreeDir, testGit)).toBe(0);
@@ -156,10 +138,7 @@ describe("git model", () => {
     removeWorktree(repoDir, worktreeDir, testGit);
   });
 
-  // #1024: the local branch is shared scratch, not the PR. Whatever it points
-  // at, the worktree starts at origin's tip for the branch.
   describe("existing-branch worktree starts at origin/<branch>", () => {
-    /** A commit on its own branch, published as `origin/<branch>`; returns its SHA. */
     function publishBranch(branch: string): string {
       const scratch = join(worktreesDir, "publish-scratch");
       git(repoDir, "worktree", "add", "--detach", scratch, "origin/main");
@@ -175,7 +154,6 @@ describe("git model", () => {
     test("when an issue kind reset the local branch to the default branch", () => {
       const branch = asBranchRef("agent/issue-30");
       const prHead = publishBranch(branch);
-      // What an issue kind's `-B <branch> … origin/main` leaves behind.
       git(repoDir, "branch", "-f", branch, "origin/main");
 
       const worktreeDir = worktreeDirForBranch(worktreesDir, branch);
@@ -239,7 +217,6 @@ describe("git model", () => {
       return "https://example.com/repo.git\n";
     };
     ensureClone({ repoUrl: "https://example.com/repo.git", repoDir }, runner);
-    // Only the origin check runs — no clone, no fetch.
     expect(calls).toEqual([{ args: ["config", "--get", "remote.origin.url"], cwd: repoDir }]);
   });
 
@@ -251,10 +228,6 @@ describe("git model", () => {
   });
 
   test("ensureClone refuses an existing clone with no configured origin", () => {
-    // `repoDir` has `.git` but no `remote.origin.url` (beforeAll only writes the
-    // tracking ref). The real runner's `git config --get` exits non-zero here, so
-    // this proves the missing-origin lookup routes through the refusal path
-    // instead of surfacing a raw `Command failed`.
     expect(() =>
       ensureClone({ repoUrl: "https://example.com/repo.git", repoDir }, testGit),
     ).toThrow(/Refusing to work a foreign clone/);
@@ -286,8 +259,6 @@ describe("git model", () => {
     ]);
   });
 
-  // Pruned, so a branch origin deleted leaves no remote-tracking ref behind for a
-  // lease to be built from (#1010).
   test("fetchOrigin fetches in the clone, pruning deleted branches", () => {
     const { runner, calls } = spyGit();
     fetchOrigin("/data/repo", runner);
@@ -300,7 +271,6 @@ describe("git model", () => {
     git(repoDir, "update-ref", "refs/remotes/origin/phoebe/nested/below", main);
     try {
       expect(originBranchSha(repoDir, asBranchRef("phoebe/nested/below"), testGit)).toBe(main);
-      // `phoebe/nested` is only a prefix of a ref here, not a branch.
       expect(() => originBranchSha(repoDir, asBranchRef("phoebe/nested"), testGit)).toThrow(
         BranchNotOnOriginError,
       );
@@ -318,8 +288,6 @@ describe("appendTrailerToCommits", () => {
   let localGit: GitRunner;
 
   beforeAll(() => {
-    // The rebase `--exec` step spawns its own `git commit`, which sees repo
-    // config but not the `-c` identity flags on the outer runner.
     git(repoDir, "config", "user.name", "test");
     git(repoDir, "config", "user.email", "test@example.com");
     git(repoDir, "config", "commit.gpgsign", "false");
@@ -430,8 +398,6 @@ describe("appendTrailerToCommits", () => {
     const headBefore = git(worktreeDir, "rev-parse", "HEAD");
     const failingRebase: GitRunner = (args, opts) => {
       if (args[0] === "rebase" && args.includes("--exec")) {
-        // Simulate the exec step dying: start the real rebase with a failing
-        // command so git leaves the worktree mid-rebase, then surface the throw.
         return localGit(
           ["rebase", "--exec", "false", ...args.slice(args.indexOf("--exec") + 2)],
           opts,
@@ -483,17 +449,8 @@ describe("fetchOrigin retry", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// The worktree lease (#418)
-// ---------------------------------------------------------------------------
-//
-// Against real git, because the lease *is* git's behaviour: a locked tree
-// refusing `remove --force` is the enforcement, not a convention layered over
-// it. Verified on 2.39 and 2.54 alike.
-
 describe("the worktree lease", () => {
   const leaseBranch = asBranchRef("agent/leased");
-  /** One unit's owner, as `unitOwner` composes it (#423). */
   const OWNER = "work#issues:issue%3A7";
   let leased: string;
 
@@ -514,8 +471,6 @@ describe("the worktree lease", () => {
     expect(worktreeLease(repoDir, leased, testGit)).toEqual({ locked: false, holder: null });
   });
 
-  // The holder is the whole owner — pipeline *and* unit (#423) — because the caller
-  // is one unit asking whether the tree it wants is its own.
   test("a lock names the unit that took it", () => {
     lockWorktree(repoDir, leased, formatLeaseReason({ owner: OWNER, pid: 4242 }), testGit);
     expect(worktreeLease(repoDir, leased, testGit)).toEqual({ locked: true, holder: OWNER });
@@ -526,8 +481,6 @@ describe("the worktree lease", () => {
     expect(entry?.reason).toBe(`pipeline=${OWNER} pid=4242`);
   });
 
-  // The hazard the lease exists for: the old teardown fell back to a recursive
-  // delete when git refused, which would take a sibling's live tree apart.
   test("removeWorktree throws on a leased tree rather than deleting it", () => {
     expect(() => removeWorktree(repoDir, leased, testGit)).toThrow(WorktreeLeasedError);
     expect(existsSync(leased)).toBe(true);
@@ -558,7 +511,6 @@ describe("the worktree lease", () => {
     expect(() => unlockWorktree(repoDir, leased, testGit)).not.toThrow();
   });
 
-  // The path git prints is its own; a caller's may be a symlink or unnormalized.
   test("an unregistered path reports no lease", () => {
     expect(worktreeLease(repoDir, join(worktreesDir, "never-existed"), testGit)).toEqual({
       locked: false,
@@ -576,9 +528,6 @@ describe("the worktree lease", () => {
   });
 });
 
-// Attributable git output (#423). The wrapper's job is to turn the calls that
-// used to inherit the engine's terminal into calls whose every line comes back
-// through a callback, so a concurrent pipeline can stamp each with its unit.
 describe("withOutputPrefix", () => {
   test("a call that would have inherited comes back line by line instead", () => {
     const lines: string[] = [];
@@ -587,8 +536,6 @@ describe("withOutputPrefix", () => {
     );
     const tree = join(worktreesDir, "echoed");
 
-    // `worktree add` says what it did on stderr — the stream a piped runner
-    // would drop if it kept only stdout.
     runner(["worktree", "add", "-B", "agent/echoed", tree, "origin/main"], {
       cwd: repoDir,
       stdio: "inherit",
@@ -615,8 +562,6 @@ describe("withOutputPrefix", () => {
     expect(lines.length).toBeGreaterThan(0);
   });
 
-  // Only the inheriting calls change. A caller that asked for stdout, or asked
-  // for silence, gets exactly what it asked for.
   test("calls that capture or discard pass through untouched", () => {
     const lines: string[] = [];
     const spy = spyGit();

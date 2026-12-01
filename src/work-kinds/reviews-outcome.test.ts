@@ -1,9 +1,3 @@
-// What the reviews kind records once its agent has run (#816). The agent ends
-// with a summary comment: the success heading for a clean run, the failure
-// heading when it got stuck. The handled watermark is posted either way; only a
-// failed run carries the visible failure note, so a stuck run that still pushed
-// something must not be recorded as clean.
-
 import { describe, expect, test } from "vite-plus/test";
 import { asBranchRef, asPrNumber, asSha } from "../branded.ts";
 import { REVIEWS_FAILURE_HEADING, resolveConfig } from "../config-schema.ts";

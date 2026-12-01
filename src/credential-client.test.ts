@@ -1,6 +1,3 @@
-// Engine credential-client tests (#211): request/answer/blocked/disconnect over
-// a mock IPC channel, and the standalone (no-channel) path.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   BrokerDisconnectedError,
@@ -48,13 +45,9 @@ describe("createCredentialClient", () => {
     const send = (): void => {};
     const on = (_e: string, _l: (m: unknown) => void): void => {};
     const off = (_e: string, _l: (m: unknown) => void): void => {};
-    // Neither listener provided.
     expect(createCredentialClient({ send, connected: true })).toBeNull();
-    // Only on provided, off absent.
     expect(createCredentialClient({ send, connected: true, on })).toBeNull();
-    // Only off provided, on absent.
     expect(createCredentialClient({ send, connected: true, off })).toBeNull();
-    // Both provided — should succeed.
     expect(createCredentialClient({ send, connected: true, on, off })).not.toBeNull();
   });
 
@@ -108,7 +101,6 @@ describe("createCredentialClient", () => {
     const pending = client.requestLease(120_000);
     channel.emitDisconnect();
     await expect(pending).rejects.toBeInstanceOf(BrokerDisconnectedError);
-    // Cleaned up — no leaked listeners.
     expect(channel.listenerCount()).toBe(0);
   });
 
@@ -141,7 +133,7 @@ describe("createCredentialClient", () => {
     });
     channel.emit({ type: "something-else" });
     channel.emit("not even an object");
-    channel.emit({ type: CREDENTIAL_REQUEST }); // own request type — should be ignored
+    channel.emit({ type: CREDENTIAL_REQUEST });
     await Promise.resolve();
     expect(resolved).toBe(false);
     channel.emit({ type: CREDENTIAL_ANSWER, token: "ghs_y" });

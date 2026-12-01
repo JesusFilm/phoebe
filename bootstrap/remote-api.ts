@@ -1,43 +1,3 @@
-// The deployment API (map #690; decided in #694, #696 and #698): what a paired
-// device reaches over Tailscale, served by the bootstrapper itself on
-// `node:http` with no new dependency.
-//
-// **Where it listens is the arm's business, not this file's.** On the sidecar
-// arm it is a Unix socket Serve proxies to, never a TCP port — in userspace
-// mode netstack forwards an unserved tailnet port to loopback, so a loopback
-// listener would answer every tailnet device around Serve. On the host arm it
-// is TCP 7463 on every interface of the *container's own* network namespace —
-// Docker forwards a published port to the container's address, never to its
-// loopback, so a loopback bind there would answer nothing. What makes it
-// loopback-only is the overlay, which publishes it as `127.0.0.1:<port>` on
-// the host and nowhere else; the machine's own Tailscale serves that. `listen`
-// takes the arm; everything else here is the same.
-//
-// **Bearer only.** No route reads a cookie; `Origin` and `Sec-Fetch-Site` are
-// ignored, since no page on this origin exists to be attacked through. The
-// gate hashes the token and looks it up in the sessions store; missing,
-// malformed, unknown, revoked or expired is one 401 with the reason, and the
-// right token on the wrong scope is a 403 naming what it needs.
-//
-// **The deployment serves no console.** `GET /` is one plain-text line saying
-// what this is; `/pair` is the same line as a 404, because the pairing link's
-// fragment never reaches a server and there is nothing to run on it. Everything
-// else not under `/api` is 404.
-//
-// **The streams are the only push.** `GET /api/events` opens with the latest
-// report, then one per change, with a comment every 25 s so a reader can tell a
-// quiet deployment from a dead socket. No `alert` event: the companion holds
-// the clocks. No replay: a client that missed something reads `/api/report`.
-// `GET /api/logs` is the same shape for the container's output: the lines the
-// bootstrapper holds, then one per line printed, every one redacted before it
-// leaves (redact-output.ts). Sixteen streams at most across both; a revoked
-// session's streams close at the moment of revoke.
-//
-// **The operate bodies are each verb's own input.** No `by`, no envelope, no
-// fingerprint of the deployment: the URL names the deployment, and `by` is
-// stamped here from the session — `pairedAs` when Tailscale supplied one,
-// otherwise `device:<label>`. A body that carries `by` is a 400.
-
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { chmodSync, existsSync, rmSync } from "node:fs";
 import type { ConfigEdit, ConfigEditValue, EditReceipt } from "../src/contracts/config-edit.ts";
@@ -179,10 +139,8 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
   const maxStreams = deps.maxStreams ?? MAX_STREAMS;
   const newId = deps.newId ?? (() => `req_${Math.random().toString(36).slice(2, 12)}`);
 
-  /** Open streams, each tagged with its session so a revoke can find them. */
   const streams = new Map<ServerResponse, { sessionId: string; close: () => void }>();
 
-  /** The pair budget: rejection stamps in the last minute, and when the lid went on. */
   let rejections: number[] = [];
   let lidUntil = 0;
   const trimRejections = (): void => {
@@ -234,16 +192,12 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
     }
     const parsed = parsePairBody(body);
     if (parsed === null) {
-      // A malformed body tells a guesser nothing about codes, so it is its own
-      // error and ticks no budget.
       json(response, 400, { error: "bad-request" });
       return;
     }
     const normalized = normalizeCode(parsed.code);
     const spent = normalized === null ? null : deps.pending.spend(hashCode(normalized), now());
     if (spent === null) {
-      // Unknown, spent and expired are one answer: a guesser learns nothing
-      // about whether a code existed.
       rejectPair();
       json(response, 400, { error: "code-rejected" });
       return;
@@ -289,8 +243,6 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
       if (latest === null) return;
       response.write(`event: report\ndata: ${JSON.stringify(latest)}\n\n`);
     };
-    // The first event is the latest report: a client reads nothing else on
-    // connect, and a reconnect after an outage lands on today's report.
     response.write(": connected\n\n");
     send();
     const unsubscribe = deps.onReport(send);
@@ -310,12 +262,6 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
     response.on("close", close);
   }
 
-  /**
-   * The output stream: the backlog first, so a pane opens full, then a line
-   * per line. Counted with the report streams, and closed with them on a
-   * revoke, because to the cap and to the session they are the same thing: an
-   * open socket this bearer holds.
-   */
   function logsStream(
     request: IncomingMessage,
     response: ServerResponse,
@@ -355,7 +301,6 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
     response.on("close", close);
   }
 
-  /** Stop or start the fleet. The body is empty; `by` is the session's. */
   async function fleetVerb(
     request: IncomingMessage,
     response: ServerResponse,
@@ -385,7 +330,6 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
     json(response, 200, answer);
   }
 
-  /** Start an observer run. The body is `{ tenant?, lookback? }`; `by` is the session's. */
   async function observe(
     request: IncomingMessage,
     response: ServerResponse,
@@ -509,8 +453,6 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
     } catch (error) {
       answer = { outcome: "refused", tenant, key, detail: messageOf(error) };
     }
-    // The key and the outcome, never the value: this line is the whole of what
-    // the log carries about a secret.
     log(
       `[phoebe] remote: ${caller.by} ${value === null ? "cleared" : "set"} ${key} for ${tenant} — ${answer.outcome}.`,
     );
@@ -536,9 +478,6 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
       return json(response, 200, deps.descriptor());
     }
     if (!path.startsWith("/api/")) {
-      // One line, whatever was asked for: a tapped link lands somewhere that
-      // says what it is. `/pair` is the pairing link's path; the fragment that
-      // matters never reached us.
       return text(response, path === "/" ? 200 : 404, landingLine(name));
     }
 
@@ -565,7 +504,6 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
         return json(response, 200, { id, label, scopes, issuedAt, expiresAt });
       }
       if (method === "DELETE") {
-        // Idempotent: a second sign-out finds nothing and still says 204.
         deps.sessions.revoke(caller.row.id, new Date(now()));
         closeStreams(caller.row.id);
         log(`[phoebe] remote: session revoked by ${caller.by} (signed out).`);
@@ -652,8 +590,6 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
   }
 
   function closeStreams(sessionId: string): void {
-    // Deleting from a Map mid-iteration is defined: a closed stream drops
-    // itself and the walk carries on.
     for (const entry of streams.values()) {
       if (entry.sessionId === sessionId) entry.close();
     }
@@ -668,22 +604,16 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
         httpServer.on("error", reject);
         if (target.arm === "sidecar") {
           const socketPath = target.socketPath ?? API_SOCKET_PATH;
-          // A socket file an earlier process left is an address in use.
           if (existsSync(socketPath)) rmSync(socketPath, { force: true });
           httpServer.listen(socketPath, () => {
             try {
-              // Serve connects as the sidecar's uid; the group is the shared tmpfs's.
               chmodSync(socketPath, 0o660);
-            } catch {
-              // The mode is a courtesy on a tmpfs already owned by this uid.
-            }
+            } catch {}
             resolve({ where: socketPath });
           });
           return;
         }
         const port = target.port ?? REMOTE_CONTAINER_PORT;
-        // All of the container's interfaces (see the header): the overlay's
-        // `127.0.0.1:` publish is the loopback-only part, on the host side.
         httpServer.listen(port, "0.0.0.0", () => {
           const bound = httpServer.address();
           const actual = typeof bound === "object" && bound !== null ? bound.port : port;
@@ -707,8 +637,6 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
     },
   };
 }
-
-// ───────────────────────────── bodies and answers ─────────────────────────────
 
 /** The pair body, checked: a code and a client that says what it is. */
 export function parsePairBody(
@@ -752,10 +680,6 @@ export function parseConfigSet(
   return { id, path, value: value as ConfigEditValue, fingerprint };
 }
 
-/**
- * The refusal this file writes itself when there is no pen or the pen threw:
- * `unwritable`, with the manual edit, as every refusal carries (#503).
- */
 function refusal(edit: ConfigEdit, why: string, at: number): EditReceipt {
   const file = "phoebe.config.ts";
   return {

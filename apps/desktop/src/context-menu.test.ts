@@ -2,7 +2,6 @@ import { describe, expect, test } from "vite-plus/test";
 import type { ContextMenuChoice } from "phoebe-agent/contracts";
 import { contextMenuTemplate } from "./context-menu.ts";
 
-/** The items, with each one's click pressed, as labels and what pressing chose. */
 function pressed(template: ReturnType<typeof contextMenuTemplate>, chosen: ContextMenuChoice[]) {
   return template.map((item) => {
     if (item.type === "separator") return "—";

@@ -1,7 +1,3 @@
-// The `skill-updates` kind's options block (#877), validated once at
-// registration so a bad block fails the pipeline list rather than a scan.
-// Everything has a default; an empty block, or none, is a working kind.
-
 import {
   everyMs,
   everyPeriod,

@@ -1,10 +1,3 @@
-// The triage contract (#472): the agent writes `triage.json` to scratch and the
-// kind files from it. The symptom block is rendered by the kind from Sentry
-// data, so it cannot be hallucinated; the agent supplies the located cause,
-// the change, the test and, for a not-ready verdict, the open question. Two
-// outcomes and never none: every successful run files an issue, because the
-// issue is the watermark.
-
 import type { SentryEvent, SentryGroup } from "./adapter.ts";
 import type { SentryKindOptions } from "./options.ts";
 import { renderMarker } from "./watermark.ts";
@@ -72,9 +65,6 @@ export function parseTriageDraft(text: string): ParsedTriage {
     if (typeof duplicateOf === "number" && Number.isInteger(duplicateOf) && duplicateOf > 0) {
       draft.duplicateOf = duplicateOf;
     } else {
-      // The agent meant "a human already filed this" and got the number wrong.
-      // The claim still stands, so the verdict cannot be ready; the number is
-      // dropped and the open question says why.
       draft.verdict = "not-ready";
       draft.openQuestion =
         `The triage named a duplicate but not as an issue number (${JSON.stringify(duplicateOf)}); ` +
@@ -82,7 +72,6 @@ export function parseTriageDraft(text: string): ParsedTriage {
         (draft.openQuestion !== undefined ? `\n\n${draft.openQuestion}` : "");
     }
   }
-  // A duplicate is never ready: the human merges or closes it (#472).
   if (draft.duplicateOf !== undefined) draft.verdict = "not-ready";
   return { ok: true, draft };
 }
@@ -106,8 +95,6 @@ const MAX_FRAMES = 10;
 
 function renderFrames(event: SentryEvent): string {
   if (event.frames.length === 0) return "_No stack frames on the latest event._";
-  // Innermost first: the throw site is what a reader wants at the top, and
-  // in-app frames before vendored ones, since those are where the cause lives.
   const ordered = [...event.frames].reverse();
   const inApp = ordered.filter((frame) => frame.inApp);
   const shown = (inApp.length > 0 ? inApp : ordered).slice(0, MAX_FRAMES);

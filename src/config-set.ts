@@ -1,30 +1,3 @@
-// `phoebe config set <path> <value>` — the write half of `phoebe config` (#536;
-// decision #503).
-//
-// One verb, three callers. An operator types it at a shell; the relay hands the
-// same `{ path, value }` to the same writer (src/config-edit.ts) from a message;
-// the companion calls {@link runConfigSet} in its main process for an install on
-// this machine (#557). Nothing about the edit changes between the three — only
-// where the fingerprint came from, whether there is a supervisor loop in this
-// process to nudge, and whether there is a ledger volume to keep a record on.
-//
-// The command also carries the validation half the bootstrapper spawns:
-// `--validate` loads the config through the engine's own loader, applies the
-// patch to what it loaded, and prints a verdict without touching the disk. That
-// is what makes "validated in the running engine's loader" literally true — the
-// bootstrapper asks the materialized checkout the question, exactly as it asks
-// that checkout for a tenant's pipelines and its effective config, so a
-// deployment pinned to an older engine validates against the loader it is
-// actually running.
-//
-// The patch is applied to the *loaded object* rather than to a re-imported
-// candidate file, because there is nowhere to put a candidate: the deployment
-// directory is `:ro` and the one writable file is the target itself. Nothing is
-// lost by it. The splice substrate has already parsed the source and replaced
-// one literal with another, a scalar or a list of strings, so the candidate's
-// syntax is a property of the mechanism; what is left to ask is whether the config still
-// loads with that value in it, which is exactly what the loader answers.
-
 import { readFileSync } from "node:fs";
 import { matchConfigFlag } from "./cli-flags.ts";
 import {
@@ -87,9 +60,6 @@ export function parseConfigSetArgs(argv: readonly string[]): ParsedConfigSetArgs
       i += 1;
       continue;
     }
-    // A leading `-` is a flag only when a letter follows it. `-1` is a value —
-    // `priority` and the timeouts are numbers, and a negative one must reach the
-    // loader to be rejected there rather than dying as an unknown flag here.
     if (/^--|^-[A-Za-z]/.test(arg)) {
       throw new Error(
         `Unknown flag \`${arg}\` for \`phoebe config set\`. See \`phoebe config set --help\`.`,
@@ -131,7 +101,6 @@ declaration, the engine pin and the host's \`deployment\` block are refused —
 and every refusal prints the edit to make by hand.
 `;
 
-/** The value at a dotted path, replaced, with only the objects along the path rebuilt. */
 function withFieldAt(
   object: Record<string, unknown>,
   segments: readonly string[],
@@ -208,7 +177,6 @@ export function parseSetValue(raw: string): ConfigEditValue {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    // Not JSON — the operator typed a bare string.
     return raw;
   }
   if (parsed === null) return null;
@@ -222,8 +190,6 @@ export function parseSetValue(raw: string): ConfigEditValue {
     }
     return parsed as string[];
   }
-  // An object is not a leaf, so it is read as the text it was typed as — the
-  // behaviour `{}` has always had here.
   return raw;
 }
 
@@ -333,8 +299,6 @@ export async function runConfigSetCli(argv: readonly string[]): Promise<void> {
         "See `phoebe config set --help`.",
     );
   }
-  // A pointer's field is its governing config's field (#663): the write goes to
-  // the file the tenant runs on, and the pointer stays one line.
   const configPath = await followConfigPointer(resolveConfigPath(parsed.configPath, process.cwd()));
   const value = parseSetValue(parsed.value);
 
@@ -345,9 +309,6 @@ export async function runConfigSetCli(argv: readonly string[]): Promise<void> {
     return;
   }
 
-  // A shell run has no fingerprint to check itself against — it read the file
-  // and writes it in one process, with no report in between to go stale. The
-  // verb takes the file as it stands now and checks against that.
   const receipt = await runConfigSet({
     configPath,
     path: parsed.path,
@@ -361,7 +322,6 @@ export async function runConfigSetCli(argv: readonly string[]): Promise<void> {
   if (receipt.state === "refused") process.exitCode = 1;
 }
 
-/** The config's bytes, or the empty string — an unreadable file is the writer's refusal to make. */
 function readConfigOrEmpty(path: string): string {
   try {
     return readFileSync(path, "utf8");

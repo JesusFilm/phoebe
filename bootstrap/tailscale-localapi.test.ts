@@ -1,6 +1,3 @@
-// LocalAPI over the shared socket (map #690, #692): the status read, the Serve
-// config read, and the URL the two make, against a fake GET.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   parseLocalApiStatus,

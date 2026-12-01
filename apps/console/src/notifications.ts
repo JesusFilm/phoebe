@@ -1,36 +1,8 @@
-// Turning an alert into an OS notification (#524 §2, §5, §6, map #497).
-//
-// The alert is decided elsewhere and arrives here finished: the relay ran the
-// edge rule over the links it holds, or the companion's main process ran the
-// same rule over a local install's report. Nothing in this file decides whether
-// something is wrong. What it decides is whether to interrupt, and what the
-// banner says.
-//
-// **A clear replaces its raise in place** (#524 §5). Every notification carries
-// a tag the OS folds on, so the clear overwrites the raise and an overnight
-// dark that recovered is still there in the morning saying it recovered.
-//
-// **The tag is per route** (map #690, the owner's call in #699):
-// `<route>/<deployment>/<pipeline>:<condition>`, where the route is `local`
-// for a folder on this machine and `remote` for a paired record. A deployment
-// reachable two ways is evaluated on each, so a wedge counts twice on the
-// badge and notifies twice while both routes see it.
-//
-// **Three manners, all decided** (#524 §6). Silent, because a sound is a
-// second interruption nobody asked for. Suppressed while the window is focused,
-// because the page already says it. And clickable, which is the device's answer
-// to the webhook's `url`.
-//
-// **Nothing is replayed** (#524 §7). A reconnect delivers no backlog, so this
-// never sees one, and there is nothing here that would catch up if it did.
-
 import type { AlertBody } from "phoebe-agent/contracts";
 
 /** Which arm an alert came in on, and therefore which page a click opens. */
 export type AlertSubject =
-  /** A paired record, named by its deployment id (map #690). */
   | { arm: "remote"; deploymentId: string }
-  /** A local install, named by its directory (#527 §12). */
   | { arm: "local"; install: string };
 
 /** The tag one route's alert folds on. */
@@ -64,9 +36,7 @@ export type Notifiable = {
 export function notificationFor(input: {
   alert: AlertBody;
   arm: AlertSubject["arm"];
-  /** The operator's "desktop notifications" preference (#524 §8). */
   enabled: boolean;
-  /** Is the companion's window focused? If so, say nothing (#524 §6). */
   focused: boolean;
 }): Notifiable | null {
   if (!input.enabled || input.focused) return null;
@@ -75,16 +45,11 @@ export function notificationFor(input: {
     return { tag: "test", title: "Phoebe", body: alert.text, subject: null, pipeline: null };
   }
   const name = alert.deployment.name;
-  // The local arm names an install by its directory, the remote arm a record
-  // by its deployment id; both ride in the body's `keyFingerprint` slot.
   const id = alert.deployment.keyFingerprint;
   const pipeline = alert.pipeline ?? null;
   return {
     tag: alertTag({ arm: input.arm, id, pipeline, condition: alert.condition }),
     title: name,
-    // The name is the title, so the sentence drops the prefix it carries for a
-    // webhook, where there is nowhere else to put it. Sliced rather than rebuilt
-    // because the sentence is the alert's, not this file's (#515 §9).
     body: withoutPrefix(alert.text, `${name}: `),
     subject:
       input.arm === "remote" ? { arm: "remote", deploymentId: id } : { arm: "local", install: id },

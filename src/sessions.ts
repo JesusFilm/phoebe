@@ -1,16 +1,3 @@
-// `phoebe sessions` — the devices paired with this deployment, and revoking
-// them from a shell (map #690, decided in #696).
-//
-// The store is uid 10001's, so the verb runs as uid 10001 and never as root.
-// Listing reads the file. Revoking does not write it: the bootstrapper is the
-// one process that writes `state/sessions.json`, which is what keeps its
-// tampered flag meaning something, so a revoke is an ask through the revoke
-// drop under `state/` that the bootstrapper carries out and acknowledges. A
-// revoke is a log line on the bootstrapper's channel, never an edit-ledger
-// entry: the ledger is the config pen's.
-//
-// On the host it is the same thin exec `phoebe status` is, as uid 10001.
-
 import { randomBytes } from "node:crypto";
 import { askDrop, type DropAnswer } from "../bootstrap/file-drop.ts";
 import { revokeAckDir, revokeDropDir } from "../bootstrap/remote-boot.ts";
@@ -158,7 +145,6 @@ export async function runSessions(opts: {
       : "all" in opts.action
         ? ["sessions", "revoke", "--all", "--json"]
         : ["sessions", "revoke", opts.action.id, "--json"];
-  // As uid 10001, never root: the store is uid 10001's.
   return execJsonInContainer<SessionsOutcome>({ deployment, args, deps });
 }
 

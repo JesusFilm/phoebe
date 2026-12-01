@@ -1,7 +1,3 @@
-// `phoebe history` (#930): a thin verb over queryHistory. The in-container arm
-// against a real data volume in a temporary directory, the text view's cost and
-// footer, the flags, and the host arm's exec through an injected runner.
-
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -198,7 +194,6 @@ describe("the in-container arm", () => {
   });
 
   describe("--export", () => {
-    /** A cell with more units than three pages hold, every other one failed. */
     function manyUnits(): void {
       const records = Array.from({ length: 450 }, (_, i) =>
         record({
@@ -225,10 +220,8 @@ describe("the in-container arm", () => {
       expect(new Set(rows.map((row) => row[2])).size).toBe(225);
       expect(rows.every((row) => row[3] === "completed")).toBe(true);
       expect(rows.every((row) => row[0] === "/etc/phoebe/acme/widget#work")).toBe(true);
-      // Newest first, the same order the pages hold.
       expect(rows[0]![2]).toBe("1000");
       expect(rows.at(-1)![2]).toBe("1448");
-      // Two pages of at most 200, so the files were read once per page.
       const unitsReads = seen.reads.filter((path) => path.endsWith("units.jsonl"));
       expect(unitsReads.length).toBe(2);
       expect(seen.stderr).toEqual(["[phoebe] exported 225 units."]);

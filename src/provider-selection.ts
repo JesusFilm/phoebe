@@ -1,23 +1,3 @@
-// Per-work-kind provider/model/effort resolution (#300). Pure — the engine's
-// `selectProvider` (src/main.ts) wraps this with the actual Provider lookup —
-// so the ladder is unit-testable without building an engine.
-//
-// Each knob resolves independently, most specific wins — the settings
-// catalogue's one rule (env beats file at a path; a more specific path beats
-// what it would inherit) read at one kind's depth:
-//
-//   1. per-kind env      (PHOEBE_REVIEWS_MODEL)
-//   2. per-kind config   (workKinds.reviews.model)
-//   3. global env        (PHOEBE_MODEL)
-//   4. the global leaf   (model / effort / defaultProvider)
-//   5. repo defaults     (the kind definition's, then defaultModels / defaultEfforts)
-//
-// Per-kind *config* deliberately outranks global *env*: a kind's block is
-// durable policy that survives a blanket `PHOEBE_MODEL`/`PHOEBE_AGENT`
-// override; only the kind-specific env var pushes it aside. Every name here
-// comes from the catalogue, which is what makes `PHOEBE_<KIND>_PROVIDER` and
-// its permanent alias `PHOEBE_<KIND>_AGENT` one rung rather than two.
-
 import {
   PROVIDER_NAMES,
   workKindOverride,
@@ -68,11 +48,6 @@ export function selectProviderForKind(opts: {
     PhoebeConfig,
     "defaultProvider" | "defaultModels" | "defaultEfforts" | "workKinds" | "model" | "effort"
   >;
-  /**
-   * The kind definition's own `model`/`effort` defaults (#303): they sit at
-   * the repo-defaults rung — above `defaultModels`/`defaultEfforts`, below
-   * everything the tenant or the environment says.
-   */
   definitionDefaults?: { model?: string; effort?: string };
 }): ProviderSelection {
   const { kind, env, config } = opts;
@@ -85,8 +60,6 @@ export function selectProviderForKind(opts: {
     return name as ProviderName;
   };
 
-  // `via` names whichever name the operator actually set, so an unknown value
-  // is reported against the variable they typed rather than its canonical twin.
   const perKindProvider = readKindSetting(env, PROVIDER_SETTING, kind);
   const globalProvider = readSetting(env, PROVIDER_SETTING);
   const provider =
@@ -97,17 +70,9 @@ export function selectProviderForKind(opts: {
           ? assertProvider(globalProvider.value, globalProvider.via)
           : config.defaultProvider));
 
-  // The mismatch guard: a kind block speaks for one provider — its explicit
-  // `provider`, else `defaultProvider`. When the run's effective provider
-  // differs (an env var flipped it), the block's model/effort stay silent so
-  // provider-specific model names never reach the wrong CLI.
   const blockSpeaks =
     block !== undefined && (block.provider ?? config.defaultProvider) === provider;
 
-  // A definition's defaults speak for the repo's default provider — a
-  // definition has no `provider` knob, so like a providerless block they stay
-  // silent when an env flip moved the run to a different CLI, keeping
-  // provider-specific model names away from the wrong one.
   const definitionSpeaks =
     opts.definitionDefaults !== undefined && provider === config.defaultProvider;
 
@@ -119,9 +84,6 @@ export function selectProviderForKind(opts: {
     (definitionSpeaks ? opts.definitionDefaults?.model : undefined) ??
     config.defaultModels[provider];
 
-  // `null` is an explicit clear — stop the ladder and pass no effort flag.
-  // `undefined` (absent) falls through to global env / definition defaults /
-  // repo defaults.
   const effortFromKindEnv = readKindSetting(env, EFFORT_SETTING, kind)?.value;
   const blockEffort = blockSpeaks ? block?.effort : undefined;
   const effort: string | undefined =

@@ -1,20 +1,3 @@
-// The setup page: what this machine needs before a local install can run, and
-// the buttons that get it there (`#/setup`).
-//
-// The companion opens here on launch when Docker is missing or not running,
-// the way an app that needs a runtime opens on its first-run screen, and the
-// install tab and the home page link here whenever that is still true. There
-// is one tool today, Docker; the page is a list so that Tailscale can join it
-// with remote access.
-//
-// Every command is on the page before it runs, with whether the OS will ask
-// for permission, because the thing being installed is not Phoebe's. The
-// button spins from the click until the probe answers, the output streams
-// below it, and the moment Docker is running the page gives way to home
-// (app.tsx) — there is nothing left here to read. "Continue without Docker"
-// is there until then: a machine that only watches deployments elsewhere has
-// no use for a daemon.
-
 import type {
   BootstrapPlan,
   BootstrapRun,
@@ -26,13 +9,11 @@ import { Spinner } from "~/components/ui/spinner";
 import { dockerReading } from "./local-install.ts";
 import { HOME_HREF } from "./route.ts";
 
-/** The button for a step, by what it does. */
 function stepLabel(step: { tool: BootstrapTool; need: BootstrapStep["need"] }): string {
   const tool = step.tool === "docker" ? "Docker" : step.tool;
   return `${step.need === "install" ? "Install" : "Start"} ${tool}`;
 }
 
-/** The same button while the step is under way. */
 function pendingLabel(step: { tool: BootstrapTool; need: BootstrapStep["need"] }): string {
   const tool = step.tool === "docker" ? "Docker" : step.tool;
   return `${step.need === "install" ? "Installing" : "Starting"} ${tool}…`;
@@ -56,7 +37,6 @@ export function stepPending(
   return step.need === "start" ? docker.kind !== "ready" : docker.kind === "missing";
 }
 
-/** What to say when the command went fine and Docker still did not answer. */
 function timedOutReading(run: BootstrapRun): string {
   return run.need === "start"
     ? "Docker was started, but its engine did not answer within two minutes. Check the Docker Desktop window for what it is doing, then start it again from here. The companion keeps looking while this page is open."
@@ -69,13 +49,9 @@ export function SetupPage({
   run,
   onRun,
 }: {
-  /** What main found on this machine, or null before it answered. */
   environment: CompanionEnvironment | null;
-  /** What the companion offers to run, or null before main answered. */
   plan: BootstrapPlan | null;
-  /** The step running now or the last one, or null when none has. */
   run: BootstrapRun | null;
-  /** Absent in a browser, where nothing can be run. */
   onRun?: (step: { tool: BootstrapTool; need: BootstrapStep["need"] }) => void;
 }) {
   const docker = dockerReading(environment);
@@ -156,7 +132,6 @@ export function SetupPage({
 
         {run === null ? null : (
           <>
-            {/* A launcher like `open -a` prints nothing; an empty box would say otherwise. */}
             {run.lines.length === 0 ? null : (
               <pre className="run-lines" aria-label={`The output of ${stepLabel(run)}`}>
                 {run.lines.map((line, index) => (

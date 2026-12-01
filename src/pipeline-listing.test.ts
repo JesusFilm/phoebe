@@ -1,6 +1,3 @@
-// Pipeline lines for `phoebe list` (#427): the state ladder, the `wedged?`
-// question, and where each line comes from.
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,8 +60,6 @@ describe("pipelineState", () => {
   });
 
   test("an in-flight unit outranks a parked pass", () => {
-    // Both flags set: a pass topping the pipeline up can be waiting on a second slot
-    // while the first unit runs. The unit in flight is the more useful fact.
     expect(
       pipelineState(
         snapshot({
@@ -93,8 +88,6 @@ describe("isWedged", () => {
 
   test("inside the budget, and inside the poll-interval grace", () => {
     expect(isWedged(startedAgo(budget - MINUTE), poll, NOW)).toBe(false);
-    // A unit whose budget has expired but which the next pass has not reaped yet
-    // is late, not wedged — that grace is exactly what the poll interval buys.
     expect(isWedged(startedAgo(budget + MINUTE), poll, NOW)).toBe(false);
   });
 
@@ -109,8 +102,6 @@ describe("isWedged", () => {
   });
 
   test("a newer unit with a shorter budget wedges even when the oldest is fine", () => {
-    // Oldest unit: 60m budget, started 30m ago — well inside budget.
-    // Newer unit: 10m budget, started 20m ago — 5m past budget + poll interval.
     const mixed = snapshot({
       currentUnits: [
         inFlight("old", new Date(NOW - 30 * MINUTE).toISOString(), 60 * MINUTE),
@@ -198,7 +189,6 @@ describe("wedgedVerdict", () => {
   });
 
   test("with nobody running the pipeline, only the unit clause can answer", () => {
-    // A stale or on-disk cell: there is no loop to have stopped.
     expect(
       wedgedVerdict({
         snapshot: snapshot({ updatedAt: "2020-01-01T00:00:00.000Z" }),
@@ -254,8 +244,6 @@ describe("listPipelines", () => {
     expect(listings).toMatchObject([
       { name: "work", source: "enumerated", state: "working", concurrency: 2, wedged: false },
       { name: "intake", source: "enumerated", state: "no status", disabled: true },
-      // `clone.lock` is not a legal pipeline name, so the tenant's own state
-      // never reads as an abandoned pipeline.
       { name: "old", source: "stale", state: "idle", concurrency: null },
     ]);
   });

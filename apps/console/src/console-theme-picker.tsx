@@ -1,8 +1,3 @@
-// The theme picker on the console's header: "System", then every theme the
-// console knows (console-themes.ts), light ones then dark. A native select
-// rather than a Coss menu, because the choice is a plain list and the browser's
-// own control is keyboard-complete and reads back its value without a component.
-
 import { CONSOLE_THEMES, SYSTEM_CONSOLE_THEME, type ConsoleThemeChoice } from "./console-themes.ts";
 
 export function ConsoleThemePicker({

@@ -1,46 +1,10 @@
 #!/usr/bin/env node
-// Observe what a GitHub App *installation token* actually does (#157).
-//
-// The GitHub App map (#155) proposes a second credential arm: instead of an
-// operator hand-minting a fine-grained PAT per tenant (onboarding §2), one App
-// private key mints a short-lived `ghs_` token per tenant on demand. Nothing on
-// that map can be decided from documentation — GitHub's docs are silent or
-// ambiguous on narrowing semantics, on the identity writes land as, and on what
-// an expired installation token returns. So this script asks a real App against
-// real repos and records the answers.
-//
-// THIS SCRIPT MUTATES THE REPOSITORIES IT IS POINTED AT. That is the opposite
-// of scripts/verify-tenant-token.mjs, which proves write grants without writing
-// by aiming every mutating probe at a non-existent target. Here the writes ARE
-// the observation: the only way to learn what login a commit lands as, and what
-// `authorAssociation` GitHub reports for a bot's issue comment, is to make one.
-// Point this at scratch repos only. It refuses to run without --i-know, and it
-// cleans up the refs it creates unless --keep is passed.
-//
-// Usage:
-//   node scripts/probe-app-token.mjs --i-know \
-//     --app-id 4551400 --key ~/.phoebe-scratch/phoebe-probe-1.pem \
-//     --repo mikeallisonJS/pb-test-1 --repo mikeallisonJS/pb-test-2
-//
-//   --installation <id>   skip discovery (otherwise the sole installation is used)
-//   --json                machine-readable observations
-//   --keep                leave the probe branch/comments behind
-//
-// The private key is never printed, and neither is any minted token — only the
-// token's prefix and its `expires_at`. Expiry behaviour (401 vs 403 after the
-// TTL lapses) is NOT probed here: it needs a wall-clock hour. Run
-// `--expired-check <token>` separately once one has gone stale.
-//
-// Nothing here is part of the engine. Operator tool, ships with the repo.
-
 import { createSign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 
 const API = "https://api.github.com";
 const UA = "phoebe-probe-app-token";
-
-// ---------------------------------------------------------------- arg parsing
 
 function parseArgs(argv) {
   const out = { repos: [], json: false, keep: false, iKnow: false };
@@ -62,12 +26,6 @@ function parseArgs(argv) {
 
 const expandHome = (p) => (p.startsWith("~/") ? homedir() + p.slice(1) : p);
 
-// ------------------------------------------------------------------ transport
-
-// Every probe cares about the status code and the headers, not just the body —
-// the whole point of several observations is "422 or silent clamp?" and "what
-// does the rate-limit header say?". So this returns the envelope, never throws
-// on a non-2xx, and lets each probe decide what the status means.
 async function call(path, { token, jwt, method = "GET", body, accept } = {}) {
   const res = await fetch(path.startsWith("http") ? path : API + path, {
     method,
@@ -91,8 +49,6 @@ async function call(path, { token, jwt, method = "GET", body, accept } = {}) {
   return { status: res.status, headers: res.headers, json, text };
 }
 
-// App JWTs are RS256 over {iat, exp, iss} and max 10 minutes. Clock skew on the
-// caller is the usual cause of a mystery 401 here, hence the backdated iat.
 function mintJwt({ appId, keyPath }) {
   const key = readFileSync(expandHome(keyPath), "utf8");
   const seg = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -112,16 +68,7 @@ async function mint(installationId, jwt, body) {
   return res;
 }
 
-// ---------------------------------------------------------------- observations
-
-// Q1. Does `permissions` in the mint body narrow below the installation's
-// grant, and what happens when it asks for MORE than the installation has —
-// 422, or a silent clamp? #156 turns on this: if it silently clamps, a
-// mis-specified per-tenant grant fails later as a 403 from some API hop instead
-// of at mint time, and the arm needs its own preflight.
 async function probeNarrowing({ installationId, jwt, repos, granted }) {
-  // `repositories` takes bare names, `repository_ids` takes numeric ids —
-  // whether the former is even accepted is one of the things being observed.
   const names = repos.map((r) => r.full.split("/")[1]);
   const ids = repos.map((r) => r.id);
 
@@ -151,8 +98,6 @@ async function probeNarrowing({ installationId, jwt, repos, granted }) {
     results.push({
       case: c.name,
       status: res.status,
-      // The distinguishing signal: on success, what did we actually get back?
-      // A clamp shows up as a permissions map narrower than what was asked for.
       granted_permissions: res.json?.permissions,
       repository_selection: res.json?.repository_selection,
       repositories: res.json?.repositories?.map((r) => r.full_name),
@@ -174,17 +119,10 @@ async function probeNarrowing({ installationId, jwt, repos, granted }) {
   return results;
 }
 
-// Q2. What identity do writes land as? The exact login on a PR comment, an
-// issue comment, and a commit — plus the authorAssociation GitHub reports.
-// The identity ticket on #155 needs this to decide whether Phoebe's "did the
-// bot already reply?" checks still work when the author is an App.
 async function probeIdentity({ token, repo, keep }) {
   const obs = {};
 
   const me = await call("/user", { token });
-  // An installation token is not a user, so /user is expected to fail. What it
-  // fails WITH is the observation — it tells you the shape of "this token has
-  // no user identity" that any identity-detection code must handle.
   obs.user_endpoint = { status: me.status, message: me.json?.message };
 
   const issue = await call(`/repos/${repo}/issues`, { token });
@@ -231,9 +169,6 @@ async function probeIdentity({ token, repo, keep }) {
     }
   }
 
-  // A commit made through the Contents API, which is how you observe the
-  // committer identity without shelling out to git. The git-over-https path is
-  // probed separately (Q4) because it runs through a different credential seam.
   const branch = "probe/identity";
   const main = await call(`/repos/${repo}/git/ref/heads/main`, { token });
   if (main.status === 200) {
@@ -255,8 +190,6 @@ async function probeIdentity({ token, repo, keep }) {
       status: put.status,
       author: put.json?.commit?.author,
       committer: put.json?.commit?.committer,
-      // The REST commit object carries the git identity; the *GitHub* identity
-      // (the avatar shown next to it) comes from the separate user field.
       github_author: put.json?.commit?.author?.name,
       verification: put.json?.commit?.verification,
     };
@@ -269,10 +202,6 @@ async function probeIdentity({ token, repo, keep }) {
   return obs;
 }
 
-// Q3. Can an installation token read the GraphQL status rollup? The engine uses
-// the REST Actions API specifically because fine-grained PATs cannot
-// (docs/work-kinds.md). If an installation token can, that is a notable finding
-// — acting on it is out of scope for this map, but it changes what's possible.
 async function probeRollup({ token, repo, prNumber }) {
   const [owner, name] = repo.split("/");
   const query = `query($owner:String!,$name:String!,$pr:Int!){
@@ -300,8 +229,6 @@ async function probeRollup({ token, repo, prNumber }) {
     errors: res.json?.errors?.map((e) => ({ type: e.type, message: e.message })),
     rollup_state: commit?.statusCheckRollup?.state ?? null,
     contexts: commit?.statusCheckRollup?.contexts?.nodes,
-    // The discriminator: a token that cannot see the rollup returns data with a
-    // null rollup, NOT an error — so "no errors" alone does not mean success.
     verdict: res.json?.errors
       ? "ERROR — cannot query"
       : commit?.statusCheckRollup
@@ -310,22 +237,10 @@ async function probeRollup({ token, repo, prNumber }) {
   };
 }
 
-// Q4. Does `gh auth setup-git` accept a ghs_ token, and does gh work normally
-// with one in GH_TOKEN? Phoebe's entire git path runs through that helper
-// (bootstrap/boot.ts:97), so if gh treats installation tokens differently the
-// shallowest seam is already in trouble. Shelled out by the caller, since it
-// needs a real working tree — see the runner below.
-
-// Q4b. The status-code taxonomy: how does a caller tell the failure modes
-// apart? The ticket asks this about expiry (401 vs 403), but expiry is only one
-// of four ways an installation token can fail, and a retry policy needs all
-// four. Everything here is observable in-process; only expiry needs a wall
-// clock, which is why it lives behind --expired-check.
 async function probeStatusTaxonomy({ installationId, jwt, repos }) {
   const [a, b] = repos;
   const out = {};
 
-  // Valid token, permission the token was not minted with.
   const narrowRes = await mint(installationId, jwt, { permissions: { issues: "read" } });
   const narrow = narrowRes.json.token;
   out.ungranted_permission = {
@@ -340,9 +255,6 @@ async function probeStatusTaxonomy({ installationId, jwt, repos }) {
     status: (await call(`/repos/${a.full}/issues`, { token: narrow })).status,
   };
 
-  // Valid token, repo outside the `repositories` narrowing. This one is a trap:
-  // it is 404, not 403, so "out of scope" is indistinguishable from "repo was
-  // deleted or renamed" without a second call on a wider token.
   if (b) {
     const scopedRes = await mint(installationId, jwt, { repositories: [a.full.split("/")[1]] });
     const scoped = scopedRes.json.token;
@@ -355,8 +267,6 @@ async function probeStatusTaxonomy({ installationId, jwt, repos }) {
     };
   }
 
-  // Revoked token. DELETE /installation/token kills the token that authorises
-  // the call, so this necessarily burns the token it mints.
   const doomedRes = await mint(installationId, jwt);
   const doomed = doomedRes.json.token;
   const before = await call("/installation/repositories", { token: doomed });
@@ -369,8 +279,6 @@ async function probeStatusTaxonomy({ installationId, jwt, repos }) {
     after_message: after.json?.message,
   };
 
-  // A well-formed but never-valid token, as the control. If this matches the
-  // revoked case, revocation is not distinguishable from garbage.
   const bogus = await call("/installation/repositories", {
     token: `ghs_${"0".repeat(36)}`,
   });
@@ -383,8 +291,6 @@ async function probeStatusTaxonomy({ installationId, jwt, repos }) {
   return out;
 }
 
-// Q5. Rate limits: the actual limit, and whether it is shared across repos in
-// one installation.
 async function probeRateLimit({ token, repos }) {
   const per = [];
   for (const repo of repos) {
@@ -400,8 +306,6 @@ async function probeRateLimit({ token, repos }) {
   }
   return {
     per_repo: per,
-    // If remaining decrements across the two calls, the budget is per
-    // installation, not per repo.
     verdict:
       per.length > 1 && Number(per[0].remaining) > Number(per[1].remaining)
         ? "SHARED across repos in one installation"
@@ -409,16 +313,10 @@ async function probeRateLimit({ token, repos }) {
   };
 }
 
-// --------------------------------------------------------------------- runner
-
 async function main() {
   const args = parseArgs(process.argv.slice(2));
 
   if (args.expiredCheck) {
-    // Run this after an hour with a token you kept: the status code is the
-    // whole observation. 401 vs 403 is what lets "expired" be told apart from
-    // "never granted" — which is the difference between retry-with-a-new-token
-    // and fail-the-tenant-loudly.
     const res = await call("/installation/repositories", { token: args.expiredCheck });
     console.log(
       JSON.stringify({ expired_token_status: res.status, message: res.json?.message }, null, 2),

@@ -1,7 +1,3 @@
-// The tenant secret store (#504), against a real state directory: the mode on
-// disk, the strict/tolerant split between the write path and the delivery
-// paths, the derived settable set, and the clear that leaves no tombstone.
-
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

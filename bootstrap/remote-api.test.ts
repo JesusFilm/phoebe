@@ -1,8 +1,3 @@
-// The deployment API (map #690; #694, #696, #698) against a real loopback
-// listener on an ephemeral port: the descriptor and the plain-text landings,
-// the bearer gate's answers, the pair exchange and its budget, the stream, the
-// body cap, the operate handlers and who they say `by` is.
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,8 +94,6 @@ async function harness(
   });
   apis.push(api);
   const { where } = await api.listen({ arm: "host", port: 0 });
-  // Bound on every interface so Docker's published port reaches it; reached
-  // here over loopback, as the overlay publishes it.
   expect(where).toMatch(/^0\.0\.0\.0:\d+$/);
   const url = `http://127.0.0.1:${where.split(":")[1]}`;
   return { base, api, url, clock, reports, logged, pending, sessions, calls };
@@ -267,7 +260,6 @@ describe("POST /api/pair", () => {
     h.clock.now += CODE_LIFETIME_MS;
     const expired = await pair(h, "AAAAAAAAAAAA");
     expect(await expired.json()).toEqual({ error: "code-rejected" });
-    // The window is a minute, so the two earlier ticks have rolled off.
     expect(h.api.rejections().count).toBe(1);
   });
 
@@ -817,7 +809,6 @@ describe("the sidecar arm's socket", () => {
 });
 
 describe("the console and the fleet over the API (map #690)", () => {
-  /** A deployment's output, as remote-boot hands it over: held lines, and a listener per stream. */
   function output(lines: string[]) {
     const listeners = new Set<(line: string) => void>();
     return {
@@ -906,7 +897,6 @@ describe("the console and the fleet over the API (map #690)", () => {
     );
     while (!seen.includes(": keepalive")) seen += await stream.read();
     expect(api.streams()).toBe(1);
-    // The cap is shared with the report stream, and so is the revoke.
     expect((await fetch(`${h.url}/api/events`, { headers: auth(token) })).status).toBe(503);
     api.closeStreams(sessions.list(new Date(T0))[0]!.id);
     await expect(stream.read()).resolves.toBe("");
@@ -966,7 +956,6 @@ describe("the console and the fleet over the API (map #690)", () => {
       "stop by device:operator",
       "start by device:operator",
     ]);
-    // A body that carries `by` is refused; GET is not the verb.
     const forged = await fetch(`${h.url}/api/fleet/stop`, {
       method: "POST",
       headers: { ...auth(operator), "content-type": "application/json" },
@@ -1030,7 +1019,6 @@ describe("POST /api/observe (#937)", () => {
       outcome: "refused",
       detail: "acme/other does not declare the observer kind.",
     });
-    // An empty body is every default.
     await fetch(`${h.url}/api/observe`, { method: "POST", headers: auth(operator) });
     expect(asked).toEqual([
       { tenant: null, lookback: "3d", by: "device:operator" },

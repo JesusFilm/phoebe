@@ -1,6 +1,3 @@
-// The dedupe rules and the markers they read: one open proposal per key, 90
-// quiet days after a person says no, and a regression after a fix.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   decideFinding,
@@ -56,7 +53,6 @@ describe("decideFinding", () => {
   test("an open proposal takes the new evidence", () => {
     const open = proposal({ number: 38 });
     expect(decideFinding([open], now)).toEqual({ action: "fold", into: open });
-    // Even when an older one was closed.
     const closed = proposal({
       number: 12,
       state: "closed",

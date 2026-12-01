@@ -1,12 +1,3 @@
-// The supervisor's side of the stale-state sweep (#426): it asks the engine
-// checkout to reclaim a tenant's orphaned disk, and reads the answer. Every
-// failure — a checkout too old to have the subcommand, a config that will not
-// load, an answer that is not JSON — has to arrive as one error the caller can
-// shrug off, because the caller's next act is to spawn pipelines regardless.
-//
-// The last block runs the real subcommand against this repo's own engine entry,
-// which is the only way to know the two sides still agree on the wire format.
-
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,7 +85,6 @@ describe("against the real engine entry", () => {
     else process.env["PHOEBE_DATA_DIR"] = previousDataDir;
   });
 
-  /** A tenant config plus the data directory its `repoSlug` derives. */
   function tenant(pipelines: string): { configPath: string; stateDir: string } {
     const root = mkdtempSync(join(tmpdir(), "phoebe-sweep-"));
     const configPath = join(root, "phoebe.config.ts");

@@ -1,7 +1,3 @@
-// From the union to bundles: the ignore list, the maturity filter and its
-// advisory exception, one target per release line, the failure record, and
-// grouping with a strategy per side.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { MentioningPr } from "../../src/github-client.ts";
 import type { Advisory, Candidate } from "../dependencies/candidate.ts";
@@ -42,7 +38,6 @@ function plan(
   );
 }
 
-/** Each bundle as `key: package@target, …`, for readable assertions. */
 function shape(result: ReturnType<typeof plan>): string[] {
   return result.planned.map(
     (p) =>
@@ -58,8 +53,6 @@ describe("planBundles", () => {
   });
 
   test("files nothing for an override entry, whatever release is out (#811)", () => {
-    // js-yaml held at the 4.3.2 fix by a pnpm-workspace.yaml override, its
-    // dependents declaring ^4.1.0, and 5.5.0 well past the 14-day major wait.
     const pin = { override: true, workspace: "pnpm-workspace.yaml", current: "4.3.2" } as const;
     const result = plan([
       candidate("js-yaml", { ...pin, target: "5.5.0", updateType: "major", publishedAt: OLD }),
@@ -226,8 +219,6 @@ describe("readFailures", () => {
     expect(readFailures([pr(20, body)]).get("tar@7.5.4")).toEqual([20]);
   });
 
-  // #862: when every bump drops there is no PR, so the implementer's comment
-  // on the issue is the record, counted once per issue however many runs wrote one.
   test("an issue comment counts like a PR body, once per issue", () => {
     const failures = readFailures([
       pr(857, dropped("electron@45.3.2")),

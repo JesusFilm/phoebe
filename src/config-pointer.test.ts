@@ -1,7 +1,3 @@
-// A host verb run in a tenant's directory lands on the config the tenant runs
-// on (#663). The rule itself is tested with discovery (bootstrap/tenants.test.ts);
-// this covers the wrapper's one job, which is to answer a path and never throw.
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

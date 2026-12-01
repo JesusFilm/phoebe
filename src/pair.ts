@@ -1,21 +1,3 @@
-// `phoebe pair` — mint a pairing code (map #690; decided in #695, the gate
-// recorded in docs/adr/0002-pairing-codes-are-minted-root-only-through-a-file-drop.md).
-//
-// Two halves, one verb. On the host it checks what has to be true before a
-// code is worth minting — the block exists, the arm is up, on the host arm
-// Serve answers — and then execs the in-container half as root. Inside, it
-// refuses unless it *is* root and `phoebe boot` is the container's main
-// process, mints the code, hashes it, drops the hash where only root can write
-// (the mint drop), and waits for the bootstrapper to acknowledge. The code
-// itself goes to this process's stdout and nowhere else.
-//
-// Why root: everything in the container shares uid 10001, so a tenant child
-// could mint itself a 30-day session on another device if minting were a thing
-// uid 10001 could do. The drop is the one root-only path there is. The gate
-// defends against a child using what it legitimately has, not against one
-// that has already subverted the bootstrapper through `/data/engine`; that is
-// model B's job, and docs/trust.md says so.
-
 import { randomBytes } from "node:crypto";
 import { readOrMintDeploymentId } from "../bootstrap/deployment-id.ts";
 import { deploymentReportPath, readDeploymentReport } from "../bootstrap/deployment-report.ts";
@@ -134,9 +116,6 @@ export async function runPairInContainer(
         "then `phoebe stop` and `phoebe start`.",
     );
   }
-  // On the host arm the URL arrives through `phoebe remote-url`, and the
-  // bootstrapper reads that file on a timer — so a `phoebe pair` straight
-  // after `phoebe start` can beat the report. The file is the same truth.
   const url = remote.url ?? (remote.arm === "host" ? readRemoteUrl(dataBase) : null);
   if (url === null) {
     throw new Error(
@@ -212,7 +191,6 @@ export async function runPair(opts: { operate: boolean; deps?: PairDeps }): Prom
   const deployment = await runningDeployment("pair", deps);
 
   if (remote.arm === "host") {
-    // Serve first, so a code never points at a URL nobody can open.
     const serve =
       deps.serve ??
       ((ports: { port: number; httpsPort: number }) =>

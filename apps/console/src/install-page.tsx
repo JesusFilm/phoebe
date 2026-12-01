@@ -1,40 +1,3 @@
-// A local install's page: the six tabs every deployment has, and the **install
-// tab** beside them (#526, #522 §6).
-//
-// The five are fed by the `report` event: main's local read loop execs
-// `status --json` in the container and emits what it printed (#556). How the
-// facts got here is the overview's connection card, which this page builds.
-//
-// The sixth is the folder taken from nothing to running with buttons. Check Docker, init, start, stop, ask upgrade where
-// things stand, and watch the output as it happens.
-//
-// What a stopped install shows is a decision, not a fallback (#526): config from
-// the file, and four tabs that say they need a running container. The window may
-// still be holding the last report the loop read before the container stopped —
-// it is not rendered. A report is a description of a running deployment, and one
-// with an age on it beside a container that is down is two contradicting facts on
-// one page.
-//
-// The versions sit in the same section as the buttons, because they are a reason
-// to press one. The local arm **reports and never refuses** (#525 §6): the
-// container's pinned phoebe-agent beside the companion's own version, a sentence
-// when they differ, and every verb still offered either way. The
-// companion drives this install; it does not have to agree with it.
-//
-// Every button is a verb run. The page starts one, then only applies the events
-// main sends it; the lines on screen are main's buffer, which is why reopening
-// the window mid-upgrade rejoins the same run rather than showing nothing.
-//
-// The two writes are runs too (#557). `config set` sits under the config tab,
-// which is the one tab a stopped install keeps, and carries the fingerprint the
-// tab is showing — so an edit composed against a config a terminal has since
-// changed is refused rather than applied blind. `secret set` sits on the install
-// tab, because the writer it reaches depends on whether a container is up and the
-// one case that has no container is the first `GH_TOKEN` (#527 §8).
-//
-// **Both run against this machine.** Nothing here builds an envelope and
-// nothing here signs in, and both forms say where the value went.
-
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { CANCELLABLE_VERBS } from "phoebe-agent/contracts";
 import type {
@@ -98,24 +61,15 @@ export function InstallPage({
 }: {
   install: LocalInstall;
   bridge: DesktopBridge;
-  /** The last read main emitted for this install, or null before the first. */
   report: LocalReportEvent | null;
   now: Date;
-  /** The paired record with this install's deployment id, when there is one (map #690). */
   joined?: RemoteRecord | null;
-  /** The label this companion offers when it pairs itself. */
   defaultLabel?: string;
-  /** The chip: open the same deployment's remote route. */
   onOpenRemote?: (record: RemoteRecord) => void;
-  /** Pair this companion landed: the remote list has moved. */
   onPaired?: (record: RemoteRecord) => void;
-  /** Back to the console (console-view.tsx), the view the rail opens. */
   onConsole?: () => void;
-  /** The console on its cli tab: where a verb's output is read. */
   onCli?: () => void;
-  /** Open one tenant's own config (tenant-page.tsx). Without it the list is not links. */
   onTenant?: (dir: string) => void;
-  /** Save a change to the install's own settings (project-settings.tsx). */
   onUpdate: (dir: string, patch: InstallPatch) => Promise<void>;
   onForget: (dir: string) => void;
 }) {
@@ -136,11 +90,6 @@ export function InstallPage({
     };
   }, [bridge, run?.exit]);
 
-  // The rule the whole stopped-install decision hangs off: what may be drawn is
-  // not what was last received.
-  // Shown while the install is not initialised or has no .env, and then for
-  // the rest of this page's life once shown: the step that wrote the .env must
-  // not take the steps after it away (setup-steps.tsx).
   const [setupShown, setSetupShown] = useState(false);
   const setup = setupShown || setupApplies(install, report);
   useEffect(() => {
@@ -150,9 +99,6 @@ export function InstallPage({
   const reading = readReport(renderableReport(install, report));
   const config = localConfig(report);
   const tenants = tenantConfigs(report);
-  // A running install's tabs are live while its first read is in flight. The
-  // four that need a report are closed only when there is no container behind
-  // them, which is the state #526 wrote the rule for.
   const available = {
     report: reading.kind === "read" || install.state === "running",
     config: config !== null,
@@ -366,27 +312,16 @@ export function InstallPage({
   );
 }
 
-/**
- * What the four report-fed tabs say with nothing to draw.
- *
- * Three different nothings, because they are three different things to do. A
- * running install is mid-read and the operator waits. A stopped or
- * uninitialised one needs a button pressed, and the pointer #526 asks for says
- * which tab that button is on.
- */
 function NoReport({
   install,
   reason,
   onOpenInstall,
 }: {
   install: LocalInstall;
-  /** Why the last read came back with no report, when it did. */
   reason: string | null;
   onOpenInstall: () => void;
 }) {
   if (install.state === "running") {
-    // A read that failed says why; "reading…" is only true before the first
-    // answer. The loop keeps asking, so a sentence here is not the end of it.
     return reason === null ? (
       <p className="muted">Reading this install&apos;s report…</p>
     ) : (
@@ -437,18 +372,12 @@ export function InstallTab({
   onStart: (request: VerbRunRequest) => void;
   onForget: (dir: string) => void;
   onCancel: (runId: string) => void;
-  /** Open the console on its cli tab, where this install's run output is. */
   onCli?: () => void;
-  /** The AI harness section (harness-section.tsx), which needs the bridge this tab does not hold. */
   harness?: ReactNode;
-  /** The Remote step (remote-step.tsx), after Run: pairing over Tailscale (map #690). */
   remote?: ReactNode;
-  /** The setup steps (setup-steps.tsx), for an install that is not up yet. Built where the bridge is. */
   setup?: ReactNode;
 }) {
   const offered = offeredVerbs(install);
-  // Forget asks first. One click on a quiet button, and an install is gone from
-  // the rail with nothing on disk to say it was there.
   const [forgetting, setForgetting] = useState(false);
 
   return (
@@ -606,12 +535,9 @@ export function ConfigEditForm({
   install: LocalInstall;
   config: ConfigReading | null;
   running: boolean;
-  /** The receipt the last `config set` on this install answered with, if any. */
   receipt: EditReceipt | null;
   onStart: (request: VerbRunRequest) => void;
-  /** A workspace child's folder: the edit goes to its config rather than the root's. */
   tenant?: string;
-  /** The heading over the form; the root's says which file below it. */
   heading?: string;
 }) {
   const [field, setField] = useState("");
@@ -619,8 +545,6 @@ export function ConfigEditForm({
   const [unreadable, setUnreadable] = useState<string | null>(null);
 
   if (config === null || config.kind === "absent") return null;
-  // Held in a binding a closure can narrow: the fingerprint the form sends is
-  // the one this tab is showing, and nothing else.
   const file = config;
 
   function submit(event: FormEvent<HTMLFormElement>): void {
@@ -703,8 +627,6 @@ export function SecretSetForm({
   function submit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     onStart(secretSetRequest({ install, key, value, tenant }));
-    // Emptied here rather than after the exit: the run has the value now, and a
-    // box still holding a token is a box that can be read over a shoulder.
     setValue("");
   }
 
@@ -747,13 +669,11 @@ export function SecretSetForm({
   );
 }
 
-/** The same, for `secret set`. */
 function secretOutcomeOfRun(run: VerbRun | null): SecretSetOutcome | null {
   const outcome = run?.exit?.outcome;
   return outcome?.verb === "secret set" ? outcome.outcome : null;
 }
 
-/** The two versions, stated. Nothing on this page turns on their difference. */
 function Versions({
   install,
   environment,
@@ -770,7 +690,6 @@ function Versions({
   );
 }
 
-/** Docker as the companion found it. The buttons that change that are on the setup page. */
 function DockerCheck({ environment }: { environment: CompanionEnvironment | null }) {
   const reading = dockerReading(environment);
   switch (reading.kind) {
@@ -795,11 +714,6 @@ function DockerCheck({ environment }: { environment: CompanionEnvironment | null
   }
 }
 
-/**
- * The last verb run on the install: which, how it went, and what it decided.
- * Its lines are in the console, under the cli tab (console-view.tsx), which is
- * where output is read; this is the status and the way there.
- */
 function RunStatus({
   run,
   onCancel,
@@ -844,10 +758,6 @@ function RunStatus({
   );
 }
 
-/**
- * How the last engine move went, under the config form that asked for it. The
- * run's own lines are in the console, under cli; this is the one sentence.
- */
 function UpgradeStatus({ run }: { run: VerbRun | null }) {
   if (run === null || run.verb !== "upgrade") return null;
   if (run.exit === undefined) {
@@ -867,11 +777,6 @@ function UpgradeStatus({ run }: { run: VerbRun | null }) {
   );
 }
 
-/**
- * A workspace's tenants, as somewhere to go. Each keeps its own config, which is
- * a different file saying different things, so each has a page of its own
- * (tenant-page.tsx) and this is the list of them.
- */
 function TenantList({
   tenants,
   onTenant,

@@ -1,28 +1,3 @@
-// What `phoebe boot` does about the `remote` block (map #690) — the whole of
-// it, so boot.ts gains a call rather than a policy.
-//
-// Two phases, because the report and the listener each need the other. The
-// report's identity has to exist before the live model is built — it carries
-// the deployment id now — and the listener has to report into that model once
-// it does. So `prepareRemote` answers "who is this deployment" from the volume,
-// and `start` opens the listener and the two drops and begins learning the URL.
-//
-// **How the deployment learns its URL.** On the sidecar arm it asks LocalAPI
-// over the shared socket, on a timer until the node is Running and has a name,
-// and again after any failure. On the host arm the container has no Tailscale
-// of its own: `phoebe start` reconciled Serve on the host and wrote the URL
-// into `state/remote-url` through an exec, and this reads that file.
-//
-// **The two drops.** The mint drop is root-only (mint-drop.ts): a file the
-// bootstrapper reads only when uid 0 wrote it, carrying a code's hash into the
-// pending map. The revoke drop is uid 10001's own, under `state/`: `phoebe
-// sessions revoke` asks through it so the bootstrapper stays the one process
-// that writes the sessions file, which is what keeps the tampered flag honest.
-//
-// No `remote` block: none of this runs beyond minting the deployment id, the
-// report's remote section says `configured: false`, and the deployment is the
-// deployment it was before this file existed.
-
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { readRemoteLeniently, type ResolvedRemote } from "../src/config-schema.ts";
@@ -207,8 +182,6 @@ export function prepareRemote(options: PrepareRemoteOptions): PreparedRemote {
             log,
           }));
       api = build(verbs, logs);
-      // Pairs and revokes move the counts; the API tells nobody, so the section
-      // is re-published on a short clock rather than on each.
       publish();
       try {
         const { where } = await api.listen(
@@ -225,7 +198,6 @@ export function prepareRemote(options: PrepareRemoteOptions): PreparedRemote {
         );
       }
 
-      // The mint drop (#695): root-only by the owner check.
       const watch = options.deps?.watchDrop ?? watchDrop;
       watchers.push(
         watch({
@@ -248,7 +220,6 @@ export function prepareRemote(options: PrepareRemoteOptions): PreparedRemote {
           },
         }),
       );
-      // The revoke drop (#696): uid 10001's own, so the bootstrapper writes the store.
       watchers.push(
         watch({
           dir: revokeDropDir(options.dataBase),
@@ -269,7 +240,6 @@ export function prepareRemote(options: PrepareRemoteOptions): PreparedRemote {
         }),
       );
 
-      // The URL.
       const learn = async (): Promise<void> => {
         let next: string | null = null;
         if (remote.arm === "sidecar") {
@@ -297,9 +267,7 @@ export function prepareRemote(options: PrepareRemoteOptions): PreparedRemote {
       for (const listener of listeners) {
         try {
           listener();
-        } catch {
-          // A dead stream drops its own listener on close.
-        }
+        } catch {}
       }
     },
 
@@ -314,7 +282,6 @@ export function prepareRemote(options: PrepareRemoteOptions): PreparedRemote {
   };
 }
 
-/** The report file's mtime, which is what `builtAt` means. */
 function reportBuiltAt(dataBase: string): string | null {
   try {
     return statSync(deploymentReportPath(dataBase)).mtime.toISOString();

@@ -1,14 +1,3 @@
-// The children of a workspace install, read the way the bootstrapper reads them.
-//
-// A workspace root's config carries a `workspace` block (docs/workspace.md): walk
-// to `depth` for folders carrying `phoebe.config.ts`, or `tenants: [...]` naming
-// them. The bootstrapper resolves that block from the loaded config. The
-// companion never loads a config (install-facts.ts), so it reads the block off
-// the source text — enough to say which arm and how deep — and walks the same
-// folders with the same skip rule (bootstrap/tenants.ts): no dotfolders, no
-// `node_modules`, no `.git`, and a folder that carries a config is a child and
-// is not walked into.
-
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { LocalInstallChild } from "phoebe-agent/contracts";
@@ -84,7 +73,6 @@ export function workspaceChildren(
     .sort((a, b) => (a.slug ?? a.name).localeCompare(b.slug ?? b.name));
 }
 
-/** The bootstrapper's rule, kept in step by hand: bootstrap/tenants.ts `shouldSkipWorkspaceDir`. */
 function shouldSkip(name: string): boolean {
   if (name === "node_modules" || name === ".git") return true;
   return name.startsWith(".");
@@ -95,8 +83,6 @@ function slugOf(
   exists: (file: string) => boolean,
   read: (file: string) => string,
 ): string | null {
-  // The slug is declared in the config the child runs on, which is not the
-  // one at its root when that is a pointer (tenant-files.ts).
   const file = tenantFilesOf(dir, { exists, read }).configPath;
   if (!exists(file)) return null;
   let source: string;

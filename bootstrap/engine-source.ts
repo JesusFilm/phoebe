@@ -1,17 +1,3 @@
-// The bootstrapper's minimal engine-source reader.
-//
-// The published `phoebe-agent` package is a thin bootstrapper: it materializes
-// the engine (`src/`) from a git ref or a local mount, then runs it. The only
-// part of the consumer's mounted `phoebe.config.ts` the bootstrapper needs is
-// the `engine` field — the full config schema stays the engine's concern
-// (config-schema.ts + resolveConfig). This module is that minimal reader: it
-// takes the `engine` field (or a loaded config carrying it) and returns the
-// resolved source with defaults applied, and nothing else.
-//
-// The user-facing field type (`EngineSourceField`) lives with the rest of the
-// config schema in the engine so there is one source of truth for the config
-// shape; this module owns only the resolution + the defaults.
-
 import type { EngineSourceField } from "../src/config-schema.ts";
 
 /** Repo the engine is cloned from when `source: "github"` omits `repo`. */
@@ -44,13 +30,6 @@ export function resolveEngineSource(field: EngineSourceField | undefined): Resol
   return { source: "local" };
 }
 
-/**
- * Whether an arbitrary value is a well-formed `engine` field. The bootstrapper
- * is the only reader of `engine` — the engine drops it (`resolveConfig`) rather
- * than validating it — so a malformed value has to be rejected here or it never
- * is. An unknown `source` must not fall through to `local`, and a non-string
- * `ref`/`repo` must not escape into a `ResolvedEngineSource` typed as strings.
- */
 function isEngineSourceField(value: unknown): value is EngineSourceField {
   if (value === null || typeof value !== "object") return false;
   const field = value as Record<string, unknown>;
@@ -62,15 +41,6 @@ function isEngineSourceField(value: unknown): value is EngineSourceField {
   );
 }
 
-/**
- * Extract the resolved engine source from a loaded consumer config, ignoring
- * every other field. This is the whole of the bootstrapper's interest in the
- * config; the engine reads (and validates) the rest once it is materialized and
- * run. The config arrives as a dynamically-imported module value, so the param
- * is an arbitrary record — `engine`, if present, is validated before use so a
- * typo (bad `source`, numeric `ref`/`repo`) fails loudly instead of silently
- * resolving to the wrong source.
- */
 /** Whether two resolved sources name the same engine — the semantic confirm on a stat-only config move. */
 export function engineSourcesEqual(a: ResolvedEngineSource, b: ResolvedEngineSource): boolean {
   if (a.source === "local" && b.source === "local") return true;

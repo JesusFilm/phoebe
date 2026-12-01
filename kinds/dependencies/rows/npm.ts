@@ -1,8 +1,3 @@
-// The npm row. Every command runs with `--package-lock-only`, so npm reads the
-// lockfile rather than a `node_modules` the read-only checkout does not have.
-// `npm ls --depth 0` prints the root's dependencies at the top and each
-// workspace package's under that package's own entry.
-
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { dirOf, FindingSet, isRecord, parseJson } from "./common.ts";
@@ -25,7 +20,6 @@ function child(record: unknown, key: string): Json | undefined {
   return isRecord(value) ? value : undefined;
 }
 
-/** The lockfile's `packages` map, location to entry, for the audit's versions. */
 function lockPackages(dir: string): Json | null {
   for (const file of ["npm-shrinkwrap.json", "package-lock.json"]) {
     const path = join(dir, file);

@@ -1,5 +1,3 @@
-// Which candidates count as the bootstrapper pin, and what each mode keeps.
-
 import { describe, expect, test } from "vite-plus/test";
 import { isBootstrapperPin, withoutBootstrapperPin } from "./bootstrapper.ts";
 import type { Candidate } from "./candidate.ts";

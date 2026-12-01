@@ -1,5 +1,3 @@
-// Sweep scoping (#418): which tracker objects a pipeline's sweeps may touch.
-
 import { describe, expect, test } from "vite-plus/test";
 import { resolveConfig, type PhoebeUserConfig } from "./config-schema.ts";
 import { sweepScope as sweepScopeOver } from "./sweep-scope.ts";
@@ -10,7 +8,6 @@ const READY = "ready-for-agent";
 const RESEARCH = "wayfinder:research";
 const DEPENDENCIES = "phoebe:dependencies";
 
-/** A minimal custom kind, declaring `unitKey` (and `unitLabel`) only when given one. */
 function customKind(
   name: string,
   unitKey?: WorkUnitKey,
@@ -30,7 +27,6 @@ function customKind(
   };
 }
 
-/** The five built-ins beside `customs`, under the tenant's labels. */
 function registryOf(customs: AnyWorkKindDefinition[], labels: Partial<PhoebeUserConfig> = {}) {
   const config = resolveConfig({
     repoSlug: "acme/widget",
@@ -49,7 +45,6 @@ function registryOf(customs: AnyWorkKindDefinition[], labels: Partial<PhoebeUser
   };
 }
 
-/** The built-ins beside custom kinds of each unit key. */
 const { config, registry } = registryOf([
   customKind("nudge"),
   customKind("digest", "none"),
@@ -59,7 +54,6 @@ const { config, registry } = registryOf([
 
 const sweepScope = (kinds: readonly string[]) => sweepScopeOver(kinds, registry, config.readyLabel);
 
-/** The kind that owns a ticket wearing `labels`, as `kinds`' pipeline sees it. */
 const ownerIn = (kinds: readonly string[], labels: readonly string[]) =>
   sweepScope(kinds).issueOwner(labels)?.kind ?? null;
 
@@ -76,8 +70,6 @@ describe("sweepScope", () => {
     expect(scope.prs).toBe(true);
   });
 
-  // The acceptance case: a pipeline that schedules no issue kind must not touch an
-  // issue, whatever the sweep would otherwise have found.
   test("a pipeline that schedules no issue kind owns no issue", () => {
     expect(ownerIn(["conflicts"], [])).toBeNull();
     expect(ownerIn(["conflicts"], [RESEARCH])).toBeNull();
@@ -96,9 +88,6 @@ describe("sweepScope", () => {
     expect(scope.prs).toBe(false);
   });
 
-  // The partition that matters: two pipelines split the issue producers between
-  // them, and each re-arms only what it works. Neither can re-arm a ticket the
-  // other has an agent on.
   describe("the issue producers partition by their queue labels", () => {
     test("a ready ticket belongs to the pipeline that schedules `issues`", () => {
       expect(ownerIn(["issues"], [READY])).toBe("issues");
@@ -140,7 +129,6 @@ describe("sweepScope", () => {
     });
   });
 
-  // #753: the sweeps follow a kind's declared `unitKey`, not its name.
   describe("a custom kind sweeps what its unitKey says", () => {
     test("an issue-keyed custom kind gets the stranded and quarantine sweeps", () => {
       const scope = sweepScope(["dependencies"]);
@@ -168,8 +156,6 @@ describe("sweepScope", () => {
     });
   });
 
-  // The review finding on #770: a `dependencies` pipeline beside the main one
-  // must not re-arm the main pipeline's tickets, nor the other way round.
   describe("an issue-keyed custom kind owns only tickets wearing its label", () => {
     const main = ["issues", "research", "conflicts", "checks", "reviews"];
     const deps = ["dependencies"];
@@ -205,8 +191,6 @@ describe("sweepScope", () => {
     });
 
     test("ownership reads the whole registry, so an unscheduled kind's ticket is nobody's here", () => {
-      // `dependencies` is registered but this pipeline does not run it: the
-      // ticket is still its, so `issues` here must leave it alone.
       expect(ownerIn(["issues"], [READY, DEPENDENCIES])).toBeNull();
     });
   });

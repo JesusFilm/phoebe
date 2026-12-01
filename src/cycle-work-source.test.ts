@@ -1,9 +1,3 @@
-// Cache-invariant tests for the work source's cycle-scoped stores: the
-// issue-body cache and the feature-membership walk. These are the only
-// assertions that selection tests (src/main.test.ts) cannot reach: the caches
-// live inside gatherCycle and are never exposed through the record — only their
-// effect (each read made once) is observable here.
-
 import { describe, expect, test } from "vite-plus/test";
 import { asPrNumber, asSha, type PrNumber } from "./branded.ts";
 import type { CycleGitHubClient, GitHubClient } from "./github-client.ts";
@@ -25,10 +19,6 @@ const TEST_CONFIG = resolveConfig({
 });
 const TEST_REGISTRY = buildRegistry(TEST_CONFIG);
 
-// ---------------------------------------------------------------------------
-// Minimal stubs
-// ---------------------------------------------------------------------------
-
 type IssueBodySpy = {
   issueBody: GitHubClient["issueBody"];
   callCount: () => number;
@@ -49,10 +39,6 @@ function failingCheckItems() {
   return [{ workflowName: "CI", status: "completed", conclusion: "failure" }];
 }
 
-/**
- * Build a minimal GitHubClient stub for the checks kind.
- * Each PR listed in `prNumbers` maps to `issueNumber` via its branch name.
- */
 function checksGitHub(opts: {
   prNumbers: number[];
   issueNumber: number;
@@ -119,10 +105,6 @@ function noopOriginHub(): OriginHub {
 
 const stubClock = { sleep: () => Promise.resolve(), now: () => new Date() };
 
-// ---------------------------------------------------------------------------
-// Cache invariant: one body per issue per gather
-// ---------------------------------------------------------------------------
-
 describe("cycle-scoped issue-body cache", () => {
   test("two PRs sharing one issue number → issueBody fetched once per gather", async () => {
     const spy = spyIssueBody("body for issue 42");
@@ -164,9 +146,6 @@ describe("cycle-scoped issue-body cache", () => {
       return "shared body";
     };
 
-    // Both checks and reviews reference the same issue number 55 via the same branch.
-    // The PR is MERGEABLE/CLEAN so both gatherers produce a candidate and both try to
-    // populate the issue body — the cache must prevent the second fetch.
     const branch = issueBranch(55);
     const sha = asSha("c".padEnd(40, "0"));
 
@@ -205,16 +184,10 @@ describe("cycle-scoped issue-body cache", () => {
       registry: TEST_REGISTRY,
     });
 
-    // checks produces PR #10 as a failing-check candidate (populates body 55).
-    // reviews also produces PR #10 as a candidate but the cache blocks a second fetch.
     await workSource.gatherCycle(["checks", "reviews"]);
     expect(bodyCallCount).toBe(1);
   });
 });
-
-// ---------------------------------------------------------------------------
-// Body-read error isolation: unreadable body drops only that candidate
-// ---------------------------------------------------------------------------
 
 describe("issue-body error isolation", () => {
   test("unreadable body drops the candidate but gather completes", async () => {
@@ -262,18 +235,12 @@ describe("issue-body error isolation", () => {
     });
 
     const { record } = await workSource.gatherCycle(["checks"]);
-    // PR #20 (issue 77, unreadable body) is dropped; PR #21 (issue 78) survives.
     const checks = record.gathered.get("checks") as { candidates: ChecksCandidate[] };
     expect(checks.candidates.map((p) => Number(p.prNumber))).toEqual([21]);
   });
 });
 
-// ---------------------------------------------------------------------------
-// Feature membership: one walk's reads, shared by every sibling in the cycle
-// ---------------------------------------------------------------------------
-
 describe("cycle-scoped feature membership", () => {
-  /** #200 and #201 sit under ordinary ticket #100, which sits under feature #1. */
   function featureGitHub(opts: { graphFails?: readonly number[] } = {}) {
     const nodeReads: number[] = [];
     const prReads: number[] = [];
@@ -325,7 +292,6 @@ describe("cycle-scoped feature membership", () => {
 
     expect(services.feature(200)?.branch).toBe("phoebe/feature-1");
     expect(services.feature(201)?.issueNumber).toBe(1);
-    // #200 and #201 each read once; the shared ancestors #100 and #1 once between them.
     expect(nodeReads).toEqual([200, 100, 1, 201]);
     expect(prReads).toEqual([1]);
   });
@@ -345,7 +311,6 @@ describe("cycle-scoped feature membership", () => {
     const { services } = await cycleServices(github);
 
     expect(services.feature(200)).toBeNull();
-    // The failure is remembered too: #201's walk does not retry #100.
     expect(services.feature(201)).toBeNull();
     expect(nodeReads.filter((n) => n === 100).length).toBe(1);
   });

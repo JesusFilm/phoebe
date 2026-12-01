@@ -1,6 +1,3 @@
-// What main decides about alerts, with no Electron: the edges of a local
-// install's reads, and the badge they add up to.
-
 import { describe, expect, test } from "vite-plus/test";
 import { DEPLOYMENT_SCHEMA } from "phoebe-agent/contracts";
 import type { LocalInstall, LocalReportEvent, StoredReport } from "phoebe-agent/contracts";
@@ -20,13 +17,11 @@ function install(overrides: Partial<LocalInstall> = {}): LocalInstall {
   };
 }
 
-/** A pipeline over its $5 daily warning limit. */
 const WARNED = {
   hold: null,
   warnings: [{ scope: "pipeline", measure: "usd", window: "24h", limit: 5, spent: 6 }],
 };
 
-/** A pipeline its $10 daily ceiling holds. */
 const HELD = {
   hold: {
     scope: "pipeline",
@@ -40,7 +35,6 @@ const HELD = {
   warnings: [],
 };
 
-/** One read, with as many wedged, crash-looping or over-limit pipelines as the test wants. */
 function read(
   pipelines: { id: string; wedged?: boolean; crashLooping?: boolean; spend?: unknown }[],
   overrides: Partial<LocalReportEvent> = {},
@@ -89,7 +83,6 @@ function read(
   };
 }
 
-/** A stopped install: facts, and nothing to read a verdict out of. */
 function stopped(dir = DIR): LocalReportEvent {
   return {
     ...read([], { install: dir }),
@@ -167,7 +160,6 @@ describe("the local arm's edges", () => {
     expect(raised[0]!.alert.text).toBe(
       "youtube-studio: pipeline sentry past a spend warning limit (API spend $6.00 of $5.00 over 24h)",
     );
-    // Still over on the next read: raised once, not again.
     expect(alerts.local(read([{ id: "acme#sentry", spend: WARNED }]))).toEqual([]);
   });
 
@@ -213,7 +205,6 @@ describe("the local arm's edges", () => {
     const alerts = createCompanionAlerts();
     alerts.local(read([{ id: "acme#sentry" }]));
 
-    // Every later read, including one with nothing running behind it.
     const raised = [...alerts.local(stopped()), ...alerts.local(read([{ id: "acme#sentry" }]))];
 
     expect(raised.map((event) => event.alert.condition)).not.toContain("dark");
@@ -365,7 +356,6 @@ describe("the remote arm's alerts (map #690)", () => {
     const seeded = alerts.remote(input({ report: null }));
     alerts.remote(input({ ...seeded, report: wedgedReport() }));
     expect(alerts.badge()).toBe(1);
-    // The same deployment's folder on this machine, read locally.
     alerts.local({
       type: "report",
       install: "/deploy",

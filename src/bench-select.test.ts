@@ -1,12 +1,3 @@
-// `phoebe bench select` (#939): which merged PRs qualify as fixtures, the reason
-// each one that does not is skipped, and the `baseSha` a replay checks out.
-//
-// GitHub is `stubGitHub` declaring only the reads selection makes, so a write
-// anywhere in the path throws at its callsite. The git side runs against real
-// temp repos; like src/git-model.test.ts it runs no live transport, so the
-// "fetch" a hub clone needs is simulated by pointing the hub at the origin's
-// object store.
-
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -378,8 +369,6 @@ describe("selectSuite", () => {
   });
 });
 
-// --- baseSha against real repos ---------------------------------------------
-
 const IDENTITY = [
   "-c",
   "user.name=test",
@@ -408,7 +397,6 @@ describe("computeBaseSha", () => {
     return git(origin, "rev-parse", "HEAD");
   }
 
-  /** Stand in for the fetch: the hub reads the origin's objects from then on. */
   function fetchingGit(calls: string[][]): GitRunner {
     return (args, opts) => {
       if (args[0] === "fetch") {
@@ -461,8 +449,6 @@ describe("computeBaseSha", () => {
     expect(calls).toEqual([
       ["fetch", "--quiet", "--no-write-fetch-head", "origin", "refs/pull/107/head", "main"],
     ]);
-    // The tree the PR started from: the seed, without the branch's work or the
-    // commit that landed on main beside it.
     expect(git(hub, "ls-tree", "--name-only", baseSha).split("\n")).toEqual(["seed"]);
   });
 

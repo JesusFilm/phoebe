@@ -1,7 +1,3 @@
-// The pnpm row. `pnpm list --recursive` answers for every workspace package at
-// once, keyed by its directory, and pnpm 11 and later read it straight from
-// the lockfile, so the read-only checkout needs no install.
-
 import { join } from "node:path";
 import { checkoutPath, dirOf, FindingSet, isRecord, parseJson } from "./common.ts";
 import {
@@ -17,7 +13,6 @@ import type { Manifest, Row, RowDeps, RowResult } from "./row.ts";
 
 const LIST_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies"] as const;
 
-/** The workspace packages `pnpm list --depth -1` names, as manifest paths. */
 function projectManifests(checkout: string, value: unknown): RowResult<string[]> {
   const error = reportedError(value);
   if (error !== null) return { ok: false, problem: error };

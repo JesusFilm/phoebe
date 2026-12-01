@@ -1,8 +1,3 @@
-// Attributable child output (#423). Against real children, because what is
-// being claimed is that a command's *whole* output — both streams, a line at a
-// time, whatever it exits with — reaches the caller stamped, and a fake spawn
-// would only test the assembly of the strings.
-
 import { describe, expect, test } from "vite-plus/test";
 import { outputLines, prefixedWriter, runCommandPrefixed } from "./prefixed-output.ts";
 
@@ -36,7 +31,6 @@ describe("prefixedWriter", () => {
 });
 
 describe("runCommandPrefixed", () => {
-  /** Run `command`, returning every line it produced through `echo`. */
   async function capture(command: string): Promise<{ lines: string[]; error: Error | null }> {
     const lines: string[] = [];
     let error: Error | null = null;
@@ -60,7 +54,6 @@ describe("runCommandPrefixed", () => {
     expect(error).toBeNull();
     expect(lines).toContain("[unit] to-stdout");
     expect(lines).toContain("[unit] to-stderr");
-    // The acceptance in one assertion: nothing escaped unattributed.
     expect(lines.every((line) => line.startsWith("[unit] "))).toBe(true);
   });
 
@@ -77,8 +70,6 @@ describe("runCommandPrefixed", () => {
     expect(error?.message).toContain("exit 3");
   });
 
-  // The install command failing is how a unit learns its branch is broken, so
-  // the rejection is load-bearing rather than tidiness.
   test("a non-zero exit rejects, naming the command", async () => {
     const { error } = await capture("exit 1");
 
@@ -86,9 +77,6 @@ describe("runCommandPrefixed", () => {
     expect(error?.message).toContain("exit 1");
   });
 
-  // An install that leaves something running behind it holds the pipe open, so
-  // `close` never arrives. The synchronous runner this replaced returned at the
-  // command's exit; this one has to as well, or the unit hangs to its deadline.
   test("a command that exits while a background process holds the pipe still settles", async () => {
     const { lines, error } = await capture("sleep 5 & echo parent-done");
 

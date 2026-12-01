@@ -1,8 +1,3 @@
-// The history export's mapping (#992): one CSV row per unit with its usage
-// summed across agent runs, API spend and the subscription estimate in columns
-// of their own, and JSON Lines as the records themselves. Both entries of
-// `phoebe-agent/contracts` hand out this one implementation.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { HistoryRecord } from "./history.ts";
 import {
@@ -64,7 +59,6 @@ function record(overrides: Partial<HistoryRecord> = {}): HistoryRecord {
   };
 }
 
-/** The row as column name → cell, so a test reads by name. */
 function row(r: HistoryRecord): Record<string, string> {
   const fields = historyCsvFields(r);
   return Object.fromEntries(HISTORY_CSV_COLUMNS.map((name, i) => [name, fields[i]!]));

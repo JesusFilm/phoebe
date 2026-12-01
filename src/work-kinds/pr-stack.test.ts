@@ -1,10 +1,3 @@
-// The janitors' shared PR walk, and the one thing it asks per kind (#655).
-//
-// The cycle lists the union of every janitor's `prScope`, so the narrowing has
-// to happen here or a kind would work the PRs another kind widened for. These
-// tests drive `collectPrCandidates` directly, which is the seam all three kinds
-// reach the listing through.
-
 import { describe, expect, test } from "vite-plus/test";
 import { asBranchRef, asPrNumber, asSha } from "../branded.ts";
 import { resolveConfig, type WorkKindsField } from "../config-schema.ts";

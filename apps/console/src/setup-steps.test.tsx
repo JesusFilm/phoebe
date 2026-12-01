@@ -1,5 +1,3 @@
-// The setup steps: the order, the prefilled link, the checked token.
-
 import type { ConfigFieldFacts, VerbRunRequest } from "phoebe-agent/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vite-plus/test";

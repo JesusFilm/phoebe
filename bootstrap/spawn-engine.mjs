@@ -1,15 +1,3 @@
-// The one home for the bootstrapper's child-process signal plumbing.
-//
-// Both the published bin launcher (bin.mjs) and `phoebe boot` (boot.ts) exec a
-// `node <entry>` child with inherited stdio and need the same behaviour: forward
-// the stop signals so a container SIGTERM reaches the real process (the engine's
-// graceful drain), then die however the child died. Keeping it in one module
-// stops the two callers from drifting on the fiddly exit/re-raise handling.
-//
-// Plain JS, not TypeScript: bin.mjs runs first, still inside node_modules, where
-// Node 24 refuses to type-strip `.ts`. boot.ts imports it untyped (same as
-// materialize.mjs) from the materialized copy outside node_modules.
-
 import { spawn } from "node:child_process";
 
 /**
@@ -64,8 +52,6 @@ export function spawnEngine(entry, args, { onSpawnError, onExit } = {}) {
     process.exit(1);
   });
   child.on("exit", (code, signal) => {
-    // Removed before propagating: a re-raised signal must not just re-run the
-    // forwarder (a no-op kill on the dead child) and leave this process alive.
     clearForwarders();
     if (onExit) {
       onExit(code, signal);
@@ -92,8 +78,6 @@ export function spawnEngine(entry, args, { onSpawnError, onExit } = {}) {
  * instead of inherited stdio (see `relayOutput`).
  */
 export function spawnSoloChild(entry, args, { env, onSpawnError, onExit, output } = {}) {
-  // Typed as the plain handle: the stdio slots vary with `output`, and TypeScript
-  // reading this file would otherwise narrow the overloads to nothing.
   const child = /** @type {import("node:child_process").ChildProcess} */ (
     spawn(process.execPath, [entry, ...args], {
       stdio: ["inherit", ...outputStdio(output), "ipc"],
@@ -172,23 +156,10 @@ export function spawnEngineChild(entry, args, { env, cwd, onExit, onSpawnError, 
   return child;
 }
 
-/**
- * The stdout and stderr slots for a child: inherited, or a pipe each when an
- * `output` sink wants the bytes (bootstrap/output-tap.ts).
- */
 function outputStdio(output) {
   return output ? ["pipe", "pipe"] : ["inherit", "inherit"];
 }
 
-/**
- * Hand a piped child's output to its sink: `{ write(stream, chunk), end() }`.
- * The sink keeps the lines for the deployment API and writes them on to the
- * real descriptors whole, so Docker still sees everything the child printed
- * and never half a line from two children at once. `end` fires on `close`,
- * once both pipes have drained, so a last line without a newline is not lost.
- * Nothing happens without a sink: the stdio was inherited, and there is
- * nothing here to relay.
- */
 function relayOutput(child, output) {
   if (!output) return;
   child.stdout?.on("data", (chunk) => output.write("stdout", chunk));

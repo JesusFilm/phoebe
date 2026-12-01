@@ -1,8 +1,3 @@
-// The GitHub calls the `skill-updates` kind makes (#877), behind one seam so
-// the kind is testable without `gh`. Every PR the kind opens sits on a stable
-// branch per source, so listing the PRs on that branch is the whole record:
-// the open one to refresh, and the closed ones that veto a ref.
-
 import { createGhExecutor, type GhExecutor } from "../../src/github-client.ts";
 import { addUnitLabelCreatingIfMissing } from "../../src/labels.ts";
 import { asPrNumber } from "../../src/branded.ts";

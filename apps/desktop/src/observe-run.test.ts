@@ -1,8 +1,3 @@
-// Starting an observer run on a local install with a stub where Docker would
-// be: the argv the exec carries, a start read off the verb's first line, a
-// refusal in the bootstrapper's own words, and an engine too old to know the
-// verb.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { CommandRunner, DeploymentCompose } from "../../../src/deployment-compose.ts";
 import { BridgeRefusal } from "./channels.ts";

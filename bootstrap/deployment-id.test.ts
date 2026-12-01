@@ -1,6 +1,3 @@
-// The deployment id (map #690): minted once, stable across boots, new after
-// the file is removed.
-
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

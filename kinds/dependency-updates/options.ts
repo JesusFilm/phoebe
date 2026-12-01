@@ -1,7 +1,3 @@
-// The `dependency-updates` kind's options block (ADR 0003), validated once at
-// registration so a bad block fails the pipeline list rather than a scan.
-// Everything has a default; an empty block, or none, is a working detector.
-
 import {
   BOOTSTRAPPER_PIN_DEFAULT,
   BOOTSTRAPPER_PIN_MODES,

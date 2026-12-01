@@ -94,7 +94,6 @@ describe("summarizeWindow", () => {
       record({ agentRuns: [run()] }),
       record(),
       record({ agentRuns: [run({ costUsd: 0.4, costBasis: "api", usageComplete: false })] }),
-      // A figure no basis describes is in neither total, so the unit has no cost.
       record({ agentRuns: [run({ costUsd: 9, costBasis: null })] }),
     ]);
     expect(window.unitsWithoutCost).toBe(3);

@@ -1,11 +1,3 @@
-// The Python rows, replayed against output recorded from uv 0.13.7, CPython
-// 3.13, poetry and pip-audit 2.10.1 (fixtures/{uv,poetry,pip}-*.json): a uv
-// workspace of two packages, a poetry project, and a directory of requirements
-// files with no pyproject.toml. The fixtures were recorded by running the rows
-// themselves, so `<toml-script>` stands for the TOML reader, `<python>` for the
-// interpreter uv found, and `<requirements>` for the pin file the audit wrote,
-// whose text the run keeps. pip-audit's advisory descriptions are dropped.
-
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -94,7 +86,6 @@ describe("uv row", () => {
       ok: true,
       value: [
         { package: "requests", current: "2.31.0", depType: "prod", workspace: "pyproject.toml" },
-        // `PyYAML==6.0` in the `yaml` extra, under its PEP 503 name.
         { package: "pyyaml", current: "6.0", depType: "optional", workspace: "pyproject.toml" },
         { package: "pytest", current: "7.4.0", depType: "dev", workspace: "pyproject.toml" },
         {
@@ -103,7 +94,6 @@ describe("uv row", () => {
           depType: "prod",
           workspace: "packages/pkg-b/pyproject.toml",
         },
-        // `urllib3<2` names a range; the lockfile has the version.
         {
           package: "urllib3",
           current: "1.26.20",
@@ -112,7 +102,6 @@ describe("uv row", () => {
         },
       ],
     });
-    // The root's `pkg-b` is the sibling member, which uv.lock has as editable, not from PyPI.
     expect(logged).toEqual([]);
   });
 
@@ -128,7 +117,6 @@ describe("uv row", () => {
       version: "3.1.2",
       advisory: { id: "PYSEC-2026-1473", severity: "moderate", fixedIn: "3.1.3" },
     });
-    // pip-audit printed PYSEC-2026-1873 twice; it is one finding.
     expect(result.value.filter((f) => f.advisory.id === "PYSEC-2026-1873")).toHaveLength(1);
   });
 });
@@ -142,7 +130,6 @@ describe("poetry row", () => {
     expect(await row.list(manifest)).toEqual({
       ok: true,
       value: [
-        // `Django = "4.2.0"`, which PyPI and the lockfile call 4.2.
         { package: "django", current: "4.2", depType: "prod", workspace: "pyproject.toml" },
         {
           package: "requests",
@@ -151,7 +138,6 @@ describe("poetry row", () => {
           workspace: "pyproject.toml",
         },
         { package: "pytest", current: "7.4.0", depType: "dev", workspace: "pyproject.toml" },
-        // The `docs` group is development too.
         { package: "jinja2", current: "3.1.2", depType: "dev", workspace: "pyproject.toml" },
       ],
     });
@@ -162,7 +148,6 @@ describe("poetry row", () => {
     const { checkout, deps } = replay("poetry-single");
     const row = poetryRow(deps);
     const result = await row.audit!(await detectOne(row, checkout));
-    // pip-audit lists 3.2.19, 4.1.9 and 4.2.1 for this one.
     expect(result.ok && result.value).toContainEqual({
       package: "django",
       version: "4.2",
@@ -186,7 +171,6 @@ describe("pip row", () => {
       value: [
         { package: "flask", current: "2.2.0", depType: "prod", workspace: "requirements.txt" },
         { package: "pyyaml", current: "6.0", depType: "prod", workspace: "requirements.txt" },
-        // Pinned on a line a backslash continues with its hash.
         { package: "urllib3", current: "1.26.5", depType: "prod", workspace: "requirements.txt" },
         { package: "pytest", current: "7.4.0", depType: "prod", workspace: "requirements-dev.txt" },
       ],
@@ -195,7 +179,6 @@ describe("pip row", () => {
       "pip row: 2 declared dependencies with no resolved version under requirements.txt " +
         "(requirements.txt: requests, requirements-dev.txt: coverage).",
     ]);
-    // Listing a requirements file needs no tool at all.
     expect(calls).toEqual([]);
   });
 
@@ -236,7 +219,6 @@ describe("missing tools", () => {
       "uv row: python3 is not installed; 1 project(s) left to the agent fallback.",
       "poetry row: python3 is not installed; 1 project(s) left to the agent fallback.",
     ]);
-    // Pins need no tool to read.
     expect((await pipRow(deps).detect(checkout)).map((m) => m.path)).toEqual([
       "scripts/requirements.txt",
     ]);

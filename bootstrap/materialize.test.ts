@@ -3,12 +3,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
-// Plain-JS bootstrapper module (see materialize.mjs for why the bootstrap slice
-// can't be TypeScript). Imported untyped into this .ts test.
 import { engineDir, ensureEngine, MATERIALIZED_PARTS } from "./materialize.mjs";
 
-// A throwaway "installed package" laid out like the published tarball: the
-// TypeScript bootstrapper + engine plus the scaffold resources init reads.
 function makeFakePackage(root: string): void {
   mkdirSync(join(root, "bootstrap"), { recursive: true });
   mkdirSync(join(root, "src"), { recursive: true });
@@ -42,18 +38,13 @@ describe("ensureEngine", () => {
     const entry = ensureEngine({ packageRoot: pkg, baseDir: base, version: "1.2.3" });
 
     const dir = engineDir(base, "1.2.3");
-    // The bin execs the TypeScript bootstrapper, not the engine directly.
     expect(entry).toBe(join(dir, "bootstrap", "cli.ts"));
-    // bootstrap + src + the scaffold resources init needs are all materialized.
     expect(existsSync(join(dir, "bootstrap", "cli.ts"))).toBe(true);
     expect(existsSync(join(dir, "src", "cli.ts"))).toBe(true);
     expect(existsSync(join(dir, "src", "main.ts"))).toBe(true);
     expect(existsSync(join(dir, "templates", "container", "Dockerfile"))).toBe(true);
     expect(existsSync(join(dir, "prompts", "issues-prompt.md"))).toBe(true);
-    // Catalog kinds resolve `phoebe-agent/kinds/…` against this copy.
     expect(existsSync(join(dir, "kinds", "sentry", "index.ts"))).toBe(true);
-    // An ESM package.json is written so the copied `.ts` loads as a module, and
-    // it names the version, which the copy reads from its own manifest.
     expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf8"))).toEqual({
       type: "module",
       version: "1.2.3",
@@ -63,8 +54,6 @@ describe("ensureEngine", () => {
   test("is idempotent — a second call does not re-copy over a materialized dir", () => {
     ensureEngine({ packageRoot: pkg, baseDir: base, version: "1.2.3" });
 
-    // Mutate the materialized copy, then call again: the marker makes it a no-op,
-    // so our edit survives (proving no re-copy from the source package).
     const copied = join(engineDir(base, "1.2.3"), "bootstrap", "cli.ts");
     writeFileSync(copied, "export const edited = true;\n");
     ensureEngine({ packageRoot: pkg, baseDir: base, version: "1.2.3" });
@@ -84,7 +73,6 @@ describe("ensureEngine", () => {
   test("re-copies a marked dir that is missing a part the package ships", () => {
     ensureEngine({ packageRoot: pkg, baseDir: base, version: "1.2.3" });
     const dir = engineDir(base, "1.2.3");
-    // A copy materialized before `kinds` joined the list: marker present, no kinds/.
     rmSync(join(dir, "kinds"), { recursive: true, force: true });
 
     ensureEngine({ packageRoot: pkg, baseDir: base, version: "1.2.3" });
@@ -106,8 +94,6 @@ describe("ensureEngine", () => {
 
 describe("MATERIALIZED_PARTS", () => {
   test("matches the subtrees package.json `files` publishes", () => {
-    // A subtree the tarball ships but the copy omits is invisible to anything
-    // running from the materialized engine (#822: kinds/ and doctor).
     const root = join(dirname(fileURLToPath(import.meta.url)), "..");
     const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
       files: string[];

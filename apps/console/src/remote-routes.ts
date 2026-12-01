@@ -1,21 +1,3 @@
-// The remote arm's facts, with no React in them (map #690; decided in #697 and
-// #699): the rows a machine section holds, what each row says, the join
-// between a paired record and a folder on this machine, and the words the add
-// modal uses.
-//
-// **A route is one way of reaching a deployment.** `local` is a folder on this
-// machine, read over compose exec; `remote` is a paired record, read over the
-// API. A deployment can have both, keyed on `deploymentId`, and the companion
-// draws both: once under This machine, once under its host, each row with a
-// chip to the other. The badge and the notifications count once per row, not
-// per deployment (the owner's call in #699).
-//
-// **The rail lists machines.** This machine first, then one section per remote
-// host with the hostname as its header, holding every record paired there —
-// two deployments on one host arm on different ports are two rows under one
-// header. Rows sort dark first, then blocked, then anything with a problem,
-// then by name.
-
 import type {
   DeploymentReport,
   FleetStop,
@@ -109,8 +91,6 @@ export function remoteRow(record: RemoteRecord, now: Date): RemoteRow {
     text = `dark · ${record.lastHeardAt === null ? "never heard" : coarseDuration(Math.max(0, now.getTime() - Date.parse(record.lastHeardAt)))}`;
   } else {
     const clauses = problemClauses(problems);
-    // A fleet held down from a device is not a problem, and it is the first
-    // thing to know about a row that is connected and doing nothing.
     const stopped = fleetStopOf(reading) === null ? [] : ["fleet stopped"];
     text = [state === "disconnected" ? "reconnecting" : "connected", ...stopped, ...clauses].join(
       " · ",
@@ -162,8 +142,6 @@ export function raisedRows(sections: readonly HostSection[]): number {
   return sections.flatMap((section) => section.rows).filter((row) => row.attention).length;
 }
 
-// ── the join: a deployment reachable two ways ─────────────────────────────
-
 /** The deployment id a local install's last report carries, or null. */
 export function deploymentIdOf(event: LocalReportEvent | null): string | null {
   if (event === null) return null;
@@ -210,8 +188,6 @@ export function remoteJoins(
   }
   return joins;
 }
-
-// ── the remote page ───────────────────────────────────────────────────────
 
 /** The overview's connection card for a remote route. */
 export function remoteConnection(record: RemoteRecord, now: Date): ConnectionCard {
@@ -362,7 +338,6 @@ export function remoteChildren(reading: ReportReading): RailChild[] {
   );
 }
 
-/** The last segment of a path, either separator. */
 function lastSegment(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, "");
   const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
@@ -375,8 +350,6 @@ export function remoteSectionOf(reading: ReportReading): DeploymentReport["remot
   const section = reading.report.remote;
   return typeof section === "object" && section !== null ? section : null;
 }
-
-// ── adding a remote ───────────────────────────────────────────────────────
 
 /** What the one field held: a host, and the code when it was a link. */
 export type AddInput = { host: string; code: string };
@@ -425,11 +398,8 @@ export const CODE_SHAPE = "A code is twelve letters and digits, shown as XXXX-XX
 /** Where a successful pair landed, said in one line. */
 export function addSuccessLine(input: {
   record: RemoteRecord;
-  /** How many rows the host's section held before this pair. */
   sectionHad: number;
-  /** The record was already held: this was pair again. */
   repaired: boolean;
-  /** The folder on this machine with the same deployment id, when there is one. */
   joined: LocalInstall | null;
 }): string[] {
   const host = hostnameOf(input.record.url);

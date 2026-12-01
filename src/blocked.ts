@@ -1,23 +1,3 @@
-// A run that stops because a person has to act (#817). An `issues` or `research`
-// agent that cannot go on for a reason other than an open `Blocked by #N` blocker
-// (a Question only a human can decide, a source it cannot reach, a map it cannot
-// find) leaves a comment and no PR. Without this module the stranded-unit sweep
-// reads that as a crashed run, hands the ticket back to the queue, and burns
-// `maxUnproductiveRuns` more agent runs before quarantine says what the first
-// run already said.
-//
-// The agent's half is one line in its comment, the `phoebe-blocked` marker the
-// shipped prompts tell it to write. Agents still touch no labels. The engine's
-// half is the sweep: when a stranded claim's newest Phoebe-authored marker is
-// live, the sweep swaps the claim for `phoebe:blocked`, which selection skips,
-// and posts a comment saying how to hand the ticket back. Removing the label is
-// that hand-back, and nothing else clears it: a human answering the question is
-// the event that matters, and only the human knows when they have.
-//
-// A marker is live until the engine's acknowledgement or an unproductive-run
-// marker lands after it. Either one means the engine has already acted on the run
-// that wrote it, so an old marker can never block a later run that said nothing.
-
 import type { PhoebeLabel } from "./labels.ts";
 import { parseUnitTimeoutMarker } from "./quarantine.ts";
 
@@ -33,8 +13,6 @@ export const PHOEBE_BLOCKED: PhoebeLabel = {
 /** The line an agent writes in its blocked comment, on a line of its own. */
 export const BLOCKED_MARKER = "<!-- phoebe-blocked -->";
 
-// Anchored to the start of a line, like the quarantine markers, so a quoted copy
-// of an old comment (`> <!-- phoebe-blocked -->`) is not read as a fresh one.
 const BLOCKED_MARKER_RE = /^<!--\s*phoebe-blocked\s*-->/im;
 
 /** Whether a comment is a blocked run's, with the marker on its own line. */

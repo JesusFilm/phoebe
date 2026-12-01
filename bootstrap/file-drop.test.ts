@@ -1,6 +1,3 @@
-// The file drop (map #690): the watcher's owner check and ack, and the asker's
-// wait, timeout and cleanup — on a real temp directory, with the clock faked.
-
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +14,6 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-/** A watcher with no real fs.watch and no timer: the test calls `scan`. */
 function watcher(
   dir: string,
   ackDir: string,

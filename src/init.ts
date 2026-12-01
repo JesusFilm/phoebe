@@ -1,20 +1,3 @@
-// `phoebe init` scaffolder. Given a target directory, drops the consumer-owned
-// runtime into place. Three profiles share this module:
-//
-//   solo (default)   Full single-tenant runtime: config (five required fields
-//                    + engine), prompts/, .env.example, container/, gitignore.
-//   workspace (#93)  Bootable workspace *root*: engine + workspace block,
-//                    deployment .env.example, container/ (incl. mount docs),
-//                    gitignore. No child files, no prompts/.
-//   tenant (#94)     Child in-tree install at a repo root: config + .env.example
-//                    + .gitignore'd .env (no container/). Prefills repoSlug/
-//                    repoUrl from the checkout's origin; refuses re-clobber.
-//
-// Solo/workspace re-runs skip existing files. Tenant re-runs refuse loudly
-// when a root `phoebe.config.ts` already exists.
-// The plan/render split keeps the pure logic (what files, what placeholders)
-// separately testable from the fs I/O in `runInit`.
-
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,10 +29,6 @@ import {
   TENANT_PLACEHOLDER_URL,
 } from "./tenant-commands.ts";
 
-// The report and the profile now live in `phoebe-agent/contracts` (#552) so an
-// install tab can render a scaffold without loading the filesystem code below.
-// Re-exported here so every existing reader goes on importing them off this
-// module.
 export type { InitOutcome, InitProfile, InitReport, InitScaffoldOutcome, InitTenantOutcome };
 
 /** Placeholder tokens rendered into every scaffolded file. */
@@ -65,28 +44,12 @@ export type TemplateParams = {
 export const DEFAULT_TEMPLATE_PARAMS: TemplateParams = {
   installCommand: "npm ci",
   cliBin: "phoebe-agent",
-  // A getter, so importing this module never touches the filesystem: the
-  // companion bundles it into a main process whose neighbouring `package.json`
-  // is the app's own, and passes the version it carries instead (#555).
   get cliVersion() {
     return thisPackageVersion();
   },
 };
 
-/**
- * This package's own version — the pin `phoebe relay init` writes into the
- * relay image, because the relay's version *is* the bootstrapper's (#506 §1).
- * Whatever CLI scaffolds the file is the CLI the image should install, so this
- * is read rather than hard-coded in the template.
- *
- * It throws rather than falling back. The published `bin` launcher reads this
- * same manifest before it can run at all, so an unreadable one is a broken
- * install, not a case to paper over with an unpinned scaffold.
- */
 function thisPackageVersion(): string {
-  // `moduleDirOf` and a `join`, never `new URL("../package.json", import.meta.url)`:
-  // a bundler rewrites the URL form into a `data:` URL that `readFileSync`
-  // refuses (see `package-resource.ts`).
   const raw = readFileSync(join(moduleDirOf(import.meta.url), "..", "package.json"), "utf8");
   const { version } = JSON.parse(raw) as { version?: unknown };
   if (typeof version !== "string") {
@@ -128,18 +91,12 @@ export type PlannedOutput = {
     | { kind: "gitignore"; entries: readonly string[] };
 };
 
-// Solo gitignore: the deployment `.env` must never be committed;
-// `node_modules/` for the scaffolded toolchain.
 const SOLO_GITIGNORE_ENTRIES = [".env", "node_modules/"] as const;
 
-// Workspace root: only deployment `.env` (children carry their own `.env` and
-// `.gitignore` when scaffolded with `init --tenant`).
 const WORKSPACE_GITIGNORE_ENTRIES = [".env", "node_modules/"] as const;
 
-// Workspace child in-tree install: secrets stay out of the child repo.
 const TENANT_GITIGNORE_ENTRIES = [".env"] as const;
 
-/** Shared container files scaffolded for solo and workspace roots. */
 function planContainerOutputs(): PlannedOutput[] {
   return [
     {
@@ -154,10 +111,6 @@ function planContainerOutputs(): PlannedOutput[] {
       destRelPath: "container/compose.local.yml",
       source: { kind: "template", templateRelPath: "container/compose.local.yml" },
     },
-    // The two Tailscale overlays and Serve's config (map #690): written
-    // unconditionally and inert until the config carries a `remote` block.
-    // An older install re-runs `phoebe init` to get them; nothing it already
-    // has is touched.
     {
       destRelPath: "container/compose.tailscale-sidecar.yml",
       source: { kind: "template", templateRelPath: "container/compose.tailscale-sidecar.yml" },
@@ -200,9 +153,6 @@ export function planInitOutputs(profile: InitProfile = "solo"): PlannedOutput[] 
         source: { kind: "template", templateRelPath: ".env.example" },
       },
       ...planContainerOutputs(),
-      // Mount docs (#87/#93): workspace operators need `.git` on the mount and
-      // materialised submodules before boot. Lives beside the #57 container
-      // templates; not rendered (no placeholders).
       {
         destRelPath: "container/README.md",
         source: { kind: "template", templateRelPath: "container/README.md" },
@@ -214,7 +164,6 @@ export function planInitOutputs(profile: InitProfile = "solo"): PlannedOutput[] 
     ];
   }
 
-  // solo — the single-tenant deployment scaffold
   const promptOutputs: PlannedOutput[] = Object.values(DEFAULT_PROMPT_FILE_BY_KIND).map(
     (relPath) => ({
       destRelPath: relPath,
@@ -263,7 +212,6 @@ export function renderTemplate(source: string, params: TemplateParams): string {
 }
 
 function keyToToken(key: keyof TemplateParams): string {
-  // installCommand -> INSTALL_COMMAND, cliBin -> CLI_BIN
   return key.replace(/([A-Z])/g, "_$1").toUpperCase();
 }
 
@@ -378,10 +326,6 @@ export function runInit(opts: RunInitOptions): InitOutcome {
     });
     return { ...report, profile: "tenant", targetDir: tenantDir, tenant: { repoSlug, repoUrl } };
   }
-  // Resolved field by field, not spread: a spread reads every own property of
-  // `DEFAULT_TEMPLATE_PARAMS`, which runs the `cliVersion` getter and the
-  // `package.json` read behind it even when the caller supplied a version —
-  // the very read the companion passes `cliVersion` to avoid (#555).
   const params: TemplateParams = {
     installCommand: opts.params?.installCommand ?? DEFAULT_TEMPLATE_PARAMS.installCommand,
     cliBin: opts.params?.cliBin ?? DEFAULT_TEMPLATE_PARAMS.cliBin,
@@ -434,8 +378,6 @@ export function runInit(opts: RunInitOptions): InitOutcome {
         ),
       );
     } else {
-      // Shipped prompts ship verbatim — the engine's own render step handles
-      // their `{{PLACEHOLDER}}` tokens at run time.
       const prompt = readShippedFile(
         output.source.promptRelPath,
         opts.deps?.packageRoot,
@@ -449,13 +391,6 @@ export function runInit(opts: RunInitOptions): InitOutcome {
   return { ...report, profile, targetDir };
 }
 
-/**
- * The providers a re-run takes from the scaffold files it keeps, so a file it
- * writes agrees with one it does not: a kept Dockerfile's marked blocks decide
- * the config it is missing, and a kept config's `defaultProvider` decides the
- * Dockerfile it is missing. Null when neither file is kept, or the kept one
- * says nothing to go by; then the chosen providers stand.
- */
 function retainedProviders(targetDir: string): readonly ProviderName[] | null {
   const dockerfile = join(targetDir, "container", "Dockerfile");
   const config = join(targetDir, "phoebe.config.ts");
@@ -470,11 +405,6 @@ function retainedProviders(targetDir: string): readonly ProviderName[] | null {
   return null;
 }
 
-/**
- * Write a "yes" to the consent question into a scaffolded config. Only the
- * config templates carry the line; a template that should and does not is a
- * drift this throws on rather than scaffolding a silent "no".
- */
 function withReportingConsent(
   rendered: string,
   output: PlannedOutput,
@@ -489,12 +419,6 @@ function withReportingConsent(
   return rendered.replace(REPORTING_TEMPLATE_LINE, "reporting: { maintainers: true },");
 }
 
-/**
- * Fit a scaffolded file to the chosen providers (#869): the Dockerfile keeps
- * the install block of each and drops the rest, and the solo config names the
- * one {@link defaultProviderFor} picks, so the config and the image agree. The
- * workspace root's config names no provider; each tenant names its own.
- */
 function withProviders(
   rendered: string,
   output: PlannedOutput,
@@ -583,8 +507,6 @@ export function initTenant(opts: InitTenantOptions): InitTenantResult {
   mkdirSync(tenantDir, { recursive: true });
 
   const git = opts.git ?? defaultGit;
-  // Scaffold-time one-shot origin read (#94). Distinct from the runtime
-  // #86 supervisor origin checks. Explicit operator flags always win.
   const originUrl = readOriginRemoteUrl(tenantDir, git);
   const originSlug = originUrl !== null ? slugFromRemoteUrl(originUrl) : null;
 
@@ -610,8 +532,6 @@ export function initTenant(opts: InitTenantOptions): InitTenantResult {
   } else {
     repoUrl = TENANT_PLACEHOLDER_URL;
   }
-  // Never persist or print credential-bearing URLs (#94): a tokenised origin or
-  // `--url` would otherwise leak into the committed config and the init report.
   repoUrl = stripUrlCredentials(repoUrl);
 
   const report: InitReport = { created: [], updated: [], skipped: [] };
@@ -646,7 +566,6 @@ export function initTenant(opts: InitTenantOptions): InitTenantResult {
   if (opts.withPrompts) {
     const seed = opts.seedPrompt ?? ((dir: string) => copyShippedPromptsInto(dir));
     for (const abs of seed(join(tenantDir, "prompts"))) {
-      // Report as relative `prompts/<name>` under the tenant dir.
       report.created.push(abs.startsWith(tenantDir) ? abs.slice(tenantDir.length + 1) : abs);
     }
   }

@@ -1,24 +1,3 @@
-// Migration m007: write `defaultProvider: "cursor"` into a config that names no
-// provider (#869).
-//
-// The built-in `defaultProvider` was "cursor" until #869 made it "claude". A
-// deployment that never set the field ran Cursor because of the default, and
-// its image installs Cursor's CLI. Moving it onto Claude without a word would
-// spawn a `claude` its image does not have. So `phoebe upgrade`, which runs the
-// incoming engine's migrations, writes down the agent it has been running.
-//
-// `phoebe init` writes `defaultProvider` into every config it scaffolds from
-// #869 on, so a config without one is older than the change or was written by
-// hand. Removing the field later to take the default is undone by the next
-// upgrade; set `defaultProvider: "claude"` instead.
-//
-// detect returns null for:
-//   - no config file
-//   - a config that already names a provider, whatever it names
-//
-// A config the handle cannot edit (a spread, a computed object) is a
-// ConfigRefusal: the operator gets the one-line edit, and the upgrade goes on.
-
 import { ConfigRefusal, editConfigGetField, editConfigSetField } from "../config-handle.ts";
 import type { Migration } from "../migrate.ts";
 
@@ -35,7 +14,6 @@ const HAND_EDIT =
 export const keepCursorProviderMigration: Migration = {
   id: "keep-cursor-provider",
   title: 'Write defaultProvider: "cursor" into a config that names no provider',
-  // The workspace root carries no per-repo fields; each tenant names its own.
   appliesTo: ["solo-root", "tenant"] as const,
 
   detect(_dir, readFile) {

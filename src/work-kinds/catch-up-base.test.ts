@@ -1,17 +1,3 @@
-// The catch-up base (#392): every merge the janitors run against a PR targets
-// that PR's own base, not the default branch.
-//
-// The distinction only exists since the feature arm (#341). A feature member is
-// based on `<branchPrefix>feature-<M>`, so when GitHub calls it conflicting it
-// is reporting a conflict against the feature branch; merging the default
-// branch instead resolves a different merge and lands every commit `main` has
-// moved by in a diff the member's reviewer never asked for. Ordinary PRs and a
-// feature's integration PR are still based on the default branch, and this file
-// pins that they are treated exactly as before.
-//
-// Both kinds are here because both merge: `conflicts` on every unit, `checks`
-// on the BEHIND catch-up ahead of its agent.
-
 import { describe, expect, test } from "vite-plus/test";
 import { asBranchRef, asPrNumber, asSha, type BranchRef, type PrNumber } from "../branded.ts";
 import { resolveConfig } from "../config-schema.ts";
@@ -33,7 +19,6 @@ const CONFIG = resolveConfig({
 const MEMBER_BRANCH = issueBranch(42);
 const FEATURE_BRANCH = featureBranch(9);
 
-/** What a run did to the world, as far as these tests care. */
 type Recorded = {
   cleanMerge: { branch: BranchRef; base: string | undefined }[];
   prWorkflow: { baseBranch: string | undefined; promptArgs: Record<string, string> }[];
@@ -60,8 +45,6 @@ function makeCtx(cleanMergeOutcome: ReturnType<AgentHelpers["cleanMerge"]>): {
     log: (line: string) => recorded.logs.push(line),
     github: new Proxy({} as WorkKindRunCtx["github"], {
       get(_target, prop) {
-        // The agent path re-reads mergeability before deciding it failed; a
-        // MERGEABLE answer with commits pushed is the success branch.
         if (prop === "currentMergeInfo") {
           return () => ({ mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" });
         }

@@ -1,16 +1,3 @@
-// The **config edit** — one field patch to a deployment's root config, and the
-// **edit receipt** the deployment answers with (#503; map #497).
-//
-// A console never sends a file. It sends `{ path, value }` against a fingerprint
-// it was shown, and the deployment either writes that one leaf in place or
-// refuses and says exactly what to type by hand. That asymmetry is the whole
-// design: the operator's repository stays the source of truth, and the console
-// is a way of moving one literal in it, not a second author of the file.
-//
-// Both shapes are here rather than beside the writer because three processes
-// name them — the bootstrapper that applies the edit, the relay that carries it,
-// and the console that renders what came back.
-
 /**
  * What one leaf may be set to: a scalar, `null`, or a list of strings.
  *

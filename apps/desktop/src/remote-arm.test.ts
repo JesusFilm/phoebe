@@ -1,7 +1,3 @@
-// The remote arm (map #690): pair reads the descriptor first and never hands
-// the bearer out, request adds it, sign out deletes then drops, forget drops
-// without a request, and pair again keeps what #699 says it keeps.
-
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,7 +40,6 @@ async function harness(
     pair?: { status: number; body?: unknown };
     answers?: Record<string, { status: number; body?: unknown }>;
     tailscale?: { running: boolean; detail: string } | null;
-    /** A relaunch: the `userData` an earlier arm wrote to. */
     userDataDir?: string;
   } = {},
 ) {
@@ -103,7 +98,6 @@ async function harness(
     tailscaleStatus: async () => opts.tailscale ?? { running: true, detail: "Running" },
     os: "macOS",
     now: () => 1_700_000_000_000,
-    // Timers never fire: the supervisor's one attempt is enough here.
     setTimer: () => ({}),
     clearTimer: () => {},
   });

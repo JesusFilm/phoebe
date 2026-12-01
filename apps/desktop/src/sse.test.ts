@@ -1,11 +1,6 @@
-// The framing, on its own: a chunk boundary in the middle of a line is the bug
-// this parser exists to not have, and it is invisible in any test that feeds it
-// one whole stream at a time.
-
 import { describe, expect, test } from "vite-plus/test";
 import { createSseReader, type SseFrame } from "./sse.ts";
 
-/** Feed `chunks` through a reader and collect what comes out. */
 function read(...chunks: string[]): SseFrame[] {
   const frames: SseFrame[] = [];
   const feed = createSseReader((frame) => frames.push(frame));

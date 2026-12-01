@@ -1,28 +1,3 @@
-// Which agent CLI an install's container carries, and moving it.
-//
-// The engine spawns a provider's CLI by bare name (`agent`, `claude`, `codex`),
-// and the container has whichever version `container/Dockerfile` installed when
-// the image was built. So there are three answers to "which version": what the
-// Dockerfile pins, what the running container actually has, and what the vendor
-// has published since. This reads all three and can move the first.
-//
-// Moving it is an edit to the Dockerfile and nothing more. The image is rebuilt
-// by a `start --build`, which is a run the operator starts and watches like any
-// other. An update that also rebuilt would take a deployment down as a side
-// effect of pressing a button about a version number.
-//
-// Cursor's CLI is the awkward one. It is not on npm: the template downloads a
-// versioned tarball and checks it against a sha256 per architecture, because
-// the vendor publishes no checksums. Moving that pin means computing both
-// digests, which means fetching both tarballs. That is what the template's own
-// comment tells an operator to do by hand, done here.
-//
-// Adding a harness the Dockerfile lacks copies its block out of the shipped
-// template (templates/container/Dockerfile), the same block `phoebe init`
-// keeps for a provider it was asked to install (src/provider-install.ts), with
-// its pin moved to the version asked for. Taking one out removes that block
-// whole, between its `# phoebe:provider` markers.
-
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -68,16 +43,11 @@ const CURSOR_SHA_ARGS = { x64: "CURSOR_AGENT_SHA256_X64", arm64: "CURSOR_AGENT_S
 const CURSOR_DOWNLOADS = "downloads.cursor.com";
 const CURSOR_INSTALLER = "https://cursor.com/install";
 
-/** A version as it may be written into a Dockerfile: no spaces, no shell. */
 const SAFE_VERSION = /^[0-9][0-9A-Za-z.-]{0,63}$/;
-/** An exact version, as opposed to a range or a tag. */
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/;
-
-// ── reading a Dockerfile ───────────────────────────────────────────────────
 
 const isComment = (line: string): boolean => /^\s*#/.test(line);
 
-/** `ARG NAME=value` declarations on lines that are not comments. */
 function argsOf(lines: readonly string[]): Map<string, string> {
   const args = new Map<string, string>();
   for (const line of lines) {
@@ -88,14 +58,11 @@ function argsOf(lines: readonly string[]): Map<string, string> {
   return args;
 }
 
-/** A package named on a line, with the version spec after its `@`, if any. */
 function packageSpec(pkg: string): RegExp {
   const escaped = pkg.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  // Not the tail of a longer name or a path: `/data/<name>` is a directory.
   return new RegExp(`(?<![\\w/.-])${escaped}(?:@([^\\s"'\\\\;&|]+))?(?=[\\s"'\\\\;&|]|$)`, "g");
 }
 
-/** The ARG a spec such as `${NAME}` names, or null when it is not a variable. */
 function variableOf(spec: string): string | null {
   const match = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(spec);
   return match === null ? null : match[1]!;
@@ -126,7 +93,6 @@ export function readHarnessPins(content: string): Record<HarnessName, HarnessPin
   return pins;
 }
 
-/** How one npm package is installed, by the first live line that names it. */
 function packagePin(
   live: readonly string[],
   args: ReadonlyMap<string, string>,
@@ -168,7 +134,6 @@ export type PinRewrite =
   | { ok: true; content: string; from: string | null }
   | { ok: false; why: string; instruction: string | null };
 
-/** Replace the value of every live `ARG name=` declaration. */
 function setArg(lines: string[], name: string, value: string): boolean {
   let moved = false;
   for (let index = 0; index < lines.length; index += 1) {
@@ -182,13 +147,6 @@ function setArg(lines: string[], name: string, value: string): boolean {
   return moved;
 }
 
-/**
- * Where a new global install goes. After the last one already there, which is
- * where the image is root and has not set HOME to the unprivileged user's yet:
- * an npm run as root after that leaves a root-owned cache in that user's home.
- * A Dockerfile with none gets it just ahead of the drop to that user, above the
- * comment that introduces the USER line rather than between the two.
- */
 function insertionPoint(lines: readonly string[]): { index: number; after: boolean } | null {
   let last = -1;
   for (let index = 0; index < lines.length; index += 1) {
@@ -197,10 +155,7 @@ function insertionPoint(lines: readonly string[]): { index: number; after: boole
     }
   }
   if (last !== -1) {
-    // Past the instruction's continuation lines, if it has any.
     while (last < lines.length - 1 && /\\\s*$/.test(lines[last]!)) last += 1;
-    // Past the provider block it sits in, so a new block never lands inside one
-    // and goes when that one is removed.
     let open: string | null = null;
     for (let index = 0; index <= last; index += 1) {
       const marker = /^# phoebe:(provider|end-provider) (\S+)\s*$/.exec(lines[index]!);
@@ -248,8 +203,6 @@ export function rewriteHarnessPin(
   const { package: pkg, arg } = HARNESSES[harness];
 
   if (before.kind === "absent") {
-    // Not a line but the template's whole block: for Cursor the tarball, the
-    // digest check, the vendored node made execute-only, both command names.
     if (pkg === null && digests === undefined) {
       return { ok: false, why: "the tarball digests were not computed", instruction: null };
     }
@@ -262,8 +215,6 @@ export function rewriteHarnessPin(
         instruction: `${scaffold}, and set ${arg}=${version}.`,
       };
     }
-    // A template block that no longer declares the ARGs this moves would be
-    // added at the template's own version, so it is refused instead.
     const pinned =
       setArg(block, arg, version) &&
       (pkg !== null ||
@@ -308,7 +259,6 @@ export function rewriteHarnessPin(
     return { ok: true, content: lines.join(newline), from };
   }
 
-  // Where it is installed: through an ARG, or by a spec on the line itself.
   let variable: string | null = null;
   for (const line of lines) {
     if (isComment(line)) continue;
@@ -327,10 +277,8 @@ export function rewriteHarnessPin(
   return { ok: true, content: lines.join(newline), from };
 }
 
-/** Whether a line continues onto the next: a trailing backslash. */
 const continues = (line: string): boolean => /\\\s*$/.test(line);
 
-/** The lines of the instruction that begins at `start`, through its continuations. */
 function instructionEnd(lines: readonly string[], start: number): number {
   let end = start;
   while (end < lines.length - 1 && continues(lines[end]!)) end += 1;
@@ -359,8 +307,6 @@ export function removeHarness(content: string, harness: HarnessName): Removal {
   if (marked !== null) return { ok: true, content: marked };
   const { package: pkg } = HARNESSES[harness];
   const gone = new Set<number>();
-  // An instruction goes with the comment this file wrote above it, and with no
-  // other: the scaffold's comments describe the choice, not the line.
   const drop = (index: number): void => {
     gone.add(index);
     let top = index;
@@ -392,8 +338,6 @@ export function removeHarness(content: string, harness: HarnessName): Removal {
         }
       }
     }
-    // The build architecture was declared for the tarball's sake; with nothing
-    // left reading it, it goes too.
     const archUsed = lines.some(
       (line, index) =>
         !gone.has(index) && !isComment(line) && !/^ARG\b/.test(line) && line.includes("TARGETARCH"),
@@ -413,11 +357,9 @@ export function removeHarness(content: string, harness: HarnessName): Removal {
       if (match[1] !== undefined) variable = variableOf(match[1]) ?? variable;
       const without = line
         .replace(packageSpec(pkg), "")
-        // The quotes that were around it, now around nothing.
         .replace(/[ \t]*(""|'')/g, "")
         .replace(/[ \t]{2,}/g, " ")
         .trimEnd();
-      // A RUN left installing nothing goes; one still installing others stays, shorter.
       if (/^RUN\s+(sudo\s+)?npm\s+(install|i)\s+(-g|--global)(\s+-[-\w]+)*\s*\\?$/.test(without)) {
         const end = instructionEnd(lines, index);
         const continued = lines
@@ -433,7 +375,6 @@ export function removeHarness(content: string, harness: HarnessName): Removal {
       lines[index] = without;
     }
     if (variable !== null) {
-      // The ARG only the removed line used.
       const stillUsed = lines.some(
         (line, index) =>
           !gone.has(index) &&
@@ -450,16 +391,12 @@ export function removeHarness(content: string, harness: HarnessName): Removal {
   }
 
   const kept = lines.filter((_, index) => !gone.has(index));
-  // Two blank lines where one install used to be are one.
   const tidy = kept.filter(
     (line, index) => !(line.trim() === "" && index > 0 && kept[index - 1]!.trim() === ""),
   );
   return { ok: true, content: tidy.join(newline) };
 }
 
-// ── comparing versions ─────────────────────────────────────────────────────
-
-/** The first three numbers of a version: `2.1.228`, and `2026.07.23-e383d2b` alike. */
 function numbersOf(version: string): [number, number, number] | null {
   const match = /(\d+)\.(\d+)\.(\d+)/.exec(version);
   return match === null ? null : [Number(match[1]), Number(match[2]), Number(match[3])];
@@ -475,17 +412,9 @@ export function isBehind(current: string | null, latest: string | null): boolean
   for (let index = 0; index < 3; index += 1) {
     if (a[index]! !== b[index]!) return a[index]! < b[index]!;
   }
-  // The same numbers and a different build: not the latest, whichever it is.
   return true;
 }
 
-// ── asking the container ───────────────────────────────────────────────────
-
-/**
- * One line per volume mount point under `/data` that whoever runs this cannot
- * write: `unwritable|<path>`. The engine's checkout, its clones and its stores
- * all live there, so one such line is a container that cannot start.
- */
 const UNWRITABLE_SCRIPT =
   'for d in /data/*; do if [ -d "$d" ] && [ ! -w "$d" ]; then printf "unwritable|%s\\n" "$d"; fi; done';
 
@@ -524,7 +453,6 @@ export const TOOLS: Record<string, { label: string; lines: string[]; installed: 
   },
 };
 
-/** One line per tool on the PATH: `tool|<name>`. */
 const TOOLS_SCRIPT = `for t in ${Object.keys(TOOLS).join(" ")}; do if command -v "$t" >/dev/null 2>&1; then printf "tool|%s\\n" "$t"; fi; done`;
 
 /** The same questions asked of a one-off container, for an install that is not running. */
@@ -600,26 +528,18 @@ export function chownArgv(user: string): readonly string[] {
     "sh",
     PHOEBE_SERVICE,
     "-c",
-    // The user's own group, or the same number when the image has no such name.
     'u="$1"; g=$(id -g "$u" 2>/dev/null || echo "$u"); chown -R "$u:$g" /data && echo done',
     "sh",
     user,
   ];
 }
 
-/**
- * One line per command, `<command>|<what --version printed>`, blank after the
- * bar when the container does not have it. `timeout` because a CLI that waits
- * on a network before printing its version should not hold the page.
- */
 const VERSIONS_SCRIPT =
   'for c in claude agent codex; do if command -v "$c" >/dev/null 2>&1; then ' +
   'printf "%s|%s\\n" "$c" "$(timeout 20 "$c" --version 2>/dev/null | head -n 1)"; ' +
   'else printf "%s|\\n" "$c"; fi; done; ' +
-  // The launcher has no flag to ask; its installed package.json says.
   `printf "${LAUNCHER_PACKAGE}|%s\\n" "$(sed -n 's/.*"version": *"\\([^"]*\\)".*/\\1/p' ` +
   `"$(npm root -g 2>/dev/null)/${LAUNCHER_PACKAGE}/package.json" 2>/dev/null | head -n 1)"; ` +
-  // Who this exec is, which is who the engine and every agent under it are.
   `printf "uid|%s\\n" "$(id -u)"; ${UNWRITABLE_SCRIPT}; ${TOOLS_SCRIPT}`;
 
 export const VERSIONS_ARGV: readonly string[] = [
@@ -700,24 +620,10 @@ export function parseLauncherVersion(stdout: string): string | null {
   return null;
 }
 
-// ── putting a pinned version into a running container ─────────────────────
-
-/** Enough of the log to hold the last thing each agent said, and what came after it. */
 const LOG_TAIL_FOR_AUTH = 400;
 
-/** Where swapped-in npm harnesses live, one folder per version, beside the image's own. */
 const SWAP_ROOT = "/opt/phoebe-harness";
 
-/**
- * Install one npm harness beside the one the container has, then switch the
- * command to it. `$1` is the command, `$2` the package, `$3` the version.
- *
- * Beside, not over: an `npm install -g` over the top rewrites files a unit in
- * flight may still be reading. A folder per version leaves the old tree whole,
- * and `mv -T` of a symlink is one rename, so every spawn resolves to a complete
- * install: the old one before the switch, the new one after. The last line is
- * what the command answers after it, which is the proof the caller reads.
- */
 const APPLY_NPM = [
   "set -eu",
   'h="$1"; pkg="$2"; v="$3"',
@@ -733,13 +639,6 @@ const APPLY_NPM = [
   '"$h" --version 2>/dev/null | head -n 1',
 ].join("\n");
 
-/**
- * The same for Cursor, which is a tarball rather than a package: fetched for
- * the container's own architecture, checked against the digest the Dockerfile
- * pins when it pins one (`$2` x64, `$3` arm64), unpacked beside the old one
- * with the template's `chmod 0711` on its bundled node, and both command names
- * switched. `$1` is the version.
- */
 const APPLY_CURSOR = [
   "set -eu",
   'v="$1"',
@@ -790,8 +689,6 @@ export function cursorDigestsOf(content: string): { x64: string; arm64: string }
   };
 }
 
-// ── looking a version up ───────────────────────────────────────────────────
-
 /** GET a URL as text. Throws on anything but a 2xx. */
 export type TextFetcher = (url: string) => Promise<string>;
 /** The sha256 of what a URL serves, as hex. */
@@ -804,7 +701,6 @@ export const defaultFetchText: TextFetcher = async (url) => {
 };
 
 export const defaultDigest: Digester = async (url) => {
-  // Two of these are about 165 MB between them; five minutes is a slow line.
   const response = await fetch(url, { signal: AbortSignal.timeout(300_000) });
   if (!response.ok || response.body === null) throw new Error(`${url} answered ${response.status}`);
   const hash = createHash("sha256");
@@ -827,8 +723,6 @@ export async function latestVersion(
         ? body.version
         : null;
     }
-    // Cursor has no `latest` to ask. Its installer names the build it would
-    // fetch, so the installer is read, and never run.
     const script = await fetchText(CURSOR_INSTALLER);
     return /downloads\.cursor\.com\/lab\/([0-9][0-9A-Za-z.-]*)\//.exec(script)?.[1] ?? null;
   } catch {
@@ -881,8 +775,6 @@ export function cursorTarball(version: string, arch: "x64" | "arm64"): string {
   return `https://${CURSOR_DOWNLOADS}/lab/${version}/linux/${arch}/agent-cli-package.tar.gz`;
 }
 
-// ── the two calls the bridge makes ─────────────────────────────────────────
-
 export type HarnessDeps = {
   exists?: (file: string) => boolean;
   read?: (file: string) => string;
@@ -900,7 +792,6 @@ export type HarnessDeps = {
   template?: () => string;
 };
 
-/** The template beside this source, for a run out of a checkout. */
 function checkoutTemplate(): string {
   return readFileSync(
     path.join(import.meta.dirname, "..", "..", "..", "templates", "container", "Dockerfile"),
@@ -975,11 +866,6 @@ export function createHarness(deps: HarnessDeps = {}) {
     }
   }
 
-  /**
-   * Whether the image a stopped install would start from runs as root: the
-   * image its compose file names, as Docker holds it. Null when there is no
-   * such image yet, or Docker could not be asked.
-   */
   async function imageRunsAsRoot(dir: string): Promise<boolean | null> {
     const deployment = resolveDeploymentCompose(deploymentDirOf(dir, exists).dir, exists);
     if ("kind" in deployment) return null;
@@ -992,7 +878,6 @@ export function createHarness(deps: HarnessDeps = {}) {
         file: "docker",
         args: ["image", "inspect", "--format", "{{.Config.User}}|", image],
       });
-      // The bar is what tells an image with no user from an answer that never came.
       if (inspected.code !== 0 || !inspected.stdout.includes("|")) return null;
       return isRootUser(inspected.stdout.trim().split("|")[0] ?? "");
     } catch {
@@ -1000,7 +885,6 @@ export function createHarness(deps: HarnessDeps = {}) {
     }
   }
 
-  /** The last lines the container printed, running or not. Empty when there is no container to ask. */
   async function logTail(dir: string): Promise<string[]> {
     const deployment = resolveDeploymentCompose(deploymentDirOf(dir, exists).dir, exists);
     if ("kind" in deployment) return [];
@@ -1016,12 +900,6 @@ export function createHarness(deps: HarnessDeps = {}) {
     }
   }
 
-  /**
-   * A stopped install: who its image would run as, and, when that is not root
-   * and the install has been started before, what a one-off container of it
-   * cannot write. Never started is never asked: a one-off container would
-   * create the volumes, and a read does not make things.
-   */
   async function stoppedContainer(
     dir: string,
   ): Promise<{ root: boolean | null; unwritable: string[]; tools: string[] | null }> {
@@ -1043,11 +921,6 @@ export function createHarness(deps: HarnessDeps = {}) {
   }
 
   return {
-    /**
-     * Give the install's volumes to the user its Dockerfile runs the container
-     * as ({@link chownArgv}). Only for a Dockerfile that names one: with no
-     * `USER` the container is root and already owns them.
-     */
     async ownVolumes(dir: string): Promise<{ fixed: boolean; detail: string }> {
       const { content } = dockerfileText(dir);
       const user = content === null ? null : dockerfileUser(content);
@@ -1081,19 +954,12 @@ export function createHarness(deps: HarnessDeps = {}) {
       }
     },
 
-    /**
-     * Every harness on one install. The network is asked only when `lookUp` is
-     * set: opening a page reads a file and asks a container, and nothing leaves
-     * the machine until somebody presses the button that says so.
-     */
     async check(opts: { dir: string; running: boolean; lookUp: boolean }): Promise<HarnessReport> {
       const { file, content } = dockerfileText(opts.dir);
       const pins = content === null ? null : readHarnessPins(content);
       const [inContainer, stopped, tail] = await Promise.all([
         opts.running ? runningVersions(opts.dir) : Promise.resolve(null),
-        // A stopped install has no container to ask, so its image is asked.
         opts.running || content === null ? Promise.resolve(null) : stoppedContainer(opts.dir),
-        // What the container last said, for whether Claude Code could run.
         content === null ? Promise.resolve([]) : logTail(opts.dir),
         opts.lookUp
           ? Promise.all([
@@ -1159,12 +1025,6 @@ export function createHarness(deps: HarnessDeps = {}) {
       };
     },
 
-    /**
-     * Put the version the Dockerfile pins into the install's running container
-     * ({@link APPLY_NPM}). The pin is the source: this never installs a version
-     * the file does not name, so a container and the next build of its image
-     * agree.
-     */
     async apply(dir: string, harness: HarnessName): Promise<HarnessApplyOutcome> {
       const refused = (why: string): HarnessApplyOutcome => ({ kind: "refused", harness, why });
       if (!HARNESS_NAMES.includes(harness)) return refused(`${String(harness)} is not a harness`);
@@ -1190,7 +1050,6 @@ export function createHarness(deps: HarnessDeps = {}) {
         const said = (result.stderr || result.stdout).trim().split("\n").pop() ?? "";
         return refused(said === "" ? "the container refused the install" : said);
       }
-      // What the command answers now is the proof, not the exit code alone.
       const now = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/.exec(result.stdout)?.[0] ?? null;
       return now === pin.version
         ? { kind: "applied", harness, version: pin.version }
@@ -1199,7 +1058,6 @@ export function createHarness(deps: HarnessDeps = {}) {
           );
     },
 
-    /** Write a tool's install into the install's Dockerfile. Never rebuilds anything. */
     addTool(dir: string, tool: string): ToolAddOutcome {
       const refused = (why: string): ToolAddOutcome => ({ kind: "refused", tool, why });
       const { file, content } = dockerfileText(dir);
@@ -1216,7 +1074,6 @@ export function createHarness(deps: HarnessDeps = {}) {
       return { kind: "added", tool, file };
     },
 
-    /** Take one harness out of the install's Dockerfile. Never rebuilds anything. */
     remove(dir: string, harness: HarnessName): HarnessRemoveOutcome {
       const refused = (why: string): HarnessRemoveOutcome => ({ kind: "refused", harness, why });
       if (!HARNESS_NAMES.includes(harness)) return refused(`${String(harness)} is not a harness`);
@@ -1234,7 +1091,6 @@ export function createHarness(deps: HarnessDeps = {}) {
       return { kind: "removed", harness, file };
     },
 
-    /** Pin one harness in the install's Dockerfile. Never rebuilds anything. */
     async update(dir: string, update: HarnessUpdate): Promise<HarnessUpdateOutcome> {
       const { harness, version } = update;
       const refused = (why: string, instruction: string | null = null): HarnessUpdateOutcome => ({
@@ -1244,7 +1100,6 @@ export function createHarness(deps: HarnessDeps = {}) {
         instruction,
       });
       if (!HARNESS_NAMES.includes(harness)) return refused(`${String(harness)} is not a harness`);
-      // The version is written into a Dockerfile, so it is a version or nothing.
       if (!SAFE_VERSION.test(version)) return refused(`"${version}" is not a version`);
 
       const { file, content } = dockerfileText(dir);

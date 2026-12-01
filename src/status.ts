@@ -1,31 +1,3 @@
-// `phoebe status` — the one verb that answers "is it alive, and what is it
-// doing" (#533, decisions in #508, map #497).
-//
-// It is a **reader**, and that is the whole design. The bootstrapper writes one
-// deployment report (`state/deployment.json`, #532) with every derived answer
-// already in it; this module renders that file and derives nothing. A pipeline's
-// state and its `wedged?` verdict are the report's, the doctor verdict is the
-// report's, the crash-loop record is the report's. So `phoebe status` and the
-// companion cannot disagree about a deployment, because only one of them ever
-// decides anything (#501).
-//
-// **One verb, either side of the wall.** The data volume is a named Compose
-// volume, so the host has no path into `state/`. Inside the container status
-// reads the file directly; on the host it drives Compose the way `stop` and
-// `start` do and execs *itself* in the container, flags and exit code passed
-// through. The host arm is a thin exec and never a second reader (#508 §1).
-//
-// **A missing or old report is a fact, not a state** (#508 §4). In the container
-// the one thing status can ask for itself is whether `phoebe boot` is the
-// process holding the container open. It is not alive → a header saying so with
-// the age of the last report, and the report beneath it. There is no file →
-// "no deployment report". Neither is dressed up as a deployment state, and there
-// is no staleness threshold: "the bootstrapper is not running" and "the report
-// is 3h old" are both facts an operator can act on, while "stale" is a guess.
-//
-// `--json` prints the file byte for byte — not a re-serialization of it, which
-// would let this renderer's idea of the report drift from the bootstrapper's.
-
 import { readFileSync } from "node:fs";
 import type {
   ChildLiveness,
@@ -165,17 +137,11 @@ function shortSha(sha: string): string {
   return sha.slice(0, 7);
 }
 
-/**
- * How long something has been the case: `3h`, or `unknown` for a stamp that will
- * not parse. Used for a state a thing is still in — running since, connected
- * since — where "ago" would read as though it had ended.
- */
 function sinceOf(stamp: string, now: number): string {
   const at = Date.parse(stamp);
   return Number.isFinite(at) ? formatAge(now - at) : "unknown";
 }
 
-/** `N ago` for something that already happened: a write, an exit, a close. */
 function ageOf(stamp: string, now: number): string {
   const since = sinceOf(stamp, now);
   return since === "unknown" ? since : `${since} ago`;
@@ -229,7 +195,6 @@ export function formatRemoteLine(remote: RemoteReport | undefined, now: number):
   return `[phoebe] remote        ${parts.join("  ")}`;
 }
 
-/** The tenant's own columns, as `phoebe list` has always shown them. */
 function formatHealthColumns(tenant: TenantFacts): string {
   const flag = (label: string, on: boolean): string => `${on ? "✓" : "✗"} ${label}`;
   return (
@@ -249,7 +214,6 @@ function formatTenantRow(tenant: TenantFacts): string {
   return `  ${tenant.path}${slugSuffix}\n      ${detail}`;
 }
 
-/** Where the cell came from, or that the pipeline is switched off. */
 function formatCellMark(cell: FleetCell): string {
   if (cell.source === "stale") return "  (stale)";
   if (cell.source === "disk") return "  (from disk)";
@@ -275,7 +239,6 @@ export function formatProcessLine(child: ChildLiveness | undefined, now: number)
           : `exited (code ${exit.code ?? "unknown"})`;
     parts.push(`${how} ${ageOf(child.since, now)}`);
   } else {
-    // Still in this state, so the clock is a duration and not an "ago".
     parts.push(`${child.state} ${sinceOf(child.since, now)}`);
   }
   if (child.restarts > 0) {
@@ -323,7 +286,6 @@ export function formatReleaseAt(stamp: string, now: number): string {
   return `${spendReleaseText(stamp)} (in ${formatAge(at - now)})`;
 }
 
-/** `$6.00 of $5.00 over 24h at pipelines.work.spend.warn.usd24h`: one limit, its figure and its path. */
 function formatCrossing(
   crossing: SpendCrossing,
   level: "warn" | "ceiling",
@@ -391,7 +353,6 @@ export function formatHistoryWindow(window: HistoryWindow): string {
   return parts.join("  ");
 }
 
-/** The last day of a history summary, as `status` shows it. */
 function formatHistorySummary(history: HistorySummary): string {
   return `24h  ${formatHistoryWindow(history.last24h)}`;
 }
@@ -463,8 +424,6 @@ export function formatDoctorLine(section: DoctorSection | undefined, now: number
   if (section.running !== undefined) {
     return `${prefix}running ${sinceOf(section.running.since, now)} (${section.running.trigger})`;
   }
-  // A section with no report is a deployment that has never finished a run —
-  // the same "never" an absent section means, said by a section that exists.
   if (section.report === null || section.at === null) return `${prefix}never run`;
   const report = section.report;
   const checks = [...report.checks, ...report.tenants.flatMap((tenant) => tenant.checks)];
@@ -509,9 +468,6 @@ export type StatusView = {
 export function formatStatusReport(view: StatusView): string {
   const { report, now } = view;
   const lines: string[] = [];
-  // The header rides above the fleet section too: a bootstrapper that is not
-  // running is exactly what makes the cells below it old, and the alias must not
-  // be the quieter way to read them.
   if (!view.bootAlive) lines.push(formatDarkHeader(report, now));
   if (view.section === "fleet") {
     lines.push(formatFleetSection(report, now));
@@ -601,7 +557,6 @@ function statusIo(deps: StatusDeps | undefined): StatusIo {
   };
 }
 
-/** Doctor's own table, imported only when `--verbose` asks for it. */
 async function loadDoctorTable(): Promise<(report: DoctorReport) => string> {
   const { formatDoctorReport } = await import("./doctor.ts");
   return (report) => formatDoctorReport(report);
@@ -637,8 +592,6 @@ export async function runStatusInContainer(opts: {
   }
 
   if (opts.parsed.json) {
-    // Byte for byte. A re-serialization here is how a renderer's idea of the
-    // report starts to drift from the bootstrapper's.
     io.stdout(file.raw.endsWith("\n") ? file.raw : `${file.raw}\n`);
   } else {
     io.stdout(
@@ -767,12 +720,6 @@ export async function runStatusCli(
   if (code !== 0) process.exitCode = code;
 }
 
-/**
- * Read the `deployment` block on the host, as `start` and `stop` do. Reading the
- * config means executing the consumer's TS module, so it happens only on the arm
- * that needs the answer — never inside the container, where the block is
- * irrelevant.
- */
 async function hostDeploymentCommands(
   cwd: string,
 ): Promise<{ deploymentCommands?: DeploymentField }> {

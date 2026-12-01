@@ -1,7 +1,3 @@
-// The output tap (map #690): the ring, the line cutting across chunk and
-// character boundaries, a child's lines written whole to the real descriptor,
-// and the process's own writes kept without being written twice.
-
 import { PassThrough } from "node:stream";
 import { describe, expect, test } from "vite-plus/test";
 import { createOutputTap } from "./output-tap.ts";
@@ -89,7 +85,6 @@ describe("the process's own writes", () => {
     streams.stderr.write("[phoebe] boot: warn");
     streams.stderr.write(" more\n");
     expect(tap.lines()).toEqual(["[phoebe] boot: hello", "[phoebe] boot: warn more"]);
-    // A child's lines go through the real write, not the wrapper: once in the ring.
     tap.source().write("stdout", "[acme:a/b:work] child\n");
     expect(tap.lines()).toEqual([
       "[phoebe] boot: hello",

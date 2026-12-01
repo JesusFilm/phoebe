@@ -1,18 +1,3 @@
-// `companion.json` — the one file the companion owns (#527 §12).
-//
-// It lives in Electron's `userData` and holds two things: the local installs
-// the operator has added, and the preferences. That is all it holds. Every fact *about* an install — whether the
-// folder is initialised, whether its container is up, what its config says — is
-// derived on each read (install-facts.ts), because a fact written here is a fact
-// that goes stale the moment someone runs `docker stop` in a terminal.
-//
-// An install's identity is its absolute directory. No generated id: the operator
-// already has one name for this thing, and a second one is a second thing that
-// can disagree with the first.
-//
-// The device token is not in here. It sits beside this file in the OS keyring
-// (#523 §5, #554), because a file in `userData` is a file a backup tool copies.
-
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { CompanionPreferences, InstallPatch } from "phoebe-agent/contracts";
@@ -84,8 +69,6 @@ export function writeCompanionFile(file: string, contents: CompanionFile): void 
  * means they want it there, which it is.
  */
 export function addInstall(contents: CompanionFile, dir: string, addedAt: string): CompanionFile {
-  // A typed path has to be a whole one. Resolving a relative one against the
-  // companion's own working directory would record a folder nobody named.
   if (!path.isAbsolute(dir)) {
     throw new Error(`${dir} is not a full path. Type the folder's path from its root.`);
   }
@@ -136,7 +119,6 @@ export function removeInstall(contents: CompanionFile, dir: string): CompanionFi
   return { ...contents, installs: contents.installs.filter((install) => install.dir !== absolute) };
 }
 
-/** Per-field coercion — see {@link readCompanionFile}. */
 function coerce(parsed: unknown): CompanionFile {
   const empty = emptyCompanionFile();
   if (typeof parsed !== "object" || parsed === null) return empty;

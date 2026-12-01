@@ -1,10 +1,3 @@
-// OSV: which of a set of package versions carry advisories, with each
-// advisory's severity and first fixed version. `querybatch` answers with only
-// an id and a `modified` stamp per advisory, so the detail comes from
-// `GET /v1/vulns/{id}`, cached by id and `modified` so an advisory that has
-// not changed costs nothing on the next pass
-// (docs/research/renovate-extraction-spike.md, question 5).
-
 import type { Advisory, Severity } from "../candidate.ts";
 import {
   requestJson,
@@ -124,7 +117,6 @@ const CVSS3_WEIGHTS: Record<string, Record<string, number>> = {
   A: { H: 0.56, L: 0.22, N: 0 },
 };
 
-/** CVSS 3.x's Roundup: the smallest one-decimal number not below the input. */
 function roundUp(value: number): number {
   const scaled = Math.round(value * 100_000);
   return scaled % 10_000 === 0 ? scaled / 100_000 : (Math.floor(scaled / 10_000) + 1) / 10;
@@ -165,11 +157,6 @@ export function scoreSeverity(score: number): Severity {
   return score >= 9 ? "critical" : score >= 7 ? "high" : score >= 4 ? "moderate" : "low";
 }
 
-/**
- * The advisory's own rating word (GHSA's `database_specific.severity`), else
- * one on the queried package's entry, else the highest CVSS 3 base score
- * among its vectors, else {@link UNRATED_SEVERITY}.
- */
 function readSeverity(vuln: RawVuln, affected: RawAffected[]): Severity {
   const word =
     severityWord(vuln.database_specific?.severity) ??
@@ -187,11 +174,6 @@ function readSeverity(vuln: RawVuln, affected: RawAffected[]): Severity {
   return scores.length > 0 ? scoreSeverity(Math.max(...scores)) : UNRATED_SEVERITY;
 }
 
-/**
- * The first fixed version above the queried one among the package's version
- * ranges, or the lowest fixed version for a commit query, which names no
- * version to compare. Null when no fix has shipped past the queried version.
- */
 function readFixedIn(affected: RawAffected[], query: OsvQuery): string | null {
   const scheme = SCHEME[query.ecosystem];
   const fixes = affected
@@ -214,7 +196,6 @@ function readRefs(raw: unknown): Ref[] {
   );
 }
 
-/** Run `task` over `items`, at most `limit` at a time, and stop at the first failure. */
 async function eachLimited<T>(
   items: readonly T[],
   limit: number,
@@ -262,7 +243,6 @@ export function createOsvClient(
     return loaded;
   }
 
-  /** Every advisory ref for each query, following page tokens. */
   async function batch(queries: readonly OsvQuery[]): Promise<RegistryResult<Ref[][]>> {
     const refs: Ref[][] = queries.map(() => []);
     let pending = queries.map((query, index) => ({

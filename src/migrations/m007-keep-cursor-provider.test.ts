@@ -1,12 +1,3 @@
-// m007 — keep-cursor-provider migration unit tests (#869).
-//
-// Contract:
-//   detect: null when the config is absent or already names a provider.
-//   detect: non-null when the config names none.
-//   apply: writes defaultProvider: "cursor", and nothing else.
-//   apply: ConfigRefusal when the config cannot be edited.
-//   idempotence: apply → detect returns null.
-
 import { describe, expect, test } from "vite-plus/test";
 import { isConfigRefusal } from "../config-handle.ts";
 import { resolveConfig, type PhoebeUserConfig } from "../config-schema.ts";

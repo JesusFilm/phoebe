@@ -1,7 +1,3 @@
-// The grouping run's output (#934): the findings it wrote to scratch, checked
-// by code before anything is filed. A finding names a category and a target,
-// and the two make its key, so both are held to a shape that fits in a marker.
-
 /** Where the fix for a finding belongs. */
 export const CATEGORIES = ["ticket", "convention", "factory", "engine"] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -136,7 +132,6 @@ export function parseFindings(raw: string, knownUnits: ReadonlySet<string>): Par
   return { findings: [...byKey.values()], omitted, dropped };
 }
 
-/** The draft's `omitted` list: absent is none, anything but a list throws. */
 function parseOmitted(
   raw: unknown,
   knownUnits: ReadonlySet<string>,

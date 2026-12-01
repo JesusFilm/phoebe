@@ -1,26 +1,3 @@
-// Stop and start over the API (map #690): the fleet held down with the
-// container up.
-//
-// `phoebe stop` on the host takes the container down, and with it the
-// listener a paired device reaches — so a device that could do that could
-// never start it again. What a device can do is the thing the bootstrapper
-// itself can: drain every pipeline and keep it drained, exactly as a
-// reconcile drains the fleet between engines, and bring it back on a start.
-// The container stays up, the API answers, the report keeps moving; the
-// agents stop working. That is what Stop means on a remote route, and the
-// page says so beside the button.
-//
-// The hold is one file under `state/`, so a container that restarts under a
-// stop comes back stopped: an operator who stopped the fleet from their phone
-// should not find it running again because the host rebooted. The file is the
-// stop; no file is running.
-//
-// The supervisor learns nothing new. Its discover is wrapped so a held fleet
-// discovers no tenant at all, which the pipeline axis already reads as "every
-// pipeline vanished" and drains, and a release discovers them again, which it
-// reads as "every pipeline appeared" and spawns. A nudge wakes the poll so
-// neither waits out the interval.
-
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { FleetStop, FleetVerbResponse } from "../src/contracts/remote-protocol.ts";

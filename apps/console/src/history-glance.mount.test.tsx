@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// History on the overview and pipelines tabs (#932): the 7-day card drawn off
-// the report's summary with no records read for it, the "Needs a look" feed
-// with its drawer and its link to the History tab, and each pipeline's
-// breakdown behind an expansion, the first one open.
 
 import { act } from "react";
 import type { ReactElement } from "react";
@@ -45,7 +41,6 @@ async function mount(element: ReactElement): Promise<HTMLElement> {
   return box;
 }
 
-/** A reader that answers each outcome with its records, and remembers what it was asked. */
 function reader(byOutcome: Partial<Record<string, HistoryRecord[]>> = {}): {
   read: HistoryReader;
   asked: HistoryQuery[];
@@ -194,7 +189,6 @@ describe("the overview's 7-day card", () => {
     expect(card.textContent).toContain("$12.50 est.");
     expect(card.textContent).toContain("3 with no cost reported");
     expect(card.textContent).toContain("4did not complete · 2 failed, 1 timed out, 1 abandoned");
-    // The only reads are the feed's, one per outcome that did not complete.
     expect(asked.map((query) => query.outcome)).toEqual([
       "unproductive",
       "failed",

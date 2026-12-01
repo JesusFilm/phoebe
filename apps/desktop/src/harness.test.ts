@@ -33,13 +33,11 @@ import {
   rewriteHarnessPin,
 } from "./harness.ts";
 
-/** The shipped template, which an add copies a provider's block out of (#869). */
 const SHIPPED = readFileSync(
   path.join(import.meta.dirname, "..", "..", "..", "templates", "container", "Dockerfile"),
   "utf8",
 );
 
-/** The parts of a scaffolded Dockerfile this reads, with Cursor as the template pins it. */
 const TEMPLATE = [
   "FROM node:24-bookworm-slim",
   "ARG PHOEBE_AGENT_VERSION=0.13.2",
@@ -128,7 +126,6 @@ describe("who a container runs as", () => {
     expect(dockerfileDropsPrivileges("FROM node:24\nUSER root\nRUN true\nUSER 10001:10001\n")).toBe(
       true,
     );
-    // A commented line is not an instruction.
     expect(dockerfileDropsPrivileges("FROM node:24\n# USER phoebe\n")).toBe(false);
   });
 
@@ -210,7 +207,6 @@ describe("pinning a harness", () => {
     expect(out.content).toContain(
       "RUN npm install -g @anthropic-ai/claude-code@2.1.287 @openai/codex\n",
     );
-    // The commented example above it is not an instruction, and is not touched.
     expect(out.content).toContain(
       "# Claude Code:  RUN npm install -g @anthropic-ai/claude-code@<version>",
     );
@@ -235,13 +231,11 @@ describe("pinning a harness", () => {
     const lines = out.content.split("\n");
     const at = lines.indexOf("RUN npm install -g phoebe-agent@${PHOEBE_AGENT_VERSION}");
     expect(lines.slice(at + 1, at + 3)).toEqual(["", "# phoebe:provider claude"]);
-    // The block `phoebe init --providers claude` writes, at the version asked for.
     expect(providerBlock(out.content, "claude")).toEqual(
       providerBlock(SHIPPED, "claude")!.map((line) =>
         line.startsWith("ARG CLAUDE_CODE_VERSION=") ? "ARG CLAUDE_CODE_VERSION=2.1.287" : line,
       ),
     );
-    // Ahead of the point the image takes the unprivileged user's HOME.
     expect(out.content.indexOf("claude-code@$")).toBeLessThan(out.content.indexOf("ENV HOME="));
     expect(readHarnessPins(out.content).claude).toEqual({ kind: "pinned", version: "2.1.287" });
   });
@@ -293,7 +287,6 @@ describe("pinning a harness", () => {
     expect(out.content).toContain("ARG CURSOR_AGENT_VERSION=2026.10.01-e373342\n");
     expect(out.content).toContain("ARG CURSOR_AGENT_SHA256_X64=1111\n");
     expect(out.content).toContain("ARG CURSOR_AGENT_SHA256_ARM64=2222\n");
-    // A version with digests left behind would fail the build's own check.
     expect(rewriteHarnessPin(TEMPLATE, "cursor", "2026.10.01-e373342")).toMatchObject({
       ok: false,
     });
@@ -361,9 +354,7 @@ describe("adding Cursor where there is none, and taking a harness out", () => {
       kind: "pinned",
       version: "2026.10.01-e373342",
     });
-    // Before the image drops to its user.
     expect(out.content.indexOf("cursor-agent")).toBeLessThan(out.content.indexOf("USER phoebe"));
-    // And without its digests it cannot be added at all.
     expect(
       rewriteHarnessPin(BARE, "cursor", "2026.10.01-e373342", undefined, SHIPPED),
     ).toMatchObject({ ok: false });
@@ -401,9 +392,7 @@ describe("adding Cursor where there is none, and taking a harness out", () => {
     expect(readHarnessPins(removed.content).cursor).toEqual({ kind: "absent" });
     expect(removed.content).not.toContain("CURSOR_AGENT");
     expect(removed.content).not.toContain("downloads.cursor.com");
-    // The scaffold's comment describes the choice and is not this file's to take.
     expect(removed.content).toContain("# Provider agent CLI.");
-    // Everything else is where it was.
     expect(removed.content).toContain("RUN npm install -g phoebe-agent@${PHOEBE_AGENT_VERSION}");
     expect(removed.content).toContain("USER phoebe");
   });
@@ -462,7 +451,6 @@ describe("the tools a config's commands start with", () => {
     expect(
       readDockerfileTools(`${TEMPLATE}RUN corepack enable\nRUN npm install -g vite-plus\n`),
     ).toEqual(["vp", "pnpm", "yarn"]);
-    // A comment that names one is not an install.
     expect(readDockerfileTools("# RUN npm install -g vite-plus\n")).toEqual([]);
   });
 
@@ -485,7 +473,6 @@ describe("behind or not", () => {
     expect(isBehind("2.1.287", "2.1.287")).toBe(false);
     expect(isBehind("2.2.0", "2.1.287")).toBe(false);
     expect(isBehind("2026.07.23-e383d2b", "2026.10.01-e373342")).toBe(true);
-    // The same day's other build is not the latest either.
     expect(isBehind("2026.10.01-aaaaaaa", "2026.10.01-e373342")).toBe(true);
   });
 
@@ -546,7 +533,6 @@ describe("the newest published version", () => {
   });
 });
 
-/** The template with its Cursor block taken out, as a Dockerfile that never had one. */
 const TEMPLATE_WITHOUT_CURSOR = (() => {
   const removed = removeHarness(TEMPLATE, "cursor");
   if (!removed.ok) throw new Error(removed.why);
@@ -574,7 +560,6 @@ describe("the check and the update", () => {
     const ran: (readonly string[])[] = [];
     const runner: CommandRunner = (spec) => {
       ran.push(spec.args);
-      // An apply ends on what the one command answers; a check lists them all.
       if (spec.args.includes("logs")) {
         return Promise.resolve({ code: 0, stdout: log.join("\n") + "\n", stderr: "" });
       }
@@ -630,10 +615,8 @@ describe("the check and the update", () => {
     const report = await harness.check({ dir: DIR, running: true, lookUp: false });
 
     expect(fetched).toEqual([]);
-    // One exec for the versions, and the log tail; the network is not asked.
     expect(ran.filter((args) => !args.includes("logs"))).toHaveLength(1);
     expect(report).toMatchObject({ dockerfile: DOCKERFILE, containerAsked: true, latestAt: null });
-    // The launcher is read beside them: what the file pins, what the container has.
     expect(report.launcher).toEqual({
       pin: { kind: "pinned", version: "0.13.2" },
       running: "0.13.0",
@@ -667,7 +650,6 @@ describe("the check and the update", () => {
     });
     const dropped = await setup().harness.check({ dir: DIR, running: true, lookUp: false });
 
-    // Root in a container whose Dockerfile drops privileges: the image is older than the file.
     expect(asRoot.user).toEqual({ root: true, dockerfileDrops: true, unwritable: [] });
     expect(dropped.user).toEqual({ root: false, dockerfileDrops: true, unwritable: [] });
   });
@@ -677,8 +659,6 @@ describe("the check and the update", () => {
     const report = await stale.harness.check({ dir: DIR, running: false, lookUp: false });
 
     expect(report.user).toEqual({ root: true, dockerfileDrops: true, unwritable: [] });
-    // The compose file is asked which image, and Docker is asked about that one.
-    // A root image owns whatever it mounts, so nothing more is asked of it.
     expect(
       stale.ran.filter((args) => !args.includes("logs")).map((args) => args.slice(-2).join(" ")),
     ).toEqual(["config --images", "{{.Config.User}}| phoebe-runtime:latest"]);
@@ -696,8 +676,6 @@ describe("the check and the update", () => {
       dockerfileDrops: true,
       unwritable: ["/data/engine", "/data/repos"],
     });
-    // Only an install that has been started before: a one-off container would
-    // otherwise be the thing that created its volumes.
     const asked = locked.ran.map((args) => args.join(" "));
     expect(asked.some((line) => line.includes("ps -aq phoebe"))).toBe(true);
     expect(
@@ -724,7 +702,6 @@ describe("the check and the update", () => {
       "sh",
       "phoebe",
     ]);
-    // The user goes in as an argument, not as script.
     expect(argv.at(-1)).toBe("phoebe");
     expect(argv[argv.indexOf("-c") + 1]).toContain('chown -R "$u:$g" /data');
   });
@@ -754,13 +731,11 @@ describe("the check and the update", () => {
     expect(looked.harnesses.map((row) => [row.latest, row.behind])).toEqual([
       ["2.1.287", true],
       ["2026.10.01-e373342", true],
-      // Not installed, so there is nothing to be behind with.
       ["0.160.0", null],
     ]);
     expect(after.harnesses.map((row) => row.latest)).toEqual(
       looked.harnesses.map((row) => row.latest),
     );
-    // A stopped install has no container to ask, and is not asked.
     expect(looked.containerAsked).toBe(false);
   });
 
@@ -798,7 +773,6 @@ describe("the check and the update", () => {
       file: DOCKERFILE,
     });
     expect(files.get(DOCKERFILE)).toContain("ARG CLAUDE_CODE_VERSION=2.1.287");
-    // Only Cursor needs digests.
     expect(digested).toEqual([]);
   });
 
@@ -819,14 +793,12 @@ describe("the check and the update", () => {
   test("applying puts the pinned version into the container, as root, beside the old one", async () => {
     const { harness, ran } = setup();
 
-    // The fake container answers with 2.1.228, which is what the file pins.
     const outcome = await harness.apply(DIR, "claude");
 
     expect(outcome).toEqual({ kind: "applied", harness: "claude", version: "2.1.228" });
     const argv = ran[0]!;
     const at = argv.indexOf("exec");
     expect(argv.slice(at, at + 5)).toEqual(["exec", "-T", "-u", "root", "phoebe"]);
-    // The command, the package and the version go in as arguments, not as script.
     expect(argv.slice(-3)).toEqual(["claude", "@anthropic-ai/claude-code", "2.1.228"]);
     const script = argv[argv.indexOf("-c") + 1]!;
     expect(script).toContain('npm install -g --prefix "$d.tmp" "$pkg@$v"');
@@ -873,7 +845,6 @@ describe("the check and the update", () => {
       inDockerfile: true,
       inContainer: false,
     });
-    // A stopped install that has never been started cannot be asked.
     const never = setup(WITH_CLAUDE, 10001, "phoebe", [], false);
     const quiet = await never.harness.check({ dir: DIR, running: false, lookUp: false });
     expect(quiet.tools.find((tool) => tool.tool === "vp")).toEqual({

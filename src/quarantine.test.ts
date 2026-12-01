@@ -1,7 +1,3 @@
-// Poison-unit quarantine tests (#75): config resolution, the timeout-counter
-// and baseline markers, the count/quarantine/auto-unstick decisions, and the
-// selection exclusion that reuses the opt-out filter.
-
 import { describe, expect, test } from "vite-plus/test";
 import { asSha } from "./branded.ts";
 import {
@@ -133,9 +129,6 @@ describe("newestForeignCommentAt", () => {
     expect(newestForeignCommentAt([], phoebe)).toBeNull();
   });
   test("a comment with no author still counts as foreign activity", () => {
-    // A deleted account has no login at all, which reads as `null` — the one
-    // value that is nobody's login, so it can never be read as Phoebe's own and
-    // must count toward the reset.
     expect(
       newestForeignCommentAt([{ createdAt: "2026-01-03T00:00:00Z", authorLogin: null }], phoebe),
     ).toBe("2026-01-03T00:00:00Z");
@@ -186,8 +179,6 @@ describe("decideTimeoutRecord (engine write-path core)", () => {
   });
 
   test("Phoebe's own newer marker never resets the count (the #80 blocker)", () => {
-    // A marker comment authored by Phoebe is newer than the prior marker, but
-    // must NOT count as reset-triggering activity — else the count never climbs.
     expect(
       decideTimeoutRecord({
         comments: [
@@ -221,10 +212,6 @@ describe("decideTimeoutRecord (engine write-path core)", () => {
   });
 
   test("a manually cleared label buys a fresh K, not one retry (#153)", () => {
-    // The marker already stands at K, so this unit was quarantined — and
-    // selection skips quarantined units, so being picked again at all means a
-    // human removed the label. That is a deliberate retry: start from zero
-    // instead of re-quarantining on the very next timeout.
     expect(
       decideTimeoutRecord({
         comments: [
@@ -316,8 +303,6 @@ describe("latestQuarantineBaseline", () => {
   });
 
   test("a baseline behind the un-stick comment is spent and does not count", () => {
-    // Otherwise a label a human re-applies by hand would be stripped on the next
-    // sweep by the stale baseline of the quarantine Phoebe already lifted.
     const comments = [escalation("aaa"), { body: buildUnstickComment() }];
     expect(latestQuarantineBaseline(comments)).toBeNull();
   });
@@ -328,7 +313,6 @@ describe("latestQuarantineBaseline", () => {
   });
 
   test("a quoted escalation comment does not resurrect its baseline", () => {
-    // GitHub's "Quote reply" reproduces the comment verbatim behind `> `.
     const quoted = escalation("aaa")
       .body.split("\n")
       .map((line) => `> ${line}`)
@@ -368,15 +352,11 @@ describe("decideAutoUnstick (the sweep's core)", () => {
   });
 
   test("Phoebe's own later writes do not move the baseline", () => {
-    // The escalation comment and the label both land *after* the baseline is
-    // snapshotted; only the unit's own content can clear the quarantine (#153).
     const comments = [escalation("aaa"), { body: buildUnitTimeoutMarker(3) }];
     expect(decideAutoUnstick({ comments, currentBaseline: "aaa" })).toBe(false);
   });
 
   test("a bare comment cannot re-arm a unit: only the fingerprint counts", () => {
-    // The #153 baseline trap: `updatedAt` moves on any comment, label, or
-    // reaction, so it can never stand in for the unit's content.
     const body = "unchanged body";
     const comments = [escalation(issueContentBaseline(body)), { body: "any news?" }];
     expect(decideAutoUnstick({ comments, currentBaseline: issueContentBaseline(body) })).toBe(
@@ -416,8 +396,6 @@ describe("loginMismatchWarning", () => {
   });
 
   test("null for a deleted/null historical author — treated as no history", () => {
-    // A deleted account has no login on GitHub; newestUnitMarkerAuthor()
-    // collapses it to null. No comparison is possible, so no warning fires.
     expect(loginMismatchWarning("bot-login", null)).toBeNull();
   });
 });

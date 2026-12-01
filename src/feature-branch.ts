@@ -1,23 +1,3 @@
-// Feature membership (#341, ticket #378): which feature, if any, an issue
-// belongs to — and whether that feature is still live.
-//
-// A *feature* is a parent issue wearing `featureLabel`. Its descendants land on
-// one integration branch, `<branchPrefix>feature-<parent>`, instead of going to
-// the default branch one ticket at a time. This module answers membership only;
-// routing a unit onto the branch it names is #379.
-//
-// The walk climbs the issue graph rather than stopping at the immediate parent:
-// a grandchild of an opted-in map whose own parent is an ordinary ticket is
-// still a member, and stopping early would land it on the default branch while
-// its siblings land on the feature branch — the silent split the whole arm
-// exists to prevent.
-//
-// Reads go through `FeatureGraphReader` so the walk itself stays a pure
-// function of what GitHub said. The engine's implementation
-// (src/cycle-work-source.ts) memoizes per cycle and absorbs a per-issue read
-// failure as `null` — an issue whose graph cannot be read is unaffiliated for
-// this cycle, not a dead cycle.
-
 import { asBranchRef, type BranchRef, type PrNumber } from "./branded.ts";
 import { config } from "./resolved-config.ts";
 
@@ -128,7 +108,6 @@ export function parsePartOf(body: string, pattern: string = config.partOfPattern
   return match ? Number(match[1]) : null;
 }
 
-/** The parent of one node: the native link first, the body declaration second. */
 function parentOf(node: IssueGraphNode, partOfPattern: string): number | null {
   return node.parentNumber ?? parsePartOf(node.body, partOfPattern);
 }
@@ -150,17 +129,6 @@ export type FeatureMembership =
   | { state: "live"; feature: Feature }
   | { state: "retired"; feature: Feature; end: FeatureEnd };
 
-/**
- * A feature is live until its integration PR reaches a terminal state — merged
- * or closed. Closing that PR is the cancel lever; the parent issue closing is
- * the belt-and-braces fallback for a feature abandoned without touching it.
- * A branch with no PR yet is live: #379 has simply not opened it.
- *
- * The PR is read before the parent's own state is consulted, because the PR is
- * the more specific answer. A feature that landed and then had its parent
- * closed behind it ended by merging, and calling that a cancellation would
- * point its leftover members at the wrong repair.
- */
 function featureState(
   parent: IssueGraphNode,
   reader: FeatureGraphReader,
@@ -203,9 +171,6 @@ export function resolveFeatureMembership(
   if (!node) {
     return { state: "none" };
   }
-  // A cycle in the graph is only reachable through hand-authored `Part of`
-  // lines, which nothing validates — the seen set keeps one from re-reading the
-  // same ancestors until the depth cap happens to stop it.
   const seen = new Set<number>([issueNumber]);
   for (let depth = 0; depth < MAX_FEATURE_ANCESTOR_DEPTH; depth++) {
     const parentNumber = parentOf(node, walk.partOfPattern);

@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// The add-remote modal's presses (map #690, #699): what one field parses
-// into, each failure line, and where a success says the row landed.
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -74,8 +72,6 @@ function input(id: string): HTMLInputElement {
 
 async function type(id: string, value: string): Promise<void> {
   const field = input(id);
-  // React keeps its own value tracker on the element, so the prototype's
-  // setter is what makes an input event read as a change.
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
     field.dispatchEvent(new Event("input", { bubbles: true }));

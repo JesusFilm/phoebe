@@ -1,18 +1,3 @@
-// Unit history (#926, decisions in #917): one unit record per settled work unit,
-// appended to `state/<pipeline>/units.jsonl` beside the pipeline's
-// `status.json`, and one per abandoned unit the next process finds at boot (#928).
-//
-// #73 made the container log-stateless, and this does not undo it: a record is a
-// bounded row of facts, not a log line, and no transcript or raw payload is ever
-// written. The file is bounded by size rather than by count. Past 1 MiB it is
-// renamed over `units.1.jsonl` and a fresh one started, so a pipeline holds two
-// generations — about 2 MiB, some two thousand units — and nothing more. There
-// is no knob.
-//
-// The pipeline process is the file's only writer, as it is the snapshot's, so
-// nothing is locked. And like the snapshot, a write that fails is one log line:
-// bookkeeping never takes a unit down.
-
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";

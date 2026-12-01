@@ -1,9 +1,3 @@
-// `phoebe doctor` verdict folding: which check states fail the report, and how
-// the crash-loop record reads as a check — especially the quarantine case, the
-// "silently running last-known-good" state doctor exists to surface.
-// Also covers arm-aware token checks: the App arm and the PAT arm behave
-// differently, and the unverifiable state must never fail --check.
-
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -112,9 +106,6 @@ describe("tenantTokenCheck", () => {
   });
 
   test("App arm outside the container is still ok, not unverifiable", () => {
-    // The arm short-circuits ahead of the container check: GH_APP_ID was
-    // readable, so the arm is known even from the host and there is nothing
-    // left to be unsure about.
     const check = tenantTokenCheck({
       arm: "app",
       token: undefined,
@@ -622,8 +613,6 @@ describe("tenantRow applies the PHOEBE_* env overlay to label names", () => {
       fetchFn: mockFetch as typeof fetch,
       inContainer: false,
       configPath: join(dir, "phoebe.config.ts"),
-      // The tenant's own env, not the doctor process's: in workspace mode
-      // each tenant's `.env` is what its engine child reads.
       env: { PHOEBE_MERGED_LABEL: "env-label" },
     });
     const labelsResult = row.checks.find((c) => c.id === "labels");
@@ -693,7 +682,6 @@ describe("tenantRow config load failure regression", () => {
       envLabel: "/etc/phoebe/.env",
       fetchFn: mockFetch as typeof fetch,
       inContainer: false,
-      // Non-existent path causes loadUserConfig (dynamic import) to throw.
       configPath: `/tmp/phoebe-nonexistent-config-${Date.now()}.ts`,
     });
     const labelsResult = row.checks.find((c) => c.id === "labels");
@@ -709,7 +697,6 @@ describe("tenantRow prompt-drift source (#419)", () => {
   const okFetch = async () =>
     new Response(JSON.stringify({ id: 1, name: "widget" }), { status: 200 });
 
-  /** A tenant dir holding a config and a vendored issues prompt with no blocker rule. */
   function scaffoldTenant(configBody: string): string {
     const dir = mkdtempSync(join(tmpdir(), "phoebe-doctor-drift-"));
     writeFileSync(join(dir, "vendored-issues.md"), "# Issues\n\nDo the work.\n");
@@ -829,8 +816,6 @@ describe("scanDeclaredEnv", () => {
     writeFileSync(root, `export default { configDir: ".phoebe" };\n`);
     mkdirSync(join(dir, ".phoebe"));
     writeFileSync(join(dir, ".phoebe", "phoebe.config.ts"), GOVERNING_CONFIG);
-    // The kind path resolves against the governing config's directory, so the
-    // module sits beside it and not beside the pointer.
     writeFileSync(join(dir, ".phoebe", "nudge.ts"), DECLARING_KIND);
 
     expect(await scanDeclaredEnv({ configPath: root, env: {} })).toEqual([
@@ -1119,7 +1104,6 @@ describe("strayMembersCheck", () => {
 });
 
 describe("tenantRow stray members (#487)", () => {
-  /** A tracker with one member of a feature whose integration PR has merged. */
   function trackerFetch(overrides: { parentClosed?: boolean; prState?: string } = {}) {
     return async (url: string | URL | Request) => {
       const href = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
@@ -1386,8 +1370,6 @@ describe("the run's deadline (#507 §7)", () => {
       fetchFn: hangs as unknown as typeof fetch,
       deadline: createDeadline(5),
     });
-    // Shape first: a report whose rows lose checks when a tenant is slow is a
-    // report a console cannot line up against the last one.
     expect(row.checks.map((check) => check.id)).toEqual([
       "token",
       "repo",

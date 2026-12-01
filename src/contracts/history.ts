@@ -1,10 +1,3 @@
-// The history read (#930, decided in #918): one page of unit records, as
-// `phoebe history --json` prints it and `GET /api/history` answers it. Both
-// call one query (src/history.ts), so for the same filters they return the
-// same bytes.
-//
-// Pure types, so the console can load them from `phoebe-agent/contracts`.
-
 import type { UnitRecord, UnitRecordOutcome } from "./unit-record.ts";
 
 /** A unit record as the history read returns it: the record, and the cell whose file held it. */

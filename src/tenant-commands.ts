@@ -1,20 +1,3 @@
-// Multi-tenant lifecycle commands (#95/#169) — the in-container CLI surface for
-// a deployment that owns many repos rather than a single scaffold. Workspace
-// children are scaffolded by `phoebe init --tenant`, so there is no host-side
-// add/remove verb here; registering a child is an edit to the root config the
-// operator owns (#127 — Phoebe never writes it).
-//
-//   - `list`   enumerate tenants + health (config valid? env present? retained
-//              /data?), through the same #91 discover walk boot supervises
-//              with, and one nested line per pipeline (#427). Solo lists the
-//              deployment root itself — it is the one tenant.
-//   - `purge <owner/repo> --yes`  destructive wipe of a *removed* tenant's
-//              retained /data/repos/<slug>; refuses while a live config exists.
-//
-// The functions here are pure filesystem operations parameterised by the config
-// dir and data base, so they are unit-tested against temp dirs; the CLI layer
-// (src/cli.ts) resolves those roots and prints the reports.
-
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 import { parseDotenv } from "../bootstrap/engine-child-env.ts";
@@ -108,7 +91,6 @@ export function renderTenantConfig(fields: {
   installCommand: string;
   checkCommand: string;
   testCommand: string;
-  /** Default `claude`. `init --tenant` passes one the workspace root's image installs. */
   defaultProvider?: ProviderName;
 }): string {
   return `// Per-tenant Phoebe config — scaffolded by \`phoebe init --tenant\`.
@@ -182,23 +164,19 @@ export function slugFromRemoteUrl(url: string): string | null {
   if (raw.length === 0) return null;
 
   let path: string | undefined;
-  // scp-like `user@host:owner/repo` — any username, host without `:`/`/`.
   const scp = /^[^@/\s]+@[^:/\s]+:(.+)$/.exec(raw);
   if (scp) {
     path = scp[1];
   } else {
-    // https://host/owner/repo[.git], ssh://git@host/owner/repo, with optional userinfo
     const m = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)?(?:[^@/\s]+@)?[^/\s]+[/:](.+)$/.exec(raw);
     path = m?.[1];
   }
   if (path === undefined) return null;
 
-  // Strip terminal slashes before the `.git` suffix so `…/repo.git/` → `repo`.
   path = path.replace(/\/+$/, "").replace(/\.git$/i, "");
   const parts = path.split("/").filter((p) => p.length > 0);
   if (parts.length < 2) return null;
 
-  // Last two path segments → owner/repo (GitHub; also last-two for deeper hosts).
   const owner = parts[parts.length - 2]!;
   const repo = parts[parts.length - 1]!;
   try {
@@ -274,17 +252,10 @@ export const LIST_UNDECLARED_LEGEND =
   "undeclared = in-tree directory with phoebe.config.ts not listed in workspace.tenants " +
   "(depth-1 scan only — out-of-tree and nested candidates are invisible by design).";
 
-/** Whether a `.env` (not just the example) is present for a tenant dir. */
 function envPresent(dir: string): boolean {
   return existsSync(join(dir, TENANT_ENV_FILE));
 }
 
-/**
- * Resolve the credential arm from a tenant's `.env` file, weighed against this
- * process's env for the deployment's App key. An absent or unreadable `.env`
- * resolves the same way an empty one would — no explicit token, so the App key
- * decides.
- */
 function readTenantArm(envPath: string): CredentialArm {
   let tenantEnv: Record<string, string | undefined>;
   try {
@@ -295,12 +266,10 @@ function readTenantArm(envPath: string): CredentialArm {
   return resolveCredentialArm(tenantEnv, process.env);
 }
 
-/** The tenant's `state/` dir, or null when its slug was never recovered. */
 function stateDirFor(dataBase: string, slug: string | null): string | null {
   return slug === null ? null : join(dataBase, slug, "state");
 }
 
-/** Health columns plus pipeline lines for one live tenant dir. */
 async function listingForLive(opts: {
   path: string;
   slug: string;
@@ -320,7 +289,6 @@ async function listingForLive(opts: {
     held: false,
     reason: null,
     configValid: opts.configValid,
-    // The `.env` the child reads, which `configDir` may have moved (#98).
     envPresent: existsSync(resolvedEnvPath),
     retainedData: existsSync(dataDir),
     pipelines: await listPipelines({
@@ -334,13 +302,6 @@ async function listingForLive(opts: {
   };
 }
 
-/**
- * Health columns for a held row; lit when discovery recovered a slug (#140).
- *
- * Its pipeline lines come off disk: a hold *is* the config being unreadable, so
- * there is no pipeline set to enumerate, and the snapshots are the only evidence of
- * what this tenant was running when discovery lost sight of it.
- */
 async function listingForHeld(
   path: string,
   dir: string,
@@ -373,11 +334,6 @@ function relativeTenantPath(configDir: string, dir: string): string {
   return rel.length > 0 ? rel : dir;
 }
 
-/**
- * Load a workspace child's authoritative `repoSlug` (same contract boot uses).
- * Throws when the file will not load or the slug is missing — the discovery
- * walk then skip-and-warns and holds the dir.
- */
 async function defaultLoadRepoSlug(configPath: string): Promise<string> {
   const user = await loadUserConfig(configPath);
   const slug = user.repoSlug;
@@ -387,16 +343,6 @@ async function defaultLoadRepoSlug(configPath: string): Promise<string> {
   return slug.trim();
 }
 
-/**
- * Resolve the root `workspace` block, if any. A missing / unreadable root config
- * is not workspace mode (the detection ladder falls through to solo). A
- * present but *malformed* `workspace` field throws — same as boot.
- *
- * Returns the whole resolved block rather than a bare depth (#128): on the
- * explicit arm there is no `depth`, and reading one would yield `undefined`,
- * drop `phoebe list` out of workspace mode, and report a declared fleet as no
- * tenants at all.
- */
 async function resolveRootWorkspace(configDir: string): Promise<ResolvedWorkspace | null> {
   const rootConfigPath = join(configDir, TENANT_CONFIG_FILE);
   if (!existsSync(rootConfigPath)) return null;
@@ -409,22 +355,11 @@ async function resolveRootWorkspace(configDir: string): Promise<ResolvedWorkspac
   return resolveWorkspace(root, { root: configDir });
 }
 
-/**
- * Load a workspace child's bootstrapper-only `configDir` (#98) — the asset
- * subdir its `.env` lives in. Mirrors boot's reader so a caller that needs a
- * tenant's real `envPath` (`scripts/verify-tenant-token.mjs`, #154) gets the
- * same path the engine child will.
- */
 async function defaultLoadConfigDir(configPath: string): Promise<string> {
   const user = await loadUserConfig(configPath);
   return readConfigDir(user as unknown as Record<string, unknown>);
 }
 
-/**
- * Read `disabled` from a tenant config (#202). Returns `false` when the file
- * cannot be loaded or the field is absent — safe default matches the engine's
- * CONFIG_DEFAULTS.
- */
 async function defaultLoadDisabled(configPath: string): Promise<boolean> {
   try {
     const user = await loadUserConfig(configPath);
@@ -459,7 +394,6 @@ export type TenantDiscoverySeams = {
   loadPipelines?: LoadPipelines;
 };
 
-/** Drop the unset seams, so an absent override never shadows a default. */
 function definedSeams(seams: TenantDiscoverySeams): TenantDiscoverySeams {
   return {
     ...(seams.loadRepoSlug !== undefined ? { loadRepoSlug: seams.loadRepoSlug } : {}),
@@ -497,12 +431,6 @@ export async function enumerateWorkspaceTenants(
   };
 }
 
-/**
- * Render one {@link WorkspaceEnumeration} as `phoebe list` rows (#91/#140). The
- * explicit arm prints one row per declared entry in declared order; the walk arm
- * keeps its slug sort. Held dirs surface a first-class `held — <reason>` row
- * rather than a line of ✗s.
- */
 async function listWorkspaceTenants(opts: {
   configDir: string;
   dataBase: string;
@@ -513,8 +441,6 @@ async function listWorkspaceTenants(opts: {
   const { explicit, workspace, ...discovery } = opts.enumeration;
   const loadDisabledFn = opts.loadDisabled ?? defaultLoadDisabled;
 
-  // Discovery keys both tenants and holds by normalized absolute dir (#139), so
-  // the declared spelling is resolved the same way before either lookup.
   const tenantByDir = new Map(discovery.tenants.map((tenant) => [tenant.id, tenant]));
   const holdByDir = new Map(discovery.holds.map((hold) => [hold.dir, hold]));
   const listings: TenantListing[] = [];
@@ -540,8 +466,6 @@ async function listWorkspaceTenants(opts: {
         );
         continue;
       }
-      // Holds are structural (`declared − successful`), so every non-tenant
-      // declared dir has one; fall back rather than assert if that ever slips.
       const hold: WorkspaceHold = holdByDir.get(dir) ?? {
         dir,
         reason: "discovery failed",
@@ -619,14 +543,6 @@ export async function listTenants(
   return await listSoloTenant(opts);
 }
 
-/**
- * Solo: one tenant, and it is the deployment root itself (#427).
- *
- * The row was empty before pipelines, because a fleet of one had nothing to
- * account for. Its pipeline lines do — a solo deployment runs pipelines like any
- * other tenant, and `No tenants` was hiding them. That message now means what
- * it says: nothing is declared here at all.
- */
 async function listSoloTenant(
   opts: TenantDiscoverySeams & { configDir: string; dataBase: string },
 ): Promise<ListTenantsResult> {
@@ -641,9 +557,6 @@ async function listSoloTenant(
   const configPath = join(opts.configDir, TENANT_CONFIG_FILE);
   if (!existsSync(configPath)) return empty;
 
-  // Slug and `disabled` come from the root config the same way a child's do;
-  // an unreadable root is listed with its columns dark rather than dropped,
-  // since the directory plainly claims to be a deployment.
   let slug: string | null = null;
   let disabled = false;
   try {
@@ -679,15 +592,6 @@ async function listSoloTenant(
   return { listings: [listing], declared: 1, live: 1, explicit: false, solo: true, undeclared: [] };
 }
 
-/**
- * The config dir still claiming `slug` in this deployment, or `null` when no
- * live config does.
- *
- * A *held* child counts: discovery would skip it now, but its config dir is
- * still on disk and its engine child may still be running (#129), so its data is
- * not a removed tenant's to reclaim. Solo answers from the root config itself —
- * the deployment root *is* the tenant there.
- */
 async function liveConfigDirForSlug(
   configDir: string,
   slug: string,

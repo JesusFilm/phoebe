@@ -1,5 +1,3 @@
-// Ages, in the coarse words the tabs print them in.
-
 import { describe, expect, test } from "vite-plus/test";
 import { age } from "./facts.ts";
 import { ago, NOW } from "./test-fixture.ts";

@@ -1,12 +1,3 @@
-// What the remote arm puts on screen (map #690; #697, #699): the machines on
-// the rail and their rows in every state, the two rows of a joined deployment
-// with their chips, the remote page's card and panels, the Devices panel's
-// gating, the install tab's Remote step in each of its states, and the mint
-// card that shows a code the run's lines never carry.
-//
-// Static markup, like render.test.tsx: these are pure components over what
-// they are handed. The add modal's presses are in add-remote.test.tsx.
-
 import { describe, expect, test } from "vite-plus/test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { RemoteRecord, SessionRow, VerbRun } from "phoebe-agent/contracts";
@@ -193,12 +184,9 @@ describe("the machines on the rail", () => {
     expect(rail).toMatch(/aria-label="Start held-one"/);
     expect(rail).not.toMatch(/aria-label="(Pause|Start) read-one"/);
     expect(rail).toMatch(/aria-label="Settings for read-one"/);
-    // A fleet verb in flight: the spinner stands where the shortcuts were.
     expect(rail).toMatch(/aria-label="Working on alpha"/);
     expect(rail).not.toMatch(/aria-label="(Pause|Start) alpha"/);
-    // The host's mark beside the name, as a local row carries its own.
     expect(rail).toMatch(/rail-entry remote[\s\S]*?data-host="linux"/);
-    // Without the shortcut callback there is nothing to press, as a browser has none.
     expect(markup).not.toMatch(/aria-label="Pause zeta"/);
   });
 
@@ -229,7 +217,6 @@ describe("the machines on the rail", () => {
     expect(open).toMatch(/aria-label="Collapse ws"/);
     expect(open).toContain('aria-label="Children of ws"');
     expect(open).toMatch(/rail-child-row current[\s\S]*?JesusFilm\/youtube-studio/);
-    // A solo remote has no chevron: there is nothing under it.
     expect(markup).not.toMatch(/aria-label="Expand zeta"/);
   });
 
@@ -300,7 +287,6 @@ describe("a remote route's page", () => {
     expect(stopped).toContain("The fleet is stopped — by device:Mike&#x27;s phone, 2 min ago.");
     expect(stopped).toMatch(/<button type="button"(?! disabled)[^>]*>Start<\/button>/);
     expect(stopped).toMatch(/<button type="button" disabled=""[^>]*>Stop<\/button>/);
-    // The overview's own line says so too, on both arms.
     expect(stopped).toContain("stopped by device:Mike&#x27;s phone 2 min ago");
   });
 

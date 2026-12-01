@@ -1,29 +1,8 @@
-// Bootstrapper-only `configDir` reader (#98).
-//
-// Mirrors `engine-source.ts` / `workspace-source.ts`: `configDir` is a
-// bootstrapper concern the engine never reads (`resolveConfig` drops it, same
-// as `engine`/`workspace`). It relocates a tenant's asset directory — where its
-// co-located `.env` and prompt/asset files live — to a subdirectory of the dir
-// holding its `phoebe.config.ts`, so a workspace tenant can reuse its
-// standalone `.phoebe/` folder instead of duplicating `.env` and `prompts/` at
-// the repo root. When the root config is a pointer the tenant's config is read
-// from there too (#663, `governingConfigPath` in bootstrap/tenants.ts).
-//
-// The value is validated the same way `src/config-schema.ts` validates it, but
-// read here from the untyped mounted config before the engine validates — a
-// malformed value fails the discovery walk (skip-and-warn) rather than silently
-// falling back to co-location.
-
 import { isAbsolute } from "node:path";
 
 /** Default asset dir: co-located with `phoebe.config.ts` (today's behavior). */
 export const DEFAULT_TENANT_CONFIG_DIR = ".";
 
-/**
- * Whether an arbitrary value is a well-formed `configDir` — a non-empty
- * *relative* path with no `..` segment (it must stay inside the tenant dir; an
- * absolute path or `..` would reach another tenant's or the host's secrets).
- */
 function isConfigDir(value: unknown): value is string {
   if (typeof value !== "string" || value.trim().length === 0) return false;
   if (isAbsolute(value)) return false;

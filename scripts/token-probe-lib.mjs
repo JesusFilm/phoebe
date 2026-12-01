@@ -1,12 +1,3 @@
-// Pure helpers for scripts/verify-tenant-token.mjs (#154, #214).
-//
-// Everything here is I/O-free so the verifier's judgement calls — "is this 404
-// an absent resource or an invisible repo?", "which checkbox in onboarding §2
-// is missing?", "are this installation's grants sufficient?" — are testable
-// without a live GitHub token or App key. The driver script holds the network,
-// filesystem and tenant-discovery work; this file holds the decisions it
-// reports.
-
 import { createSign } from "node:crypto";
 
 /**
@@ -38,12 +29,6 @@ export function mintAppJwt({ appId, privateKey, nowSeconds = Math.floor(Date.now
   return `${unsigned}.${signer.sign(privateKey, "base64url")}`;
 }
 
-/**
- * The permission level required from a GitHub App installation for each of
- * onboarding §2's six grants. "write" for GitHub Apps encompasses "read and
- * write"; "read" is read-only. A grant at or above the required level
- * satisfies the check.
- */
 const APP_REQUIRED_LEVEL = {
   metadata: "read",
   contents: "write",
@@ -53,10 +38,8 @@ const APP_REQUIRED_LEVEL = {
   workflows: "write",
 };
 
-/** Numeric order of GitHub App permission levels. */
 const LEVEL_ORDER = { read: 0, write: 1, admin: 2 };
 
-/** Whether `actual` is at or above `required` on the GitHub App level scale. */
 function atLeastLevel(actual, required) {
   if (actual === null || actual === undefined) return false;
   return (LEVEL_ORDER[actual] ?? -1) >= (LEVEL_ORDER[required] ?? 99);
@@ -309,11 +292,6 @@ export function scopeCoverage(scopes) {
 /** Warn this many days out — long enough to rotate before Phoebe starts 401ing. */
 export const EXPIRY_WARN_DAYS = 14;
 
-/**
- * `YYYY-MM-DD HH:MM:SS <zone>`, the shape of the expiry header. GitHub sends
- * ` UTC`, but the zone is accepted in the forms a proxy or a future GitHub
- * might use — `Z`, `+HHMM`, `+HH:MM` — and an absent zone is read as UTC.
- */
 const EXPIRY_HEADER =
   /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.\d+)?\s*(UTC|Z|[+-]\d{2}:?\d{2})?$/i;
 
@@ -400,9 +378,6 @@ export function diagnose({ grants, metadataStatus, expiry = null, tokenKind = nu
         "truncated — mint a fresh one per onboarding §2 and rewrite it into the tenant's .env.",
     );
   } else if (grants.some((grant) => grant.id === "metadata" && grant.state === "missing")) {
-    // A fine-grained token with no access does not get a 403 — GitHub hides the
-    // repo entirely. So this one 404 covers both "approval never landed" and
-    // "the repo was never selected", and the operator needs to be sent to both.
     verdict = "no-access";
     advice.push(
       "The repo is invisible to this token — every other probe is meaningless. Two causes, " +
@@ -432,9 +407,6 @@ export function diagnose({ grants, metadataStatus, expiry = null, tokenKind = nu
     verdict = "ok";
   }
 
-  // Only worth saying when the probes ran at all: under `no-access` and
-  // `invalid-credential` every other grant is unknown by construction, and
-  // listing them would bury the one cause the operator has to act on.
   if (unknown.length > 0 && verdict !== "invalid-credential" && verdict !== "no-access") {
     advice.push(
       `Could not judge: ${unknown.join(", ")} — the probe returned a status this script does ` +
@@ -461,10 +433,6 @@ export function diagnose({ grants, metadataStatus, expiry = null, tokenKind = nu
   if (tokenKind?.note)
     advice.push(tokenKind.note.charAt(0).toUpperCase() + tokenKind.note.slice(1));
 
-  // Deliberately narrow: only a token whose every grant was *proven* certifies.
-  // An `unknown` grant is a gap in this script's knowledge, and a wrong green is
-  // worse than a blank — a preflight that passed on an unproven grant would be
-  // exactly the false reassurance this script exists to remove.
   const ok = verdict === "ok" && expiry?.expired !== true;
   return { verdict, ok, missing, unknown, advice };
 }
@@ -485,9 +453,6 @@ const STATE_MARK = { granted: "✓", missing: "✗", unknown: "?" };
 export function renderReport(report) {
   const lines = [report.slug === null ? report.target : `${report.target}  (${report.slug})`];
 
-  // `unverifiable` is a distinct verdict, not an error — the App key source is
-  // legitimately unreachable from some execution contexts (a laptop developer
-  // running the script without the deployment's secrets). Show it neutrally.
   if (report.verdict === "unverifiable") {
     const reason = (report.advice ?? []).join(" ") || "App key source not reachable";
     lines.push(`  ~ unverifiable — ${reason}`);
@@ -545,8 +510,6 @@ export function reportToJson(report) {
     expiresAt: report.expiry?.iso ?? null,
     expired: report.expiry?.expired ?? null,
     daysUntilExpiry: report.expiry?.daysLeft ?? null,
-    // The raw header, so a consumer can tell "no expiry" (null) apart from an
-    // expiry we could not read (a string, with expiresAt still null).
     expiryHeader: report.expiry?.raw ?? null,
     grants: (report.grants ?? []).map((grant) => ({
       permission: grant.id,
@@ -585,7 +548,6 @@ export function sweepExitCode(reports, check) {
     : 0;
 }
 
-/** A `--slug` must be `owner/repo`; anything else is a typo, not a target. */
 const SLUG_PATTERN = /^[^/\s]+\/[^/\s]+$/;
 
 /**
@@ -618,9 +580,6 @@ export function parseArgs(argv) {
 
   for (let i = 0; i < argv.length; i += 1) {
     const raw = argv[i];
-    // `--flag=value` as well as `--flag value`, matching `phoebe`'s own CLI. The
-    // name is split off first and *only the name* is ever echoed in an error:
-    // the value of a mistyped `--tokenn=…` is still a live credential.
     const eq = raw.startsWith("-") ? raw.indexOf("=") : -1;
     const arg = eq === -1 ? raw : raw.slice(0, eq);
     const inlineValue = eq === -1 ? undefined : raw.slice(eq + 1);

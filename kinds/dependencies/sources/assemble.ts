@@ -1,8 +1,3 @@
-// The real sources behind both detectors (ADR 0003): the native rows, the agent
-// fallback and Renovate, each wrapped with its deadline for runSources. The
-// two detectors differ only in which native pass they run: the daily one asks
-// deps.dev what is newer, the hourly security one does not.
-
 import type { WorkKindRunCtx } from "../../../src/work-kinds/definition.ts";
 import { createDepsDevClient, type DepsDevClient } from "../registry/deps-dev.ts";
 import { createOsvClient, type OsvClient } from "../registry/osv.ts";
@@ -24,7 +19,6 @@ export const SOURCE_TIMEOUT_MS: Record<SourceName, number> = {
   [RENOVATE_SOURCE_NAME]: RENOVATE_TIMEOUT_MS + 60_000,
 };
 
-/** The engine variables a row's tool inherits. Nothing else, so no token rides along. */
 const TOOL_ENV = ["PATH", "HOME"] as const;
 
 export type RegistryClients = { depsDev: DepsDevClient; osv: OsvClient };
@@ -63,10 +57,7 @@ export function realSources(clients: RegistryClients, native: NativePass): Creat
     const log = (line: string) => ctx.log(line);
     const env: NodeJS.ProcessEnv = {};
     for (const name of TOOL_ENV) if (ctx.env[name] !== undefined) env[name] = ctx.env[name];
-    // Detection and listing share the rows, so the native deadline reaches
-    // the tools through a controller made before either runs.
     const nativeDeadline = new AbortController();
-    // Set by a row that could not see something it reads, in detection or in the pass.
     let unseen = false;
     const rows = nativeRows({
       run: createToolRunner({ env, signal: AbortSignal.any([ctx.signal, nativeDeadline.signal]) }),
@@ -89,7 +80,6 @@ export function realSources(clients: RegistryClients, native: NativePass): Creat
             run: async (signal) => {
               signal.addEventListener("abort", () => nativeDeadline.abort(), { once: true });
               const result = await native(detection.projects, { ...clients, log });
-              // A row that could not detect a project left it out of the pass.
               return result.ok && (detection.partial || unseen)
                 ? { ...result, partial: true }
                 : result;

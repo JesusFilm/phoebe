@@ -1,17 +1,11 @@
-// Synchronous retry-with-backoff (src/backoff.ts): schedule length bounds the
-// attempts, non-retryable errors escape immediately, the original error is
-// what propagates.
-
 import { describe, expect, test } from "vite-plus/test";
 import { withBackoffSync } from "./backoff.ts";
 
-/** A recording sleep so no test ever actually waits. */
 function spySleep(): { sleepSync: (ms: number) => void; slept: number[] } {
   const slept: number[] = [];
   return { slept, sleepSync: (ms) => slept.push(ms) };
 }
 
-/** An fn failing `failures` times before answering `value`. */
 function flaky<T>(failures: number, value: T): { fn: () => T; calls: () => number } {
   let calls = 0;
   return {

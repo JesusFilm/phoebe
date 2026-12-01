@@ -1,23 +1,3 @@
-// Setting up this machine: the plan, and the one step at a time it runs.
-//
-// The plan is pure. Given the platform, what the Docker probe found and which
-// commands are on the machine, `planBootstrap` says what the companion would
-// run and what it cannot offer. That is the half worth testing on every
-// platform from one, and nothing in it touches a process.
-//
-// The runner is the other half. One step at a time, through the machine's own
-// shell, its lines kept the way a verb run's are (verb-runs.ts) so a window
-// that reopens mid-install rejoins it. After a step ends the runner asks the
-// Docker probe again, on a timer, until the daemon answers or two minutes
-// pass, and hands every change to main to broadcast: Docker Desktop takes a
-// while to bring its engine up, and the setup page should give way the moment
-// it is, not the next time somebody opens the install tab.
-//
-// What runs is the platform's package manager or launcher and nothing the
-// companion downloaded itself: winget and Docker Desktop on Windows, Homebrew
-// and `open -a` on macOS, the distro's package manager under pkexec on Linux.
-// Every command is shown in full before the click (contracts/bootstrap.ts).
-
 import {
   MAX_BOOTSTRAP_LINES,
   type BootstrapBlocked,
@@ -57,7 +37,6 @@ export function dockerDesktopExe(env: Record<string, string | undefined>): strin
   return `${programFiles}\\Docker\\Docker\\Docker Desktop.exe`;
 }
 
-/** Homebrew, wherever this Mac keeps it, or null. */
 function brewOn(machine: Machine): string | null {
   for (const candidate of ["brew", "/opt/homebrew/bin/brew", "/usr/local/bin/brew"]) {
     if (machine.has(candidate)) return candidate;
@@ -65,7 +44,6 @@ function brewOn(machine: Machine): string | null {
   return null;
 }
 
-/** The distro's package manager, by which one is on the machine. */
 function linuxInstall(machine: Machine): string | null {
   const group = `usermod -aG docker "$(id -un "$PKEXEC_UID")"`;
   const enable = "systemctl enable --now docker";
@@ -228,12 +206,6 @@ export function createBootstrap(deps: BootstrapDeps): Bootstrap {
     }
   }
 
-  /**
-   * After a step: ask Docker again until it answers, or until the patience runs
-   * out. What a `start` waits for is the daemon; what an `install` waits for is
-   * the binary, since on every platform the daemon needs a start, or a sign-out,
-   * after the install.
-   */
   async function settle(need: BootstrapNeed): Promise<"answered" | "timed-out"> {
     let last: string | null = null;
     for (let waited = 0; waited <= SETTLE_FOR_MS; waited += SETTLE_EVERY_MS) {
@@ -251,18 +223,11 @@ export function createBootstrap(deps: BootstrapDeps): Bootstrap {
     return "timed-out";
   }
 
-  /**
-   * The exit goes out twice: once when the command ends, and again with
-   * `settled` when the wait after it does, so a window can stop saying
-   * "starting" when Docker never answers, not only when it does.
-   */
   function finish(run: BootstrapRun, code: number | null): void {
     if (run.exit !== undefined) return;
     run.exit = { tool: run.tool, need: run.need, code };
     deps.onExit(run.exit);
     void settle(run.need).then((settled) => {
-      // A failed step can be retried while its wait is still going. The wait
-      // belongs to the run that started it; a newer run's window hears nothing.
       if (current !== run) return;
       run.exit = { ...run.exit!, settled };
       deps.onExit(run.exit);

@@ -1,24 +1,3 @@
-// The one selection walk (#348/#422): walk the kinds in `workOrder` order, ask
-// each registered definition's `select` for its pick against its own gathered
-// slot, and take units depth-first until the pass has none of its free slots
-// left. Selection and the idle report are the same walk — the skip record
-// covers exactly the kinds that were actually considered, so the report can
-// only ever describe the walk the loop actually made.
-//
-// Depth-first is what keeps `order` meaning priority once a pass may admit
-// several units (#422): the first kind is asked again and again until it runs
-// out, and only then does the walk move on. `select` stays pure and is simply
-// called more than once; what makes the repeats terminate is `ctx.inFlight`,
-// which carries this kind's already-running refs plus the ones this very walk
-// picked. A kind that ignores it offers the same ref twice, the walk drops the
-// repeat and stops asking that kind — so the worst a careless kind gets is
-// concurrency 1, never two agents on one unit.
-//
-// The in-memory quarantine (#424) rides the same shape: a pick the engine has
-// quarantined is refused and that kind's walk ends, so a kind ignoring
-// `ctx.quarantined` stalls on its poison unit instead of spending a run budget
-// on it every pass.
-
 import type {
   AnyWorkKindDefinition,
   WorkKindCtx,
@@ -78,10 +57,6 @@ export function registeredKind(registry: WorkKindRegistry, kind: string): Regist
   return registered;
 }
 
-/**
- * The one runtime check of the ref contract: quarantine keys, logs, and reports
- * all assume a printable single-line identity, and the in-flight set keys on it.
- */
 function assertRefShape(kind: string, ref: unknown): asserts ref is string {
   if (typeof ref !== "string" || ref.length === 0 || ref.includes("\n")) {
     throw new Error(
@@ -96,21 +71,10 @@ export function selectWorkUnits(opts: {
   kinds: readonly string[];
   gathered: ReadonlyMap<string, unknown>;
   ctxFor(kind: string): WorkKindCtx;
-  /** How many units this pass may still admit — the pipeline's free slots. */
   limit: number;
-  /** This kind's refs that were already running when the walk started. */
   inFlight(kind: string): ReadonlySet<string>;
-  /** Told when a kind offered a ref that is already running. */
   onDropped?(kind: string, ref: string): void;
-  /**
-   * The in-memory quarantine backstop (#424), asked of every pick: `true`
-   * refuses this unit and ends the kind's walk, the same shape the in-flight
-   * drop has. Kinds honour `ctx.quarantined` themselves; this catches the ones
-   * that do not, and it is where the engine notices a pick whose `revision` has
-   * moved on — so answering it may clear the very count it is asked about.
-   */
   refuseQuarantined?(kind: string, unit: WorkUnitShape): boolean;
-  /** Told when a quarantined pick was refused. */
   onQuarantineDropped?(kind: string, ref: string): void;
 }): WorkSelection {
   const units: PickedWorkUnit[] = [];
@@ -118,13 +82,7 @@ export function selectWorkUnits(opts: {
   for (const kind of opts.kinds) {
     if (units.length >= opts.limit) break;
     const { definition } = registeredKind(opts.registry, kind);
-    // A copy, not the engine's own set: a walk that ends up admitting nothing
-    // must leave the in-flight bookkeeping exactly as it found it.
     const running = new Set(opts.inFlight(kind));
-    // Only the first ask of a kind feeds the idle report. Later asks are the
-    // same cycle's data minus what this walk already took, so their skips would
-    // double-count rules the report already named — and the report is only ever
-    // printed for a pass that picked nothing, where there was only one ask.
     let asked = false;
     while (units.length < opts.limit) {
       const ctx: WorkKindCtx = { ...opts.ctxFor(kind), inFlight: running };

@@ -1,12 +1,3 @@
-// The installs on this machine, as the page holds them (#555).
-//
-// Their states are Compose's to answer, directly: running, stopped, not
-// initialised. There is no silence to read a verdict out of.
-//
-// What lives in this module is the part with no React in it: the words the rail
-// puts under a name, the reducers a run's events drive, and the one line an
-// outcome reads as. Everything that renders takes the result as a prop.
-
 import { MAX_RUN_LINES } from "phoebe-agent/contracts";
 import { spendCrossingText, spendReleaseText } from "../../../src/contracts/spend.ts";
 import type {
@@ -29,8 +20,6 @@ import type {
 import { harnessPin, providerOf } from "./harness.ts";
 import { childrenOf, readReport } from "./report.ts";
 import type { ConfigReading, ConnectionCard, DeploymentTab } from "./tabs.ts";
-
-// ── the two write verbs, as requests (#557) ───────────────────────────────
 
 /**
  * A JSON literal, or a refusal naming what a config leaf may be.
@@ -78,7 +67,6 @@ export function configSetRequest(opts: {
   config: ConfigReading;
   path: string;
   literal: string;
-  /** A workspace child's folder, when the edit is to its config rather than the root's. */
   tenant?: string;
 }): VerbRunRequest {
   if (opts.config.kind === "absent") {
@@ -143,8 +131,6 @@ export function installReading(install: LocalInstall): { tone: string; text: str
 export function applyRunLine(run: VerbRun | null, line: RunLine): VerbRun | null {
   if (run === null || run.runId !== line.runId) return run;
   const lines = [...run.lines, line];
-  // The same bound main keeps, held here too: a page that sat through a long
-  // migrate should not hold more of it than the process that produced it.
   return { ...run, lines: lines.length > MAX_RUN_LINES ? lines.slice(-MAX_RUN_LINES) : lines };
 }
 
@@ -183,8 +169,6 @@ export function outcomeReading(outcome: VerbOutcome): string {
     case "secret set":
       return secretSetReading(outcome.outcome);
     case "pair":
-      // The code is in the outcome and stays there: the line says it was
-      // minted and what it is good for, never what it is.
       return `code minted (${outcome.outcome.scopes.join("+")}), spendable until ${outcome.outcome.expiresAt}`;
     case "sessions":
       return outcome.outcome.revoked > 0
@@ -368,7 +352,6 @@ function versionNote(install: LocalInstall, companion: string | null): string | 
 /** Which verbs an install in this state can be asked for. */
 export function offeredVerbs(install: LocalInstall): {
   init: boolean;
-  /** A tenant's folder can be given a deployment of its own, beside the tenant. */
   solo: boolean;
   start: boolean;
   stop: boolean;
@@ -377,9 +360,6 @@ export function offeredVerbs(install: LocalInstall): {
 } {
   const initialised = install.state !== "not-initialised";
   return {
-    // Init is offered on an un-initialised folder and nowhere else: a folder
-    // that already carries a config is adopted as it stands (#555), and init
-    // over the top of one is a button whose best outcome is doing nothing.
     init: !initialised && install.tenantOnly !== true,
     solo: !initialised && install.tenantOnly === true,
     start: initialised && install.state !== "running",
@@ -407,8 +387,6 @@ export function installActions(install: LocalInstall): InstallAction[] {
   if (offered.stop) return ["pause", "stop", "restart"];
   return [];
 }
-
-// ── a workspace's children, as the rail lists them under the root ───────────
 
 /** One child row under a workspace's rail entry. */
 export type RailChild = {
@@ -579,15 +557,10 @@ export function workspaceChildren(
 
   return children.map((child): RailChild => {
     const base = { dir: child.dir, slug: child.slug, label: child.slug ?? child.name };
-    // The host's answer, not the container's: it holds whether the workspace is
-    // up or not, and it is the cause under whatever the tenant reports next.
     const lockedOut: RailProblem[] =
       tenantEnv(event, child.dir)?.access === "unreadable"
         ? [{ level: "error", text: ENV_UNREADABLE }]
         : [];
-    // The Dockerfile's answer, as true stopped as running: the config names a
-    // provider the container has no CLI for. A warning, not an error, because
-    // an env var can still point the tenant at another one.
     const provider = providerOf(
       event?.directory.tenants?.find((tenant) => tenant.dir === child.dir)?.configFields,
     );
@@ -655,7 +628,6 @@ export function tenantChildRow(
   return { ...facts, tone: "idle", text: "idle" };
 }
 
-/** Is this fleet path the child's folder? Compared by its last segment, either separator. */
 function sameFolder(fleetPath: string, child: { name: string }): boolean {
   const trimmed = fleetPath.replace(/[\\/]+$/, "");
   return trimmed.endsWith(`/${child.name}`) || trimmed.endsWith(`\\${child.name}`);
@@ -685,8 +657,6 @@ export function workspaceSummary(children: readonly RailChild[]): WorkspaceSumma
   const { errors, warnings } = problemCounts(children.flatMap((child) => child.problems));
   return { text: clauses.join(" · "), errors, warnings };
 }
-
-// ── the local read loop, as the page reads it (#556) ──────────────────────
 
 /**
  * What the overview's connection card says about a local install.
@@ -737,7 +707,6 @@ export function landingTab(install: LocalInstall): DeploymentTab | "install" {
   return install.state === "running" ? "overview" : "config";
 }
 
-/** The config as the directory facts hand it over (#527 §6). */
 /** One workspace child's config, read for the config tab. */
 export type TenantConfigReading = {
   dir: string;

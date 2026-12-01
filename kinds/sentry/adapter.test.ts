@@ -1,6 +1,3 @@
-// The Sentry-protocol adapter: the list URL each collector policy builds, the
-// client-side gates, pagination, and the event read that feeds the prompt.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { FetchLike } from "../../src/sentry-protocol.ts";
 import {
@@ -58,7 +55,6 @@ describe("buildListUrl", () => {
   test("no environments is no environment filter, so any environment and none both match", () => {
     const url = new URL(buildListUrl(options({ environments: [] }), NOW));
     expect(url.searchParams.has("environment")).toBe(false);
-    // The other gates are untouched.
     expect(url.searchParams.get("query")).toBe("is:unresolved timesSeen:>=2 level:[error,fatal]");
   });
 

@@ -1,7 +1,3 @@
-// What became of the units' PRs (#935): each signal's flag as a pure function
-// of signals, revert detection from the revert side, self-grading excluded, and
-// the gather's call count against what #916 measured.
-
 import { describe, expect, test } from "vite-plus/test";
 import { asBranchRef, asPrNumber, asSha } from "../../src/branded.ts";
 import type { UnitRecord } from "../../src/contracts/unit-record.ts";
@@ -169,14 +165,14 @@ describe("failed Actions runs", () => {
 
   test("only failures while the PR was open count; cancelled and running do not", () => {
     const runs = [
-      run(hoursAgo(50), "failure"), // before it opened: an older PR on the branch
+      run(hoursAgo(50), "failure"),
       run(hoursAgo(47.5), "failure"),
       run(hoursAgo(47), "timed_out"),
       run(hoursAgo(47), "startup_failure"),
       run(hoursAgo(47), "cancelled"),
       run(hoursAgo(47), null),
       run(hoursAgo(46.5), "success"),
-      run(hoursAgo(10), "failure"), // after it merged
+      run(hoursAgo(10), "failure"),
     ];
     expect(failedRunCount(runs, pr())).toBe(3);
   });
@@ -288,10 +284,10 @@ describe("matching a branch to its PR", () => {
       branchPrFor(
         record,
         [
-          candidate(3, hoursAgo(100), hoursAgo(90)), // closed before the unit started
-          candidate(4, hoursAgo(20), null), // open through it
-          candidate(5, hoursAgo(9.5), null), // opened by it
-          candidate(6, hoursAgo(5), null), // opened after it settled
+          candidate(3, hoursAgo(100), hoursAgo(90)),
+          candidate(4, hoursAgo(20), null),
+          candidate(5, hoursAgo(9.5), null),
+          candidate(6, hoursAgo(5), null),
         ],
         NOW,
       )?.number,
@@ -363,8 +359,6 @@ describe("the gather", () => {
         mergedAt: index % 5 === 0 ? null : hoursAgo(46),
       }),
     );
-    // Each PR has the issue unit that opened it (branch only) and a reviews
-    // unit on it (PR number), plus one unit on the default branch.
     const units = prs.flatMap((one, index) => [
       {
         key: `issue-${index}`,

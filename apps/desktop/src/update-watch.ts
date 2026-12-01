@@ -1,16 +1,3 @@
-// The automatic check: every install's agent versions against the newest, on a
-// timer, when the operator has asked for it.
-//
-// A page checks when somebody opens it (harness.ts). This is the same check with
-// nobody looking: shortly after launch and every few hours after, each install
-// with a container is read and the newest versions are looked up once for all
-// of them. What it finds is sent to the window, which is where an alert is
-// drawn and where the button that updates lives. Nothing is updated from here.
-// A version that moved by itself overnight is the thing a pin exists to prevent.
-//
-// Off unless the preference is on. The look-up tells npm and Cursor that this
-// machine asked, and the companion does not do that on its own initiative.
-
 import type { HarnessReport, LocalInstall } from "phoebe-agent/contracts";
 
 /** Long enough after launch that the first reads of each install have landed. */
@@ -53,24 +40,18 @@ export function createUpdateWatch<Install extends WatchedInstall = LocalInstall>
   let running = false;
 
   async function runOnce(): Promise<void> {
-    // The preference again, here: it may have been turned off while the timer ran.
     if (running || !deps.enabled()) return;
     running = true;
     try {
-      // The newest versions are the same for every install, so they are looked
-      // up with the first and remembered for the rest (harness.ts).
       let lookUp = true;
       for (const install of await deps.installs()) {
         if (install.state === "not-initialised") continue;
         try {
           deps.emit(install.dir, await deps.check(install, lookUp));
           lookUp = false;
-        } catch {
-          // One install that cannot be read is not a reason to skip the others.
-        }
+        } catch {}
       }
     } catch {
-      // No list to read this round; the next one asks again.
     } finally {
       running = false;
     }

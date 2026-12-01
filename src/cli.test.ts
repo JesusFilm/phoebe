@@ -1,9 +1,3 @@
-// Argv parsing contract for the `phoebe` bin: `--config`/`-c` (with space or
-// `=`), `--help`/`-h`, and everything else forwarded to `runEngine` for the
-// engine to interpret. Init flags (`--workspace` / `--tenant`) are mutually
-// exclusive profile selectors. The full CLI is exercised at the smoke-test
-// level in dev; here we just pin the surface.
-
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import {
@@ -85,29 +79,17 @@ describe("parseCliArgs", () => {
   });
 
   test("refuses to read the next flag as a value (#460)", () => {
-    // The shared matchers hold both flags to one contract, so `--pipeline`
-    // here rejects what `parsePipelineName` has always rejected — rather than
-    // forwarding `--dry-run` as a pipeline name and losing the flag.
     expect(() => parseCliArgs(["--pipeline", "--dry-run"])).toThrow(/requires a pipeline name/);
     expect(() => parseCliArgs(["--config", "--dry-run"])).toThrow(/requires a path/);
   });
 
   test("rejects an unknown flag instead of forwarding it into the void", () => {
-    // The engine reads its flags with `argv.includes(...)`, so a forwarded
-    // unknown flag is silently dropped — a typo would run the opposite of what
-    // was asked. `--repo` is the case that motivated this: it selected a nested
-    // tenant's config until 0.4.0 and must not survive as a no-op alias (#169).
     expect(() => parseCliArgs(["--repo", "acme/widget"])).toThrow(/Unknown flag `--repo`/);
     expect(() => parseCliArgs(["--repo=acme/widget"])).toThrow(/Unknown flag/);
     expect(() => parseCliArgs(["--dry-runn"])).toThrow(/Unknown flag/);
   });
 
   test("rejects a bare word as an unknown command instead of forwarding it", () => {
-    // The newer-verb-on-older-CLI case: a deployment on 0.4.x running
-    // `phoebe upgrade` saw the verb forwarded to the engine-run path, which
-    // died deep in config validation with a "missing required field(s)" error.
-    // The parser now names the real problem and points at the self-upgrade
-    // path.
     expect(() => parseCliArgs(["upgrayedd"])).toThrow(/Unknown command `upgrayedd`/);
     expect(() => parseCliArgs(["upgrayedd"])).toThrow(/pnpm dlx phoebe-agent@latest upgrade/);
     expect(() => parseCliArgs(["upgrayedd"])).toThrow(/Known commands:.*\bstop\b/);
@@ -116,10 +98,6 @@ describe("parseCliArgs", () => {
   });
 
   test("points a direct-engine `boot` at the bootstrapper instead of calling it unknown", () => {
-    // Through the packaged bin, bootstrap/cli.ts dispatches `boot` before the
-    // engine CLI runs, so this only fires on a direct engine invocation — where
-    // the generic error would list `boot` among the known commands while
-    // rejecting it.
     expect(() => parseCliArgs(["boot"])).toThrow(/bootstrapper command/);
     expect(() => parseCliArgs(["boot"])).not.toThrow(/Unknown command/);
   });

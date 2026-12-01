@@ -65,7 +65,6 @@ describe("resolveBenchOptions", () => {
       repeat: 2,
       judge: { provider: "claude", model: "claude-sonnet-5-5" },
     });
-    // The suite may come from env alone.
     expect(resolveBenchOptions({}, AT, { PHOEBE_BENCH_SUITE: "s.json" }).suite).toBe("s.json");
   });
 

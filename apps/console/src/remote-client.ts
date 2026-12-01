@@ -1,14 +1,3 @@
-// The **remote client** — the one seam between a remote route's pages and the
-// deployment API (map #690; the relay's `relay-client.ts` narrowed to one
-// deployment per client).
-//
-// Every write a remote page makes goes through here and nothing calls the
-// bridge's `request` anywhere else. Main adds the bearer; this adds the
-// paths, the bodies and the reading of what came back. A 403 is turned into
-// the one sentence the page shows beside a disabled control, and a 401 is left
-// to the supervisor, which has already marked the record blocked by the time
-// a page sees it.
-
 import { REMOTE_ROUTES } from "phoebe-agent/contracts";
 import type {
   ConfigEditValue,
@@ -182,7 +171,6 @@ function isHistoryPage(body: unknown): body is HistoryPage {
   );
 }
 
-/** A fresh edit id: the same id twice is the same edit, so each press is its own. */
 function editId(): string {
   return `edit_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }

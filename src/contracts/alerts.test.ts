@@ -1,10 +1,3 @@
-// The edge rule, exercised as a function because that is all it is: facts and a
-// last-notified state in, messages to send out (#515, #524 §1).
-//
-// Every case here is a sentence from the resolution. The relay's own wiring —
-// the file, the sweep timer, the POST — is relay/alerts.test.ts; nothing in
-// this file touches a disk or a clock.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   ALERT_DARK_AFTER_MS,
@@ -61,7 +54,6 @@ function facts(overrides: Partial<DeploymentAlertFacts> = {}): DeploymentAlertFa
   };
 }
 
-/** The rule, with nothing notified yet. */
 function edges(
   overrides: Partial<DeploymentAlertFacts>,
   notified: NotifiedAlerts = {},
@@ -69,7 +61,6 @@ function edges(
   return alertEdges({ facts: facts(overrides), notified, now: NOW });
 }
 
-/** One notified entry, as the store would have written it. */
 function notified(key: string, state: "raised" | "cleared"): NotifiedAlerts {
   return { [key]: { state, at: "2026-09-18T11:00:00.000Z", since: QUIET_SINCE } };
 }
@@ -80,8 +71,6 @@ describe("a quiet fleet stays quiet", () => {
   });
 
   test("an unseen link is silent on every condition", () => {
-    // Setup in progress, not an incident (#515 §3). No dark, no replaced, and
-    // no report-borne conditions either, however long it has been like this.
     expect(
       edges({
         connection: "unseen",
@@ -93,8 +82,6 @@ describe("a quiet fleet stays quiet", () => {
   });
 
   test("a reader with no relay evaluates the report and nothing else", () => {
-    // A companion watching a local install (#524 §3): no darkness to observe,
-    // no link to be replaced, and the three report-borne conditions live.
     const sent = edges({
       connection: null,
       quietForMs: 10 * ALERT_DARK_AFTER_MS,
@@ -168,8 +155,6 @@ describe("dark waits five minutes", () => {
 
 describe("a dark deployment's report-borne conditions freeze", () => {
   test("no clear goes out while it is dark, however clean the stale report reads", () => {
-    // Its last report says nothing is wedged, but that report predates the
-    // silence and the relay will not read a recovery out of a stale file.
     expect(
       edges(
         {
@@ -307,7 +292,6 @@ describe("the two spend conditions (#991)", () => {
         detail: "API spend $6.00 of $5.00 over 24h",
       },
     ]);
-    // The next report, still over and spending more, is not news.
     const later = pipeline({
       spendWarning: true,
       spendWarningDetail: "API spend $7.50 of $5.00 over 24h",

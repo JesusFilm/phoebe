@@ -1,34 +1,3 @@
-// Unit records as OTLP spans (#993, decided in #979, conventions in #984).
-//
-// Two halves, both pure. **The switch**: forwarding is on when the
-// bootstrapper's environment names a collector through the standard
-// `OTEL_EXPORTER_OTLP_*` variables, and there is no config field. **The
-// mapping**: one unit record becomes one OTLP/HTTP JSON trace request. The
-// sender that posts it is bootstrap/telemetry-forwarder.ts; `phoebe doctor`
-// reads the switch from here too, so the check and the sender cannot disagree
-// about where traces go.
-//
-// The shape of a trace:
-//
-//   - A `unit {kind}` root span, kind INTERNAL, from `startedAt` to `settledAt`
-//     (to the moment the record arrived, for an abandoned unit, which has no
-//     settle time).
-//   - One `invoke_agent {kind}` child span per agent run, kind CLIENT, the
-//     GenAI convention for an agent outside the process.
-//
-// IDs are derived, never random: the trace ID hashes the deployment, the cell,
-// the unit and its start, and each span ID hashes the trace ID and the span's
-// index. Sending one record twice gives one trace twice, which a collector
-// folds together, never two traces.
-//
-// What never leaves: `detail` and `branch`, which can hold free text and issue
-// titles. Every attribute below is named one by one, so a field added to the
-// record later is not sent until someone adds it here.
-//
-// Every `gen_ai.*` name is at Development status. The scope's schema URL pins
-// the release they were read from; a rename ships in a release whose changeset
-// lists it.
-
 import { createHash } from "node:crypto";
 import type { AgentRunRecord, UnitRecord } from "../src/contracts/unit-record.ts";
 
@@ -160,14 +129,10 @@ export function displayUrl(url: string): string {
   }
 }
 
-// ---------------------------------------------------------------------------
-// The mapping.
-
 /** An OTLP `AnyValue`, as the JSON encoding spells it. */
 export type OtlpValue =
   | { stringValue: string }
   | { boolValue: boolean }
-  /** 64-bit, so a decimal string. */
   | { intValue: string }
   | { doubleValue: number }
   | { arrayValue: { values: OtlpValue[] } };
@@ -211,7 +176,6 @@ export type TraceContext = {
   recordedAt: Date;
 };
 
-/** The `gen_ai.provider.name` well-known value for each provider Phoebe drives. */
 const PROVIDER_NAMES: Record<string, string> = {
   claude: "anthropic",
   codex: "openai",
@@ -250,12 +214,10 @@ export function spanIdOf(traceId: string, index: number): string {
   return sha256(`${traceId}\u0000${index}`).slice(0, 16);
 }
 
-/** Unix nanoseconds as the decimal string OTLP/JSON wants. */
 function nanos(ms: number): string {
   return (BigInt(Math.round(ms)) * 1_000_000n).toString();
 }
 
-/** Builds an attribute list and leaves out every null, so an unknown is never sent as a value. */
 class Attributes {
   readonly list: OtlpAttribute[] = [];
   string(key: string, value: string | null): this {
@@ -287,7 +249,6 @@ class Attributes {
   }
 }
 
-/** The outcomes that put ERROR on the unit span. */
 const ERROR_OUTCOMES = new Set(["failed", "timed-out", "abandoned"]);
 
 function unitSpan(record: UnitRecord, traceId: string, startMs: number, endMs: number): OtlpSpan {
@@ -322,7 +283,6 @@ function unitSpan(record: UnitRecord, traceId: string, startMs: number, endMs: n
   };
 }
 
-/** Input tokens as the convention counts them: uncached, cache reads and cache writes together. */
 function inputTokens(run: AgentRunRecord): number | null {
   if (run.inputTokens === null) return null;
   return run.inputTokens + (run.cacheReadTokens ?? 0) + (run.cacheWriteTokens ?? 0);
@@ -340,8 +300,6 @@ function runSpan(
 ): OtlpSpan | null {
   const startMs = Date.parse(run.startedAt);
   if (!Number.isFinite(startMs)) return null;
-  // A run that never exited, or exited non-zero, is an error; its type is the
-  // exit code, or `no_exit` when there was none to read.
   const errorType =
     run.exitCode === null ? "no_exit" : run.exitCode !== 0 ? String(run.exitCode) : null;
   const toolCalls = Object.values(run.toolCalls).reduce((sum, count) => sum + count, 0);
@@ -381,7 +339,6 @@ function runSpan(
   };
 }
 
-/** The resource every span rides under, defaults first and the environment over them. */
 function resourceAttributes(context: TraceContext): OtlpAttribute[] {
   const merged: Record<string, string> = {
     "service.name": OTLP_DEFAULT_SERVICE_NAME,

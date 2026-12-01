@@ -1,6 +1,3 @@
-// The observer's reading of unit history: flags from a record, coverage when
-// history is shorter than the lookback, and the `every` gate over its own runs.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { UnitRecord } from "../../src/contracts/unit-record.ts";
 import {
@@ -57,8 +54,6 @@ describe("flags", () => {
     ]);
   });
 
-  // #985: a run that returned with its issue still claimed and no PR used to
-  // read `completed`, so a unit that re-ran into quarantine never reached here.
   test("an unproductive unit is flagged, and so is the run that quarantined it", () => {
     expect(flagsOf(unitRecord({ outcome: "unproductive" }))).toEqual(["unproductive"]);
     expect(flagsOf(unitRecord({ outcome: "unproductive", quarantined: true }))).toEqual([
@@ -286,7 +281,6 @@ describe("the every gate", () => {
     const records = [
       observer({ settledAt: daysAgo(10) }),
       observer({ settledAt: daysAgo(2) }),
-      // Another kind's record in the same file is not the observer's.
       unitRecord({ settledAt: daysAgo(30) }),
     ];
     expect(observerGate(records, "observer", every, now)).toEqual({

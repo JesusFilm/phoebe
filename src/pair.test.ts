@@ -1,7 +1,3 @@
-// `phoebe pair` (map #690, #695): the in-container gate and mint against a fake
-// drop, the host's four refusals and the Serve-first order, the printer, and
-// the code appearing nowhere but the outcome.
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -103,8 +99,6 @@ describe("in the container", () => {
   });
 
   test("on the host arm, the URL file counts before the report has caught up", async () => {
-    // `phoebe pair` writes the URL through `remote-url` and execs the mint in
-    // the same breath; the bootstrapper re-reads the file every ten seconds.
     const base = tmp();
     withReport(base, { ...SIDECAR_UP, arm: "host", url: null });
     writeRemoteUrl(base, "https://beast.tail1.ts.net:7463");

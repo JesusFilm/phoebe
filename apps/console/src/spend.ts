@@ -1,13 +1,3 @@
-// Spend limits where an operator looks (#991, decided in #978): each limit a
-// deployment's config sets beside the figure it is weighed against, and every
-// pipeline a ceiling holds with when the hold should lift.
-//
-// The bootstrapper weighs the limits and writes the answer on each cell
-// (`cell.spend`, #990). This reads it and decides nothing: a limit is "reached"
-// here exactly when the report's own figure is at or past it, which is the test
-// the bootstrapper applied. A tenant limit rides on every cell of its tenant,
-// so it is listed once per tenant, not once per cell.
-
 import type {
   DeploymentReport,
   SpendHold,
@@ -95,7 +85,6 @@ export function spendViewOf(report: DeploymentReport): SpendView {
     }
   }
   const ordered = [...rows.values()].map((row) => ({ ...row, standing: standingOf(row) }));
-  // Tenant limits first, then pipelines, each owner's in the config's key order.
   ordered.sort(
     (a, b) =>
       (a.scope === b.scope ? 0 : a.scope === "tenant" ? -1 : 1) ||

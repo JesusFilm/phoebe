@@ -1,5 +1,3 @@
-// Reading the Dropped section of a dependencies PR body back out.
-
 import { describe, expect, test } from "vite-plus/test";
 import { parseDropped } from "./dropped.ts";
 

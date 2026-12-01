@@ -1,17 +1,3 @@
-// Tests for the config-edit writer (#536).
-//
-// Contracts:
-//   * Every refusal leaves the disk untouched and carries an instruction.
-//   * The closed set is refused by name: fleet declaration, engine pin,
-//     the host `deployment` block, work-kind code, derived `paths`, a leaf a
-//     PHOEBE_* variable already sets, and an env-only setting.
-//   * A non-literal target is refused rather than overwritten.
-//   * Optimistic concurrency: a fingerprint that does not match the file refuses.
-//   * A write goes through the engine's loader first, lands in place, records a
-//     ledger entry and nudges reconcile.
-//   * The same edit id twice is one write and the original receipt.
-//   * The ledger rolls off whole once the file moves by another hand.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   applyConfigEdit,
@@ -39,7 +25,6 @@ const CONFIG = (extra = ""): string =>
 const FILE = "/etc/phoebe/phoebe.config.ts";
 const LEDGER = "/data/repos/state/config-edits.json";
 
-/** A writer over an in-memory disk. Returns what it wrote, so a refusal is visible. */
 function harness(opts: {
   source?: string;
   ledger?: string;
@@ -91,8 +76,6 @@ const refusal = (receipt: EditReceipt): Extract<EditReceipt, { state: "refused" 
   if (receipt.state !== "refused") throw new Error(`expected a refusal, got ${receipt.state}`);
   return receipt;
 };
-
-// ------------------------------------------------------------------ editability
 
 describe("editabilityOf", () => {
   test("a plain tenant setting is editable", () => {
@@ -185,8 +168,6 @@ describe("instructionFor", () => {
   });
 });
 
-// ------------------------------------------------------------------ writes
-
 describe("applyConfigEdit — the write", () => {
   test("splices one literal in place, records it, and nudges reconcile", async () => {
     const source = CONFIG();
@@ -258,8 +239,6 @@ describe("applyConfigEdit — the write", () => {
     expect(seen[0]).toContain(`checkCommand: "pnpm run check"`);
   });
 });
-
-// ------------------------------------------------------------------ refusals
 
 describe("applyConfigEdit — refusals", () => {
   test("a fingerprint that does not match the file refuses, disk untouched", async () => {
@@ -353,8 +332,6 @@ describe("applyConfigEdit — refusals", () => {
   });
 });
 
-// ------------------------------------------------------------------ idempotency
-
 describe("applyConfigEdit — the ledger", () => {
   test("the same id twice is one write and the original receipt", async () => {
     const source = CONFIG();
@@ -362,7 +339,6 @@ describe("applyConfigEdit — the ledger", () => {
     const first = await applyConfigEdit(edit({ fingerprint: fingerprintOf(source) }), deps);
     const after = disk.get(FILE)!;
 
-    // Redelivered against the fingerprint it was made with, which by now is stale.
     const second = await applyConfigEdit(edit({ fingerprint: fingerprintOf(source) }), deps);
     expect(second).toEqual(first);
     expect(disk.get(FILE)).toBe(after);
@@ -392,7 +368,6 @@ describe("applyConfigEdit — the ledger", () => {
     const { deps, disk } = harness({ source });
     await applyConfigEdit(edit({ fingerprint: fingerprintOf(source) }), deps);
 
-    // The operator edits the file themselves.
     const byHand = disk.get(FILE)!.replace(`"npm test"`, `"pnpm test"`);
     disk.set(FILE, byHand);
 
@@ -405,7 +380,6 @@ describe("applyConfigEdit — the ledger", () => {
       }),
       deps,
     );
-    // Not the old receipt: the ledger rolled, so the id is new again.
     expect(receipt.state).toBe("written");
     if (receipt.state !== "written") return;
     expect(receipt.path).toBe("installCommand");
@@ -451,7 +425,6 @@ describe("a caller let into a closed leaf by name", () => {
 
     expect(editabilityOf("engine.repo", {}, open).ok).toBe(true);
     expect(editabilityOf("engine.source", {}, open).ok).toBe(true);
-    // The ref moves with `phoebe upgrade`, whoever is asking.
     expect(editabilityOf("engine.ref", {}, open).ok).toBe(false);
     expect(editabilityOf("workspace.depth", {}, open).ok).toBe(false);
   });

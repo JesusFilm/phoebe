@@ -115,8 +115,6 @@ describe("the tags at the head of a line", () => {
     });
   });
 
-  // An agent's line is its pipeline's bracket, its unit's, and the provider's
-  // last (#686). The provider bracket is what the agent colour goes on.
   test("an agent's line: pipeline, unit, then agent, or stderr", () => {
     expect(splitTags("[phoebe:JesusFilm/phoebe:work][conflicts pr:563][claude] Reading")).toEqual({
       tags: [
@@ -151,8 +149,6 @@ describe("the tags at the head of a line", () => {
     ]);
   });
 
-  // An engine with no tenant writes the provider alone. Nothing says which
-  // pipeline it is, so it draws as a line with no tag.
   test("a bare provider with no pipeline in front is untagged", () => {
     expect(splitTags("[claude] Reading")).toEqual({ tags: [], rest: "[claude] Reading" });
   });

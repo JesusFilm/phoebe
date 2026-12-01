@@ -1,46 +1,4 @@
 #!/usr/bin/env node
-// Does a push made with a GitHub App *installation token* trigger workflow
-// runs, and does a human approval satisfy branch protection on a bot's PR?
-// (#197, on the GitHub App mode map #155.)
-//
-// #157 answered what an installation token *is*; this answers what CI does when
-// the bot uses one. The `checks` work kind (docs/work-kinds.md) is built on runs
-// actually happening, so if an installation-token push does not trigger them,
-// `checks` is dead under App mode and the runbook fork has to say so out loud.
-// The belief is that it does trigger — the no-trigger rule is specific to
-// Actions' own `GITHUB_TOKEN` — but #157 exists precisely to stop trusting
-// recall about this credential.
-//
-// Deliberately pushes over the *git seam* Phoebe really uses: `gh auth
-// setup-git` writes a `!gh auth git-credential` helper that reads `GH_TOKEN`
-// live (bootstrap/boot.ts:97), so the push here goes through the same helper the
-// engine's does. It runs against a throwaway HOME so it never touches the
-// operator's ~/.gitconfig.
-//
-// THIS SCRIPT MUTATES THE REPOSITORY IT IS POINTED AT — a branch, commits, a
-// pull request, and (with --protect) a branch-protection rule on the default
-// branch. Point it at scratch repos only. It refuses to run without --i-know and
-// cleans up everything it created unless --keep is passed.
-//
-// Usage:
-//   node scripts/probe-bot-ci.mjs --i-know \
-//     --app-id 4551400 --key ~/.phoebe-scratch/phoebe-probe-1.pem \
-//     --repo mikeallisonJS/pb-test-1 --protect
-//
-//   --installation <id>  skip discovery (otherwise the sole installation is used)
-//   --protect            also run the branch-protection / human-approval phase
-//   --keep               leave the branch, PR and protection rule behind
-//   --timeout <seconds>  how long to wait for a run to appear (default 150)
-//
-// The --protect phase is the one place this script does NOT use the App: the App
-// holds no `administration` grant, and the question is whether a *human* review
-// clears a *bot* PR. That phase shells out to `gh` with GH_TOKEN scrubbed, so gh
-// falls back to the operator's own stored credential.
-//
-// No token is ever printed — only its prefix and expiry.
-//
-// Nothing here is part of the engine. Operator tool, ships with the repo.
-
 import { execFileSync } from "node:child_process";
 import { createSign } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -49,8 +7,6 @@ import { join } from "node:path";
 
 const API = "https://api.github.com";
 const UA = "phoebe-probe-bot-ci";
-
-// ---------------------------------------------------------------- arg parsing
 
 function parseArgs(argv) {
   const out = { keep: false, iKnow: false, protect: false, timeout: 150 };
@@ -62,10 +18,6 @@ function parseArgs(argv) {
     else if (a === "--installation") out.installation = next();
     else if (a === "--repo") out.repo = next();
     else if (a === "--timeout") {
-      // A NaN timeout would make `Date.now() < deadline` false on the first
-      // check, so the poll loop would never run and the probe would report
-      // `triggered: false` — inventing the one answer that would condemn the
-      // `checks` work kind. Reject it at the door.
       const seconds = Number(next());
       if (!Number.isFinite(seconds) || seconds <= 0) {
         throw new Error("--timeout requires a positive number of seconds");
@@ -81,8 +33,6 @@ function parseArgs(argv) {
 
 const expandHome = (p) => (p.startsWith("~/") ? homedir() + p.slice(1) : p);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// ------------------------------------------------------------------ transport
 
 async function call(path, { token, jwt, method = "GET", body } = {}) {
   const res = await fetch(path.startsWith("http") ? path : API + path, {
@@ -125,18 +75,9 @@ async function mint(installationId, jwt, body) {
   });
 }
 
-// ------------------------------------------------------------- run observation
-
-// The whole point of the ticket: a run either appears for this sha or it does
-// not. Absence is only meaningful after a real wait — Actions queues runs
-// asynchronously and an impatient poll would manufacture the scary answer. So
-// poll to a generous deadline and report the wait alongside the verdict.
 async function waitForRuns({ token, repo, sha, timeoutSeconds, label, event }) {
   const started = Date.now();
   const deadline = started + timeoutSeconds * 1000;
-  // When a specific event is wanted, "some run exists" is not good enough: the
-  // push run for a sha lands before the pull_request run for the same sha, so an
-  // unqualified wait would return early and report the wrong absence.
   const satisfied = (runs) => (event ? runs.some((r) => r.event === event) : runs.length > 0);
   let runs = [];
   while (Date.now() < deadline) {
@@ -160,9 +101,6 @@ async function waitForRuns({ token, repo, sha, timeoutSeconds, label, event }) {
       id: r.id,
       event: r.event,
       status: r.status,
-      // actor vs triggering_actor: for a bot push they should agree, but they
-      // are distinct fields and a workflow author gating on either needs to know
-      // which one carries the `[bot]` login.
       actor: r.actor?.login,
       actor_type: r.actor?.type,
       triggering_actor: r.triggering_actor?.login,
@@ -171,13 +109,6 @@ async function waitForRuns({ token, repo, sha, timeoutSeconds, label, event }) {
   };
 }
 
-// ------------------------------------------------------------------ git seam
-
-// Phoebe never pushes with a bare token in a URL — it runs `gh auth setup-git`
-// and lets the credential helper read GH_TOKEN per call. Reproducing that
-// exactly is the point: a probe that pushed with an embedded-token remote would
-// prove nothing about the seam the engine actually uses. HOME is a throwaway so
-// the helper's gitconfig lands there and not on the operator's.
 function gitSeam({ token, repo, branch, botIdentity, keep }) {
   const home = mkdtempSync(join(tmpdir(), "phoebe-probe-home-"));
   const work = mkdtempSync(join(tmpdir(), "phoebe-probe-work-"));
@@ -186,8 +117,6 @@ function gitSeam({ token, repo, branch, botIdentity, keep }) {
     HOME: home,
     GH_TOKEN: token,
     GIT_TERMINAL_PROMPT: "0",
-    // gh writes its own config under HOME; a fresh one keeps the probe honest
-    // about needing nothing but GH_TOKEN.
     GH_CONFIG_DIR: join(home, ".config", "gh"),
   };
   const run = (cmd, cmdArgs, cwd) =>
@@ -221,8 +150,6 @@ function gitSeam({ token, repo, branch, botIdentity, keep }) {
   return out;
 }
 
-// A second commit on an already-open PR — `push` and `pull_request:synchronize`
-// are different triggers, and Phoebe pushes to open PRs constantly.
 function gitSeamSecondCommit({ seam, branch }) {
   const run = (cmd, cmdArgs) =>
     execFileSync(cmd, cmdArgs, {
@@ -238,12 +165,6 @@ function gitSeamSecondCommit({ seam, branch }) {
   return run("git", ["rev-parse", "HEAD"]).trim();
 }
 
-// --------------------------------------------------- the human's own credential
-
-// Everything else here runs as the App. This does not: the question is whether a
-// *human* review clears a *bot* PR under branch protection, and the App holds no
-// `administration` grant to set that protection up anyway. Scrubbing GH_TOKEN
-// makes gh fall back to the operator's stored login.
 function ghAsHuman(cmdArgs) {
   const env = { ...process.env };
   delete env.GH_TOKEN;
@@ -261,8 +182,6 @@ function ghAsHuman(cmdArgs) {
     return { ok: false, error: String(e.stderr || e.message).slice(0, 600) };
   }
 }
-
-// --------------------------------------------------------------------- runner
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -288,9 +207,6 @@ async function main() {
     ? installs.json.find((i) => String(i.id) === String(args.installation))
     : installs.json[0];
 
-  // Narrowed exactly as #156's mint would be: this repo, and only the grants a
-  // tenant needs. If CI behaves differently under a narrowed token than a full
-  // one, that is itself the finding.
   const repoName = args.repo.split("/")[1];
   const minted = await mint(install.id, jwt, {
     repositories: [repoName],
@@ -301,10 +217,6 @@ async function main() {
   }
   const token = minted.json.token;
 
-  // #161 resolves the bot's commit identity from the slug, never from /user.
-  // Unchecked, a failure here yields `undefined+<slug>[bot]@…` — which the probe
-  // would push commits under *and* report back as the observed bot identity. A
-  // wrong observation is worse than no observation, so this fails loudly.
   const slug = app.json.slug;
   const botUser = await call(`/users/${slug}[bot]`, { token });
   if (botUser.status !== 200 || typeof botUser.json?.id !== "number") {
@@ -327,18 +239,12 @@ async function main() {
     branch,
   };
 
-  // From here on the script mutates a real repo and spends real wall-clock on
-  // rate-limited polls. Every exit path — a thrown error included — has to end
-  // up printing what was observed and removing what was created, or a failure in
-  // the last phase silently discards the first three phases' evidence and leaves
-  // a branch, a PR and two temp directories behind.
   let seam;
   let prNumber;
   let protectionCreatedByProbe = false;
   let failed = false;
 
   try {
-    // ---- Q1/Q2: does a git-seam push trigger a run, and who is the actor?
     seam = gitSeam({ token, repo: args.repo, branch, botIdentity, keep: true });
     observations.git_seam_push = {
       setup_git: seam.setup_git?.trim?.() ?? seam.setup_git,
@@ -358,7 +264,6 @@ async function main() {
       label: "push over the gh credential helper, branch has no PR yet",
     });
 
-    // ---- Q3: does `pull_request` fire on a PR opened BY the bot?
     const pr = await call(`/repos/${args.repo}/pulls`, {
       token,
       method: "POST",
@@ -381,8 +286,6 @@ async function main() {
     prNumber = pr.json?.number;
 
     if (prNumber) {
-      // The `pull_request` run is keyed to the same head sha as the push run, so
-      // re-poll the same sha and look for a second run with a different event.
       observations.pr_open_runs = await waitForRuns({
         token,
         repo: args.repo,
@@ -392,9 +295,6 @@ async function main() {
         label: "same sha, re-read after the bot opened a PR — look for event: pull_request",
       });
 
-      // ---- a second commit onto the open PR: push + synchronize.
-      // Contained: a push failure here must not cost us the push-run verdict
-      // above, which is the ticket's primary observation.
       let secondSha;
       try {
         secondSha = gitSeamSecondCommit({ seam, branch });
@@ -413,8 +313,6 @@ async function main() {
           label: "second commit pushed onto an open bot PR",
         });
 
-        // Can the bot's own token see the checks it triggered? `checks` work kind
-        // reads this, so a blind bot would be as broken as an untriggered run.
         const checkRuns = await call(`/repos/${args.repo}/commits/${secondSha}/check-runs`, {
           token,
         });
@@ -426,24 +324,14 @@ async function main() {
       }
     }
 
-    // ---- Q4: does a human approval clear branch protection on a bot's PR?
     if (args.protect && prNumber) {
       const protection = {};
 
-      // Only ever delete a rule this probe created. If the branch is already
-      // protected, do not run the phase at all — recording the old rule and
-      // putting it back is not a safe alternative, because GET returns a
-      // different shape than PUT accepts (nested `enabled` wrappers, apps/users/
-      // teams expanded as objects rather than slugs), so a "restore" would
-      // quietly drop settings.
       const existing = ghAsHuman(["api", `repos/${args.repo}/branches/main/protection`]);
       if (existing.ok) {
         protection.skipped =
           "main is already protected — refusing to touch a rule this probe did not create";
       } else {
-        // Branch protection is a PUT with a nested body, which gh's -f flags
-        // cannot express — it has to go in over stdin, so this one call does not
-        // go through ghAsHuman.
         protection.enable = (() => {
           const env = { ...process.env };
           delete env.GH_TOKEN;
@@ -485,9 +373,6 @@ async function main() {
           mergeable: before.json?.mergeable,
         };
 
-        // The human approves the bot's PR. GitHub blocks approving your OWN pull
-        // request; the question banked by #161 is whether an App owned by that
-        // same human counts as "own".
         const review = ghAsHuman([
           "api",
           "--method",
@@ -525,7 +410,6 @@ async function main() {
           ? JSON.parse(decision.out).reviewDecision
           : decision;
 
-        // Whether the *bot* can then merge is a second grant question entirely.
         const merge = await call(`/repos/${args.repo}/pulls/${prNumber}/merge`, {
           token,
           method: "PUT",
@@ -536,11 +420,9 @@ async function main() {
       observations.branch_protection = protection;
     }
   } catch (e) {
-    // Never let a late failure swallow what the earlier phases already proved.
     failed = true;
     observations.aborted = { error: String(e.stack || e.message).slice(0, 1200) };
   } finally {
-    // ---------------------------------------------------------------- cleanup
     if (!args.keep) {
       const cleanup = {};
       if (protectionCreatedByProbe) {
@@ -551,8 +433,6 @@ async function main() {
           `repos/${args.repo}/branches/main/protection`,
         ]);
         cleanup.protection_removed = del.ok;
-        // A silent false here would leave the branch protected with no clue why,
-        // which is the one cleanup failure an operator must not have to guess at.
         if (!del.ok) cleanup.protection_remove_error = del.error;
       }
       if (prNumber) {
@@ -572,9 +452,6 @@ async function main() {
         cleanup.branch_deleted = delRef.status === 204;
         if (!cleanup.branch_deleted) cleanup.branch_delete_error = delRef.json?.message;
       }
-      // gitSeam is called with keep:true so the worktree survives the second
-      // commit; these two are the only reason it can leak, so they belong here
-      // rather than on the happy path.
       if (seam?.home) rmSync(seam.home, { recursive: true, force: true });
       if (seam?.work) rmSync(seam.work, { recursive: true, force: true });
       observations.cleanup = cleanup;

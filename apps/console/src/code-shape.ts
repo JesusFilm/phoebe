@@ -1,9 +1,3 @@
-// The shape of a pairing code as typed (map #690, #695): twelve Crockford
-// characters, forgiving of case, dashes, spaces and the four look-alikes. The
-// deployment normalises the same way before it hashes; this is only so a code
-// with the wrong number of characters is refused here, where the person can
-// still see what they typed.
-
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 /** The code as the deployment reads it, or null when it is not twelve of the alphabet. */

@@ -1,11 +1,3 @@
-// The bench report (#941; spec #925, decisions #921): trials in, one row per
-// contender out, as JSON (`BenchReport`, src/contracts/bench-report.ts) and as
-// the terminal table `bench run` and `bench report <runId>` print.
-//
-// `buildBenchReport` and `renderBenchReport` are pure, so the numbers and the
-// table are tested without running a trial. Reading a saved report is the only
-// thing here that touches the disk.
-
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -188,8 +180,6 @@ export function buildBenchReport(opts: {
   };
 }
 
-// --- the table --------------------------------------------------------------
-
 /** What a cell shows when there is no figure. */
 export const NONE = "—";
 
@@ -244,8 +234,6 @@ function judgeLine(judge: BenchJudgeUsage, unjudged: number): string {
     (unjudged === 0 ? "" : ` ${unjudged} trial(s) with commits got no verdict.`)
   );
 }
-
-// --- baselines (#988) -------------------------------------------------------
 
 /** The first gate a baseline failed, or `null` when every gate it ran passed. */
 export function baselineFailure(gates: BenchGates): BenchBaselineFailure | null {
@@ -342,8 +330,6 @@ export function renderBenchReport(report: BenchReport): string {
   return `${out.join("\n")}\n`;
 }
 
-// --- reading a saved report -------------------------------------------------
-
 /** Read a report file, refusing one this engine would misread. */
 export function parseBenchReport(text: string, where: string): BenchReport {
   let report: unknown;
@@ -358,8 +344,6 @@ export function parseBenchReport(text: string, where: string): BenchReport {
   if (r === null || typeof r !== "object" || r.v !== 1 || !Array.isArray(r.contenders)) {
     throw new Error(`${where} is not a bench report this engine reads (expected \`v: 1\`).`);
   }
-  // A report saved before the judge (#942) has neither field; it had no judge.
-  // One saved before baselines (#988) ran none and had no unstable fixture.
   return {
     ...(r as BenchReport),
     baselines: r.baselines ?? {},
@@ -369,7 +353,6 @@ export function parseBenchReport(text: string, where: string): BenchReport {
   };
 }
 
-/** A run id names a directory under the bench root, and nothing outside it. */
 function isRunId(runId: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId) && runId !== "." && runId !== "..";
 }

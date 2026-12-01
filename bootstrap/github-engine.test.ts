@@ -1,15 +1,3 @@
-// The bootstrapper's GitHub engine materializer: clone the engine repo once into
-// a persistent dir, then fetch the configured ref and check it out. The git
-// mechanics are the whole of it, so we drive an injected GitRunner that records
-// the commands and assert the exact sequence — clone-only-on-first-boot,
-// authenticated URLs, token scrubbed from the persisted remote, ref passed
-// through verbatim so a branch/SHA/tag all check out the fetched commit.
-//
-// The same seam covers the ref watch the reconcile loop polls (#42): what
-// `ls-remote` is asked, and — the part that matters — which refs are treated as
-// *moving*. Only a branch is watched; a pinned SHA is never even asked about and
-// a tag is asked but never acted on.
-
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,11 +14,6 @@ import {
   parseLsRemote,
 } from "./github-engine.ts";
 
-/**
- * A GitRunner that records every argv it is handed. Returns empty output by
- * default; `outputs` maps a git subcommand to canned stdout for the calls that
- * read something back (`rev-parse`, `ls-remote`).
- */
 function recordingGit(outputs: Record<string, string> = {}): {
   calls: string[][];
   git: (args: string[]) => string;
@@ -74,7 +57,6 @@ describe("githubEngineDir", () => {
       githubEngineDir(base, "JesusFilm/phoebe"),
     );
     expect(githubEngineDir(base, "JesusFilm/phoebe")).not.toBe(githubEngineDir(base, "acme/fork"));
-    // Path-safe: the slash in the slug never becomes a nested directory.
     expect(githubEngineDir(base, "JesusFilm/phoebe").startsWith(base)).toBe(true);
     expect(githubEngineDir(base, "JesusFilm/phoebe").includes("phoebe")).toBe(true);
   });
@@ -197,7 +179,6 @@ describe("materializeGithubEngine", () => {
     );
 
     expect(calls[0]).toEqual(["clone", CLEAN_URL, dir]);
-    // Nothing to scrub, but the fetch still uses the clean URL.
     expect(calls.find((c) => c.includes("fetch"))?.at(-2)).toBe(CLEAN_URL);
   });
 
@@ -227,12 +208,9 @@ describe("materializeGithubEngine", () => {
       { baseDir: base, token: "tok-123", git, exists: () => false },
     );
 
-    // The (fake) git never created it, so the mkdir is what must have.
     expect(existsSync(dir)).toBe(true);
   });
 });
-
-// --- ref watch (#42) --------------------------------------------------------
 
 const TIP = "c".repeat(40);
 const TAG_SHA = "d".repeat(40);

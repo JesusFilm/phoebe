@@ -1,7 +1,3 @@
-// The native source's rows. Rows for other ecosystems join these lists as they
-// land. A row runs nothing in a checkout with no project of its own, so a
-// consumer pays only for the managers they use.
-
 import { actionsRow, type ActionsRowDeps } from "./actions.ts";
 import { cargoRow } from "./cargo.ts";
 import { npmRow } from "./npm.ts";

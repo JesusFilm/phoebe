@@ -1,26 +1,3 @@
-// The vendored-skill lock: `skills-lock.json` at a repository's root pins each
-// skill under `.agents/skills/` to an upstream ref and a `computedHash` of the
-// skill folder's contents. This module recomputes that hash and says, per locked
-// skill, whether the folder on disk still matches.
-//
-// The lock is written by the `skills` CLI (vercel-labs). Its v2 hash recipe is
-// not documented upstream; it was read out of `skills@1.9.0` and recomputed
-// independently against every entry in this repo's lock (#876):
-//
-//   - SHA-256, hex digest, over every file under the skill folder, recursively.
-//   - Anything named `metadata.json` is skipped at any depth, as are directories
-//     named `.git`, `__pycache__` and `__pypackages__`. `node_modules` is kept.
-//   - Symlinks are followed only when their real path stays inside the skill
-//     folder, and a link back to a directory already being walked is skipped.
-//   - Paths are relative to the skill folder and `/`-separated, sorted by their
-//     UTF-8 bytes rather than by locale. A backslash in a name is hashed as `/`.
-//   - CRLF becomes LF unless the file holds a NUL byte. A bare CR is left alone.
-//   - Each file is fed as `path`, NUL, the content length in decimal, NUL, then
-//     the content.
-//
-// A recipe change upstream would come with a new lock `version`, so any version
-// but 2 is refused outright rather than reported as a wall of mismatches.
-
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
@@ -49,7 +26,6 @@ export type SkillLock = {
   skills: Record<string, SkillLockEntry>;
 };
 
-/** One file as the hash sees it: its `/`-separated path in the skill folder, and its bytes. */
 type SkillFile = { path: string; content: Buffer };
 
 export type SkillCheck =
@@ -115,7 +91,6 @@ export function hashSkillFolder(dir: string): string {
   const files: SkillFile[] = [];
   collectFiles(dir, "", root, [root], files);
 
-  // Only the hashed path changes; the file was already read from disk under its real name.
   const entries = files.map((file) => ({
     path: Buffer.from(file.path.replaceAll("\\", "/")),
     content: file.content.includes(0) ? file.content : foldCrlf(file.content),
@@ -131,11 +106,6 @@ export function hashSkillFolder(dir: string): string {
   return hash.digest("hex");
 }
 
-/**
- * Walk `dir` (reached as `relative` from the skill folder), pushing each file.
- * `ancestors` holds the real paths of the directories on the current walk, so a
- * symlink back up to one of them is a cycle and is skipped.
- */
 function collectFiles(
   dir: string,
   relative: string,
@@ -144,8 +114,6 @@ function collectFiles(
   files: SkillFile[],
 ): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    // Upstream skips this name before asking what the entry is, so a
-    // `metadata.json` directory is dropped along with everything under it.
     if (SKIPPED_NAMES.has(entry.name)) continue;
     const path = join(dir, entry.name);
     const relPath = relative === "" ? entry.name : `${relative}/${entry.name}`;
@@ -157,7 +125,7 @@ function collectFiles(
       try {
         real = realpathSync(path);
       } catch {
-        continue; // dangling
+        continue;
       }
       if (real !== root && !real.startsWith(root + sep)) continue;
       const stat = statSync(real);
@@ -176,7 +144,6 @@ function collectFiles(
   }
 }
 
-/** Replace every CRLF pair with LF, leaving a lone CR in place. */
 function foldCrlf(content: Buffer): Buffer {
   if (!content.includes(0x0d)) return content;
   const out = Buffer.alloc(content.length);

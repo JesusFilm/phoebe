@@ -1,6 +1,3 @@
-// Manual observer runs (#937) at the bootstrapper's two seams: the handler
-// both doors call, and the file drop `phoebe observe` asks through.
-
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,7 +53,6 @@ function pipelineOf(slug: string | null, name: string, kinds: string[]): Supervi
   };
 }
 
-/** A child that records what it was sent and can exit. */
 class FakeChild extends EventEmitter {
   sent: unknown[] = [];
   closed = false;
@@ -74,7 +70,6 @@ type Cell = {
   hold?: SpendHold;
 };
 
-/** The report as the dispatcher reads it: the live cells and their snapshots. */
 function reportOf(cells: readonly Cell[]): DeploymentReport {
   return {
     fleet: {
@@ -157,7 +152,6 @@ describe("the observe handler", () => {
         run: { kind: "observer", by: "shell", at: "2026-11-25T12:00:00.000Z", lookback: "3d" },
       },
     ]);
-    // What the child reads back off the channel is the same run.
     expect(parseManualRunMessage(observer.sent[0])).toEqual({
       kind: "observer",
       by: "shell",
@@ -293,7 +287,6 @@ describe("the observe handler", () => {
           "the observer pipeline for acme/widget (observe) is not running right now. " +
           "Try again once it is back up.",
       });
-      // Its replacement is the one asked.
       const respawned = new FakeChild();
       dispatcher.attach(widget, respawned);
       expect(dispatcher.request({ tenant: null, lookback: null, by: "shell" }).outcome).toBe(
@@ -394,7 +387,6 @@ describe("the observe drop", () => {
   });
 });
 
-/** `watchDrop` on the real file system, with no watch and no timer: the test scans. */
 function watchDropForTest(deps: DropWatcherDeps) {
   return watchDrop({
     ...deps,

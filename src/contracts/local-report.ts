@@ -1,19 +1,3 @@
-// What the **local read loop** hands the console (#527 §5, §6, #556).
-//
-// A remote deployment's report reaches a page over the relay's SSE stream as a
-// `report` event. A local install has no relay, no listener and no socket — the
-// container is a process on this machine — so main reads the report out of it
-// directly and emits the same word with the same payload underneath. That is
-// the whole point of this file: the tabs render a report, and nothing in them
-// asks which arm it arrived over.
-//
-// Two things differ, and both are identity rather than content. A remote
-// deployment is named by its key fingerprint, because that is the only name the
-// relay has for it; a local install is named by its directory, which is the
-// local arm's identity everywhere else (#527 §12). And a local event carries the
-// directory's own facts beside the report, because a stopped install has no
-// report at all and still has a page to draw (#526).
-
 import type { AlertMessage } from "./alerts.ts";
 import type { ConfigEditValue } from "./config-edit.ts";
 import type { HarnessName, HarnessPin } from "./harness.ts";
@@ -179,11 +163,6 @@ export type InstallRepair =
       /** The tenant's folder. */
       tenant: string;
     }
-  /**
-   * Give the install's volumes to the user its container runs as: the one-time
-   * step after an image that ran as root is rebuilt to run unprivileged
-   * (docs/upgrading.md). Nothing in the volumes is lost.
-   */
   | { kind: "volume-ownership" };
 
 /** What a repair came to, as a sentence, and whether it worked. */

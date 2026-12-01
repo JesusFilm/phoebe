@@ -1,7 +1,3 @@
-// The spend limits beside their figures (#991): the table the overview's
-// history card and the fleet stats page both draw, and the line for each
-// pipeline a ceiling holds. What the rows say is spend.ts; this draws it.
-
 import { spendCrossingText } from "../../../src/contracts/spend.ts";
 import { duration } from "./facts.ts";
 import {
@@ -41,7 +37,6 @@ export function SpendLimitTable({
   deployment,
 }: {
   rows: readonly SpendRow[];
-  /** The deployment each row belongs to, when the table lists several. */
   deployment?: (row: SpendRow) => string;
 }) {
   return (

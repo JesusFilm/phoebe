@@ -1,15 +1,3 @@
-// The per-work-kind resolution ladder (#300). Each knob (provider, model,
-// effort) resolves independently, most specific wins:
-//
-//   1. per-kind env      (PHOEBE_REVIEWS_MODEL)
-//   2. per-kind config   (workKinds.reviews.model)
-//   3. global env        (PHOEBE_MODEL)
-//   4. repo defaults     (defaultProvider / defaultModels / defaultEfforts)
-//
-// Per-kind *config* deliberately outranks global *env*, and a kind block's
-// model/effort go silent when the run's effective provider differs from the
-// provider the block speaks for.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { PhoebeUserConfig } from "./config-schema.ts";
 import { resolveConfig } from "./config-schema.ts";
@@ -222,7 +210,6 @@ describe("effort: null — explicit clear (#335)", () => {
     });
     const picked = selectProviderForKind({ kind: "reviews", env: {}, config });
     expect(picked.effort).toBeUndefined();
-    // Other kinds still get the default effort
     expect(selectProviderForKind({ kind: "issues", env: {}, config }).effort).toBe("low");
   });
 
@@ -266,8 +253,6 @@ describe("the provider-mismatch guard", () => {
       env: { PHOEBE_AGENT: "cursor" },
       config,
     });
-    // The providerless block speaks for defaultProvider (claude); the run is
-    // cursor, so the block's model/effort stay silent.
     expect(picked.provider).toBe("cursor");
     expect(picked.model).toBe(config.defaultModels.cursor);
     expect(picked.effort).toBeUndefined();
@@ -300,8 +285,6 @@ describe("the provider-mismatch guard", () => {
     expect(picked.model).toBe("composer-x");
   });
 });
-
-// --- Modular kinds (#303): custom names and definition-level defaults --------
 
 describe("custom kind names", () => {
   test("hyphens map to underscores in the env var names", () => {
@@ -382,8 +365,6 @@ describe("definition-level defaults (#303)", () => {
   });
 });
 
-// The catalogue's names (#530): one setting, one canonical name, and the older
-// spelling kept forever because it lives in operators' `.env` files.
 describe("the catalogued names", () => {
   test("PHOEBE_<KIND>_PROVIDER is the canonical per-kind provider name", () => {
     const picked = selectProviderForKind({
@@ -432,9 +413,6 @@ describe("the catalogued names", () => {
   });
 });
 
-// The two new global leaves (#530): `model` and `effort` mean "for the active
-// provider", so they sit under the env names that address them and above the
-// per-provider records that used to be the only way to say it.
 describe("the global model and effort leaves", () => {
   test("model is used for whichever provider the run lands on", () => {
     const config = selectionConfig({ model: "from-the-file" });

@@ -1,11 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import { readContext, textToCopy, type ElementLike } from "./context-menu.ts";
 
-/**
- * An element by the classes and tags above it, with the text each level holds
- * and the attributes it carries; `[name]` in a selector matches a level that
- * carries `name`.
- */
 function element(
   chain: {
     matches: string[];
@@ -59,9 +54,6 @@ describe("what a right-click is on", () => {
     expect(textToCopy(null, read!)).toBeNull();
   });
 
-  // Copy all lines reads the text out of the box as it is laid out, so a clear
-  // (#677) takes the hidden lines out of the copy as well as off the screen:
-  // what the menu offers is always what the console is drawing.
   test("a cleared console copies the lines still drawn, and counts those", () => {
     const target = element([
       { matches: [".log-line"], text: "[phoebe] cycle\n" },

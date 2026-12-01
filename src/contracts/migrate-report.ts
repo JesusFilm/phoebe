@@ -1,11 +1,3 @@
-// What `phoebe migrate` found and did, per directory and across a fleet. Lives
-// here rather than in src/migrate.ts so a console can render a migration run
-// without loading the registry of migrations, which reads and rewrites configs
-// on disk (#527 §4).
-//
-// The `Migration` interface itself stays in src/migrate.ts: it is behaviour —
-// detect, describe, apply — not a report, and it names a git runner.
-
 export type MigrationRole = "solo-root" | "workspace-root" | "tenant";
 
 export type MigrationState = "applied" | "not-applicable" | "failed" | "manual" | "applicable";

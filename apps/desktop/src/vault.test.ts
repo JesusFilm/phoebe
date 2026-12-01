@@ -1,25 +1,9 @@
-// The bearers at rest: encrypted, or not written at all (map #690, #523 §5).
-//
-// The keyring is a parameter, so the three cases that matter all run here — one
-// that works, one that is not there, and one that has rotated under a file the
-// companion already wrote. The third is the interesting one: on a machine whose
-// keyring changed, the ciphertext on disk will never open again, and a
-// companion that keeps trying is a companion that never pairs.
-
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 import { createBearerVault, VAULT_FILENAME, type SafeStorageLike } from "./vault.ts";
 
-/**
- * A keyring that works. The stand-in only has to be reversible and opaque —
- * base64 behind a per-keyring marker — because what these tests hold is that the
- * plaintext is not on disk and that another keyring's bytes do not open. A
- * keyring that has `retired` a marker still opens its bytes, and says they
- * want encrypting again, the way Electron does after a key rotation it can
- * still read through.
- */
 function keyring(marker = "k", retired: string[] = []): SafeStorageLike {
   const encrypt = (plain: string): Buffer =>
     Buffer.from(`${marker}:${Buffer.from(plain, "utf8").toString("base64")}`, "utf8");
@@ -38,7 +22,6 @@ function keyring(marker = "k", retired: string[] = []): SafeStorageLike {
   };
 }
 
-/** Linux with no session keyring: the case that decides the whole policy. */
 const NO_KEYRING: SafeStorageLike = {
   isAsyncEncryptionAvailable: async () => false,
   encryptStringAsync: async () => {

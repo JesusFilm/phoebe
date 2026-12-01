@@ -1,9 +1,3 @@
-// Contract tests for the supervisor's per-tenant env scrub (#61 §1). Isolation
-// is structural: each engine child gets a deny-by-default env built from an
-// explicit allowlist plus *only* its own tenant's parsed `.env`. Tenant B's
-// secrets and the deployment engine-clone credential must be structurally
-// absent from tenant A's child env — never spread in, so fail-closed.
-
 import { describe, expect, test } from "vite-plus/test";
 import { buildEngineChildEnv, envReconcileDigest, parseDotenv } from "./engine-child-env.ts";
 import { GH_APP_CREDENTIAL_PREFIX } from "./github-app.ts";
@@ -101,16 +95,12 @@ describe("buildEngineChildEnv", () => {
   });
 
   test("never spreads the supervisor's own process.env — deployment token fail-closed", () => {
-    // The #60 engine-clone credential lives in the supervisor's GH_TOKEN. A
-    // child that sets no tenant GH_TOKEN must NOT inherit the deployment one.
     const env = buildEngineChildEnv({ base, tenantEnv: { CURSOR_API_KEY: "x" } });
     expect(env.GH_TOKEN).toBeUndefined();
     expect(env.SECRET_ON_SUPERVISOR).toBeUndefined();
   });
 
   test("does not leak config-overlay knobs that would corrupt a tenant's own config", () => {
-    // PHOEBE_REPO_SLUG (and the other overlay keys) are per-tenant; passing the
-    // supervisor's through would override every tenant identically.
     const env = buildEngineChildEnv({ base, tenantEnv: {} });
     expect(env.PHOEBE_REPO_SLUG).toBeUndefined();
   });
@@ -127,9 +117,6 @@ describe("buildEngineChildEnv", () => {
     expect("HOME" in env).toBe(false);
   });
 
-  // Named regression guard (#209): the App private key and ID must never reach
-  // a child process, even when accidentally allowlisted. The allowlist is the
-  // primary barrier; this tripwire makes the claim checkable in CI.
   test("no key matching the App credential prefix (GH_APP_*) survives the child-env builder", () => {
     const baseWithAppKeys = {
       ...base,
@@ -146,8 +133,6 @@ describe("buildEngineChildEnv", () => {
     }
   });
 
-  // Runtime allowlist guard: mintedEnv keys outside the explicit set must never
-  // reach the child even if the caller bypasses the MintedCredentials type.
   test("mintedEnv keys outside the allowlist do not reach the child", () => {
     const leakyMintedEnv = {
       GH_TOKEN: "ghs_minted",
@@ -191,9 +176,6 @@ describe("buildEngineChildEnv", () => {
     expect(env.GH_TOKEN).toBe("ghp_tenant_own");
   });
 
-  // The `gitIdentity` rung (#199): above everything said deployment-wide (the
-  // base allowlist and the App-mode bot fallback), below anything said about
-  // this tenant specifically (its own `.env`).
   describe("configIdentity", () => {
     const configIdentity = { name: "Widget Bot", email: "widget@acme.dev" };
 
@@ -221,7 +203,6 @@ describe("buildEngineChildEnv", () => {
       });
       expect(env.GIT_AUTHOR_NAME).toBe("Widget Bot");
       expect(env.GIT_COMMITTER_EMAIL).toBe("widget@acme.dev");
-      // Only the identity moves — the minted token is untouched.
       expect(env.GH_TOKEN).toBe("ghs_minted");
       expect(env.PHOEBE_GH_LOGIN).toBe("phoebe-app[bot]");
     });
@@ -234,7 +215,6 @@ describe("buildEngineChildEnv", () => {
       });
       expect(env.GIT_AUTHOR_NAME).toBe("Operator");
       expect(env.GIT_COMMITTER_NAME).toBe("Operator");
-      // The `.env` said nothing about the address, so the repo's declaration stands.
       expect(env.GIT_AUTHOR_EMAIL).toBe("widget@acme.dev");
       expect(env.GIT_COMMITTER_EMAIL).toBe("widget@acme.dev");
     });
@@ -267,16 +247,10 @@ describe("envReconcileDigest", () => {
   });
 
   test("adding or removing GH_TOKEN itself moves the digest", () => {
-    // Only the token's *value* is rotation-invisible. Its presence is counted:
-    // the lease can deliver a new value but not an absence (null means "keep
-    // what you have"), so a removed PAT must relaunch the child — the respawn
-    // is what actually stops the deleted token being used.
     expect(envReconcileDigest("GH_TOKEN=ghp_x\nA=1\n")).not.toBe(envReconcileDigest("A=1\n"));
   });
 
   test("a blank GH_TOKEN= counts as absent, not present", () => {
-    // Matches isSet everywhere else: the arm resolver and the lease handler
-    // both read a whitespace-only token as "carries none".
     expect(envReconcileDigest("GH_TOKEN=\nA=1\n")).toBe(envReconcileDigest("A=1\n"));
     expect(envReconcileDigest("GH_TOKEN=\nA=1\n")).not.toBe(
       envReconcileDigest("GH_TOKEN=ghp_x\nA=1\n"),
@@ -290,7 +264,6 @@ describe("envReconcileDigest", () => {
   });
 
   test("distinguishes key/value boundaries unambiguously", () => {
-    // A=1B, B=2 must not collide with A=1, BB=2 under any naive join.
     expect(envReconcileDigest("A=1B\nB=2\n")).not.toBe(envReconcileDigest("A=1\nBB=2\n"));
   });
 });
@@ -338,8 +311,6 @@ describe("envReconcileDigest over the secret store (#504)", () => {
   });
 
   test("a store value shadowing the file is what the digest tracks", () => {
-    // The child will hold the store's value, so two different files under one
-    // store entry are one deployment as far as a relaunch is concerned.
     expect(envReconcileDigest("K=file_one\n", [], { K: "store" })).toBe(
       envReconcileDigest("K=file_two\n", [], { K: "store" }),
     );

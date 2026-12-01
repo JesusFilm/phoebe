@@ -1,8 +1,3 @@
-// Which files a tenant runs on, read off the config's text (#663). The rule is
-// the bootstrapper's and is tested with discovery (bootstrap/tenants.test.ts);
-// this covers the companion's half, which is reading the rule's two inputs out
-// of source it never loads.
-
 import path from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import { tenantFilesOf } from "./tenant-files.ts";
@@ -11,7 +6,6 @@ const TENANT = path.join("/w", "widget");
 const ROOT = path.join(TENANT, "phoebe.config.ts");
 const NESTED = path.join(TENANT, ".phoebe", "phoebe.config.ts");
 
-/** A disk holding exactly these files. */
 function disk(files: Record<string, string>) {
   return {
     exists: (file: string) => Object.hasOwn(files, file),
@@ -41,8 +35,6 @@ describe("the files a tenant runs on", () => {
       TENANT,
       disk({
         [ROOT]: `export default { repoSlug: "acme/widget", configDir: ".phoebe" };\n`,
-        // A second whole config for a standalone deployment, as a folder had
-        // before pointers. The root still declares its slug, so it governs.
         [NESTED]: `export default { repoSlug: "acme/widget" };\n`,
       }),
     );

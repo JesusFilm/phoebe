@@ -1,18 +1,3 @@
-// The engine's GitHub client — every `gh` spawn the loop makes, behind methods
-// named for what the loop wants rather than for the transport underneath.
-//
-// The loop asks for `listReadyIssues()` or `reviewThreads(pr)`; argv, the
-// `-R <repoSlug>` pin, `--json` field lists, GraphQL pagination, the merge-state
-// retry and error enrichment are all implementation. That is what makes the
-// cycle testable: a test hands `main.ts` an object literal holding only the
-// methods it touches, with no canned `gh` output anywhere. See
-// docs/research/engine-runtime-seam.md for the seam's rationale, the rejected
-// shapes (thin transport, loop-shaped `WorkSource`) and why it stays synchronous.
-//
-// Two things deliberately stay outside:
-//   • src/gh-error.ts — pure classification, usable by anything that shells out.
-//   • the executor seam below — internal, for this module's own tests only.
-
 import { execFileSync } from "node:child_process";
 import { withBackoffSync, type SleepSync } from "./backoff.ts";
 import {
@@ -50,31 +35,11 @@ import {
   PHOEBE_QUARANTINE_LABEL,
 } from "./quarantine.ts";
 
-// Never let a `gh` child block the loop forever (rate-limit backoff, credential
-// prompt, network partition). Mirrors the git-side bound in main.ts; the two are
-// separate knobs because a `gh` call and a `git` call fail differently.
 const CHILD_PROCESS_TIMEOUT_MS = 120_000;
-// Node's default `maxBuffer` is 1 MiB, and full pages of REST objects pass it:
-// 100 Actions runs measured 1.8 MB (#986), and a search or comments page of 100
-// objects with bodies can too. GitHub caps a body at 65,536 characters, so a
-// full page of 100 bodies stays well under 64 MiB, and a nested GraphQL page
-// (100 review threads of 30 comments each) would need nearly every comment at
-// that cap to reach the 256 MiB set here. V8 tops out at about 512 MiB per
-// string, so a higher cap would only trade ENOBUFS for an out-of-memory error.
 const CHILD_PROCESS_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
-// GitHub computes mergeability server-side and answers UNKNOWN while it works,
-// so a first read on a freshly-pushed PR routinely says nothing useful. That is
-// a GitHub quirk, not loop knowledge, which is why the retry lives here.
 const MERGEABLE_RETRY_MS = 5_000;
 const MERGEABLE_RETRY_COUNT = 3;
-// GitHub 5xx / network blips heal in seconds, and without a retry one costs a
-// whole cycle (a failed unit) or an engine restart (a failed gather). Two
-// retries, 2s then 8s: enough to outlive a blip, short enough that a real
-// outage still fails this cycle rather than stalling the loop.
 const TRANSIENT_RETRY_SCHEDULE_MS = [2_000, 8_000];
-// The observer's PR reads (#935). #916 measured ten full PRs per GraphQL query
-// at about 3 seconds, against GitHub's 10-second limit; a branch lookup reads
-// three fields per PR, so fifty fit.
 const OBSERVED_PRS_PER_QUERY = 10;
 const BRANCH_PRS_PER_QUERY = 50;
 
@@ -83,10 +48,6 @@ function chunksOf<T>(items: readonly T[], size: number): T[][] {
   for (let at = 0; at < items.length; at += size) chunks.push(items.slice(at, at + size));
   return chunks;
 }
-
-// ---------------------------------------------------------------------------
-// Data the loop reads
-// ---------------------------------------------------------------------------
 
 /**
  * Which GitHub object a write addresses — `gh issue …` vs `gh pr …`. Deliberately
@@ -317,12 +278,7 @@ export type BranchWorkflowRun = {
   createdAt: string;
 };
 
-// ---------------------------------------------------------------------------
-// The interface
-// ---------------------------------------------------------------------------
-
 export type GitHubClient = {
-  // Issues
   listReadyIssues(): Issue[];
   listResearchIssues(): Issue[];
   /** Open issues carrying `label` — the general listing custom issue-keyed
@@ -370,7 +326,6 @@ export type GitHubClient = {
    */
   listMergedMemberPrs(featureIssueNumber: number): MergedMemberPr[];
 
-  // Pull requests
   /**
    * Every open PR the janitors may work: the ones based on `defaultBranch`,
    * plus the members of each live feature branch — one listing per feature, all
@@ -422,13 +377,11 @@ export type GitHubClient = {
    */
   unstackPr(prNumber: PrNumber): UnstackPrOutcome;
 
-  // Quarantine + timeouts
   listQuarantinedIssues(): QuarantinedUnit[];
   listQuarantinedPrs(): QuarantinedUnit[];
   issueTimeoutInputs(issueNumber: number): UnitTimeoutInputs;
   prTimeoutInputs(prNumber: PrNumber): UnitTimeoutInputs;
 
-  // Writes
   /** Replace a PR's body wholesale (`gh pr edit --body-file -`). */
   updatePrBody(prNumber: PrNumber, body: string): void;
   postPrComment(prNumber: PrNumber, body: string): void;
@@ -442,11 +395,6 @@ export type GitHubClient = {
   removeQuarantineLabel(target: UnitTarget): void;
   /** Remove `label` from an issue or PR. */
   removeUnitLabel(target: UnitTarget, label: string): void;
-  /**
-   * Add `label` to an issue. Uses a captured (non-inherited) exec so the
-   * caller can inspect the error with `isLabelNotFoundError` when the label
-   * does not exist in the repository.
-   */
   /** Current label names on an issue, fetched fresh. Used by `claimIssue` to detect a prior claim. */
   issueLabels(issueNumber: number): string[];
   addIssueLabel(issueNumber: number, label: string): void;
@@ -490,7 +438,6 @@ export type GitHubClient = {
    */
   listPrsMentioning(text: string): MentioningPr[];
 
-  // Identity
   /**
    * Phoebe's own login. `envLogin` (PHOEBE_GH_LOGIN) wins whenever it is set —
    * `gh api user` 403s under an installation token, so the call is a fallback
@@ -507,7 +454,6 @@ export type GitHubClient = {
   issueAuthorLogin(issueNumber: number): string | null;
   lookupUser(login: string): GitHubUser;
 
-  // Bench selection (#939) — reads only
   /**
    * Merged PRs, newest merge first, at most `limit` read. `since` (a
    * `YYYY-MM-DD` date) keeps only PRs merged on or after it.
@@ -518,7 +464,6 @@ export type GitHubClient = {
   benchPrFacts(prNumber: PrNumber): BenchPrFacts;
   benchIssueFacts(issueNumber: number): BenchIssueFacts;
 
-  // Observer PR outcomes (#935, cost measured in #916) — reads only
   /** The PRs each branch has had, newest first. Up to 50 branches per GraphQL query. */
   branchPrs(branches: readonly string[]): Map<string, BranchPr[]>;
   /** What became of each PR, ten per GraphQL query. A number GitHub does not know is left out. */
@@ -528,7 +473,6 @@ export type GitHubClient = {
   /** Every Actions run on `branch`, newest first, as far as one page of 100 reads. */
   branchWorkflowRuns(branch: string): BranchWorkflowRun[];
 
-  // Cycle scope
   forCycle(): CycleGitHubClient;
 };
 
@@ -547,18 +491,10 @@ export type CycleGitHubClient = Omit<
   mergeInfo(prNumber: PrNumber): Promise<PrMergeInfo>;
 };
 
-/**
- * The one reading of a GitHub author this client makes: `null` for nobody.
- * `gh` reports a deleted account either as a null `author` object (comments) or
- * as an author whose login is `""` (pull requests), and both mean the same
- * thing — there is no account to name. Collapsing them here is what lets every
- * caller compare a login with `===` and be right.
- */
 function noLoginAsNull(author: { login: string } | null | undefined): string | null {
   return author?.login ? author.login : null;
 }
 
-/** What a caught `unknown` reads as in a warning line. */
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -603,10 +539,6 @@ export function pickIntegrationPr(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Transport
-// ---------------------------------------------------------------------------
-
 /**
  * How the client spawns `gh`. Internal: it is not reachable through
  * `GitHubClient`, and only src/github-client.test.ts substitutes it — the loop's
@@ -641,21 +573,12 @@ export function createGhExecutor(env: NodeJS.ProcessEnv): GhExecutor {
       encoding: "utf8",
       timeout: CHILD_PROCESS_TIMEOUT_MS,
       maxBuffer: CHILD_PROCESS_MAX_BUFFER_BYTES,
-      // Captured stderr is what the classifiers read; stdin carries `--input -`
-      // bodies on this path exactly as on the inherit path — dropping it here
-      // once sent GitHub an empty body for every ref and stack write.
       stdio: ["pipe", "pipe", "pipe"],
       ...(opts?.input !== undefined ? { input: opts.input } : {}),
     }) as unknown as string;
   };
 }
 
-/**
- * Probe `gh api rate_limit` to get the current reset time for a bucket.
- * Best-effort: the `/rate_limit` endpoint uses its own quota and succeeds even
- * when "graphql" or "core" is exhausted, but we swallow any failure rather than
- * crashing the already-failing path.
- */
 function tryFetchRateLimitReset(resource: "graphql" | "core", exec: GhExecutor): Date | null {
   try {
     type RateLimitResponse = {
@@ -670,12 +593,6 @@ function tryFetchRateLimitReset(resource: "graphql" | "core", exec: GhExecutor):
   }
 }
 
-/**
- * Always throws.  Reclassifies a `gh` CLI error as a rate-limit or permission
- * message when the stderr carries enough signal; otherwise rethrows the original.
- * A null classification (no signal) also rethrows the original so callers always
- * see the most informative available error.
- */
 function rethrowAsGhError(error: unknown, ghArgs: readonly string[], exec: GhExecutor): never {
   const c = classifyGhError(error, ghArgs);
   if (c !== null) {
@@ -732,13 +649,6 @@ export function createGitHubClient({
   const rawExec = internal?.exec ?? createGhExecutor(env);
   const sleep = internal?.sleep ?? defaultSleep;
 
-  /**
-   * The transport every method below actually calls: `rawExec` plus a retry on
-   * transient GitHub failures. Only captured calls retry — an inherited-stdio
-   * call yields no stderr to classify, and those are exactly the writes
-   * (comments, labels, `pr create`) where a blind retry after an ambiguous
-   * failure could double-post. Synchronous sleep, like the seam itself.
-   */
   const exec: GhExecutor = (args, opts) => {
     if (opts?.inherit) {
       return rawExec(args, opts);
@@ -757,7 +667,6 @@ export function createGitHubClient({
     });
   };
 
-  /** A repo-scoped read: `-R <repoSlug>` is appended so no caller can forget it. */
   function ghJson<T>(args: readonly string[]): T {
     try {
       return JSON.parse(exec([...args, "-R", config.repoSlug])) as T;
@@ -777,13 +686,6 @@ export function createGitHubClient({
     pull_request?: { merged_at?: string | null };
   };
 
-  /**
-   * Every issue or every PR whose body mentions `text`, across all states,
-   * newest first. The REST search endpoint rather than `gh search issues`:
-   * only the REST shape carries `state_reason`, which the Sentry regression
-   * rule reads. Pages are walked by hand (`--paginate` concatenates search
-   * pages into one invalid document) until a short page.
-   */
   function searchMentioning(text: string, type: "issue" | "pr"): SearchHit[] {
     const query = encodeURIComponent(`repo:${config.repoSlug} "${text}" in:body is:${type}`);
     const hits: SearchHit[] = [];
@@ -791,7 +693,6 @@ export function createGitHubClient({
       const result = ghApiJson<{ items: SearchHit[] }>(
         `search/issues?q=${query}&per_page=100&page=${page}&sort=created&order=desc`,
       );
-      // The qualifier already filters; this keeps a stray hit of the other type out.
       hits.push(
         ...result.items.filter((hit) => (hit.pull_request !== undefined) === (type === "pr")),
       );
@@ -800,11 +701,6 @@ export function createGitHubClient({
     return hits;
   }
 
-  /**
-   * A REST call. The endpoint names the resource, so these carry no `-R`.
-   * `jq` projects the response inside `gh`, so only the fields a caller reads
-   * cross the pipe.
-   */
   function ghApiJson<T>(endpoint: string, jq?: string): T {
     const args = ["api", endpoint, ...(jq !== undefined ? ["--jq", jq] : [])];
     try {
@@ -814,16 +710,11 @@ export function createGitHubClient({
     }
   }
 
-  /**
-   * A GraphQL read against this repository: `owner` and `repo` are always
-   * supplied, and a `null` variable is left out so the query sees its default.
-   */
   function ghGraphql<T>(query: string, vars: Record<string, string | number | null> = {}): T {
     const [owner, repo] = config.repoSlug.split("/");
     return ghGraphqlQuery<T>(query, { owner: owner ?? "", repo: repo ?? "", ...vars });
   }
 
-  /** A GraphQL read with exactly the variables given, for a query not rooted at the repository. */
   function ghGraphqlQuery<T>(query: string, vars: Record<string, string | number | null>): T {
     const args = ["api", "graphql", "-f", `query=${query}`];
     for (const [name, value] of Object.entries(vars)) {
@@ -839,7 +730,6 @@ export function createGitHubClient({
 
   type GhMergedPr = { number: number; headRefName: string; mergedAt: string | null };
 
-  /** Merged rows, newest merge first. A row with no merge time is not merged. */
   function toMergedPrRefs(rows: readonly GhMergedPr[]): MergedPrRef[] {
     return rows
       .filter((row): row is GhMergedPr & { mergedAt: string } => typeof row.mergedAt === "string")
@@ -851,11 +741,6 @@ export function createGitHubClient({
       .sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt));
   }
 
-  /**
-   * A repo-scoped write. Output streams through to the engine's log, which means
-   * no stderr is captured — so, as before the extraction, a failed write throws
-   * the raw `gh` error rather than a classified one.
-   */
   function ghWrite(args: readonly string[], opts?: { input?: string }): void {
     exec([...args, "-R", config.repoSlug], {
       inherit: true,
@@ -863,7 +748,6 @@ export function createGitHubClient({
     });
   }
 
-  /** Open issues carrying `label`, oldest-created first. Shared by `issues` and `research`. */
   function listIssuesWithLabel(label: string): Issue[] {
     type GhIssue = Omit<Issue, "labels"> & { labels: Array<{ name: string }> };
     return ghJson<GhIssue[]>([
@@ -891,8 +775,6 @@ export function createGitHubClient({
   type GhTimeoutComment = { body: string; createdAt: string; author: { login: string } | null };
 
   function toTimeoutComments(comments: readonly GhTimeoutComment[]): GhComment[] {
-    // `author` is null for a deleted account; keep that as `null` rather than
-    // letting the deref throw and skip the whole timeout record.
     return comments.map((c) => ({
       body: c.body,
       createdAt: c.createdAt,
@@ -1015,16 +897,6 @@ export function createGitHubClient({
     return threads;
   }
 
-  /**
-   * The scope the shared listing filters on: the union of the tenant's
-   * `prScope` and each janitor's own (#655). One `gh pr list` serves all three
-   * kinds, so it has to admit whatever the widest of them admits; each janitor
-   * then turns away what its own scope does not (src/work-kinds/pr-stack.ts).
-   *
-   * Resolved once, as the client is built, so a `PHOEBE_<KIND>_PR_SCOPE`
-   * outside `phoebe`/`all` stops the engine at startup rather than on its first
-   * cycle (src/pr-scope.ts).
-   */
   const listingScope = scanScope();
 
   function scanScope(): PrScopeConfig {
@@ -1049,11 +921,6 @@ export function createGitHubClient({
     };
   }
 
-  /**
-   * Every open PR based on one branch, narrowed to what this tenant janitors.
-   * The cycle calls it once per base: the default branch, then one live feature
-   * branch at a time.
-   */
   function openPrsBasedOn(base: string): OpenPhoebePr[] {
     const scope = listingScope;
     type GhOpenPr = {
@@ -1094,23 +961,6 @@ export function createGitHubClient({
       }));
   }
 
-  /**
-   * The branch of every feature that is still live — the extra bases the
-   * janitors' listing covers (#341, ticket #381). A member PR targets its
-   * feature branch, so without this it is invisible to `conflicts`, `checks`
-   * and `reviews`: red CI would sit red, nothing would merge it, and the
-   * feature would stall in silence. That is a deliberate departure from the
-   * natively-stacked PRs the janitors skip — GitHub maintains a stack, but
-   * nothing maintains a feature branch's members.
-   *
-   * Liveness is the open integration PR, which is what `listFeatureIntegrationPrs`
-   * returns one of per feature: a merged or closed integration PR retires the
-   * feature and contributes no listing. `prOptOutLabel` on that PR is the
-   * documented per-feature opt-out, so it takes the members out too — otherwise
-   * the label would only quiet the integration PR while the janitors kept
-   * working everything underneath it. Failing to enumerate the features costs
-   * the feature branches this cycle, not the default branch's PRs.
-   */
   function liveFeatureBranches(): BranchRef[] {
     try {
       return client
@@ -1178,27 +1028,19 @@ export function createGitHubClient({
       type GitRef = { object: { sha: string } };
       type GitCommit = { tree: { sha: string } };
       type NewCommit = { sha: string };
-      // The raw `gh` error, stderr first: the classifiers below read status text.
       const ghErrorText = (error: unknown): string =>
         `${(error as { stderr?: string }).stderr ?? ""}\n${errorText(error)}`;
 
-      // Read the default branch first so a repository-level failure (no access,
-      // wrong slug) surfaces here with its own message. After that, a 404 on
-      // the feature ref can only mean the branch is absent.
       const head = ghApiJson<GitRef>(`repos/${slug}/git/ref/heads/${config.defaultBranch}`);
       try {
         exec(["api", `repos/${slug}/git/ref/heads/${branch}`]);
-        return; // An existing branch is used as-is; nothing is minted.
+        return;
       } catch (error) {
         if (!/\b404\b|Not Found/i.test(ghErrorText(error))) {
           throw error;
         }
       }
 
-      // Seed the branch on one empty commit over the default branch's tree.
-      // GitHub refuses a pull request whose head and base share a commit, so a
-      // branch cut straight from the default branch could never carry the draft
-      // integration PR the arm opens on first use.
       const headCommit = ghApiJson<GitCommit>(`repos/${slug}/git/commits/${head.object.sha}`);
       const seed = JSON.parse(
         exec(["api", "--method", "POST", `repos/${slug}/git/commits`, "--input", "-"], {
@@ -1216,8 +1058,6 @@ export function createGitHubClient({
           input: JSON.stringify({ ref: `refs/heads/${branch}`, sha: seed.sha }),
         });
       } catch (error) {
-        // Two members picked up back to back can race the probe; the loser's
-        // 422 names the reason. Any other 422 (a malformed body, say) is real.
         if (!/Reference already exists/i.test(ghErrorText(error))) {
           throw error;
         }
@@ -1264,12 +1104,6 @@ export function createGitHubClient({
         config.defaultBranch,
         "--json",
         "number,headRefName,body,isCrossRepository,labels",
-        // A wider cap than the client's other listings, which are all narrowed
-        // by a label or a head branch. This one is narrowed only by base, and an
-        // integration PR is long-lived by nature — on a busy repo it is exactly
-        // the PR that a 100-row window of newer PRs would push out, silently
-        // stranding the feature it collects. `gh` stops paginating when the
-        // results run out, so a quiet repo still pays one page.
         "--limit",
         "1000",
       ]).flatMap((pr) => {
@@ -1342,11 +1176,6 @@ export function createGitHubClient({
         };
       }
 
-      // Only when no Phoebe PR answers for the blocker is the third call worth it:
-      // the work may have landed outside `branchPrefix` and closed the issue (#219).
-      // The number may also be a pull request, since issues and PRs share one
-      // number space. `gh issue view` answers for a PR too, with `MERGED`,
-      // `CLOSED` or `OPEN` and an empty reason (#837).
       const view = ghJson<{ state: string; stateReason?: string | null }>([
         "issue",
         "view",
@@ -1362,16 +1191,11 @@ export function createGitHubClient({
     },
 
     listOpenPhoebePrs: () => {
-      // The default branch first — the listing every cycle has always made.
-      // Enumerating the live features costs one more `gh pr list` even on a repo
-      // that has none; a feature's own listing is paid only while it is live.
       const prs = openPrsBasedOn(config.defaultBranch);
       for (const branch of liveFeatureBranches()) {
         try {
           prs.push(...openPrsBasedOn(branch));
         } catch (error) {
-          // One feature's listing failing must not cost the janitors every
-          // other open PR this cycle.
           console.warn(
             `${tagged} Skipping PRs based on ${branch} this cycle — ${errorText(error)}`,
           );
@@ -1416,8 +1240,6 @@ export function createGitHubClient({
       return comments.map((comment) => comment.body);
     },
 
-    // GraphQL statusCheckRollup is not readable by fine-grained PATs (GitHub-App/
-    // OAuth only), so check state comes from the REST Actions API instead.
     commitCheckItems: (headSha) =>
       ghJson<WorkflowRunItem[]>([
         "run",
@@ -1436,10 +1258,6 @@ export function createGitHubClient({
       const { comments } = ghJson<{
         comments: Array<{ body: string; createdAt: string; author: { login: string } | null }>;
       }>(["pr", "view", String(prNumber), "--json", "comments"]);
-      // A deleted account reads as `null`, as everywhere else a login is read
-      // here. The pre-port code derefed `author.login` bare, so one comment from a
-      // deleted account threw inside the reviews result handler — which skipped
-      // the handled-watermark write, leaving that PR re-selected every cycle.
       return comments.map((comment) => ({
         body: comment.body,
         createdAt: comment.createdAt,
@@ -1505,9 +1323,6 @@ export function createGitHubClient({
     },
 
     stackPrOnto: (prNumber, blockerPrNumber) => {
-      // Raw `exec`, not the ghJson/ghApiJson wrappers: those rethrow enriched
-      // errors, and here every failure — preview not enabled (404), token
-      // scope, rate limit — has the same right answer, the banner fallback.
       type StackResource = {
         number: number;
         pull_requests?: Array<{ number: number; state: string }>;
@@ -1522,9 +1337,6 @@ export function createGitHubClient({
           if (stack.pull_requests?.some((pr) => pr.number === prNumber)) {
             return { stacked: true, stackNumber: stack.number };
           }
-          // `/add` appends to the top of the stack. If another open layer
-          // already sits above the blocker, joining would stack this PR on a
-          // sibling it does not build on — the banner fallback orders it right.
           const topOpen = stack.pull_requests?.filter((pr) => pr.state === "open").at(-1);
           if (topOpen?.number !== blockerPrNumber) {
             return {
@@ -1656,11 +1468,6 @@ export function createGitHubClient({
         "--json",
         "comments,body",
       ]);
-      // Issues have no commits, so a new human comment is the only reset signal. The
-      // un-stick baseline is a fingerprint of the body, never `updatedAt`: GitHub
-      // bumps that on any comment, label, or reaction — including the quarantine
-      // comment + label Phoebe writes moments later — so a timestamp baseline would
-      // make every quarantine clear itself on the first sweep (#153).
       return {
         comments: toTimeoutComments(raw.comments),
         extraActivityAt: null,
@@ -1674,7 +1481,6 @@ export function createGitHubClient({
         comments: GhTimeoutComment[];
         commits: Array<{ committedDate: string }>;
       }>(["pr", "view", String(prNumber), "--json", "comments,commits,headRefOid"]);
-      // A new push (head commit) or human comment resets; head SHA is the baseline.
       const headCommitAt =
         raw.commits.length > 0 ? raw.commits[raw.commits.length - 1]!.committedDate : null;
       return {
@@ -1685,8 +1491,6 @@ export function createGitHubClient({
     },
 
     updatePrBody: (prNumber, body) => {
-      // Through stdin, not `--body`: a PR body runs to many lines and holds
-      // whatever markdown a human put there, which has no business on argv.
       ghWrite(["pr", "edit", String(prNumber), "--body-file", "-"], { input: body });
     },
 
@@ -1699,8 +1503,6 @@ export function createGitHubClient({
     },
 
     addUnitLabel: (target, label) => {
-      // Captured exec (not ghWrite/inherit) so callers can inspect the error
-      // with `isLabelNotFoundError` when the label does not exist yet.
       exec([
         target.objectType,
         "edit",
@@ -1736,8 +1538,6 @@ export function createGitHubClient({
       ]).labels.map((l) => l.name),
 
     addIssueLabel: (issueNumber, label) => {
-      // Captured exec (not ghWrite/inherit) so callers can inspect the error
-      // with `isLabelNotFoundError` when the label does not exist yet.
       exec(["issue", "edit", String(issueNumber), "--add-label", label, "-R", config.repoSlug]);
     },
 
@@ -1746,8 +1546,6 @@ export function createGitHubClient({
     },
 
     createLabel: (name, description) => {
-      // Captured exec (not ghWrite/inherit) so callers can inspect the error
-      // with `isLabelAlreadyExistsError` when another process created it first.
       exec([
         "label",
         "create",
@@ -1762,11 +1560,6 @@ export function createGitHubClient({
     },
 
     createIssue: (opts) => {
-      // Captured: `gh issue create` prints the new issue's URL, and the number
-      // is its last path segment. `rawExec`, not the retrying `exec`: a create
-      // that succeeded on GitHub and then failed to answer would be retried
-      // into a second issue for the same unit, and the caller's watermark is
-      // the body of the first. A transient failure here is a failed run.
       const out = rawExec(
         ["issue", "create", "--title", opts.title, "--body-file", "-", "-R", config.repoSlug],
         { input: opts.body },
@@ -1781,7 +1574,6 @@ export function createGitHubClient({
     },
 
     updateIssueBody: (issueNumber, body) => {
-      // Through stdin for the reason `updatePrBody` gives.
       ghWrite(["issue", "edit", String(issueNumber), "--body-file", "-"], { input: body });
     },
 
@@ -1841,10 +1633,6 @@ export function createGitHubClient({
     },
 
     newestUnitMarkerAuthor: () => {
-      // GitHub's issue/PR comments share one REST endpoint. Fetch the 100 most
-      // recently created, scan client-side for the timeout marker (full-text
-      // search tokenizes the hyphenated name unreliably — #346), and return
-      // the author of the first hit.
       type RepoComment = { body: string; created_at: string; user: { login: string } | null };
       const comments = ghApiJson<RepoComment[]>(
         `repos/${config.repoSlug}/issues/comments?per_page=100&sort=created&direction=desc`,
@@ -1944,8 +1732,6 @@ export function createGitHubClient({
         })),
         commitsTruncated: pr.commits.totalCount > pr.commits.nodes.length,
         commentBodies: pr.comments.nodes.map((node) => node.body),
-        // The nodes, not `totalCount`: with `itemTypes` set, GitHub still counts
-        // every timeline item.
         baseRefChanged: pr.timelineItems.nodes.some(
           (node) => typeof node.previousRefName === "string",
         ),
@@ -2172,8 +1958,6 @@ export function createGitHubClient({
         conclusion: string | null;
         created_at: string;
       }>;
-      // A whole run object is about 18 KB and only four fields are read, so
-      // `gh` projects the page before it crosses the pipe (#986).
       const runs = ghApiJson<Raw>(
         `repos/${config.repoSlug}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=100`,
         "[.workflow_runs[] | {name, head_sha, conclusion, created_at}]",

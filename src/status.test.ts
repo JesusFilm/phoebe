@@ -1,8 +1,3 @@
-// `phoebe status` (#533): the text view in its fixed priority order, the facts
-// it states instead of inventing a state, `--check`'s one list of findings, and
-// the host arm's thin exec — all against a report built in memory and an
-// injected command runner, so no container and no Docker in the test loop.
-
 import { describe, expect, test } from "vite-plus/test";
 import type {
   ChildLiveness,
@@ -164,14 +159,12 @@ function history(last24h: Partial<HistoryWindow> = {}): HistorySummary {
   };
 }
 
-/** Thirty-one units in a day, four of them not completed, on both kinds of cost. */
 const BUSY_DAY: Partial<HistoryWindow> = {
   units: 31,
   outcomes: { completed: 27, unproductive: 0, failed: 3, "timed-out": 1, abandoned: 0 },
   costUsd: { api: 8.2, subscriptionEstimate: 4.1 },
 };
 
-/** A pipeline over its own \$5 ceiling and its tenant's \$20 weekly warning limit. */
 const HELD: CellSpend = {
   hold: {
     scope: "pipeline",
@@ -186,7 +179,6 @@ const HELD: CellSpend = {
   limits: [],
 };
 
-/** A pipeline past a warning limit and under every ceiling. */
 const WARNED: CellSpend = {
   hold: null,
   warnings: [{ scope: "pipeline", measure: "tokens", window: "24h", limit: 1000, spent: 1200 }],
@@ -458,7 +450,6 @@ describe("the text view", () => {
     expect(text).toContain("✓ config  ✓ env  ✓ data  arm: pat");
     expect(text).toContain("        work    running 3h");
     expect(text).toContain("        intake  not supervised  (stale)");
-    // The state line sits directly under its process line, in the same column.
     const lines = text.split("\n");
     const process = lines.findIndex((line) => line.includes("running 3h"));
     expect(lines[process + 1]).toBe("                idle");
@@ -505,7 +496,6 @@ describe("the text view", () => {
   test("a bootstrapper that is not running is a header, not a state", () => {
     const text = view({ bootAlive: false });
     expect(text.split("\n")[0]).toBe("[phoebe] bootstrapper not running; last report 2m ago");
-    // The age belongs to the header; the line below does not repeat it.
     expect(text.split("\n")[1]).not.toContain("report 2m ago");
     expect(text).not.toContain("dark");
   });
@@ -719,8 +709,6 @@ describe("statusFindings — what --check exits 1 for", () => {
   });
 });
 
-// --- the two arms ---------------------------------------------------------
-
 function io(): {
   out: string[];
   err: string[];
@@ -814,9 +802,6 @@ describe("the in-container arm", () => {
       repoSlug: { value: "acme/widget", source: "file", reader: "engine" },
     });
 
-    // The text view is the fleet, not the settings: `phoebe config` is the verb
-    // for those, and a status screen that recited every leaf would bury the
-    // question it exists to answer.
     const text = io();
     await runStatusCli([], "status", {
       inContainer: true,

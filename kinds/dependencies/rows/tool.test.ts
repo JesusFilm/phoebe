@@ -1,7 +1,3 @@
-// Running a row's tool: stdout comes back whatever the exit code, a command
-// that is not installed says so, and a failure with nothing on stdout carries
-// stderr's last line.
-
 import { tmpdir } from "node:os";
 import { describe, expect, test } from "vite-plus/test";
 import { createToolRunner } from "./tool.ts";

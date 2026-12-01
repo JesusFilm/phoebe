@@ -1,6 +1,3 @@
-// Tests for the on-demand label path in ./labels.ts: the write that creates a
-// Phoebe-owned label the first time a repo needs it, and never again.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   addLabelCreatingIfMissing,
@@ -14,25 +11,18 @@ import {
 import { isLabelNotFoundError } from "./gh-error.ts";
 import { PHOEBE_QUARANTINE_LABEL } from "./quarantine.ts";
 
-/** What `gh issue edit --add-label` throws for a label the repo does not have. */
 function labelNotFoundError(): Error {
   const err = new Error("gh failed") as Error & { stderr: string };
   err.stderr = "GraphQL: Label not found: bogus (addLabelsToLabelable)";
   return err;
 }
 
-/** The same failure as current `gh` words it, having resolved names itself. */
 function labelNotFoundErrorCurrentGh(): Error {
   const err = new Error("gh failed") as Error & { stderr: string };
   err.stderr = "failed to update https://github.com/acme/widget/issues/7: 'bogus' not found\n";
   return err;
 }
 
-/**
- * A writer over a repo that holds `existing` labels: an add for a label the
- * repo does not have fails the way GitHub fails it, and `createLabel` makes it
- * exist. Close enough to the real thing to tell a second call from a first.
- */
 function repoWithLabels(existing: string[]): LabelWriter & { writes: string[] } {
   const labels = new Set(existing);
   const writes: string[] = [];
@@ -114,7 +104,6 @@ describe("addLabelCreatingIfMissing", () => {
     let calls = 0;
     repo.createLabel = (name, description) => {
       calls++;
-      // Another process creates the label first, so ours races and loses.
       realCreate(name, description);
       const err = new Error("gh failed") as Error & { stderr: string };
       err.stderr = `GraphQL: Label already exists (createLabel): ${name}`;
@@ -166,7 +155,6 @@ describe("addLabelCreatingIfMissing", () => {
 });
 
 describe("addUnitLabelCreatingIfMissing", () => {
-  /** A unit writer over a repo that holds `existing` labels, PRs and issues alike. */
   function unitRepoWithLabels(existing: string[]): UnitLabelWriter & { writes: string[] } {
     const labels = new Set(existing);
     const writes: string[] = [];

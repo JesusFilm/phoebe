@@ -1,7 +1,3 @@
-// Registry assembly (#303/#348): the five built-ins register under exactly the
-// closed names, custom kinds join them indistinguishably, and every definition
-// — built-in or not — passes the same validation.
-
 import { describe, expect, test } from "vite-plus/test";
 import { resolveConfig, WORK_KIND_NAMES, type PhoebeUserConfig } from "../config-schema.ts";
 import type { AnyWorkKindDefinition } from "./definition.ts";
@@ -19,7 +15,6 @@ function testConfig(overrides: Partial<PhoebeUserConfig> = {}) {
   });
 }
 
-/** A minimal, valid custom definition. */
 function customDefinition(name: string): AnyWorkKindDefinition {
   return {
     name,
@@ -51,7 +46,6 @@ describe("buildRegistry", () => {
     expect(issues.promptFile).toBe("prompts/my-issues.md");
   });
 
-  // #753: what the sweeps read instead of the built-in names.
   test("the built-ins declare what their units are", () => {
     const registry = buildRegistry(testConfig());
     const unitKeys = Object.fromEntries(
@@ -80,7 +74,6 @@ describe("buildRegistry", () => {
     ]);
     expect(registry.get("nudge")?.definition.report.noun).toBe("thing(s)");
     expect(registry.get("nudge")?.options).toBe(options);
-    // Built-ins carry no options.
     expect(registry.get("issues")?.options).toBeUndefined();
   });
 
@@ -91,7 +84,6 @@ describe("buildRegistry", () => {
     ]);
     expect(registry.get("issues")?.definition.report.noun).toBe(replacement.report.noun);
     expect(registry.get("issues")?.options).toEqual({ staleDays: 7 });
-    // The other built-ins still come from their factories.
     expect(registry.has("conflicts")).toBe(true);
   });
 

@@ -1,8 +1,3 @@
-// The `bench` kind's options block (#989), validated once at registration so a
-// bad block fails the pipeline list rather than a run. Every option is
-// catalogued (src/settings-catalogue.ts), so `PHOEBE_BENCH_<FIELD>` beats the
-// file, as it does for any catalogued path.
-
 import type { BenchJudge } from "../../src/contracts/bench.ts";
 import { parseBenchJudge } from "../../src/bench-judge.ts";
 import { PROVIDER_NAMES } from "../../src/config-schema.ts";
@@ -46,7 +41,6 @@ function positiveInteger(at: string, what: string, value: unknown): number {
   return value;
 }
 
-/** An integer option: the env name when it is set, else the file, else the default. */
 function integerOption(
   at: string,
   raw: Record<string, unknown>,
@@ -60,7 +54,6 @@ function integerOption(
   return positiveInteger(at, `\`${key}\``, raw[key]);
 }
 
-/** The judge: the file's, with either leaf replaced by its env name. Both or neither. */
 function judgeOption(
   at: string,
   raw: Record<string, unknown>,

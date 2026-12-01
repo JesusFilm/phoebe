@@ -1,22 +1,3 @@
-// Where an install's deployment files are: at the folder's root, or one level
-// down in `.phoebe/`.
-//
-// A repository can be two things at once. Its root `phoebe.config.ts` is the
-// tenant entry a workspace one directory up discovers, and `.phoebe/` beside it
-// is a whole standalone deployment — config, `.env`, `container/` — that runs
-// the repo solo (`configDir` in docs/configuration.md; this repo's own
-// `.phoebe/` is one). Read as a folder, such a repo looked like a workspace
-// child with nothing to drive, and the companion said so. The deployment was
-// there the whole time, one folder down.
-//
-// So the install is the folder the operator picked, and its deployment root is
-// whichever of the two carries `container/compose.yml`: the root first, because
-// a stock `phoebe init` puts it there, and `.phoebe/` when the root has none.
-// Everything Compose-shaped — the compose file, the `.env`, the Dockerfile pin,
-// the config the container mounts — is read from the root this names. `init`
-// is the one verb that keeps the folder itself: it scaffolds a deployment where
-// there is none.
-
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { COMPOSE_REL_PATH } from "../../../src/deployment-compose.ts";

@@ -1,14 +1,9 @@
-// Version order per ecosystem. deps.dev lists a package's versions in no
-// particular order, so the client sorts them with the ecosystem's own rule:
-// SemVer 2.0 for npm, Cargo and GitHub Actions tags, PEP 440 for PyPI.
-
 import { byText } from "../candidate.ts";
 
 export type VersionScheme = "semver" | "pep440";
 
 type Key = readonly (number | string)[];
 
-/** Numbers before text; numbers by value, text by code unit. */
 function compareParts(a: number | string, b: number | string): number {
   if (typeof a === "number" && typeof b === "number") return a - b;
   if (typeof a === "number") return -1;
@@ -24,8 +19,6 @@ function compareKeys(a: Key, b: Key): number {
   return a.length - b.length;
 }
 
-// A leading `v` and missing minor or patch are allowed, so `v4` and `v4.1`
-// (GitHub Actions tags) read as 4.0.0 and 4.1.0.
 const SEMVER_RE = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 
 function compareSemver(a: string, b: string): number | null {
@@ -35,7 +28,6 @@ function compareSemver(a: string, b: string): number | null {
   const core = (m: RegExpExecArray): Key => [1, 2, 3].map((i) => Number(m[i] ?? 0));
   const order = compareKeys(core(x), core(y));
   if (order !== 0) return order;
-  // A release outranks every pre-release of it.
   if (x[4] === undefined || y[4] === undefined) {
     return (x[4] === undefined ? 1 : 0) - (y[4] === undefined ? 1 : 0);
   }
@@ -58,11 +50,6 @@ const PRE_PHASE: Record<string, number> = {
   preview: 2,
 };
 
-/**
- * A PEP 440 version as a sort key: epoch, release with trailing zeros
- * dropped, then pre, post, dev and local. A dev release of a final sorts
- * before its pre-releases, and a final after them.
- */
 function pep440Key(version: string): Key[] | null {
   const m = PEP440_RE.exec(version.trim());
   if (m === null) return null;

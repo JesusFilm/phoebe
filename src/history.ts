@@ -1,16 +1,3 @@
-// The history read (#930, decided in #918): one query over the unit histories
-// on the data volume, shared by `phoebe history` and `GET /api/history`, so the
-// two return the same page for the same filters.
-//
-// It reads the files directly. Each cell's history is its pipeline's
-// `units.jsonl` and the rotated `units.1.jsonl` beside it (src/unit-record.ts),
-// so the read works while the bootstrapper is down, and nothing is cached: a
-// page is built from what is on disk when it is asked for.
-//
-// A line this reader cannot use is skipped, never fatal. That covers a record
-// version it does not know (one rotated file can span an engine upgrade), a
-// line cut short by a crash mid-append, and anything else that will not parse.
-
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DeploymentReport } from "./contracts/deployment.ts";
@@ -44,7 +31,6 @@ export const UNIT_RECORD_OUTCOMES: readonly UnitRecordOutcome[] = [
   "abandoned",
 ];
 
-/** Separates the parts of a cursor: `<startedAt>~<kind>~<id>`. */
 const CURSOR_SEPARATOR = "~";
 
 /** One cell's history on disk: the cell's id and its pipeline's dir under `state/`. */
@@ -234,7 +220,6 @@ export function queryHistory(
 /** The query's raw fields, as a query string or the CLI's flags hand them over. */
 export type RawHistoryQuery = Partial<Record<keyof HistoryQuery, string>>;
 
-/** A timestamp in the one form records carry, so string order is time order. */
 function isoOf(text: string, what: string): string {
   const at = Date.parse(text);
   if (Number.isNaN(at)) {

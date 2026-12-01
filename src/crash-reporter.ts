@@ -1,21 +1,3 @@
-// Phoebe's crash reporter (#474): its *own* install and upgrade faults, posted
-// to a Sentry project as one envelope each — the bootstrapper's boot failures
-// and crash-loop verdicts, and the operator commands throwing. The work loop
-// never reports: a tenant's install script failing or a unit timing out is
-// the tenant's repository misbehaving, not Phoebe, and stays in its logs.
-//
-// No runtime dependency. The envelope endpoint is one HTTPS POST with an
-// `X-Sentry-Auth` header derived from the DSN (src/sentry-protocol.ts owns
-// the parsing, shared with the `sentry` kind's read adapter). Fire-and-forget:
-// one attempt, a short timeout, a failure logged at debug and never allowed to
-// change a command's exit code or delay a boot. The one place that waits is
-// the bootstrapper's exit path, which flushes so a crash-loop report is not
-// lost to the process ending.
-//
-// Two targets, one switch each, both default off: `reporting.maintainers`
-// (the Phoebe project's DSN, baked in below) and `reporting.dsn` (the
-// consumer's own). Neither set means no client and no network call.
-
 import { readEngineSource } from "../bootstrap/engine-source.ts";
 import { resolveCredentialArm, type CredentialArm } from "../bootstrap/credential-arm.ts";
 import { createRedactor, redactSecretShapes } from "../bootstrap/redact-output.ts";
@@ -173,8 +155,6 @@ export function buildCrashPayload(
     if (raw === undefined || raw === null) continue;
     tags[key] = String(raw);
   }
-  // Every tag, the process ones included: a ref or version string is only
-  // trusted not to hold a secret until the day one does.
   for (const key of Object.keys(tags)) tags[key] = redact(tags[key]!);
   const exception: Record<string, unknown> = { type: redact(type), value: redact(value) };
   if (stack !== null) {
@@ -222,14 +202,10 @@ export function createCrashReporter(deps: {
   context: CrashContext;
   fetchFn?: FetchLike;
   now?: () => Date;
-  /** Where a failed send is mentioned; silent by default. */
   debug?: (line: string) => void;
   timeoutMs?: number;
-  /** Test seam over the baked-in constant. */
   maintainersDsn?: string | null;
-  /** The tenant data root to redact; defaults to the deployment's resolved one. */
   dataBase?: string;
-  /** The env whose secret values are scrubbed from every report; defaults to `process.env`. */
   env?: Readonly<Record<string, string | undefined>>;
 }): CrashReporter {
   const debug = deps.debug ?? (() => {});
@@ -239,8 +215,6 @@ export function createCrashReporter(deps: {
   const maintainersDsn = deps.maintainersDsn === undefined ? MAINTAINERS_DSN : deps.maintainersDsn;
   const includeRef = deps.reporting?.includeRef ?? false;
   const dataBase = deps.dataBase ?? resolveDataBase();
-  // The values this process holds under a secret-naming key — `GH_TOKEN` among
-  // them — are learned once, so a report quoting one in any shape is scrubbed.
   const secrets = createRedactor();
   secrets.learnEnv(deps.env ?? process.env);
 
@@ -337,9 +311,6 @@ export async function createCrashReporterForConfig(
     try {
       reporting = readReportingField(user);
     } catch (error) {
-      // A block that does not validate is the operator's mistake, and a
-      // command running with reporting silently off would hide it; the engine
-      // refuses the same config more loudly at its own boot.
       deps.debug?.(
         `crash reporter: ${error instanceof Error ? error.message : String(error)} — reporting is off for this command.`,
       );
@@ -360,8 +331,6 @@ export async function createCrashReporterForConfig(
       dataBase: resolveDataBase(env),
     });
   } catch {
-    // The config itself would not load: the command that needed it is about
-    // to say so, and with no block to read there is nowhere to report to.
     return NO_CRASH_REPORTER;
   }
 }

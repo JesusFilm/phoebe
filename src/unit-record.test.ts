@@ -21,7 +21,6 @@ function stateDir(): string {
   return dir;
 }
 
-/** A settled unit with no agent run, as a clean merge leaves. */
 function input(overrides: Partial<UnitRecordInput> = {}): UnitRecordInput {
   return {
     unit: { kind: "conflicts", id: "pr:21" },
@@ -91,7 +90,6 @@ describe("recordUnit", () => {
 
   test("a failing append is one log line and never a throw", () => {
     const dir = stateDir();
-    // A file where the pipeline's directory should be: nothing can be written under it.
     writeFileSync(join(dir, "work"), "");
     const log: string[] = [];
 
@@ -116,7 +114,6 @@ describe("recordUnit", () => {
 
     createRecordUnit({ ...deps, unitsPath: unitsPathFor(dir, "work") })(input());
     expect(appended).toHaveLength(1);
-    // The record handed over is the line that landed, stamped by the writer.
     const [line] = readFileSync(unitsPathFor(dir, "work"), "utf8").trim().split("\n");
     expect(appended[0]).toEqual(JSON.parse(line!));
 
@@ -134,14 +131,12 @@ describe("appendUnitLine", () => {
 
     appendUnitLine(path, "first\n", 10);
     appendUnitLine(path, "second\n", 10);
-    // 13 bytes on disk now, past the cap of 10, so this one starts a generation.
     appendUnitLine(path, "third\n", 10);
     expect(readFileSync(rotated, "utf8")).toBe("first\nsecond\n");
     expect(readFileSync(path, "utf8")).toBe("third\n");
 
     appendUnitLine(path, "fourth-line\n", 10);
     appendUnitLine(path, "fifth\n", 10);
-    // Two generations, never three: the old units.1.jsonl is gone.
     expect(readFileSync(rotated, "utf8")).toBe("third\nfourth-line\n");
     expect(readFileSync(path, "utf8")).toBe("fifth\n");
   });

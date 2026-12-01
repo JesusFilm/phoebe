@@ -1,14 +1,3 @@
-// The AI harness, as a page says it.
-//
-// A harness is the agent CLI a provider spawns. The container carries one per
-// provider it can run, at whatever version its Dockerfile installed, and each
-// tenant's config names the provider it runs. So "which harness, which version"
-// is a join: what the Dockerfile and the container say (main's half, as
-// `HarnessFacts`) against which configs use which provider (read here, off the
-// same field facts the config form draws).
-//
-// Pure. The section that checks and updates is harness-section.tsx.
-
 import type {
   ClaudeAuthState,
   ConfigFieldFacts,
@@ -34,7 +23,6 @@ export const HARNESS_LABEL: Record<HarnessName, string> = {
   codex: "Codex",
 };
 
-/** Claude first: it is the default provider (#869). */
 const HARNESS_ORDER: readonly HarnessName[] = ["claude", "cursor", "codex"];
 
 /**
@@ -91,7 +79,6 @@ export function harnessRows(
   event: LocalReportEvent | null,
   users: readonly HarnessUser[],
   only: HarnessName | null = null,
-  /** List the harnesses nothing installs and nobody runs too: the ones there are to add. */
   everything = false,
 ): HarnessRow[] {
   const facts: HarnessFacts[] =
@@ -156,8 +143,6 @@ export function harnessStanding(
   if (row.pin.kind === "absent") {
     return row.usedBy.length > 0 ? { text: "missing", tone: "fail" } : null;
   }
-  // A pin the container has not caught up with outranks how the pin compares:
-  // "current" beside a container on an older one would be the wrong word.
   if (needsRebuild(row)) return { text: "needs rebuild", tone: "warn" };
   if (row.behind === true) return { text: "behind", tone: "warn" };
   if (row.behind === false) return { text: "current", tone: "ok" };
@@ -205,8 +190,6 @@ export function needsRebuild(facts: Pick<HarnessFacts, "pin" | "running">): bool
   );
 }
 
-// ── Phoebe's own versions: the launcher in the image, the engine in the config ──
-
 const RELEASE_TAG = /^v(\d+)\.(\d+)\.(\d+)$/;
 
 /** Whether a launcher version is one `upgrade` can name: `X.Y.Z`, with or without the `v`. */
@@ -236,7 +219,6 @@ export type PhoebeVersions = {
   engine: EngineReading | null;
 };
 
-/** A field's literal: what the file sets, or the default it leaves standing. */
 function literalOf(fields: readonly ConfigFieldFacts[] | undefined, path: string): unknown {
   const field = fields?.find((candidate) => candidate.path === path);
   if (field === undefined) return undefined;
@@ -387,8 +369,6 @@ export function applyReading(outcome: HarnessApplyOutcome): string {
         "A rebuild installs it.";
 }
 
-// ── updates on offer: what the automatic check found behind ───────────────
-
 /** One thing an install could move to. */
 export type AvailableUpdate =
   | { kind: "harness"; harness: HarnessName; label: string; from: string | null; to: string }
@@ -414,7 +394,6 @@ export function availableUpdates(
         kind: "harness",
         harness: row.harness,
         label: row.label,
-        // What it is on now: the pin, or what the container has when nothing is pinned.
         from: row.pin.kind === "pinned" ? row.pin.version : row.running,
         to: row.latest,
       });
@@ -434,7 +413,6 @@ export function availableUpdates(
   return updates;
 }
 
-/** One update, named: `Claude Code 2.1.288`. */
 function updateName(update: AvailableUpdate): string {
   return update.kind === "harness"
     ? `${update.label} ${update.to}`
@@ -454,7 +432,6 @@ export function updateArrow(update: AvailableUpdate): string {
   return update.from === null ? `${name} ${update.to}` : `${name} ${update.from} → ${update.to}`;
 }
 
-/** Several things as a phrase: `a`, `a and b`, `a, b and c`. */
 function listed(names: readonly string[]): string {
   if (names.length <= 1) return names[0] ?? "";
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
@@ -498,8 +475,6 @@ export function takenReading(results: readonly TakenUpdate[], running: boolean):
   for (const result of failed) parts.push(`${result.label}: ${result.why}.`);
   return parts.join(" ");
 }
-
-// ── a container that runs as root ─────────────────────────────────────────
 
 /**
  * What it means that an install's container runs as root, or null when it does
@@ -550,8 +525,6 @@ export function rootProblem(
   ];
 }
 
-// ── volumes the container cannot write ────────────────────────────────────
-
 /**
  * What it means that the container cannot write its volumes, or null when it
  * can. The other half of leaving a root image behind: Docker gives a volume
@@ -583,9 +556,6 @@ export function volumesProblem(report: HarnessReport | null): RailProblem[] {
   ];
 }
 
-// ── the tools a config's commands start with ──────────────────────────────
-
-/** The four commands the engine runs inside the container for a tenant. */
 const COMMAND_SETTINGS = ["installCommand", "checkCommand", "testCommand", "readyCommand"];
 
 /** One tool some config's commands start with, and whose commands they are. */
@@ -690,8 +660,6 @@ export function toolAddReading(outcome: ToolAddOutcome): string {
     ? `The Dockerfile now installs ${outcome.tool}. Rebuild to put it in the container.`
     : `${outcome.tool} was not added: ${outcome.why}.`;
 }
-
-// ── Claude Code's sign-in ─────────────────────────────────────────────────
 
 /** The variable the claude provider's subscription token travels in (docs/claude-subscription-auth.md). */
 export const CLAUDE_TOKEN_KEY = "CLAUDE_CODE_OAUTH_TOKEN";

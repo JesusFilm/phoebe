@@ -1,10 +1,3 @@
-// Reading a container and watching one, with a stub where Docker would be.
-//
-// The exec's contract is the interesting half: it never throws, and everything
-// that can go wrong comes back as a sentence the tab can print. The watcher's is
-// that it re-opens a stream that ended — Docker Desktop restarting must not be
-// the moment the loop goes quiet for good.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { CommandRunner, DeploymentCompose } from "../../../src/deployment-compose.ts";
 import {
@@ -22,7 +15,6 @@ const DEPLOYMENT: DeploymentCompose = {
   envFile: "/repos/youtube-studio/.env",
 };
 
-/** A Compose that answers one exec with whatever the test names. */
 function compose(result: { code?: number; stdout?: string; stderr?: string }): {
   runner: CommandRunner;
   calls: string[][];
@@ -56,9 +48,6 @@ describe("reading the report", () => {
       ...STATUS_ARGV,
     ]);
     expect(STATUS_ARGV).toContain("-T");
-    // The file, not the verb: a container running the engine from a mounted
-    // checkout has no `phoebe` on its PATH, and `status --json` prints the
-    // file verbatim anyway (#508 §3).
     expect(STATUS_ARGV.slice(0, 3)).toEqual(["exec", "-T", "phoebe"]);
     expect(STATUS_ARGV.slice(-3)).toEqual([
       "sh",
@@ -128,7 +117,6 @@ describe("reading the report", () => {
   });
 });
 
-/** A spawned `docker compose events` a test can feed lines to and close. */
 function fakeStream() {
   const spawned: { args: readonly string[] }[] = [];
   let data: ((chunk: string) => void) | undefined;

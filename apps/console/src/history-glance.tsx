@@ -1,14 +1,3 @@
-// Unit history where an operator already looks (#932, variant D of the #919
-// prototype): the overview's 7-day card and its "Needs a look" feed, and the
-// breakdown behind each pipeline's expansion on the pipelines tab.
-//
-// The card and the breakdown draw the summary the report already carries
-// (#929) and fetch nothing. The feed is the one part that reads records: the
-// newest units that did not complete, asked for when the overview opens and
-// again when the fleet's summary moves, which is when a record was written.
-// Each feed entry opens the History tab's drawer; the link under it opens the
-// History tab for the rest.
-
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { HistoryRecord, HistorySummary, HistoryWindow } from "phoebe-agent/contracts";
 import { age } from "./facts.ts";
@@ -44,7 +33,6 @@ export function SummaryCost({ window }: { window: HistoryWindow }) {
   return <Cost view={view} />;
 }
 
-/** `2 failed, 1 timed out`: each outcome that did not complete and has units. */
 function unfinishedParts(window: HistoryWindow): string {
   const parts: string[] = [];
   if (window.outcomes.unproductive > 0) {
@@ -56,7 +44,6 @@ function unfinishedParts(window: HistoryWindow): string {
   return parts.join(", ");
 }
 
-/** Units a day over the window: a count divided, which is formatting (#929). */
 function perDay(units: number): string {
   const rate = units / 7;
   return rate >= 10 || Number.isInteger(rate) ? rate.toFixed(0) : rate.toFixed(1);
@@ -142,13 +129,10 @@ export function NeedsALook({
   onHistory,
 }: {
   reader: HistoryReader;
-  /** What the reader reads, as a stable string, like the History tab's. */
   scope: string;
-  /** The fleet summary's `asOf`: when it moves a record was written, so the feed asks again. */
   asOf: string;
   now: Date;
   showTenant: boolean;
-  /** Opens the History tab. Absent, the feed has no link. */
   onHistory?: () => void;
 }) {
   const [state, setState] = useState<FeedState>({ kind: "loading" });
@@ -180,15 +164,11 @@ export function NeedsALook({
     };
   }, [scope, asOf, attempt]);
 
-  // The read was made at some earlier `now`; units that have since aged out of
-  // the window are dropped here, and leave the total with them.
   const cutoff = new Date(now.getTime() - WEEK_MS).toISOString();
   const current =
     state.kind === "read" && state.fetched.kind === "units"
       ? state.fetched.records.filter((record) => record.startedAt >= cutoff)
       : [];
-  // Omitted units are older than every returned one, so once any returned unit
-  // has aged out, the omitted ones have too.
   const more =
     state.kind === "read" &&
     state.fetched.kind === "units" &&
@@ -311,7 +291,6 @@ export function PipelineWeek({ summary }: { summary: HistorySummary | null }) {
   );
 }
 
-/** A window's outcomes as one bar, completed first. */
 function OutcomeBar({ window }: { window: HistoryWindow }) {
   if (window.units === 0) return null;
   const share = (n: number): string => `${(n / window.units) * 100}%`;

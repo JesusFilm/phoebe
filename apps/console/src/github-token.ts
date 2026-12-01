@@ -1,11 +1,3 @@
-// The GitHub half of the setup steps, as pure readings (setup-steps.tsx).
-//
-// GitHub cannot mint a fine-grained token for anyone, but since August 2025
-// its creation page takes the token's name, owner, lifetime and permissions as
-// query parameters. That is as close to "create it for me" as a PAT gets: the
-// one thing the page cannot be told is which repository, so the operator picks
-// that, and the companion checks the result against the repo before it saves.
-
 import type { ConfigFieldFacts, GithubGrant, HarnessName } from "phoebe-agent/contracts";
 
 /**

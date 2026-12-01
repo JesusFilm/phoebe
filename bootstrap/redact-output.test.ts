@@ -1,7 +1,3 @@
-// The redactor (map #690): learned values go wherever they appear, keys that
-// do not name a secret teach nothing, the known shapes are caught on sight,
-// and a git SHA survives.
-
 import { describe, expect, test } from "vite-plus/test";
 import { createRedactor, REDACTED, redactSecretShapes, SECRET_KEY } from "./redact-output.ts";
 
@@ -25,7 +21,6 @@ describe("learned values", () => {
     expect(redactor.redact("running pnpm install --frozen-lockfile")).toBe(
       "running pnpm install --frozen-lockfile",
     );
-    // A PEM value is caught a line at a time, as a child prints it.
     expect(redactor.redact("MIIEpAIBAAKCAQEA0123456789")).toBe(REDACTED);
     expect(redactor.redact("key: sk-ant-api03-verysecretvalue done")).toBe(`key: ${REDACTED} done`);
   });
@@ -115,7 +110,6 @@ describe("shapes caught on sight", () => {
   });
 });
 
-// Built at runtime so no credential-shaped literal sits in the source.
 const FAKE_PAT = `github_pat_${"x".repeat(30)}_${"y".repeat(40)}`;
 const FAKE_OPAQUE = "not-a-known-prefix-but-secret";
 

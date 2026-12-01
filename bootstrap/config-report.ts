@@ -1,33 +1,3 @@
-// The deployment report's config section (#535; decisions #501 §5, #502, #503).
-//
-// Section 5 of the report is every tenant's effective config, and the rule that
-// shapes this module is that the bootstrapper does not compute it. The tree is
-// the engine's answer: one engine-side function owns the precedence questions
-// (src/effective-config.ts), and the bootstrapper asks the *materialized*
-// checkout for it — `<entry> config --json --config <tenant config>` — exactly
-// the way it asks the same checkout for a tenant's pipelines (bootstrap/
-// pipelines.ts). So a deployment running an older engine reports that engine's
-// idea of its own settings, which is the only idea that is true.
-//
-// Three things this module owns that neither side does.
-//
-// **When to ask.** Asking spawns a Node process per tenant, and a tenant's
-// settings move only when its `phoebe.config.ts` or its `.env` does. So the
-// answer is cached against the same fingerprint the supervisor relaunches on,
-// and a steady fleet asks nothing however often the report is rebuilt.
-//
-// **What a failure looks like.** Never a throw: an engine too old for the verb,
-// a config that will not parse, a tenant held before discovery could read it —
-// all of them are one tenant's error arm, which is the same shape #502 gives a
-// tenant whose settings are unknown for any other reason. One broken tenant does
-// not cost the other nineteen their config section.
-//
-// **How big it may get.** A tenant's tree is a few kilobytes; a workspace
-// declares no ceiling on tenants. The report is one file rewritten atomically
-// and shipped whole to a relay on every change, so the section is written to a
-// byte budget and says how many tenants it left out, rather than growing without
-// limit with the fleet.
-
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { ConfigSource } from "../src/contracts/deployment.ts";
@@ -86,7 +56,6 @@ export function unknownConfig(tenant: string, reason: string): TenantEffectiveCo
   return { tenant, error: reason, fields: null, env: null, warnings: [] };
 }
 
-/** The `{ version, tenants }` object `phoebe config --json` prints, loosely read. */
 function parseConfigPayload(payload: unknown): { version: number; row: TenantEffectiveConfig } {
   const object = payload !== null && typeof payload === "object" ? payload : undefined;
   const tenants = object === undefined ? undefined : (object as Record<string, unknown>)["tenants"];
@@ -130,17 +99,9 @@ export function createConfigCollector(opts: {
       ["config", "--json", "--config", target.configPath],
       target.cwd !== undefined ? { cwd: target.cwd } : {},
     );
-    // Exit 1 is `phoebe config`'s "every tenant errored", which for a one-tenant
-    // question is a row worth reading rather than a failure — the row *is* the
-    // error, in the shape a console already renders. Anything else is a checkout
-    // that could not answer at all.
     try {
       const parsed = parseConfigPayload(lastJsonLine(result.stdout));
       version = parsed.version;
-      // The file the row is about, stamped here rather than asked of the
-      // engine: the bootstrapper is the process that both asks and holds the
-      // pen (#503), so the reader that can write a file is the one that names
-      // it — and the affordance works against an engine older than the field.
       return { ...parsed.row, configPath: target.configPath };
     } catch (error) {
       const why =
@@ -161,8 +122,6 @@ export function createConfigCollector(opts: {
     read: (target) => {
       const fingerprint = opts.fingerprint(target.configPath, target.envPath);
       const cached = cache.get(target.id);
-      // A null fingerprint is "unknown", never cacheable — an unreadable config
-      // is exactly the case that must be re-asked once the mount comes back.
       if (cached !== undefined && fingerprint !== null && cached.fingerprint === fingerprint) {
         return cached.row;
       }
@@ -205,14 +164,6 @@ export function createRootConfigSource(
   };
 }
 
-/**
- * How many bytes of the file one row costs.
- *
- * The report is written indented and a row sits three levels in
- * (`config.tenants[]`), so every line of it carries six spaces its own
- * serialization does not show. Counting them is what keeps the budget a
- * statement about the file rather than about a string nobody writes.
- */
 function costOf(row: TenantEffectiveConfig): number {
   const serialized = JSON.stringify(row, null, 2);
   let lines = 1;
@@ -220,7 +171,6 @@ function costOf(row: TenantEffectiveConfig): number {
   return serialized.length + lines * ROW_INDENT;
 }
 
-/** Spaces every line of a row carries inside `config.tenants[]`. */
 const ROW_INDENT = 6;
 
 /**

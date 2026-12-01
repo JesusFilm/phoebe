@@ -1,10 +1,3 @@
-// The dependency watermark (ADR 0003), shaped like the Sentry kind's. GitHub
-// is the record: every issue a dependency kind files carries an HTML marker
-// naming its bundle and the fingerprint of what the bundle proposes. The
-// filing step reads them back to decide: same fingerprint, leave the issue;
-// new fingerprint, update it. A closed issue's veto is read from its rows,
-// not its fingerprint (filing.ts). This module only renders and reads them.
-
 import { createHash } from "node:crypto";
 import { byText } from "./candidate.ts";
 import type { Bundle } from "./grouping.ts";

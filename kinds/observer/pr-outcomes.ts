@@ -1,18 +1,3 @@
-// What became of the units' pull requests (#935, signals and cost from #916).
-// The gather reads GitHub in batches; everything after it is a pure function
-// of what it read, so each flag is tested from signals alone.
-//
-// The cost per 20 PRs, as #916 measured it: one GraphQL query matching
-// branches to PRs (only for records with no PR number), two for the PRs
-// themselves (ten per query), one revert search, and one Actions REST call per
-// settled PR. `statusCheckRollup` is never read: neither credential arm can
-// hold Checks: read. Revert commits come from `git log` on the run's own
-// read-only checkout, which costs no API call.
-//
-// Only settled PRs (merged or closed) earn flags: an open PR is still being
-// worked, and its outcome is not known yet. Every PR is still read, because a
-// unit on an observer proposal is never flagged, open or not.
-
 import type { UnitRecord } from "../../src/contracts/unit-record.ts";
 import type {
   BranchPr,
@@ -280,12 +265,10 @@ export type WindowUnit = { key: string; record: UnitRecord };
 export function gatherPrOutcomes(opts: {
   units: readonly WindowUnit[];
   github: PrOutcomeSource;
-  /** Revert commits on the default branch since a date; may be empty. */
   revertCommits: (since: Date) => RevertCommit[];
   proposalIssues: ReadonlySet<number>;
   phoebe: string | null;
   repoSlug: string;
-  /** Branches that are never a PR's head: the default branch, the workspace branch. */
   ignoredBranches: ReadonlySet<string>;
   now: Date;
 }): Map<string, UnitPrOutcome> {

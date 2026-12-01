@@ -1,22 +1,3 @@
-// `phoebe config` — print the effective config (#531; decisions #502, #513).
-//
-// The read-only verb an operator runs to answer "what is this deployment
-// actually running, and why". Human text by default; `--json` emits the object
-// section 5 of the deployment report embeds, so a console and a terminal agree
-// by construction rather than by two renderers staying in step.
-//
-// This module is the I/O half. It resolves which configs to read (a workspace
-// root reports every child; anything else reports itself), opens each one, reads
-// the `.env` files it can see so an env value can say *which* file set it, and
-// hands all of that to `computeEffectiveConfig` — the one owner of the shape
-// (src/effective-config.ts). Nothing here decides a precedence question.
-//
-// Failure is per tenant, deliberately. A config that will not load is one
-// tenant's `{ error, fields: null, env: null }` row and the rest of the fleet
-// still reports; the exit code turns non-zero only when every tenant errored,
-// because "one repo has a typo" and "this deployment is broken" are different
-// news and an operator acts on them differently.
-
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { parseDotenv } from "../bootstrap/engine-child-env.ts";
@@ -96,7 +77,6 @@ overlay (a PHOEBE_* variable), derived, or inherited from a shallower path.
 The env section reports that a variable is set and where, never its value.
 `;
 
-/** Parse a `.env` file into a layer, or nothing when it is absent or unreadable. */
 function readEnvFile(path: string): NodeJS.ProcessEnv | undefined {
   if (!existsSync(path)) return undefined;
   try {
@@ -106,17 +86,11 @@ function readEnvFile(path: string): NodeJS.ProcessEnv | undefined {
   }
 }
 
-/** The `repoSlug` a config declares, trimmed — or null when it declares none. */
 function readSlug(user: Record<string, unknown>): string | null {
   const declared = user["repoSlug"];
   return typeof declared === "string" && declared.trim().length > 0 ? declared.trim() : null;
 }
 
-/**
- * A tenant's asset directory — where its `.env` lives. `configDir` relocates it
- * (a standalone deployment reusing its dotfolder), so the field is read off the
- * config rather than assumed beside it.
- */
 function assetDirOf(configPath: string, user: Record<string, unknown>): string {
   try {
     return join(dirname(configPath), readConfigDir(user));
@@ -125,12 +99,6 @@ function assetDirOf(configPath: string, user: Record<string, unknown>): string {
   }
 }
 
-/**
- * The env keys this tenant's scheduled kinds declared. Best effort on purpose:
- * collecting them loads the tenant's kind modules, and a kind that will not load
- * is a real fault — but it is `phoebe doctor`'s fault to report, not a reason to
- * withhold every setting in the file.
- */
 async function declaredEnvKeys(
   user: Record<string, unknown>,
   configPath: string,
@@ -146,13 +114,11 @@ async function declaredEnvKeys(
   }
 }
 
-/** One tenant's row: load its config, read what env it can see, annotate. */
 async function effectiveConfigFor(opts: {
   configPath: string;
   dataBase: string;
   processEnv: NodeJS.ProcessEnv;
   rootEnv?: NodeJS.ProcessEnv;
-  /** The tenant's own `.env`, when discovery already located it. */
   envPath?: string;
 }): Promise<TenantEffectiveConfig> {
   const { configPath, dataBase, processEnv } = opts;
@@ -160,10 +126,6 @@ async function effectiveConfigFor(opts: {
     const user = await loadUserConfig(configPath);
     const envPath = opts.envPath ?? join(assetDirOf(configPath, user), TENANT_ENV_FILE);
     const tenantEnv = readEnvFile(envPath);
-    // The secret store (#504), read from this tenant's own state dir. A slug the
-    // config does not declare has no store to read, and an unreadable one is no
-    // store at all — the report then says what the files say, which is what a
-    // deployment with no console-set secrets has always said.
     const store = tenantSecrets(tenantStateDir(readSlug(user), dataBase));
     const layers: EnvLayers = {
       process: processEnv,
@@ -234,16 +196,12 @@ export async function collectEffectiveConfig(opts: {
   return { version: EFFECTIVE_CONFIG_VERSION, tenants };
 }
 
-// --- human output -----------------------------------------------------------
-
-/** A leaf's value as one line shows it. `null` is "nothing set it", not "null". */
 function renderValue(leaf: EffectiveLeaf): string {
   if (leaf.opaque === true) return `${String(leaf.value)}  [opaque]`;
   if (leaf.value === null) return "(unset)";
   return JSON.stringify(leaf.value);
 }
 
-/** `(source via X from Y)` — the provenance half of a line. */
 function renderSource(source: string, via?: string, from?: string): string {
   const parts = [source];
   if (via !== undefined) parts.push(`via ${via}`);
@@ -251,23 +209,11 @@ function renderSource(source: string, via?: string, from?: string): string {
   return `(${parts.join(" ")})`;
 }
 
-/**
- * A `via` as a line shows it: a config path under the working directory loses
- * the prefix, because the absolute path is the same on every line of the report
- * and the interesting half is at the end. The JSON keeps it whole.
- */
 function shorten(via: string | undefined, cwd: string): string | undefined {
   if (via === undefined || !via.startsWith(`${cwd}/`)) return via;
   return via.slice(cwd.length + 1);
 }
 
-/**
- * One branch: every leaf as `path = value  (source via X)`, then the
- * sub-branches a level deeper. The line carries its whole dotted path even
- * though the indentation already implies it — `phoebe config | grep model` is
- * how this output gets used, and a line that only makes sense in context is no
- * use to the person grepping it.
- */
 function renderBranch(opts: {
   branch: EffectiveFields;
   path: string;
@@ -343,10 +289,6 @@ export function everyTenantErrored(report: EffectiveConfigReport): boolean {
 
 /** `phoebe config` entry. */
 export async function runConfigCli(argv: readonly string[]): Promise<void> {
-  // The write half is its own module (#536): this one opens files to print
-  // them, that one opens one file to change it, and keeping the read verb free
-  // of the writer is what makes "`phoebe config` never touches the disk" a
-  // property of the import graph rather than a promise in a comment.
   if (argv[0] === "set") {
     const { runConfigSetCli } = await import("./config-set.ts");
     return await runConfigSetCli(argv.slice(1));
@@ -356,8 +298,6 @@ export async function runConfigCli(argv: readonly string[]): Promise<void> {
     process.stdout.write(CONFIG_HELP_TEXT);
     return;
   }
-  // Run in a tenant whose root is a pointer, this reports the config the tenant
-  // runs on rather than the pointer's one field (#663).
   const configPath = await followConfigPointer(resolveConfigPath(parsed.configPath, process.cwd()));
   const report = await collectEffectiveConfig({
     configPath,

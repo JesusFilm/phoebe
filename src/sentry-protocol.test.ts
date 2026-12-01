@@ -1,7 +1,3 @@
-// The Sentry wire shapes: DSN parsing (both the kind's collector URL and the
-// crash reporter's envelope endpoint start here), the API request helper, and
-// the Link-header pagination read.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   nextPageUrl,

@@ -1,7 +1,3 @@
-// What `phoebe upgrade` reported or moved. Lives here rather than in
-// src/upgrade.ts so a console can render an upgrade without loading the half
-// that rewrites a config in place and shells out to git and npm (#527 §4).
-
 /** Which half (or halves) of the deployment an upgrade moves. */
 export type UpgradeTarget = "engine" | "cli" | "both";
 
@@ -39,7 +35,6 @@ export type UpgradeHalfOutcome =
   | { kind: "moved"; from: string | null; to: string }
   | { kind: "unchanged"; reason: "already-current" | "nothing-pinned" | "baked-into-image" }
   | { kind: "refused"; stage: "migrate" | "flip" | "pin" }
-  /** The CLI half after the engine half was refused — `--both` must not straddle. */
   | { kind: "skipped"; reason: "engine-refused" };
 
 /**

@@ -1,12 +1,3 @@
-// Init scaffolder contract:
-//   * plan enumerates every consumer-owned file (prompts derived from the
-//     built-in kinds' own default paths so drift is impossible),
-//   * template rendering substitutes every `{{TOKEN}}` and throws on unknowns,
-//   * `.gitignore` merges are additive (no dedup gap, no clobber),
-//   * `runInit` never overwrites an existing file (the guarded-re-run
-//     acceptance criterion),
-//   * workspace profile (#93) writes engine + workspace block, no child files.
-
 import {
   existsSync,
   mkdirSync,
@@ -49,7 +40,6 @@ function makeTempDir(): string {
   return mkdtempSync(join(tmpdir(), "phoebe-init-test-"));
 }
 
-/** Compose duration for an exact hour/minute/second/ms multiple of `ms`. */
 function msToComposeDuration(ms: number): string {
   if (ms % 3_600_000 === 0) return `${ms / 3_600_000}h`;
   if (ms % 60_000 === 0) return `${ms / 60_000}m`;
@@ -57,10 +47,6 @@ function msToComposeDuration(ms: number): string {
   return `${ms}ms`;
 }
 
-/**
- * Read `services.<service>.stop_grace_period` from Compose YAML without a
- * full parser — enough structure to reject a match outside that service.
- */
 function stopGracePeriodForService(compose: string, service: string): string | undefined {
   const lines = compose.split(/\r?\n/);
   let servicesIndent: number | undefined;
@@ -142,8 +128,6 @@ describe("planInitOutputs", () => {
     expect(() => planInitOutputs("tenant")).toThrow(/initTenant/);
   });
 
-  // One verb covers all three profiles (#552): a second caller asks for
-  // `init --tenant` without knowing that arm is a different scaffolder.
   test("runInit delegates the tenant profile to initTenant", () => {
     const outcome = runInit({
       targetDir: makeTempDir(),
@@ -160,10 +144,6 @@ describe("planInitOutputs", () => {
   });
 
   test("the retired supervisor + daemon-overlay scaffolding is gone", () => {
-    // `phoebe boot` is the container's long-lived main process now: it owns
-    // restarts, engine updates, and the crash-loop fallback, so there is no
-    // shell supervisor to scaffold and nothing for a daemon overlay to switch
-    // on — the base compose file is already the daemon.
     const dests = planInitOutputs().map((p) => p.destRelPath);
     expect(dests).not.toContain("container/supervisor.sh");
     expect(dests).not.toContain("container/compose.daemon.yml");
@@ -247,7 +227,6 @@ describe("runInit", () => {
       expect(statSync(abs).isFile()).toBe(true);
     }
     expect(report.skipped).toEqual([]);
-    // .gitignore is "created" (empty existing) rather than "updated".
     expect(report.created).toContain(".gitignore");
     expect(report.created).toContain("phoebe.config.ts");
     expect(report.created).toContain("container/Dockerfile");
@@ -274,8 +253,6 @@ describe("runInit", () => {
       expect(first.created).toContain(file);
       expect(statSync(join(target, file)).isFile()).toBe(true);
     }
-    // The base file names no overlay and no Tailscale: a deployment with no
-    // `remote` block is byte for byte the deployment it was.
     expect(readFileSync(join(target, "container/compose.yml"), "utf8")).not.toMatch(/tailscale/i);
     expect(readFileSync(join(target, ".env.example"), "utf8")).toContain("TS_AUTHKEY=");
     expect(readFileSync(join(target, ".env.example"), "utf8")).not.toContain("PHOEBE_REMOTE_PORT");
@@ -287,8 +264,6 @@ describe("runInit", () => {
       "unix:/var/run/phoebe/api.sock",
     );
 
-    // A second run leaves every one of them alone — an older install re-runs
-    // init to get them, and gets nothing else changed.
     const second = runInit({ targetDir: target });
     expect(second.created).toEqual([]);
     expect(second.skipped).toContain("container/compose.tailscale-sidecar.yml");
@@ -296,11 +271,6 @@ describe("runInit", () => {
   });
 
   test("Dockerfile pins `phoebe boot` into ENTRYPOINT so compose command: overrides append flags", () => {
-    // Compose's `command:` replaces `CMD` outright. If the Dockerfile split
-    // `phoebe boot` across ENTRYPOINT + CMD, `command: ["--run-once"]` would
-    // exec `tini -- --run-once` (no valid child program) and the container
-    // would fail to boot. Keeping the whole invocation in ENTRYPOINT means a
-    // compose `command:` only ever contributes engine flags. Lock it.
     const target = makeTempDir();
     runInit({ targetDir: target });
     const dockerfile = readFileSync(join(target, "container/Dockerfile"), "utf8");
@@ -309,9 +279,6 @@ describe("runInit", () => {
   });
 
   test("the scaffolded container marker satisfies the engine's execution gate", () => {
-    // Without /.phoebe-container the engine refuses every non-dry-run unit
-    // (src/execution-gate.ts), so a stock scaffold that omits it produces a
-    // container that silently does nothing.
     const target = makeTempDir();
     runInit({ targetDir: target });
     expect(readFileSync(join(target, "container/Dockerfile"), "utf8")).toContain(
@@ -320,11 +287,6 @@ describe("runInit", () => {
   });
 
   test("the scaffolded image runs the workload unprivileged, with writable volumes", () => {
-    // The template's own hardening invariants are asserted in
-    // container-image.test.ts; this covers the seam that matters to a consumer
-    // — that they survive rendering into the file `init` actually writes. A
-    // placeholder substitution that mangled the USER line or the /data chown
-    // would hand every consumer a root container.
     const target = makeTempDir();
     runInit({ targetDir: target });
     const dockerfile = readFileSync(join(target, "container/Dockerfile"), "utf8");
@@ -333,17 +295,11 @@ describe("runInit", () => {
   });
 
   test("the scaffolded config declares an engine source the bootstrapper can read", () => {
-    // `phoebe boot` resolves the engine from this field before the engine
-    // exists, and loads the config from the container mount — where a *value*
-    // import of `phoebe-agent` cannot resolve. The template must therefore
-    // stay type-only.
     const target = makeTempDir();
     runInit({ targetDir: target });
     const config = readFileSync(join(target, "phoebe.config.ts"), "utf8");
     expect(config).toContain("engine:");
     expect(config).toContain('import type { PhoebeUserConfig } from "phoebe-agent"');
-    // No *runtime* import of any kind: every import in this file must be
-    // type-only, or loading the mounted config dies on module resolution.
     expect(config).not.toMatch(/^import (?!type )/m);
   });
 
@@ -364,7 +320,6 @@ describe("runInit", () => {
     const target = makeTempDir();
     runInit({ targetDir: target });
 
-    // Simulate consumer edits to two scaffolded files.
     const editedConfigContents = "// EDITED BY CONSUMER\nexport default {};\n";
     writeFileSync(join(target, "phoebe.config.ts"), editedConfigContents);
     const editedCompose = "services:\n  phoebe:\n    image: edited\n";
@@ -400,8 +355,6 @@ describe("runInit", () => {
   test("scaffolded prompt files match the shipped templates verbatim", () => {
     const target = makeTempDir();
     runInit({ targetDir: target });
-    // If this test needs a fixture package root someday, plumb `packageRoot`.
-    // For now the walk-up finds the repo's own prompts/ from src/.
     const scaffolded = readFileSync(join(target, "prompts/issues-prompt.md"), "utf8");
     expect(scaffolded).toContain("{{ISSUE_NUMBER}}");
     expect(scaffolded).toContain("Phoebe");
@@ -411,9 +364,6 @@ describe("runInit", () => {
     const target = makeTempDir();
     runInit({ targetDir: target });
 
-    // #419: the config is scaffolded with nothing to migrate — the built-in
-    // kinds already read these paths, so naming them would only be a block the
-    // next `phoebe migrate` has to move.
     const scaffolded = readFileSync(join(target, "phoebe.config.ts"), "utf8");
     expect(scaffolded).not.toContain("promptFiles");
     expect(scaffolded).not.toContain("workOrder");
@@ -426,7 +376,6 @@ describe("runInit", () => {
 });
 
 describe("runInit — the providers the image installs (#869)", () => {
-  /** The scaffold's Dockerfile and config for one choice of providers. */
   function scaffold(providers?: readonly ProviderName[], profile: "solo" | "workspace" = "solo") {
     const target = makeTempDir();
     runInit({ targetDir: target, profile, ...(providers !== undefined ? { providers } : {}) });
@@ -436,7 +385,6 @@ describe("runInit — the providers the image installs (#869)", () => {
     };
   }
 
-  /** Comment lines out: the notes name every provider, the instructions only the chosen. */
   const instructions = (dockerfile: string) =>
     dockerfile
       .split("\n")
@@ -489,7 +437,6 @@ describe("runInit — the providers the image installs (#869)", () => {
     for (const provider of ["claude", "cursor", "codex"] as const) {
       expect(live, provider).toMatch(PINS[provider]);
     }
-    // No install reads a version the file does not pin.
     expect(live).not.toMatch(
       /npm install -g "?@(anthropic-ai\/claude-code|openai\/codex)"?(\s|$)/m,
     );
@@ -548,7 +495,6 @@ describe("runInit — workspace profile (#93)", () => {
     for (const output of planInitOutputs("workspace")) {
       expect(statSync(join(target, output.destRelPath)).isFile()).toBe(true);
     }
-    // No solo-only artefacts.
     expect(existsSync(join(target, "prompts"))).toBe(false);
     expect(report.skipped).toEqual([]);
     expect(report.created).toContain("phoebe.config.ts");
@@ -561,7 +507,6 @@ describe("runInit — workspace profile (#93)", () => {
     const config = readFileSync(join(target, "phoebe.config.ts"), "utf8");
     expect(config).toContain("engine:");
     expect(config).toMatch(/workspace:\s*\{\s*depth:\s*1\s*\}/);
-    // No per-repo required fields on the workspace root.
     expect(config).not.toContain("repoSlug:");
     expect(config).not.toContain("repoUrl:");
     expect(config).toContain('import type { PhoebeUserConfig } from "phoebe-agent"');
@@ -588,7 +533,6 @@ describe("runInit — workspace profile (#93)", () => {
     const target = makeTempDir();
     runInit({ targetDir: target, profile: "workspace" });
     const envExample = readFileSync(join(target, ".env.example"), "utf8");
-    // Deployment secrets only — no per-child TENANT_* / REPO_* key template.
     expect(envExample).toContain("GH_TOKEN=");
     expect(envExample).toContain("ANTHROPIC_API_KEY=");
     expect(envExample).toContain("CURSOR_API_KEY=");
@@ -763,8 +707,6 @@ describe("slugFromRemoteUrl / initTenant (#94)", () => {
   });
 
   test("a scaffolded child is discovered as a workspace tenant (ticket 1)", async () => {
-    // Ticket 1 (#91) discovery: any dir under the workspace root with a root
-    // `phoebe.config.ts` is a tenant, keyed by that config's repoSlug.
     const { discoverWorkspaceTenants } = await import("../bootstrap/tenants.ts");
     const workspace = makeTempDir();
     const child = join(workspace, "widget");

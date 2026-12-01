@@ -1,18 +1,3 @@
-// Which agent CLIs a deployment's image installs, and the Dockerfile blocks that
-// install them (#869).
-//
-// The shipped template (templates/container/Dockerfile) carries one block per
-// provider, each pinned, each between a `# phoebe:provider <name>` line and a
-// `# phoebe:end-provider <name>` line. That template is the one source of the
-// blocks: `phoebe init` keeps the ones for the providers it was asked for and
-// drops the rest, and the companion copies a block out of the same template to
-// add a provider to a Dockerfile that lacks one (apps/desktop/src/harness.ts).
-// The pins stay in the Dockerfile, where the dependency kinds and Renovate find
-// them, rather than in code.
-//
-// Pure apart from the terminal question at the bottom, which `phoebe init`
-// asks on a TTY.
-
 import { createInterface } from "node:readline/promises";
 import { PROVIDER_NAMES, type ProviderName } from "./config-schema.ts";
 
@@ -61,7 +46,6 @@ export function defaultProviderFor(providers: readonly ProviderName[]): Provider
   return providers.includes("claude") ? "claude" : providers[0]!;
 }
 
-/** Where one provider's block sits: the index of its start and end marker lines. */
 function blockRange(
   lines: readonly string[],
   provider: ProviderName,

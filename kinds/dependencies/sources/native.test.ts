@@ -1,8 +1,3 @@
-// The native source over fake rows and fake registry clients: detection and
-// the claimed list, the targets each dependency gets (same-major, major and
-// advisory fix), OSV and audit advisories unioned, and the failures that cost
-// a log line rather than the source.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { Advisory } from "../candidate.ts";
 import type { DepsDevClient, PackageVersion } from "../registry/deps-dev.ts";
@@ -313,8 +308,6 @@ describe("runNativeSecuritySource", () => {
     ]);
   });
 
-  // What a degraded pass did not find proves nothing, so the scan must be
-  // able to tell (#898).
   test("a failed audit, a failed OSV call and a project that will not list each mark the answer partial", async () => {
     const run = async (r: Row, osv?: Error, extra: Row[] = []) => {
       const result = await runNativeSecuritySource(

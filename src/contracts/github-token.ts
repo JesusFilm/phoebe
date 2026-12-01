@@ -1,15 +1,3 @@
-// A GitHub token, checked against the repo it is for before it is saved.
-//
-// A fine-grained PAT cannot be read back: GitHub has no endpoint that says
-// what a token may do. What it has is status codes, and scripts/verify-tenant-
-// token.mjs turned those into a probe per grant that mutates nothing (every
-// write probe aims at a target that does not exist). The companion runs the
-// same six probes when a token is pasted into the setup steps, so the operator
-// learns which checkbox they missed before the deployment 403s an hour in.
-//
-// Nothing here carries the token. The verdict names the grants and what each
-// answered; the value went to main as an argument and was held for the call.
-
 /** The six grants Phoebe needs, in the order the onboarding doc lists them. */
 export type GithubGrantId =
   | "metadata"

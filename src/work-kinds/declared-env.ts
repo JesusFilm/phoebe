@@ -1,16 +1,3 @@
-// Declared keys (#410/#425): the env a work kind names for itself.
-//
-// A kind that reads a credential out of the process env says so — `requiredEnv`
-// names the keys its own code reads, `agentEnv` the subset its agent children
-// may also see. Nothing here mints, stores or transports a secret: the tenant's
-// one `.env` is still the only home, and a declaration is a statement about
-// *reach*, which is what lets the supervisor take a key away from the pipelines that
-// never asked for it (bootstrap/engine-child-env.ts) and lets a boot fail on an
-// absence rather than a cycle failing on one.
-//
-// Deliberately not called a pipeline secret or a kind secret: a declared key is
-// a key, declared. The engine never reads its value.
-
 import type { AnyWorkKindDefinition } from "./definition.ts";
 
 /**
@@ -48,7 +35,6 @@ export function reservedEnvReason(key: string, providerKeys: readonly string[]):
   return null;
 }
 
-/** Read a definition's `requiredEnv` / `agentEnv`, absent ⇒ empty. */
 function declarationOf(
   definition: AnyWorkKindDefinition,
   field: "requiredEnv" | "agentEnv",

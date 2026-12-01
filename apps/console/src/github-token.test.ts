@@ -1,5 +1,3 @@
-// The GitHub half of the setup steps: the prefilled page, and the readings.
-
 import type { ConfigFieldFacts } from "phoebe-agent/contracts";
 import { describe, expect, test } from "vite-plus/test";
 import {
@@ -108,11 +106,9 @@ describe("providerKeyOf", () => {
         "claude",
       ),
     ).toBe("CLAUDE_CODE_OAUTH_TOKEN");
-    // Another provider's override is not this one's.
     expect(
       providerKeyOf([field("providerEnv.claude", { state: "set", value: "X_KEY" })], "cursor"),
     ).toBe("CURSOR_API_KEY");
-    // A computed name cannot be guessed.
     expect(
       providerKeyOf([field("providerEnv.claude", { state: "computed", raw: "k" })], "claude"),
     ).toBeNull();

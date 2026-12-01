@@ -1,7 +1,3 @@
-// What a retired issue is told: the comment names each package under the
-// reason it left, and the close reason follows from those. The scan-level
-// tests in index.test.ts cover when an issue is retired at all.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { MentioningIssue } from "../../src/github-client.ts";
 import { stubGitHub } from "../../src/github-stub.ts";
@@ -148,7 +144,6 @@ describe("retireUncovered", () => {
     expect(closed).toEqual(["#40 completed"]);
   });
 
-  // The bundle's body was full, so the row waits for room. It is still planned.
   test("an issue holding a row the full bundle left out is kept", () => {
     const own = open(
       41,
@@ -208,7 +203,6 @@ describe("retireUncovered", () => {
     expect(logged[0]).toContain("#40 has nothing left to do but could not be closed");
   });
 
-  // "Two scans in a row": a scan that could not see everything breaks the run.
   test("a scan that could not see everything closes nothing and carries nothing over", () => {
     const seen = open(40, planSecurity([transitive("fixed")], options).planned[0]!.body);
     const fresh = { ...seen, number: 41 };

@@ -1,7 +1,3 @@
-// What the dependency detectors' options blocks share (ADR 0003): the
-// validators that turn a bad field into an error naming its config path, and
-// the `every` and `sources` fields both detectors carry.
-
 import { SEVERITIES } from "./candidate.ts";
 import { MIN_SEVERITY_DEFAULT, type MinSeverity } from "./policy.ts";
 import { SOURCE_NAMES, type SourceName } from "./sources/assemble.ts";

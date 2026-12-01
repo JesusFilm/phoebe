@@ -1,11 +1,3 @@
-// The Sentry-protocol read adapter (#470): one implementation for Sentry and
-// GlitchTip behind a small policy object for the four places they diverge —
-// the stats window (`statsPeriod` vs `start`/`end`), the sort vocabulary,
-// whether the search grammar can be trusted past `is:unresolved`, and nothing
-// else the loop needs. Two calls do the loop: the org issues list, and the
-// latest event of a group. Neither collector's field names leak past this
-// file: the kind and its prompt see the internal shape below.
-
 import { nextPageUrl, sentryApiRequest, type FetchLike } from "../../src/sentry-protocol.ts";
 import { WINDOW_RE, type Collector, type SentryKindOptions } from "./options.ts";
 
@@ -126,8 +118,6 @@ function collectorPolicy(collector: Collector): {
     case "sentry":
       return { statsPeriod: true, sortByFrequency: "freq", searchGrammar: true };
     case "glitchtip":
-      // No `statsPeriod`, its own sort names, and a `query` whose grammar past
-      // `is:unresolved` is undocumented — so the floor is applied client-side.
       return { statsPeriod: false, sortByFrequency: "-count", searchGrammar: false };
   }
 }
@@ -199,8 +189,6 @@ type RawEvent = {
 function readFrames(raw: RawEvent): SentryFrame[] {
   const exception = raw.entries?.find((entry) => entry.type === "exception");
   const values = exception?.data?.values ?? [];
-  // The last value is the innermost (the one that was thrown); its frames are
-  // the ones a triage reads. Sentry lists frames outermost-first.
   const frames = values[values.length - 1]?.stacktrace?.frames ?? [];
   return frames.map((frame) => ({
     filename: frame.filename ?? null,

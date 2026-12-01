@@ -1,6 +1,3 @@
-// `phoebe start` (#187): argument construction and every behaviour branch with
-// an injected command runner — no Docker in the test loop.
-
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -194,7 +191,7 @@ describe("runStart", () => {
 
   test("--build forces a rebuild", async () => {
     const { runner, calls } = scriptedRunner([
-      { code: 0, stdout: "", stderr: "" }, // no prior container
+      { code: 0, stdout: "", stderr: "" },
       { code: 0, stdout: "", stderr: "" },
       psJson({ State: "running" }),
     ]);
@@ -319,9 +316,6 @@ describe("runStart", () => {
   });
 });
 
-// The literal-command path (#189/#261): a `deployment` block replaces the
-// compose driver entirely. `exists` and `dockerAvailable` are deliberately set
-// to the failing values in these tests — reaching them at all is the bug.
 describe("runStart with a deployment block", () => {
   const literalDeps = (
     result: CommandResult,
@@ -544,7 +538,7 @@ describe("runStart with a `remote` block (map #690)", () => {
       { code: 0, stdout: "", stderr: "" },
       { code: 0, stdout: "", stderr: "" },
       psJson({ State: "running" }),
-      { code: 0, stdout: "", stderr: "" }, // phoebe remote-url
+      { code: 0, stdout: "", stderr: "" },
     ]);
     const log = lines();
     const asked: Array<{ port: number; httpsPort: number }> = [];
@@ -619,7 +613,7 @@ describe("runStart with a `remote` block (map #690)", () => {
   test("already running on the host arm still reconciles Serve", async () => {
     const { runner } = scriptedRunner([
       psJson({ State: "running" }),
-      { code: 0, stdout: "", stderr: "" }, // remote-url
+      { code: 0, stdout: "", stderr: "" },
     ]);
     let served = 0;
     const outcome = await runStart({

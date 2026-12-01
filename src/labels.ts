@@ -1,17 +1,3 @@
-// The one path that writes a Phoebe-owned label onto an issue or PR (#484,
-// #823). GitHub rejects an `--add-label` for a label the repository has never
-// seen, so every write here is add-then-heal: try the add, and when the failure
-// says the label does not exist, create it with Phoebe's own colour and
-// description and try once more. A repo that has never heard of
-// `processingLabel`, `mergedLabel` or `phoebe:quarantined` therefore needs no
-// setup — the first write that wants one makes it, and once it exists no later
-// write creates anything.
-//
-// A tenant renames these labels, so a name cannot identify one here. The role
-// does, and the role is what picks the description a human reads in the repo's
-// label list: a landed member wearing "Phoebe is working this issue" would be
-// a lie told by the engine that created it.
-
 import { isLabelAlreadyExistsError, isLabelNotFoundError } from "./gh-error.ts";
 import type { UnitTarget } from "./github-client.ts";
 import { PHOEBE_QUARANTINE_LABEL } from "./quarantine.ts";
@@ -95,7 +81,6 @@ export function addUnitLabelCreatingIfMissing(
   addCreatingIfMissing(github, () => github.addUnitLabel(target, label.name), label, log);
 }
 
-/** Run `add`; on "Label not found", create `label` and run `add` once more. */
 function addCreatingIfMissing(
   github: { createLabel(name: string, description: string): void },
   add: () => void,
@@ -110,8 +95,6 @@ function addCreatingIfMissing(
     try {
       github.createLabel(label.name, label.description);
     } catch (createErr) {
-      // Another process won the race and created it first — that still gets
-      // us a label to add, so treat it as success rather than failing the claim.
       if (!isLabelAlreadyExistsError(createErr)) throw createErr;
       log(`Label "${label.name}" already exists — another process created it first.`);
     }

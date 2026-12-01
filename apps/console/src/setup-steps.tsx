@@ -1,25 +1,3 @@
-// The setup steps: a fresh install taken from a folder to a running
-// deployment, one step at a time, at the top of the install tab.
-//
-// A deployment is `init`, then a `.env` with two secrets in it, then `start`.
-// The install tab has had every one of those buttons for a while; what it did
-// not have was the order, or any help with the `.env`. These steps are that
-// order. They show while the install is not initialised or has no `.env`, and
-// stay for the rest of the session once shown, so a step that just put the
-// `.env` there does not make the steps after it vanish.
-//
-// The GitHub step is the one with something new in it. GitHub's token page
-// takes the name, owner, lifetime and permissions in the URL
-// (github-token.ts), so the link opens a page with the six grants already
-// ticked and the repository left to pick. The pasted token is then checked
-// against the repo with the probes that mutate nothing, and saved as GH_TOKEN
-// through the same `secret set` the form below the steps uses. A token with a
-// grant missing is said so, grant by grant, with the save still offered: the
-// operator may know something the probe does not.
-//
-// Nothing here holds a value longer than the field does. The token goes to
-// main for the check and again for the save, and the field clears on save.
-
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type {
   GithubAppCreated,
@@ -89,12 +67,9 @@ export function SetupSteps({
   report: LocalReportEvent | null;
   run: VerbRun | null;
   running: boolean;
-  /** Why main refused the last run this page asked for, or null. */
   trouble?: string | null;
   onStart: (request: VerbRunRequest) => void;
-  /** The six-grant probe, through main. Absent where there is no bridge. */
   onVerifyToken?: (slug: string, token: string) => Promise<GithubTokenVerdict>;
-  /** The App manifest flow, through main. Absent where there is no bridge. */
   onCreateApp?: (request: GithubAppRequest) => Promise<GithubAppCreated>;
 }) {
   const initialised = install.state !== "not-initialised";
@@ -106,11 +81,8 @@ export function SetupSteps({
   const { owner: appOwner, mixed: mixedOwners } = appOwnerOf(install, slug);
   const provider = providerOf(fields);
   const providerKey = provider === null ? null : providerKeyOf(fields, provider);
-  // The App, once GitHub answered. Its id is in the .env; the install link is
-  // what the step still has to say.
   const [app, setApp] = useState<GithubAppCreated | null>(null);
 
-  // Which keys a `secret set` run saved this session, read off each run's exit.
   const [saved, setSaved] = useState<ReadonlySet<string>>(() => new Set());
   const lastExit = useRef<string | null>(null);
   useEffect(() => {
@@ -259,7 +231,6 @@ function GithubStep({
 }: {
   install: LocalInstall;
   slug: string | null;
-  /** The scaffold's placeholder slug, when the config still carries it. */
   placeholder: string | null;
   initialised: boolean;
   run: VerbRun | null;
@@ -273,13 +244,9 @@ function GithubStep({
   const [checking, setChecking] = useState(false);
   const [verdict, setVerdict] = useState<GithubTokenVerdict | null>(null);
   const [checkTrouble, setCheckTrouble] = useState<string | null>(null);
-  // The save this step asked for, as the run that was current when it asked:
-  // the next `secret set` run to exit after it is this one's.
   const [saving, setSaving] = useState<{ after: string | null } | null>(null);
   const [saveTrouble, setSaveTrouble] = useState<string | null>(null);
 
-  // A save that was refused or failed takes the verdict with it: the token has
-  // left the field, and a verdict left standing would read as saved.
   useEffect(() => {
     if (saving === null) return;
     if (trouble !== null) {
@@ -303,7 +270,6 @@ function GithubStep({
     setSaveTrouble(null);
     setSaving({ after: run?.runId ?? null });
     onStart(secretSetRequest({ install, key: GH_TOKEN_KEY, value: token.trim() }));
-    // The field empties; the verdict stays until the run says the save failed.
     setToken("");
   }
 
@@ -314,7 +280,6 @@ function GithubStep({
       return;
     }
     setChecking(true);
-    // The last verdict was about the last token; it must not stand beside this one.
     setVerdict(null);
     setCheckTrouble(null);
     setSaveTrouble(null);
@@ -508,12 +473,6 @@ function ProviderStep({
   );
 }
 
-/**
- * The App arm from the setup steps: one App for every repository under one
- * owner, created through GitHub's manifest flow (contracts/github-app.ts). On
- * a workspace it is the step; on a solo install it is the other way, under
- * the token.
- */
 function AppStep({
   workspace,
   owner,
@@ -614,7 +573,6 @@ function AppStep({
   );
 }
 
-/** The step once the App exists: what is in the .env, and the one thing left on GitHub. */
 function AppCreated({ app }: { app: GithubAppCreated }) {
   return (
     <>

@@ -1,8 +1,3 @@
-// Work-unit execution is gated to the Phoebe container. Selection logic and
-// --dry-run stay host-runnable for fast iteration; anything that mutates a
-// clone, launches an agent CLI, or pushes runs only where the container
-// marker exists (created by the Dockerfile).
-
 import { existsSync, readFileSync } from "node:fs";
 
 export const CONTAINER_MARKER_PATH = "/.phoebe-container";

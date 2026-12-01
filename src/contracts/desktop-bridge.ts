@@ -1,25 +1,3 @@
-// The **desktop bridge** — the surface the companion's preload exposes to the
-// console bundle, and the only way that bundle can tell it is running in the
-// companion rather than in a browser (#522 §4, #527 §1).
-//
-// Types only, like the rest of contracts. The preload implements it over
-// `ipcRenderer.invoke` and `ipcRenderer.on`; the renderer reads it off one
-// global. Renderer and main ship in one bundle at one version (#521 §4), so
-// there is no RPC library and no runtime schema layer between the two sides —
-// this file is the whole agreement.
-//
-// What is declared here is the companion's two arms. The local arm is the
-// installs on this machine, the environment they need, the verb runs that drive
-// them (#555) and the reads the local read loop feeds the tabs (#556); the
-// remote arm is the deployments paired over Tailscale (map #690) — one record
-// per deployment behind which `request` answers with the bearer added, and a
-// supervisor per record that feeds the tabs the same report event.
-//
-// Beside the two arms is the one thing the companion does about itself: its
-// updates (#525 §3). It is on this surface rather than inside main alone because
-// the window is where an operator learns a newer build exists and where the
-// click that fetches it happens.
-
 import type {
   BootstrapExit,
   BootstrapLine,
@@ -73,17 +51,9 @@ import type { RunExit, RunLine, VerbRun, VerbRunRequest } from "./verb-run.ts";
 
 /** What was right-clicked, as much as the menu needs to know. */
 export type ContextMenuRequest =
-  /** A field: cut, copy, paste, select all, all the OS's own. */
   | { kind: "edit"; selection: string }
-  /** Selected text anywhere else: copy. */
   | { kind: "text"; selection: string }
-  /** The console's lines: copy the selection, the line under the pointer, or every line. */
   | { kind: "console"; selection: string; line: string | null; lines: number }
-  /**
-   * An install or a tenant on the rail: open its folder, or a terminal in it.
-   * `dir` is the folder as the companion holds it, so a WSL install's is the
-   * `\wsl.localhost\…` path and main opens that inside the distro.
-   */
   | { kind: "folder"; dir: string };
 
 /**
@@ -234,12 +204,6 @@ export type DesktopBridge = {
     lines: (onLine: (line: RunLine) => void) => () => void;
     exits: (onExit: (exit: RunExit) => void) => () => void;
   };
-  /**
-   * A running install's container output, followed (container-logs.ts). One
-   * stream per install, started by the first `follow` and reused by the next;
-   * `stop` ends it. Lines and endings arrive for every followed install, tagged
-   * with the install they belong to, so a pane filters for its own.
-   */
   /**
    * The agent CLIs an install's container carries (harness.ts). A check reads
    * the Dockerfile and asks the running container; it asks the network for the

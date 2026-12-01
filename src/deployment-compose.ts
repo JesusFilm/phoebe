@@ -1,9 +1,3 @@
-// Host-side Compose deployment plumbing (#186) — discovery, env-file resolution,
-// Docker availability, and an injectable command runner. `phoebe stop` is the
-// first consumer; `phoebe start` (#187) reuses the same seam rather than
-// inventing a second one. Compose is hardcoded on purpose (#189 tracks a later
-// runtime seam once a second implementation exists).
-
 import { spawn } from "node:child_process";
 import { accessSync, constants, existsSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
@@ -134,9 +128,7 @@ export function dockerOnPath(
     try {
       access(join(dir, "docker"), constants.X_OK);
       return true;
-    } catch {
-      // try next
-    }
+    } catch {}
   }
   return false;
 }
@@ -158,7 +150,6 @@ export function noDockerMessage(command: string): string {
 export function buildComposeArgv(opts: {
   composeFile: string;
   envFile: string | null;
-  /** Overlay files, each added as a further `-f` after the compose file. */
   overlays?: readonly string[];
   args: readonly string[];
 }): string[] {
@@ -312,9 +303,7 @@ export async function runCompose(opts: {
   args: readonly string[];
   runner?: CommandRunner;
   inheritStdio?: boolean;
-  /** The `remote` block, resolved; adds its overlay and env (see {@link remoteComposeInputs}). */
   remote?: ResolvedRemote;
-  /** The environment the child runs under. Defaults to this process's. */
   env?: NodeJS.ProcessEnv;
 }): Promise<CommandResult> {
   const runner = opts.runner ?? defaultCommandRunner;

@@ -1,12 +1,3 @@
-// The origin hub: the container's private clone of the target repository.
-// It owns all local git state; work units run in worktrees off it and push
-// straight to origin. Constructed once and closed over by every operation
-// that touches the local tree.
-//
-// `git-model.ts` is the implementation; this module is the seam. The engine
-// holds one hub rather than threading repoDir, worktreesDir, and a git
-// runner through every call site.
-
 import {
   addWorktreeDetached,
   addWorktreeForExistingBranch,

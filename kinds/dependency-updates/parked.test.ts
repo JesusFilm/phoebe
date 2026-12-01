@@ -1,7 +1,3 @@
-// Parked dependency tickets (#862): reading the implementer's comments on a
-// ticket wearing `phoebe:blocked`, and lifting the label when the ticket can
-// pass with nobody acting.
-
 import { describe, expect, test } from "vite-plus/test";
 import { BLOCKED_MARKER, PHOEBE_BLOCKED_LABEL } from "../../src/blocked.ts";
 import type { MentioningIssue } from "../../src/github-client.ts";
@@ -211,8 +207,6 @@ describe("releaseParked", () => {
     expect(actions).toEqual([update(860)]);
   });
 
-  // Once the body is saved the next scan decides `leave`, which lifts nothing
-  // for a real failure. So the refresh waits until the label is off (#900).
   test("a refresh of a ticket whose label cannot be lifted waits for the next scan", () => {
     const logged: string[] = [];
     const ctx = ctxFor(
@@ -237,8 +231,6 @@ describe("releaseParked", () => {
     ]);
   });
 
-  // Saving the body with the label still on is the state #900 is about, and a
-  // failed comment read gives no way to tell whether the label should lift.
   test("a refresh of a parked ticket whose comments could not be read waits for the next scan", () => {
     const unread: ParkedIssue = { ...parked(860, []), unread: true };
     const { actions, removed, logged } = release([update(860), leave(861)], [unread]);
@@ -249,7 +241,6 @@ describe("releaseParked", () => {
         "the next scan.",
     ]);
 
-    // Left alone when nothing is to be saved, and when the ticket is not parked.
     expect(release([leave(860)], [unread]).actions).toEqual([leave(860)]);
     const free: ParkedIssue = { ...unread, blocked: false };
     expect(release([update(860)], [free]).actions).toEqual([update(860)]);

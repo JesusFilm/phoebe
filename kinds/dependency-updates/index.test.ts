@@ -1,8 +1,3 @@
-// The dependency-updates kind end to end with fake sources and the GitHub
-// stub: registration through the catalog path, the in-memory window, select's
-// respect for in-flight and quarantined refs, and a run that unions the
-// sources and files from what they found.
-
 import { describe, expect, test } from "vite-plus/test";
 import { resolveConfig, type PhoebeUserConfig } from "../../src/config-schema.ts";
 import type { MentioningIssue, MentioningPr } from "../../src/github-client.ts";
@@ -84,7 +79,6 @@ function ctxFor(github: GitHubStubOverrides, clock: Clock, logged: string[] = []
   };
 }
 
-/** Sources answering from a table; a name missing from it fails. */
 function fakeSources(answers: Partial<Record<SourceName, Candidate[]>>, asked: string[][] = []) {
   return async (_ctx: WorkKindRunCtx, names: readonly SourceName[]): Promise<SourceRun[]> => {
     asked.push([...names]);
@@ -113,10 +107,6 @@ function kindWith(
   );
 }
 
-/**
- * A GitHub that holds `issues` and `prs`, and Phoebe's comments on each issue
- * by number, and records every write.
- */
 function gitHub(
   issues: MentioningIssue[] = [],
   prs: MentioningPr[] = [],
@@ -305,12 +295,9 @@ describe("run", () => {
       filed(3, marker("c"), "closed"),
     ]);
     await kind.run({ ref: SCAN_REF, revision: "0" }, ctxFor(overrides, clock));
-    // a is left, b refreshed, c vetoed; a and b fill the cap of 2, so d and e wait.
     expect(writes).toEqual(["update #2", "comment #2"]);
   });
 
-  // #810: the agent source read this repo's container template and proposed
-  // the bootstrapper pin, which moved it without the engine ref.
   const bootstrapperPin = (workspace: string) =>
     candidate("phoebe-agent", {
       manager: "dockerfile",
@@ -373,8 +360,6 @@ describe("run", () => {
     expect(bodies.get(101)).toMatch(/^Failed in #31; filed again on its own\./);
   });
 
-  // #862, from #856's dogfood: PR #857 dropped electron, the retry #858
-  // dropped it again with no PR, and the scan after counted one failure.
   describe("a bundle whose every bump dropped", () => {
     const electron = candidate("electron", { current: "45.3.1", target: "45.3.2" });
     const jsdom = candidate("jsdom", { current: "31.0.0", target: "31.0.1" });
@@ -421,7 +406,6 @@ describe("run", () => {
         "2 candidate(s): 0 bootstrapper pin(s) left to `phoebe upgrade`, 0 override(s) skipped, " +
           "0 ignored, 0 not yet mature, 1 failed 2 times; 1 bundle(s).",
       );
-      // jsdom's retry is left; electron is no longer planned, so #858 stays parked.
       expect(writes).toEqual([]);
     });
 

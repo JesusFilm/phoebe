@@ -1,8 +1,3 @@
-// The git half of the `skill-updates` kind (#877): reading an upstream skill
-// source with plain git and the container's own credentials, rather than
-// through the `skills` CLI (ADR 0004). Everything here is a `git` child
-// process; nothing reaches skills.sh.
-
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, posix } from "node:path";
@@ -15,7 +10,6 @@ export function git(args: readonly string[], cwd?: string): string {
   return execFileSync("git", [...args], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    // A source the credentials cannot read fails at once rather than waiting on a prompt.
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     timeout: GIT_TIMEOUT_MS,
     ...(cwd !== undefined ? { cwd } : {}),

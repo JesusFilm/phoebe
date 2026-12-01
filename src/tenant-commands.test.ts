@@ -1,6 +1,3 @@
-// Multi-tenant lifecycle command tests (#95/#169): list / purge against temp
-// config + data trees.
-
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,11 +25,6 @@ afterEach(() => {
   rmSync(dataBase, { recursive: true, force: true });
 });
 
-/**
- * Run `fn` with a deployment App key in the ambient env. `list` reads the App
- * id from its own process env, and its presence is what lets an absent tenant
- * `GH_TOKEN` resolve to the `app` arm rather than a pat-arm shortfall.
- */
 async function withAppKey<T>(fn: () => T | Promise<T>): Promise<T> {
   const previous = process.env["GH_APP_ID"];
   process.env["GH_APP_ID"] = "123456";
@@ -44,7 +36,6 @@ async function withAppKey<T>(fn: () => T | Promise<T>): Promise<T> {
   }
 }
 
-/** A tenant config the engine will actually resolve — five required fields. */
 function tenantConfigSource(slug: string, pipelines = PIPELINES_SOURCE): string {
   return (
     `export default {\n` +
@@ -61,7 +52,6 @@ function tenantConfigSource(slug: string, pipelines = PIPELINES_SOURCE): string 
 const PIPELINES_SOURCE =
   "  pipelines: { work: { concurrency: 2 }, intake: { disabled: true, pollIntervalMs: 15000 } },\n";
 
-/** Write one pipeline's snapshot under `state/<pipeline>/`. */
 function writeSnapshot(dir: string, snapshot: Record<string, unknown>): void {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "status.json"), JSON.stringify(snapshot));
@@ -77,12 +67,9 @@ describe("parseSlug / defaultRepoUrl / slugFromRemoteUrl", () => {
     }
   });
   test("rejects `.`/`..` path segments (no traversal out of the data base)", () => {
-    // These match the char class but would escape the tenant tree / data base
-    // once joined into a path (purgeTenant → rmSync). Must be refused.
     for (const bad of ["../x", "x/..", "../..", "./x", "x/.", "."]) {
       expect(() => parseSlug(bad)).toThrow(/Invalid repo slug/);
     }
-    // A dot *inside* a segment is still fine — real repo names have them.
     expect(parseSlug("acme/foo.js")).toEqual({ owner: "acme", repo: "foo.js" });
   });
   test("derives the GitHub HTTPS url", () => {
@@ -131,7 +118,7 @@ describe("renderTenantConfig", () => {
     });
     expect(src).toContain('repoSlug: "acme/widget"');
     expect(src).toContain('installCommand: "pnpm i"');
-    expect(src).not.toMatch(/\bengine\s*:/); // no engine field — engine source is shared
+    expect(src).not.toMatch(/\bengine\s*:/);
   });
 
   test("names claude by default, or the provider it is given (#869)", () => {
@@ -218,8 +205,6 @@ describe("listTenants", () => {
     writeFileSync(join(child, ".phoebe", ".env"), "GH_TOKEN=x\n");
     const asked: string[] = [];
 
-    // No slug or configDir seam: both are read off the two files on disk, the
-    // way `phoebe list` reads them outside a test.
     const { listings } = await listTenants({
       configDir,
       dataBase,
@@ -243,9 +228,6 @@ describe("listTenants", () => {
   });
 
   test("workspace walk mode lists valid + held children with observational reasons", async () => {
-    // Root declares workspace mode (#83); children live as siblings of the root
-    // config. Valid child has status + .env; env-less is
-    // config-ok without secrets; broken fails loadRepoSlug → held row.
     writeFileSync(
       join(configDir, "phoebe.config.ts"),
       `export default { workspace: { depth: 1 }, engine: { source: "local" } };\n`,
@@ -257,7 +239,6 @@ describe("listTenants", () => {
     writeFileSync(join(configDir, "envless", "phoebe.config.ts"), "export default {};\n");
     writeFileSync(join(configDir, "broken", "phoebe.config.ts"), "export default {};\n");
     writeFileSync(join(configDir, "valid", ".env"), "GH_TOKEN=x\n");
-    // The `work` pipeline's snapshot is the one `phoebe list` reads (#418).
     const stateDir = join(dataBase, "acme", "valid", "state", "work");
     mkdirSync(stateDir, { recursive: true });
     writeFileSync(
@@ -265,8 +246,6 @@ describe("listTenants", () => {
       JSON.stringify({
         tenant: "acme/valid",
         pipeline: "work",
-        // Deliberately the pre-#422 single-unit shape: the snapshot outlives the
-        // engine that wrote it, so `phoebe list` has to read one back.
         currentUnit: { kind: "issues", id: "9" },
       }),
     );
@@ -305,10 +284,7 @@ describe("listTenants", () => {
       configValid: true,
       envPresent: false,
       retainedData: false,
-      // Enumerated but never run: the pipeline exists, its snapshot does not.
       pipelines: [{ name: "work", source: "enumerated", state: "no status" }],
-      // No `.env` and no deployment App key: nothing can mint, so an absent
-      // token is a pat-arm shortfall rather than a healthy app-arm tenant.
       arm: "pat",
     });
     expect(listings.find((l) => l.path === "broken")).toMatchObject({
@@ -318,7 +294,6 @@ describe("listTenants", () => {
       configValid: false,
       envPresent: false,
       retainedData: false,
-      // Held and nothing on disk: no pipeline set to enumerate, no snapshots to show.
       pipelines: [],
     });
   });
@@ -424,8 +399,6 @@ describe("listTenants", () => {
       envPresent: true,
       retainedData: true,
     });
-    // Held: the lines come off disk, since the config discovery could not read
-    // is exactly the one the pipeline set would have to come from.
     expect(listings[0]?.pipelines).toMatchObject([
       { name: "work", source: "disk", state: "working", concurrency: null },
     ]);
@@ -501,7 +474,6 @@ describe("listTenants", () => {
   });
 
   test("arm column: an explicit token stays pat while the rest of the fleet is app", async () => {
-    // A deployment App key is what makes an absent tenant token mean "app".
     await withAppKey(async () => {
       writeFileSync(
         join(configDir, "phoebe.config.ts"),
@@ -512,7 +484,6 @@ describe("listTenants", () => {
       writeFileSync(join(configDir, "with-pat", "phoebe.config.ts"), "export default {};\n");
       writeFileSync(join(configDir, "with-app", "phoebe.config.ts"), "export default {};\n");
       writeFileSync(join(configDir, "with-pat", ".env"), "GH_TOKEN=ghs_abc\n");
-      // with-app has no .env (app arm — no per-tenant token needed)
 
       const { listings } = await listTenants({
         configDir,
@@ -567,8 +538,6 @@ describe("listTenants", () => {
   });
 
   test("pipeline lines come from the real in-process enumeration (#427)", async () => {
-    // No `loadPipelines` seam: this is the enumerator the supervisor spawns
-    // from, run in `list`'s own process against a config on disk.
     writeFileSync(
       join(configDir, "phoebe.config.ts"),
       `export default { workspace: { tenants: ["multi"] } };\n`,
@@ -592,9 +561,7 @@ describe("listTenants", () => {
       currentUnits: [],
       waitingForSlot: true,
     });
-    // A pipeline the config no longer declares — the pipeline analogue of undeclared.
     mkdirSync(join(dataBase, "acme", "multi", "state", "old"), { recursive: true });
-    // Not a pipeline: the tenant's clone lock lives in the same directory.
     mkdirSync(join(dataBase, "acme", "multi", "state", "clone.lock"), { recursive: true });
 
     const { listings } = await listTenants({ configDir, dataBase });
@@ -644,7 +611,6 @@ describe("listTenants", () => {
         currentUnits: [],
       });
     }
-    // A directory with no snapshot in it is not evidence of anything.
     mkdirSync(join(dataBase, "acme", "stuck", "state", "empty"), { recursive: true });
 
     const { listings } = await listTenants({
@@ -726,7 +692,6 @@ describe("enumerateWorkspaceTenants", () => {
 });
 
 describe("purgeTenant", () => {
-  /** A workspace root declaring `child/` as its one tenant, with data retained. */
   function writeWorkspaceWithChild(): void {
     writeFileSync(
       join(configDir, "phoebe.config.ts"),
@@ -739,7 +704,6 @@ describe("purgeTenant", () => {
 
   test("wipes retained data once no config claims the slug", async () => {
     writeWorkspaceWithChild();
-    // The operator unregistered and deleted the child; only its data remains.
     rmSync(join(configDir, "child"), { recursive: true, force: true });
     writeFileSync(join(configDir, "phoebe.config.ts"), `export default { workspace: {} };\n`);
 
@@ -775,7 +739,6 @@ describe("purgeTenant", () => {
 
   test("refuses while a *held* child still claims the slug (it may still be running)", async () => {
     writeWorkspaceWithChild();
-    // Origin mismatch → discovery holds the dir but recovers its slug (#140).
     await expect(
       purgeTenant({
         configDir,

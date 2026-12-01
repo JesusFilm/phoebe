@@ -1,34 +1,3 @@
-// How the supervisor learns a tenant's pipelines (#401/#417), and the vocabulary it
-// supervises them with (#420).
-//
-// The bootstrapper spawns one engine child per (tenant × pipeline), so it needs
-// pipeline names — and it gets them by asking the materialized engine checkout
-// (`<entry> pipelines --config <tenant config>`) rather than by reading the
-// `pipelines` block itself. The rest of the config stays the engine's business,
-// exactly as `engine-source.ts` keeps the bootstrapper's interest in a config
-// down to one field.
-//
-// Two questions, deliberately separate, because confusing them would spawn a
-// `work` pipeline against a config already known to be broken:
-//
-//   - **Capability** is a property of the engine. Probed once per
-//     materialization; an old checkout with no `pipelines` subcommand means
-//     every tenant runs one implicit `work` pipeline and enumeration never runs at
-//     all — byte-for-byte today's behaviour, so an existing deployment migrates
-//     as a no-op.
-//   - **Validity** is a property of the tenant. A failed enumeration is that
-//     tenant's fault: it is thrown as {@link PipelineEnumerationError} for the
-//     caller to hold on, never a fleet-wide one.
-//
-// Enumeration spawns a Node process, so it runs only when the tenant config's
-// stat fingerprint moves — the same cheap trigger the engine-source confirm
-// already uses (#138). Steady state stays stat-only.
-//
-// The supervised unit is a pipeline, not a tenant: {@link SupervisedPipeline} names one
-// `(tenant × pipeline)` cell, {@link pipelineId} keys it, and {@link diffPipelines} says
-// what moved between two polls. The loop that acts on that is
-// bootstrap/supervise-fleet.ts.
-
 import { spawnSync } from "node:child_process";
 
 import type { DiscoveredTenant } from "./tenants.ts";
@@ -177,7 +146,6 @@ export function diagnosis(result: EngineCommandResult): string {
   return stdout.length > 0 ? stdout.split("\n").slice(-1).join(" ") : `exit ${result.status}`;
 }
 
-/** Read one pipeline off the parsed JSON, rejecting anything the wrong shape. */
 function parsePipeline(value: unknown): Pipeline {
   if (value === null || typeof value !== "object") {
     throw new PipelineEnumerationError(
@@ -186,9 +154,6 @@ function parsePipeline(value: unknown): Pipeline {
   }
   const pipeline = value as Record<string, unknown>;
   const { name, disabled, priority, concurrency, needsClone, env, kinds, fingerprint } = pipeline;
-  // `spend` and `tenantSpend` are additive too (#990), and read leniently: the
-  // engine validated the block, and a limit the supervisor cannot read is one it
-  // does not enforce rather than a reason to hold the tenant.
   const spend = readSpendField(pipeline["spend"]);
   const tenantSpend = readSpendField(pipeline["tenantSpend"]);
   if (
@@ -201,14 +166,9 @@ function parsePipeline(value: unknown): Pipeline {
   ) {
     throw new PipelineEnumerationError(`malformed pipeline ${JSON.stringify(value)}`);
   }
-  // `env` is additive (#425): an engine old enough to enumerate but too old to
-  // declare keys reports none, and no pipeline loses anything. Present, it must be
-  // key names — a malformed one would scrub by accident.
   if (env !== undefined && (!Array.isArray(env) || env.some((key) => typeof key !== "string"))) {
     throw new PipelineEnumerationError(`pipeline ${name} declared a malformed \`env\``);
   }
-  // `kinds` is additive too (#937): absent, the pipeline runs nothing a manual run
-  // could reach, which is true of every engine from before it.
   if (
     kinds !== undefined &&
     (!Array.isArray(kinds) || kinds.some((kind) => typeof kind !== "string"))
@@ -240,8 +200,6 @@ function parsePipelines(payload: unknown): Pipeline[] {
     );
   }
   if (declared.length === 0) {
-    // Every tenant has at least the reserved `work` pipeline, so an empty list is
-    // not "this tenant runs nothing" — it is an answer that did not arrive.
     throw new PipelineEnumerationError("the engine enumerated zero pipelines");
   }
   return declared.map(parsePipeline);

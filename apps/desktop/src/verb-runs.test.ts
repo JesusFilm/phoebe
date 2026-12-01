@@ -1,5 +1,3 @@
-// The rules a verb run holds to, with no verb and no Docker anywhere near it.
-
 import { describe, expect, test } from "vite-plus/test";
 import { MAX_RUN_LINES, type RunExit, type RunLine } from "phoebe-agent/contracts";
 import { BridgeRefusal } from "./channels.ts";
@@ -8,7 +6,6 @@ import { createVerbRuns, type Dispatch, type Killable, type VerbRuns } from "./v
 const AT = new Date("2026-09-18T09:00:00.000Z");
 const STOPPED = { verb: "stop" as const, outcome: { kind: "stopped" as const } };
 
-/** A run harness: the registry plus what it emitted. */
 function harness(dispatch: Dispatch): {
   runs: VerbRuns;
   lines: RunLine[];
@@ -25,10 +22,8 @@ function harness(dispatch: Dispatch): {
   return { runs, lines, exits };
 }
 
-/** A dispatch that never finishes, so the run stays in flight. */
 const forever: Dispatch = () => new Promise(() => {});
 
-/** Yield to the microtask queue, which is where a settled dispatch lands. */
 function settle(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -49,8 +44,6 @@ describe("starting a run", () => {
   });
 
   test("refuses a second run on a busy install, rather than queueing it", () => {
-    // A queue lets an operator stack `stop` behind `start` and watch the wrong
-    // one win, minutes later (#527 §2).
     const { runs } = harness(forever);
     runs.start({ install: "/repos/one", verb: "start" });
 
@@ -130,7 +123,6 @@ describe("lines", () => {
 
     const buffered = runs.current("/repos/one")!.lines;
     expect(buffered).toHaveLength(MAX_RUN_LINES);
-    // The tail is what the tab shows, so the oldest are the ones that go.
     expect(buffered[buffered.length - 1]!.line).toBe(`line ${MAX_RUN_LINES + 49}`);
   });
 });
@@ -232,8 +224,6 @@ describe("a secret value is a run argument and nothing else (#527 §7)", () => {
 
     runs.start({ install: "/repos/one", verb: "secret set", key: "GH_TOKEN", value: SECRET });
 
-    // The record is what `runs.current` hands a renderer on reload, and what the
-    // buffer keeps for the life of the process. The value belongs to neither.
     expect(JSON.stringify(runs.current("/repos/one"))).not.toContain(SECRET);
   });
 
@@ -251,8 +241,6 @@ describe("a secret value is a run argument and nothing else (#527 §7)", () => {
   });
 
   test("a dispatch that throws puts its message in the buffer, and it is not the value", async () => {
-    // The writers' own failures name the key; this pins the registry's half —
-    // whatever a write throws is what lands, so a writer must never throw a value.
     const { runs, lines } = harness(() => Promise.reject(new Error("GH_TOKEN was not written")));
 
     runs.start({ install: "/repos/one", verb: "secret set", key: "GH_TOKEN", value: SECRET });

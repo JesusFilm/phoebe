@@ -1,8 +1,3 @@
-// Fleet supervision tests (#58/#59): one child per tenant, hot add/remove/change,
-// shared-engine relaunch-all, stop-drains-all, and per-tenant respawn of a child
-// that died on its own — all driven through injected fakes (scripted children, a
-// gated clock, a stop latch), no processes or real timers.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { EngineExit, LaunchedEngine, WatchState } from "./reconcile.ts";
 import type { DiscoveredTenant, TenantSample } from "./tenants.ts";
@@ -51,8 +46,6 @@ function fakeChild(): { child: FleetChild; kills: string[]; exit: (e?: EngineExi
   });
   return {
     kills,
-    // A drained child exits promptly on SIGTERM (its graceful drain), so
-    // `kill` settles `exited` too — otherwise `drainAll` would await forever.
     child: {
       kill: (signal) => {
         kills.push(signal);
@@ -64,8 +57,6 @@ function fakeChild(): { child: FleetChild; kills: string[]; exit: (e?: EngineExi
   };
 }
 
-// A child that ignores SIGTERM — its work unit never finishes — so `exited`
-// only settles once it is SIGKILLed. Exercises the drain escalation (#79).
 function stubbornChild(): { child: FleetChild; kills: string[] } {
   const kills: string[] = [];
   let settle!: (e: EngineExit) => void;
@@ -84,8 +75,6 @@ function stubbornChild(): { child: FleetChild; kills: string[] } {
   };
 }
 
-// A gated cancelable timer standing in for the drain grace: nothing fires until
-// `fireAll`, and a canceled timer stays quiet — so a test drives the escalation.
 function gatedTimers(): { make: DrainTimer; fireAll: () => void; canceledCount: () => number } {
   const pending: Array<{ resolve: () => void; canceled: boolean }> = [];
   return {
@@ -139,10 +128,6 @@ function harness(initial: TenantSample[]) {
   let nudge: () => void = () => {};
   const discoverErrors: unknown[] = [];
 
-  // A (re)materialized engine is checked out at the *current* tracked ref, so
-  // its sha matches the ref at launch time — exactly what real materialization
-  // does. (A hard-coded sha would make detectChange fire forever after a ref
-  // move: sample.remoteSha would never equal the launched sha.)
   const engine = (): LaunchedEngine => ({
     entry: "/data/engine/src/cli.ts",
     sha: engineState.remoteSha,
@@ -234,14 +219,11 @@ describe("superviseFleet", () => {
     await settle();
     expect(h.spawned).toHaveLength(1);
 
-    // A config edit's write: the file moved, and the writer nudges rather than
-    // leaving the fleet a poll interval behind its own config.
     h.setTenants([sample("acme/widget", "fp2")]);
     h.nudge();
     await settle();
     expect(h.spawned).toHaveLength(2);
 
-    // Re-armed: the next nudge works too, without a tick in between.
     h.setTenants([sample("acme/widget", "fp3")]);
     h.nudge();
     await settle();
@@ -279,10 +261,9 @@ describe("superviseFleet", () => {
     h.setTenants([sample("acme/widget", "fp2"), sample("acme/gadget", "fp1")]);
     h.tick();
     await settle();
-    expect(widget.fake.kills).toContain("SIGTERM"); // old child drained
-    // A fresh widget child was spawned (2 initial + 1 relaunch = 3).
+    expect(widget.fake.kills).toContain("SIGTERM");
     expect(h.spawned.filter((s) => s.slug === "acme/widget")).toHaveLength(2);
-    expect(h.spawned.filter((s) => s.slug === "acme/gadget")).toHaveLength(1); // untouched
+    expect(h.spawned.filter((s) => s.slug === "acme/gadget")).toHaveLength(1);
   });
 
   test("a shared-engine ref move drains and respawns the whole fleet", async () => {
@@ -294,8 +275,8 @@ describe("superviseFleet", () => {
     h.tick();
     await settle();
     for (const s of initial) expect(s.fake.kills).toContain("SIGTERM");
-    expect(h.launches).toBe(2); // re-materialized once
-    expect(h.spawned).toHaveLength(4); // 2 initial + 2 respawned
+    expect(h.launches).toBe(2);
+    expect(h.spawned).toHaveLength(4);
   });
 
   test("a root config edit that does not move the engine source does not drain the fleet", async () => {
@@ -348,15 +329,12 @@ describe("superviseFleet", () => {
     await settle();
     const initial = [...h.spawned];
 
-    // A transient `repos/` read error (EACCES/EMFILE) → discover throws. The
-    // supervisor must treat it as unknown state, not "every tenant removed".
     h.setThrowOnDiscover(true);
     h.tick();
     await settle();
-    for (const s of initial) expect(s.fake.kills).toEqual([]); // nobody drained
+    for (const s of initial) expect(s.fake.kills).toEqual([]);
     expect(h.discoverErrors).toHaveLength(1);
 
-    // Recovers on the next good poll — no respawn churn (fleet was never torn down).
     h.setThrowOnDiscover(false);
     h.tick();
     await settle();
@@ -452,7 +430,6 @@ describe("superviseFleet", () => {
     expect(spawned).toHaveLength(2);
     const gadgetDir = tenant("acme/gadget").id;
 
-    // Mid-rewrite: gadget disappears from samples but is marked held.
     samples = [sample("acme/widget", "fp1")];
     hold = [gadgetDir];
     clock.tick();
@@ -460,7 +437,6 @@ describe("superviseFleet", () => {
     const gadget = spawned.find((s) => s.slug === "acme/gadget")!;
     expect(gadget.fake.kills).toEqual([]);
 
-    // Dir genuinely gone → drain.
     hold = [];
     clock.tick();
     await settle();
@@ -477,9 +453,9 @@ describe("superviseFleet", () => {
     await settle();
     const first = h.spawned[0]!;
 
-    first.fake.exit({ code: 1, signal: null }); // crash
+    first.fake.exit({ code: 1, signal: null });
     await settle();
-    h.tick(); // release the respawn backoff wait
+    h.tick();
     await settle();
     expect(h.spawned.filter((s) => s.slug === "acme/widget")).toHaveLength(2);
   });
@@ -490,7 +466,6 @@ describe("superviseFleet", () => {
     const all = [...h.spawned];
 
     h.requestStop();
-    // The drained children must settle their exits so drainAll resolves.
     for (const s of all) s.fake.exit();
     const exit = await h.result;
     expect(exit).toEqual({ code: 0, signal: null });
@@ -530,19 +505,15 @@ describe("superviseFleet", () => {
     await settle();
     expect(stubborn.kills).toEqual([]);
 
-    // Container stop → drainAll → drain sends SIGTERM, which this child ignores.
     stopRequested = true;
     clock.tick();
     await settle();
-    expect(stubborn.kills).toEqual(["SIGTERM"]); // still waiting on the grace
+    expect(stubborn.kills).toEqual(["SIGTERM"]);
 
-    // The grace elapses → escalate to SIGKILL, which brings it down and lets
-    // drain (and drainAll, and the supervisor) complete.
     timers.fireAll();
     const exit = await result;
     expect(exit).toEqual({ code: 0, signal: null });
     expect(stubborn.kills).toEqual(["SIGTERM", "SIGKILL"]);
-    // onReap still fires after the kill, and reaps by pipeline id (#420).
     expect(reaped).toEqual([pipelineId(tenant("acme/widget").id, "work")]);
   });
 
@@ -581,20 +552,12 @@ describe("superviseFleet", () => {
     await settle();
     stopRequested = true;
     clock.tick();
-    // A well-behaved child settles its exit on SIGTERM (fakeChild does).
     const exit = await result;
     expect(exit).toEqual({ code: 0, signal: null });
-    expect(spawned[0]!.kills).toEqual(["SIGTERM"]); // no SIGKILL
-    expect(timers.canceledCount()).toBe(1); // grace timer was canceled, not left pending
+    expect(spawned[0]!.kills).toEqual(["SIGTERM"]);
+    expect(timers.canceledCount()).toBe(1);
   });
 });
-
-// --- solo, as a one-tenant fleet (#416) --------------------------------------
-// Solo used to have its own single-child loop. These are the behaviours that
-// loop guaranteed, now asserted against `superviseFleet` driving one pipeline with
-// the arm's exit policy injected: the engine's exit is the container's, a fast
-// crash re-materializes the engine so the crash-loop fallback can land, and the
-// tenant axis stays inert because the root config *is* the engine's config.
 
 const SOLO_TENANT: DiscoveredTenant = {
   id: "/etc/phoebe",
@@ -608,11 +571,6 @@ const SOLO_TENANT: DiscoveredTenant = {
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
 
-/**
- * A child only the test settles — unlike `fakeChild`, `SIGTERM` does not end it.
- * That is what makes a drain genuinely awaited, so a test can drive what lands
- * between "we asked it to stop" and "it is gone".
- */
 function scriptedChild(): {
   child: FleetChild;
   kills: string[];
@@ -635,7 +593,6 @@ function scriptedChild(): {
   };
 }
 
-/** A drain grace that never expires — every drain here ends on the child's exit. */
 const patientDrainTimer: DrainTimer = () => ({
   expired: new Promise<void>(() => {}),
   cancel: () => {},
@@ -668,8 +625,6 @@ function soloHarness(
     crashBackoffMs: 500,
     now: () => clockMs,
     drainTimer: patientDrainTimer,
-    // The root is the one tenant, and its fingerprint is a constant: a config
-    // edit is the engine axis's business, never the tenant axis's.
     discover: () => [{ tenant: SOLO_TENANT, fingerprint: "solo" }],
     launch: async () => {
       const n = attempt++;
@@ -715,7 +670,6 @@ function soloHarness(
     runs,
     ticks,
     tick: clock.tick,
-    /** Move the injected clock forward, so run durations are asserted exactly. */
     advance: (ms: number) => {
       clockMs += ms;
     },
@@ -766,7 +720,6 @@ describe("superviseFleet — solo's one pipeline", () => {
     h.tick();
     await settle();
 
-    // Drained, not killed outright — and nothing new starts until it is gone.
     expect(h.relaunches).toEqual(["config"]);
     expect(h.children[0]?.kills).toEqual(["SIGTERM"]);
     expect(h.entries).toHaveLength(1);
@@ -819,7 +772,6 @@ describe("superviseFleet — solo's one pipeline", () => {
     expect(h.relaunches).toEqual(["ref"]);
     expect(h.entries).toHaveLength(2);
 
-    // The relaunched engine is on the new commit, so the watch goes quiet again.
     h.tick();
     await settle();
     expect(h.entries).toHaveLength(2);
@@ -834,8 +786,6 @@ describe("superviseFleet — solo's one pipeline", () => {
     const h = soloHarness();
     await settle();
 
-    // A container SIGTERM: the engine is already draining via the forwarded
-    // signal, so the loop must wait it out rather than start anything new.
     h.requestStop();
     await settle();
     expect(h.entries).toHaveLength(1);
@@ -855,7 +805,6 @@ describe("superviseFleet — solo's one pipeline", () => {
     await settle();
     expect(h.children[0]?.kills).toEqual(["SIGTERM"]);
 
-    // The container goes down while the engine is finishing its unit.
     h.requestStop();
     h.children[0]?.exit({ code: 0, signal: null });
 
@@ -864,11 +813,6 @@ describe("superviseFleet — solo's one pipeline", () => {
   });
 
   test("a relaunch that cannot resolve the engine retries instead of exiting", async () => {
-    // The engine has already drained, so a transient failure here must not take
-    // the container down with it — poll again and try to bring it back.
-    // Two failures, because the drained child's exit wakes the loop once more
-    // straight away: the fleet retries immediately, then falls back to the poll
-    // cadence. Both attempts have to fail for "nothing is running" to hold.
     const h = soloHarness({
       launch: async (attempt) => {
         if (attempt === 1 || attempt === 2) throw new Error("network is down");
@@ -892,7 +836,6 @@ describe("superviseFleet — solo's one pipeline", () => {
     h.children[0]?.exit();
     await settle();
 
-    // Both attempts threw; nothing new is running yet — and boot is still up.
     expect(h.entries).toHaveLength(1);
 
     h.tick();
@@ -916,8 +859,6 @@ describe("superviseFleet — solo's one pipeline", () => {
   });
 
   test("every finished run is reported, with what it exited as and how long it lived", async () => {
-    // The crash-loop guard is only as good as this hook: it is where boot learns
-    // that a commit ran healthily (or died on startup).
     const h = soloHarness();
     await settle();
 
@@ -930,13 +871,10 @@ describe("superviseFleet — solo's one pipeline", () => {
     expect(h.runs[0]?.exit).toEqual({ code: 7, signal: null });
     expect(h.runs[0]?.elapsedMs).toBe(1_500);
     expect(h.runs[0]?.engine.sha).toBe(SHA_A);
-    // The engine went of its own accord — this exit is evidence about the commit.
     expect(h.runs[0]?.requestedStop).toBe(false);
   });
 
   test("a run boot ended is flagged as such, however it ended", async () => {
-    // The guard must be able to tell "this commit died" from "we stopped it":
-    // crediting or blaming a run boot cut short would corrupt the record.
     const h = soloHarness();
     await settle();
 
@@ -956,7 +894,6 @@ describe("superviseFleet — solo's one pipeline", () => {
   });
 
   test("each poll reports how long the engine has been up", async () => {
-    // How a commit that never exits still gets banked as last-good.
     const h = soloHarness();
     await settle();
     expect(h.ticks).toEqual([]);
@@ -977,8 +914,6 @@ describe("superviseFleet — solo's one pipeline", () => {
   });
 
   test("a run drained for a reconcile is reported too, and the next run times itself", async () => {
-    // A long, healthy run that ends in a config-change drain is exactly what
-    // should be remembered as last-good — so it has to reach the hook as well.
     const h = soloHarness();
     await settle();
 
@@ -1015,14 +950,11 @@ describe("superviseFleet — solo's one pipeline", () => {
     h.children[0]?.exit({ code: 1, signal: null });
     await settle();
 
-    // Backed off first — a commit that dies instantly must not spin the loop.
     expect(h.entries).toHaveLength(1);
     expect(seen[0]?.elapsedMs).toBe(300);
 
     h.tick();
     await settle();
-    // A fresh `launch`, not a bare respawn: the fallback to a last-good commit
-    // only takes effect through re-materializing the engine.
     expect(h.entries).toEqual(["/engine/0/src/cli.ts", "/engine/1/src/cli.ts"]);
 
     h.requestStop();
@@ -1040,15 +972,11 @@ describe("superviseFleet — solo's one pipeline", () => {
     h.requestStop();
     await settle();
 
-    // The crash is still what the container exits with — a shutdown mid-backoff
-    // should not launder a failing engine into a clean stop.
     expect(h.entries).toHaveLength(1);
     expect(await h.result).toEqual({ code: 1, signal: null });
   });
 
   test("a stop and a crash arriving together propagates the crash, not a relaunch", async () => {
-    // The container is going down; the engine's exit is the container's exit,
-    // whatever the guard would have preferred.
     const h = soloHarness({ decide: () => "relaunch" });
     await settle();
 
@@ -1061,7 +989,6 @@ describe("superviseFleet — solo's one pipeline", () => {
   });
 });
 
-/** One enumerated pipeline, with only the two fields the supervisor diffs on varied. */
 function declaredPipeline(
   name: string,
   fingerprint: string | null,
@@ -1082,17 +1009,10 @@ function declaredPipeline(
   };
 }
 
-/** Where a slug's tenant keeps its config — the key the enumerator is asked by. */
 function configOf(slug: string): string {
   return tenant(slug).configPath;
 }
 
-/**
- * A fleet whose pipelines come from a fake engine (#417's `PipelineEnumerator` contract),
- * so the matrix can be moved a pipeline at a time: `setPipelines` re-answers enumeration,
- * `setSamples` moves a tenant's fingerprint, and an `Error` in the pipeline table is
- * an enumeration that throws.
- */
 function matrixHarness(
   options: {
     samples?: TenantSample[];
@@ -1103,12 +1023,7 @@ function matrixHarness(
       pipeline: SupervisedPipeline,
       enumerated: string | null,
     ) => string | null;
-    /** How the checkout's stale-state sweeper (#426) behaves, if it has one. */
     sweep?: "ok" | "fail" | "absent";
-    /**
-     * Spawn children only the test settles, under a grace that never expires, so
-     * a drain can be observed while it is still in flight.
-     */
     scripted?: boolean;
   } = {},
 ) {
@@ -1122,8 +1037,6 @@ function matrixHarness(
   let pipelines: Record<string, Pipeline[] | Error> = options.pipelines ?? {};
   const spawned: Array<{ pipeline: SupervisedPipeline; fake: ReturnType<typeof fakeChild> }> = [];
   const rowErrors: Array<{ tenantId: string; error: unknown }> = [];
-  // One ordered log of everything the loop did, so "before any pipeline spawns" and
-  // "after the removed pipelines drained" are assertions rather than hopes.
   const events: string[] = [];
   const sweeps: Array<{ tenantId: string; trigger: string }> = [];
   const sweepErrors: Array<{ tenantId: string; trigger: string }> = [];
@@ -1132,8 +1045,6 @@ function matrixHarness(
   let enumerations = 0;
   let stopRequested = false;
 
-  // One enumerator per materialization, cache and all — the whole point of
-  // hanging it off `LaunchedEngine` is that an upgrade starts a fresh one.
   const enumerator = (): PipelineEnumerator => {
     const cache = new Map<string, { fingerprint: string; pipelines: readonly Pipeline[] }>();
     return {
@@ -1247,7 +1158,6 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
       `${WIDGET_ID}#work`,
       `${WIDGET_ID}#intake`,
     ]);
-    // Enumerated pipelines carry the `--pipeline` flag their child is spawned with.
     expect(h.spawned.every((s) => s.pipeline.enumerated)).toBe(true);
   });
 
@@ -1256,8 +1166,6 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
     await settle();
     const work = h.named("work")[0]!;
 
-    // `intake.pollIntervalMs` moved: the tenant's stat fingerprint follows, but
-    // only intake's own digest does.
     h.setPipelines({
       [WIDGET]: [declaredPipeline("work", "w1"), declaredPipeline("intake", "i2")],
     });
@@ -1275,8 +1183,6 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
     await settle();
     const initial = [...h.spawned];
 
-    // `gitIdentity` moved: the pipeline digests deliberately exclude tenant-wide
-    // fields, so nothing but the tenant fingerprint has anything to say.
     h.setSamples([sample("acme/widget", "fp2")]);
     h.tick();
     await settle();
@@ -1298,7 +1204,6 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
     await settle();
 
     expect(intake.fake.kills).toContain("SIGTERM");
-    // Running, not relaunched: the vanished pipeline already accounts for the move.
     expect(work.fake.kills).toEqual([]);
     expect(h.spawned).toHaveLength(2);
   });
@@ -1315,14 +1220,11 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
     for (const s of initial) expect(s.fake.kills).toEqual([]);
     expect(h.rowErrors.map((e) => e.tenantId)).toEqual([WIDGET_ID]);
 
-    // Still broken next poll: said again, still nothing drained.
     h.tick();
     await settle();
     expect(h.rowErrors).toHaveLength(2);
     for (const s of initial) expect(s.fake.kills).toEqual([]);
 
-    // Fixed. The held tenant never moved its watermark on, so the edit that
-    // could not be read is still pending and fans out to both pipelines.
     h.setPipelines(TWO_PIPELINES);
     h.tick();
     await settle();
@@ -1350,8 +1252,6 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
     await settle();
     expect(h.enumerations).toBe(1);
 
-    // The new commit understands a pipeline the old one never reported, under a
-    // tenant fingerprint that has not moved at all.
     h.setPipelines(TWO_PIPELINES);
     h.moveEngineRef(SHA_B);
     h.tick();
@@ -1367,10 +1267,8 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
 
     h.named("work")[0]!.fake.exit({ code: 1, signal: null });
     await settle();
-    // The exit policy was never asked — intake is still up, so the death is not
-    // universal and the pipeline is simply reaped and respawned.
     expect(h.runs.at(-1)?.everyPipelineCrashLooping).toBe(false);
-    h.tick(); // release the respawn backoff
+    h.tick();
     await settle();
     expect(h.named("work")).toHaveLength(2);
   });
@@ -1387,9 +1285,6 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
   });
 
   test("a pipeline still crash-looping between respawns keeps counting", async () => {
-    // The two pipelines never die in the same instant, so a mark that reset on
-    // respawn would let them alternate forever and the container would hang on
-    // a fleet that is entirely broken.
     const h = matrixHarness({ pipelines: TWO_PIPELINES, decide: () => "exit" });
     await settle();
 
@@ -1407,8 +1302,6 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
     const h = matrixHarness({ pipelines: TWO_PIPELINES });
     await settle();
 
-    // The broker must be sized and ordered before anything can ask it for a
-    // slot, so the announcement leads the spawn.
     expect(h.matrices[0]).toBeDefined();
     expect(h.matrices[0]!.reshaped).toBe(true);
     expect(h.matrices[0]!.pipelines.map((pipeline) => pipeline.id)).toEqual([
@@ -1426,7 +1319,6 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
     const last = h.matrices[h.matrices.length - 1]!;
     expect(last.reshaped).toBe(false);
     expect(last.pipelines).toHaveLength(2);
-    // Nothing was reshaped, so nothing was drained either.
     for (const s of h.spawned) expect(s.fake.kills).toEqual([]);
   });
 
@@ -1435,9 +1327,6 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
     await settle();
     const initial = [...h.spawned];
 
-    // `priority` is outside the pipeline fingerprint, so a bump moves the tenant's
-    // stat fingerprint and nothing else. The pipeline must not relaunch for it —
-    // and the move must not be read as a tenant-wide change either.
     h.setPipelines({
       [WIDGET]: [declaredPipeline("work", "w1"), declaredPipeline("intake", "i1", { priority: 5 })],
     });
@@ -1447,8 +1336,6 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
 
     for (const s of initial) expect(s.fake.kills).toEqual([]);
     expect(h.spawned).toHaveLength(2);
-    // Nothing after the boot announcement reshaped, so the cap never moves for
-    // a hot edit — but the new priority is announced all the same.
     expect(h.matrices.slice(1).some((matrix) => matrix.reshaped)).toBe(false);
     const last = h.matrices[h.matrices.length - 1]!;
     expect(
@@ -1496,7 +1383,6 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
 
     expect(intake.fake.kills).toContain("SIGTERM");
     expect(h.named("intake")).toHaveLength(2);
-    // A relaunch is a reshape, so this is where a moved cap would land.
     expect(h.matrices.slice(1).some((matrix) => matrix.reshaped)).toBe(true);
   });
 
@@ -1510,8 +1396,6 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
     });
     await settle();
 
-    // Gadget's config goes unreadable: it is held, contributing no pipelines this
-    // poll — but its child is still running and still contending for slots.
     h.setPipelines({
       [WIDGET]: [declaredPipeline("work", "w1")],
       [configOf("acme/gadget")]: new PipelineEnumerationError("unreadable"),
@@ -1532,11 +1416,9 @@ describe("superviseFleet — the (tenant × pipeline) matrix", () => {
 
     expect(h.spawned).toHaveLength(1);
     expect(h.spawned[0]?.pipeline.pipeline.name).toBe("work");
-    // Nothing to ask, so nothing is asked — and no `--pipeline` is passed on.
     expect(h.spawned[0]?.pipeline.enumerated).toBe(false);
     expect(h.enumerations).toBe(0);
 
-    // A tenant config edit still relaunches that child, exactly as it always has.
     h.setSamples([sample("acme/widget", "fp2")]);
     h.tick();
     await settle();
@@ -1575,8 +1457,6 @@ describe("declared keys across the matrix (#425)", () => {
       pipelines: {
         [WIDGET]: [declaring("work", "w1", []), declaring("intake", "i1", ["SLACK_BOT_TOKEN"])],
       },
-      // The supervisor's half of the pipeline fingerprint: the tenant's `.env` as
-      // this pipeline would hold it, which is boot.ts's `workspacePipelineFingerprint`.
       pipelineFingerprint: (pipeline, enumerated) =>
         enumerated === null
           ? null
@@ -1586,8 +1466,6 @@ describe("declared keys across the matrix (#425)", () => {
     expect(h.spawned).toHaveLength(2);
 
     slackToken = "xoxb-2";
-    // The tenant fingerprint moves too — a `.env` edit is a tenant-wide stat
-    // change — which is what makes "only intake relaunched" the real claim.
     h.setSamples([sample("acme/widget", "fp2")]);
     h.tick();
     await settle();
@@ -1598,9 +1476,6 @@ describe("declared keys across the matrix (#425)", () => {
   });
 });
 
-// The stale-state sweep's two triggers (#426). Both are about *when*: the sweep
-// deletes disk, so it may only run at a moment when the pipelines that disk belonged
-// to are down — and it must never be what stops a pipeline from starting.
 describe("superviseFleet — the stale-state sweep's triggers", () => {
   const WIDGET = configOf("acme/widget");
   const WIDGET_ID = tenant("acme/widget").id;
@@ -1648,8 +1523,6 @@ describe("superviseFleet — the stale-state sweep's triggers", () => {
     await settle();
     const intake = h.named("intake")[0]!;
 
-    // `intake` deleted and `work` re-tuned in one edit: the sweep sits between
-    // the drain of both and the respawn of the one that is coming back.
     h.setPipelines({ [WIDGET]: [declaredPipeline("work", "w2")] });
     h.setSamples([sample("acme/widget", "fp2")]);
     h.tick();
@@ -1672,18 +1545,13 @@ describe("superviseFleet — the stale-state sweep's triggers", () => {
     const work = h.named("work")[0]!;
     const intake = h.named("intake")[0]!;
 
-    // Both pipelines vanish and a third arrives in one edit. Neither outgoing
-    // child exits on SIGTERM, so the poll is parked mid-drain.
     h.setPipelines({ [WIDGET]: [declaredPipeline("api", "a1")] });
     h.setSamples([sample("acme/widget", "fp2")]);
     h.tick();
     await settle();
 
-    // Drained one at a time, intake would still be running here, untouched until
-    // work's hour-long grace ran out.
     expect(work.fake.kills).toEqual(["SIGTERM"]);
     expect(intake.fake.kills).toEqual(["SIGTERM"]);
-    // And the join still holds everything behind it.
     expect(h.sweeps.map((s) => s.trigger)).toEqual(["boot"]);
     expect(h.named("api")).toHaveLength(0);
 

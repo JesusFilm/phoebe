@@ -1,41 +1,3 @@
-// The pipeline lines under a tenant in `phoebe list` (#427).
-//
-// A tenant used to be one engine process with one `status.json`, so its pipeline
-// carried one state column. It is now a (tenant × pipeline) matrix, and the
-// question an operator asks — which pipeline is busy, which is stuck, which is gone
-// — is per pipeline. So the tenant pipeline keeps what is true of the whole tenant
-// (config, env, data, arm, held, disabled) and every pipeline gets its own
-// line beneath it.
-//
-// Three things can put a line there, and the line says which:
-//
-//   - enumerated  the pipeline the supervisor would spawn, from the same
-//                 enumeration it spawns from — `enumeratePipelines`, called
-//                 in-process rather than through `phoebe pipelines`, so `list`
-//                 and the supervisor cannot disagree about what a tenant runs.
-//   - stale       a `state/<name>/` directory no enumerated pipeline produces: a
-//                 renamed or deleted pipeline whose snapshot outlived it. The
-//                 pipeline analogue of an `undeclared` tenant — reported, not
-//                 acted on.
-//   - disk        the fallback when the pipeline set is unknowable. A held tenant
-//                 cannot be enumerated (its config is exactly what discovery
-//                 could not read), so `list` shows what is on disk and says so
-//                 rather than showing nothing.
-//
-// The state each line reports is read from that pipeline's own snapshot and nothing
-// else. Two snapshots are never compared: a pipeline that polls every 15 minutes is
-// not sick because the pipeline beside it wrote a second ago, and an idle pipeline is not
-// sick for being idle a week. The only staleness claim made here is `wedged?`.
-//
-// This module is that question's one owner (#501), for `phoebe list` and for the
-// deployment report alike, which is why it has two answers rather than two
-// implementations. `isWedged` is what a reader with nothing but the snapshot can
-// say: the in-flight unit against its own deadline. `wedgedVerdict` is the
-// widened form (#507), which also takes the pass clock the bootstrapper holds in
-// memory for its live children — the only way to see a loop that has stopped
-// while its process lives. `list` reads a tenant off disk and has no such clock,
-// so it asks the narrower question; the deployment report asks the wider one.
-
 import { readdirSync } from "node:fs";
 import { dirname } from "node:path";
 import {
@@ -50,9 +12,6 @@ import { declaredPipeline, resolvePollIntervalMs } from "./pipeline.ts";
 import { readStatus, statusPathFor, type CurrentUnit, type StatusSnapshot } from "./unit-event.ts";
 import type { PipelineSource, PipelineState, WedgedVerdict } from "./contracts/pipeline-state.ts";
 
-// The vocabulary is in contracts (#528): the deployment report publishes both
-// derived answers, and a console that renders them must be able to name them
-// without loading this file. The derivation stays here, the one owner (#501).
 export type { PipelineSource, PipelineState, WedgedVerdict } from "./contracts/pipeline-state.ts";
 
 /** One pipeline line under a tenant. */
@@ -206,9 +165,7 @@ export const WEDGED_PASS_INTERVALS = 3;
 export function wedgedVerdict(opts: {
   snapshot: StatusSnapshot | null;
   pollIntervalMs: number;
-  /** When this pipeline's child last reported a completed pass, in ms. */
   lastPassAt: number | null;
-  /** When its child was spawned, in ms — the clock before the first pass. */
   since: number | null;
   now: number;
 }): WedgedVerdict {
@@ -233,7 +190,6 @@ export function formatAge(ms: number): string {
   return `${Math.floor(hours / 24)}d`;
 }
 
-/** Build one line from a pipeline's facts and whatever snapshot it has. */
 function listingFor(opts: {
   name: string;
   disabled: boolean;
@@ -293,9 +249,7 @@ function snapshotFor(stateDir: string | null, name: string): StatusSnapshot | nu
  * exactly when the snapshots on disk are worth showing.
  */
 export async function listPipelines(opts: {
-  /** The tenant's `phoebe.config.ts`, or null when it cannot be enumerated. */
   configPath: string | null;
-  /** The tenant's `state/` dir, or null when its slug is unknown. */
   stateDir: string | null;
   dataBase: string;
   loadPipelines?: LoadPipelines;
@@ -322,8 +276,6 @@ export async function listPipelines(opts: {
   }
 
   if (pipelines === null) {
-    // From disk: one line per snapshot, and only per snapshot — an empty
-    // directory says nothing about a pipeline this tenant may or may not declare.
     return stateDirNames(opts.stateDir).flatMap((name) => {
       const snapshot = snapshotFor(opts.stateDir, name);
       if (snapshot === null) return [];

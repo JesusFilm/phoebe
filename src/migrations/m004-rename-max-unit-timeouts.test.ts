@@ -1,14 +1,3 @@
-// m004 — rename-max-unit-timeouts migration unit tests.
-//
-// Contract:
-//   detect: null when config absent, maxUnitTimeouts absent, or maxUnproductiveRuns present without maxUnitTimeouts.
-//   detect: non-null when maxUnitTimeouts is set with a literal value.
-//   detect: non-null when both keys are present (dual-key: removes the old one).
-//   apply: removes maxUnitTimeouts and inserts maxUnproductiveRuns with the same value.
-//   apply: only removes maxUnitTimeouts when maxUnproductiveRuns already present (dual-key).
-//   apply: ConfigRefusal when the value is non-literal.
-//   idempotence: apply → detect returns null.
-
 import { describe, expect, test } from "vite-plus/test";
 import { isConfigRefusal } from "../config-handle.ts";
 import { renameMaxUnitTimeoutsMigration as m } from "./m004-rename-max-unit-timeouts.ts";

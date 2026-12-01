@@ -1,7 +1,3 @@
-// The observer kind end to end against the GitHub stub, a fake history read
-// and a fake agent: registration, the `every` gate across a restart, and runs
-// that file, fold, skip and cap proposals and say so in their summary.
-
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -84,7 +80,6 @@ function config(pipelines?: PhoebeUserConfig["pipelines"], pipeline = "observe")
   );
 }
 
-/** Histories keyed by pipeline; every read is noted. */
 function histories(byPipeline: Record<string, UnitRecord[]>) {
   const reads: string[] = [];
   return {
@@ -186,7 +181,6 @@ describe("the schedule", () => {
 
   test("a restart inside the window finds the last completed run on disk and waits", async () => {
     const own = [observerRun({ settledAt: daysAgo(3) })];
-    // Two engines built one after the other over the same history: a restart.
     expect((await pick({ every: "7d" }, own)).selection.unit).toBeNull();
     expect((await pick({ every: "7d" }, own)).selection.unit).toBeNull();
     expect((await pick({ every: "2d" }, own)).selection.unit).toEqual({
@@ -217,7 +211,6 @@ describe("the schedule", () => {
         revision: "manual:2026-11-25T11:59:00.000Z",
         manual: { by: "shell", lookback: "3d" },
       });
-      // No gate was read: the schedule is not asked.
       expect(reads).toEqual([]);
     });
 
@@ -349,7 +342,6 @@ describe("a run in issue mode", () => {
     };
   }
 
-  /** Twenty days of `work` history and nine of `intake`, with failures in both. */
   const failing = (id: string, days: number, overrides: Partial<UnitRecord> = {}) =>
     unitRecord({
       unit: { kind: "issues", id },
@@ -385,7 +377,6 @@ describe("a run in issue mode", () => {
         startedAt: daysAgo(1),
       }),
     ],
-    // Its own history holds a failure too, which it must never read in a run.
     observe: [
       unitRecord({
         pipeline: "observe",
@@ -443,13 +434,11 @@ describe("a run in issue mode", () => {
     const flagged = JSON.parse(readFileSync(h.agentCalls[0]!["FLAGGED_JSON"]!, "utf8")) as Array<{
       ref: string;
     }>;
-    // issue:3 started three days ago to the millisecond, on the edge; issue:2 and issue:1 are older.
     expect(flagged.map((unit) => unit.ref)).toEqual(["t:2", "issue:4", "issue:3"]);
     expect(h.agentCalls[0]!["OBSERVER_LOOKBACK"]).toBe("3d");
     expect(h.logged[0]).toBe("manual run asked for by shell, over the last 3d.");
     expect(result).toEqual({ summary: "nothing filed; coverage work 3d, intake 3d" });
 
-    // The next scheduled run is back on the configured window.
     const scheduled = harness({ byPipeline: byPipeline(), findings: () => ({ findings: [] }) });
     await scheduled.run();
     expect(scheduled.agentCalls[0]!["OBSERVER_LOOKBACK"]).toBe("14d");
@@ -482,7 +471,6 @@ describe("a run in issue mode", () => {
     const h = harness({
       byPipeline: {
         work: [
-          // Opened #70 on its branch; the record has no PR number.
           unitRecord({
             unit: { kind: "issues", id: "issue:6" },
             branch: "phoebe/issue-6",
@@ -494,7 +482,6 @@ describe("a run in issue mode", () => {
             prNumber: 71,
             startedAt: daysAgo(2),
           }),
-          // Works proposal #41 and failed: still not evidence.
           unitRecord({
             unit: { kind: "checks", id: "pr:72" },
             prNumber: 72,
@@ -642,7 +629,6 @@ describe("a run in issue mode", () => {
     expect(h.created).toEqual([]);
     expect(h.posted).toHaveLength(1);
     expect(h.posted[0]!.id).toBe(38);
-    // The cause leads, so a person can tell a unit that does not belong.
     expect(
       h.posted[0]!.body.startsWith(
         "**Cause:** Every install dies in pnpm.\n\nThe observer saw this again in 1 more unit(s):",
@@ -733,7 +719,6 @@ describe("a run in issue mode", () => {
     expect(h.created).toHaveLength(1);
     const body = h.created[0]!.body;
     expect(body).toContain("**Regression of #31.**");
-    // Only the units that ran after the fix closed are its evidence.
     expect(body).toContain("2 unit(s) in the last 14d:");
     expect(body).not.toContain("`issue:1`");
     expect(h.logged).toContain(
@@ -839,7 +824,6 @@ describe("a run in issue mode", () => {
     );
     const h = harness({
       byPipeline: records,
-      // PR #90 has not settled, so it adds no flags of its own.
       github: {
         observedPrs: () => [],
         revertPrs: () => [],
@@ -849,7 +833,6 @@ describe("a run in issue mode", () => {
       git: () => "",
       findings: (flagged) => ({
         findings: [
-          // Three units, one issue: its PR's reviews run counts as the issue.
           {
             category: "engine",
             target: "one-issue",
@@ -1022,8 +1005,6 @@ describe("a run in issue mode", () => {
 });
 
 describe("the model", () => {
-  // Both agent runs, grouping and edit, go through `ctx.agent.run`, which takes
-  // no model: the engine resolves one per kind with selectProviderForKind.
   const selection = (block: Record<string, unknown>, user: Partial<PhoebeUserConfig> = {}) => {
     const declared = { ...OBSERVER_BLOCK, ...block };
     const resolved = selectPipeline(
@@ -1039,7 +1020,6 @@ describe("the model", () => {
       }),
       "observe",
     );
-    // What the loader hands the factory: the block without `path` and the knobs.
     const definition = observerKind(resolved, pathEntryOptions(declared));
     return selectProviderForKind({
       kind: definition.name,

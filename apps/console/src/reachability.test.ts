@@ -1,7 +1,3 @@
-// The reachability state machine (map #690, #697) under a fake clock: every
-// transition in the table, the four blocked reasons, the ladder's values and
-// jitter bounds, and the words a row says.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   blockedLine,

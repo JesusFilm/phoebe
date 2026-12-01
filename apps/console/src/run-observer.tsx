@@ -1,17 +1,3 @@
-// The History tab's "Run observer" button (#938, spec #924, decisions #920 and
-// #916). Shown only when a tenant on the deployment declares the observer; one
-// button per such tenant when there are several, since the ask has to name one.
-//
-// Pressing it opens a small confirm with the lookback filled in. Confirming
-// asks through the page's runner, and whatever came back is said under the
-// button: the start, the bootstrapper's reason for refusing, or "too old".
-//
-// The button is disabled while a run is in flight, with its start time in the
-// tooltip. "In flight" is the report's: the observer pipeline's snapshot lists
-// the unit. Between a start and the first report that shows the run, the
-// moment of the ask stands in for it, for at most two minutes, so a second
-// press in that gap is not possible either.
-
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   DEFAULT_LOOKBACK,
@@ -35,7 +21,6 @@ export function RunObserver({
   targets: readonly ObserverTarget[];
   run: ObserveRunner;
   now: Date;
-  /** Called when a run the report showed in flight is no longer in it: its record has landed. */
   onSettled: () => void;
 }) {
   const [confirming, setConfirming] = useState<ObserverTarget | null>(null);
@@ -44,8 +29,6 @@ export function RunObserver({
   const [said, setSaid] = useState<Said | null>(null);
   const [asked, setAsked] = useState<Record<string, string>>({});
 
-  // A run the report shows in flight takes over from the ask that started it,
-  // and one that leaves the report has settled.
   const running = useRef<Record<string, string | null>>({});
   const runningKey = targets.map((target) => `${target.label}=${target.runningSince}`).join("|");
   useEffect(() => {
@@ -64,13 +47,10 @@ export function RunObserver({
       });
     }
     if (settled) onSettled();
-    // `runningKey` is what moves; `targets` is a new array on every report.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runningKey]);
 
   if (targets.length === 0) return null;
 
-  /** When the run on this target started, by the report or by the ask, or null. */
   const inFlightSince = (target: ObserverTarget): string | null => {
     if (target.runningSince !== null) return target.runningSince;
     const at = asked[target.label];

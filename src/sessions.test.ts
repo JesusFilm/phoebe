@@ -1,7 +1,3 @@
-// `phoebe sessions` (map #690, #696): list and revoke through the drop in the
-// container, the uid 10001 exec on the host, the deployment-block refusal, and
-// the --json shape.
-
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -85,7 +81,6 @@ describe("in the container", () => {
         now: () => T0,
         ask: async (_nonce, content) => {
           asks.push(content);
-          // The bootstrapper carried it out.
           store.revoke(row.id, new Date(T0));
           return { kind: "ok", detail: "1" };
         },

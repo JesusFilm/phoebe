@@ -1,12 +1,3 @@
-// The supervisor's two questions about pipelines (#417): can this engine
-// checkout enumerate pipelines at all, and — if it can — what does this tenant
-// declare? The split is the point: a checkout with no `pipelines` subcommand
-// must be asked exactly once and then never invoked, so an old engine and a
-// broken config can never be mistaken for one another.
-//
-// The last block runs the real subcommand against this repo's own engine entry,
-// which is the only way to know the two sides still agree on the wire format.
-
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,7 +32,6 @@ function pipelinesJson(...names: string[]): string {
   })}\n`;
 }
 
-/** A fake engine CLI: records every invocation, answers from a script. */
 function fakeEngine(answers: (args: readonly string[]) => EngineCommandResult): {
   run: EngineCommand;
   calls: string[][];
@@ -56,7 +46,6 @@ function fakeEngine(answers: (args: readonly string[]) => EngineCommandResult): 
   };
 }
 
-/** The common case: an engine that probes true and enumerates whatever it is told. */
 function engineReturning(stdout: string) {
   return fakeEngine((args) =>
     args.includes("--probe")
@@ -93,7 +82,6 @@ describe("the capability probe", () => {
     expect(pipelines.pipelinesFor({ configPath: "/t/phoebe.config.ts", fingerprint: "a" })).toEqual(
       [IMPLICIT_WORK_PIPELINE],
     );
-    // Never invoked: the pipeline set is known without asking about this tenant.
     expect(engine.calls).toEqual([["pipelines", "--probe"]]);
   });
 
@@ -313,24 +301,21 @@ describe("the pipeline matrix vocabulary", () => {
 
   test("a moved fingerprint is the only thing that relaunches a pipeline", () => {
     const previous = new Map([[pipelineId(tenant.id, "intake"), "i1"]]);
-    expect(diffPipelines(previous, [pipeline("intake", "i2")]).changed.map((r) => r.pipeline.name)) //
-      .toEqual(["intake"]);
+    expect(
+      diffPipelines(previous, [pipeline("intake", "i2")]).changed.map((r) => r.pipeline.name),
+    ).toEqual(["intake"]);
     expect(diffPipelines(previous, [pipeline("intake", "i1")]).changed).toEqual([]);
   });
 
   test("a null fingerprint on either side is unknown, never a change", () => {
-    // What the implicit pipeline of a checkout that cannot enumerate always carries:
-    // it must not churn its child every poll.
     expect(
       diffPipelines(new Map([[pipelineId(tenant.id, "work"), null]]), [pipeline("work", null)])
         .changed,
-    ) //
-      .toEqual([]);
+    ).toEqual([]);
     expect(
       diffPipelines(new Map([[pipelineId(tenant.id, "work"), "w1"]]), [pipeline("work", null)])
         .changed,
-    ) //
-      .toEqual([]);
+    ).toEqual([]);
   });
 
   test("a held pipeline is never reported as removed, however absent", () => {

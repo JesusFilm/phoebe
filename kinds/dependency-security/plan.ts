@@ -1,36 +1,3 @@
-// From the sources' union to the issues this kind files (ADR 0003). Pure: no
-// clock, no GitHub.
-//
-//   - The bootstrapper pin goes unless the tenant asked for it (#832): it
-//     moves with the engine ref, through `phoebe upgrade`.
-//   - Each occurrence of a package (manager, package, current version,
-//     dependency type, workspace) is collapsed across every target the
-//     sources proposed, its advisories unioned by id.
-//   - Advisories under the `minSeverity` of their occurrence's dependency
-//     type are dropped (ADR 0005). `dependency-updates` reads them on a
-//     direct dependency; on a transitive package nothing files them. An
-//     occurrence left with none is not filed.
-//   - What remains targets the fix release exactly, the highest `fixedIn`
-//     among its advisories. policy.ts lets only that release skip the
-//     maturity wait, so a newer target would leave the advisory open while it
-//     aged. With no fix released, the occurrence stays at its version.
-//   - A transitive occurrence with no fix released is dropped unless one of
-//     its advisories is critical (ADR 0005). Nobody can act on it: there is
-//     no version to move to, and no manifest declares the package. Once its
-//     fix ships it has a target and is planned like any other.
-//   - A transitive occurrence with a fix and no critical advisory joins the
-//     transitive bundle, one per manager (ADR 0005). Its implementer makes
-//     lockfile fixes only. A row it dropped as needing more is planned per
-//     package from then on, as is every row under `transitive: "individual"`.
-//   - Everything else is one bundle per package and manager. The bundle
-//     routes when any occurrence has a fix, and is a tracking issue
-//     otherwise. Its key does not change between the two, so the tracking
-//     issue is the one refreshed and labelled once a fix ships.
-//   - A routed bundle with a critical advisory is filed past the open cap,
-//     and a tracking issue holds no slot in it (ADR 0005). The plan lists the
-//     criticals first, then the transitive bundle and the other routed
-//     bundles, then the tracking issues, which is the order the cap fills in.
-
 import { withoutBootstrapperPin, type BootstrapperPinMode } from "../dependencies/bootstrapper.ts";
 import {
   byText,
@@ -62,7 +29,6 @@ import {
 /** A planned security issue, and whether it routes to the `dependencies` kind. */
 export type PlannedSecurityBundle = PlannedBundle & { routed: boolean };
 
-/** What a per-package security bundle's group opens with, after the manager in its key. */
 const SECURITY_GROUP_PREFIX = "security:";
 
 /**
@@ -75,7 +41,6 @@ export const TRANSITIVE_GROUP = "security-transitive";
 export const TRANSITIVE_MODES = ["bundle", "individual"] as const;
 export type TransitiveMode = (typeof TRANSITIVE_MODES)[number];
 
-/** The group of a bundle key: what follows the manager, which holds no colon. */
 const groupOf = (key: string) => key.slice(key.indexOf(":") + 1);
 
 /** Whether a bundle key is a transitive bundle's. */
@@ -115,7 +80,6 @@ export function packageKey(manager: string, pkg: string): string {
  */
 export const BODY_LIMIT = 60_000;
 
-/** Whether any row of a bundle carries a critical advisory. */
 function hasCritical(bundle: Bundle): boolean {
   return bundle.candidates.some((c) => c.advisories.some((a) => a.severity === "critical"));
 }
@@ -134,20 +98,10 @@ export type SecurityPlan = {
   unfixablePackages: ReadonlySet<string>;
 };
 
-/**
- * One candidate per occurrence, whatever targets the sources proposed: with
- * every target set to the current version, the contract's union merges them,
- * the first seen winning its fields and advisories and `via` unioned.
- */
 function collapse(candidates: readonly Candidate[]): Candidate[] {
   return unionCandidates([candidates.map((c) => ({ ...c, target: c.current }))]);
 }
 
-/**
- * The occurrence as this kind files it: only advisories at or over the
- * threshold, the target their fix, and no publish date, which belonged to
- * whatever target a source proposed.
- */
 function securityTarget(c: Candidate, minSeverity: MinSeverity): Candidate | null {
   const advisories = c.advisories
     .filter((a) => overThreshold(a, c.depType, minSeverity))
@@ -159,12 +113,6 @@ function securityTarget(c: Candidate, minSeverity: MinSeverity): Candidate | nul
   return filed;
 }
 
-/**
- * Whether anyone can act on an occurrence. One with a fix can be moved. One
- * without is worth a tracking issue when a manifest declares it, when its
- * route is not known, or when an advisory on it is critical. A transitive
- * high with no fix is none of those.
- */
 function actionable(c: Candidate): boolean {
   if (hasFix(c)) return true;
   const transitive = c.via !== undefined && c.via.length > 0;
@@ -175,12 +123,6 @@ function isTransitive(c: Candidate): boolean {
   return c.via !== undefined && c.via.length > 0;
 }
 
-/**
- * The bundle cut down to the table rows whose body fits under `limit`, in the
- * order the table lists them. The rows left out come in on a later scan, once
- * earlier ones have merged, or on this one when filing holds an earlier row
- * back (filing.ts).
- */
 function fitToBody(bundle: Bundle, render: (bundle: Bundle) => Rendered, limit: number): Bundle {
   if (render(bundle).body.length <= limit) return bundle;
   const rows = transitiveRows(bundle.candidates);
@@ -220,7 +162,6 @@ export function planSecurity(
     bootstrapperPin: BootstrapperPinMode;
     transitive: TransitiveMode;
     moved?: Moved;
-    /** The body limit, for a test that cannot afford sixty thousand characters. */
     bodyLimit?: number;
   },
 ): SecurityPlan {
@@ -280,10 +221,8 @@ export function planSecurity(
     bundles.set(key, bundle);
   }
 
-  // Rendered from the bundle alone, so a bundle a veto trimmed routes by the rows it kept.
   const render = (bundle: Bundle): Rendered => {
     const routed = bundle.candidates.some(hasFix);
-    // The newest PR or issue that dropped one of these rows from the transitive bundle.
     const from = bundle.candidates
       .map(droppedFrom)
       .filter((n): n is number => n !== undefined)
@@ -312,8 +251,6 @@ export function planSecurity(
       ...planBundle(bundle, render),
       routed: bundle.candidates.some(hasFix),
     }));
-  // `security-transitive` sorts ahead of every `security:<package>`, so a
-  // manager's transitive bundle takes its slot before that manager's packages.
   const planned = [...transitive.filter((p) => p.bundle.candidates.length > 0), ...perPackage].sort(
     (a, b) => byText(a.bundle.manager, b.bundle.manager) || byText(a.bundle.group, b.bundle.group),
   );

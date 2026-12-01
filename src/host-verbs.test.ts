@@ -1,24 +1,3 @@
-// The layering guard on the host verbs (#552, map #497).
-//
-// Every verb is now callable in-process: `runInit`, `runStart`, `runStop`,
-// `runUpgrade`, `runMigrate`, `runDoctor` each take options, write through an
-// injected io, and return a typed outcome from `phoebe-agent/contracts`. The
-// companion's main process calls them with an io that emits `run:line` events
-// (#527 §3), which only works while the verbs themselves stay out of the
-// process's streams.
-//
-// So: `process.argv`, `process.stdout`, `process.stderr`, `process.exit` and
-// `process.exitCode` may appear in a verb module only inside its `run<Verb>Cli`
-// wrapper. That wrapper is the CLI layer — it parses argv, prints, and decides
-// the exit code. Everything else in the file answers to a caller that may have
-// no terminal at all.
-//
-// The scan is textual, and deliberately so: nothing in the type system can say
-// "this function may not reach a global". It segments each module by top-level
-// declaration and asks which declaration a forbidden reference sits under.
-// `process.env` and `process.cwd()` are not on the list — they are ambient
-// facts a verb may read, not a stream it may write.
-
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
@@ -35,7 +14,6 @@ import { runUpgrade } from "./upgrade.ts";
 
 const srcDir = import.meta.dirname;
 
-/** Each verb this package implements, and the module basename it lives in. */
 const VERB_MODULES = {
   init: "init",
   start: "start",
@@ -48,23 +26,10 @@ const VERB_MODULES = {
   sessions: "sessions",
 } as const;
 
-/**
- * The verbs with no module in `src/` to scan, and why.
- *
- * `secret set` is the companion's own on the local arm (#527 §8, #557): which of
- * its two writers takes a value depends on whether there is a container to put
- * it in, so one writer execs `phoebe secret set` *inside* one and the other
- * writes the host `.env`. Neither is a `run<Verb>` in this package, and the CLI
- * verb the first of them calls is `secret-command.ts` — held to this rule by its
- * own `runSecretCli` wrapper, one process removed from the companion.
- */
 const NOT_A_MODULE_HERE = ["secret set"] as const;
 
 const VERBS = Object.keys(VERB_MODULES) as Array<keyof typeof VERB_MODULES>;
 
-// A compile-time tie between the lists this file holds and the contract union.
-// Adding a verb to one without the other stops type-checking, which is the
-// only way the guard can stay honest about "every host verb".
 type Listed = keyof typeof VERB_MODULES | (typeof NOT_A_MODULE_HERE)[number];
 type MutuallyExhaustive = Listed extends HostVerb
   ? HostVerb extends Listed
@@ -74,8 +39,6 @@ type MutuallyExhaustive = Listed extends HostVerb
 const _verbsMatchTheContract: MutuallyExhaustive = true;
 void _verbsMatchTheContract;
 
-// Each verb hands back the outcome its contract entry names. `runMigrate`'s is
-// the fleet report; `runInit`'s resolves through the overload a plain call picks.
 type Yields<F, V extends HostVerb> = Awaited<F> extends OutcomeOf<V> ? true : never;
 const _outcomes: [
   Yields<ReturnType<typeof runInit>, "init">,
@@ -104,7 +67,6 @@ export function blankComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, blank).replace(/^[ \t]*\/\/[^\n]*/gm, blank);
 }
 
-/** A top-level declaration: `export async function foo`, `const bar`, `type Baz`. */
 const DECLARATION =
   /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|const|let|var|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)/;
 
@@ -135,7 +97,6 @@ export function streamReferencesIn(source: string): Array<{ owner: string; line:
   return found;
 }
 
-/** The CLI layer of a verb module: the one wrapper argv and the streams reach. */
 function isCliLayer(owner: string): boolean {
   return owner.endsWith("Cli");
 }
@@ -149,8 +110,6 @@ describe("host verbs stay above the process's streams", () => {
     expect(offenders).toEqual([]);
   });
 
-  // The rule above passes vacuously for a module that prints nowhere at all, so
-  // each verb is pinned to which of the two shapes it has.
   test.each(VERBS.filter((verb) => verb !== "init"))(
     "%s still has a Cli wrapper doing the printing",
     (verb) => {
@@ -161,10 +120,6 @@ describe("host verbs stay above the process's streams", () => {
   );
 
   test("init.ts reaches no stream at all — its CLI layer is runCli's init branch", () => {
-    // `phoebe init` is dispatched inside cli.ts rather than through a
-    // `runInitCli` of its own, because the branch also asks the crash-reporting
-    // consent question and renders the workspace registration advice. So the
-    // scaffolder module is stream-free outright.
     expect(streamReferencesIn(readFileSync(join(srcDir, "init.ts"), "utf8"))).toEqual([]);
   });
 

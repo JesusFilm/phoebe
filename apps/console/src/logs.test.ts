@@ -21,7 +21,6 @@ const LINES = [
   "npm warn deprecated something",
 ];
 
-/** A view holding every line above, as a pane that followed them would. */
 function held(lines: readonly string[] = LINES): LogsView {
   let view = EMPTY_LOGS;
   for (const line of lines) view = appendLogLine(view, line);
@@ -108,7 +107,6 @@ describe("clearing a tab", () => {
   test("a channel's mark hides that channel's earlier lines and nobody else's", () => {
     const cleared = logsCleared(held(), "JesusFilm/phoebe:work");
 
-    // The agent's line is the pipeline's own (#686), so it goes with the engine's.
     expect(drawnLines(cleared, "JesusFilm/phoebe:work")).toEqual([]);
     expect(drawnLines(cleared, "JesusFilm/youtube-studio:work")).toEqual([LINES[3]]);
     expect(drawnLines(cleared, BOOT_CHANNEL)).toEqual([LINES[0], LINES[4]]);
@@ -162,7 +160,6 @@ describe("clearing a tab", () => {
       [ALL_CHANNEL, 0],
       [BOOT_CHANNEL, 0],
     ]);
-    // A mark at zero hides nothing, so every line still held is drawn.
     expect(drawnLines(view, ALL_CHANNEL)).toEqual(["five", "six", "seven"]);
   });
 
@@ -194,7 +191,6 @@ describe("clearing the cli tab", () => {
     ],
   };
 
-  /** The clear the operator presses with the run as it stands. */
   function readSoFar(one: VerbRun) {
     return { runId: one.runId, after: one.lines.at(-1) ?? null };
   }
@@ -208,9 +204,6 @@ describe("clearing the cli tab", () => {
     expect(runDrawn(later, mark).lines).toEqual([up]);
   });
 
-  // The run store is bounded as well, and a build or a migrate prints enough
-  // to reach it. The mark names the last line it covered rather than counting
-  // them, so the output that arrived since a clear is never mistaken for it.
   test("a run long enough to drop the line the mark named draws everything left", () => {
     const mark = readSoFar(run);
     const since = Array.from({ length: 3 }, (_, at): RunLine => {

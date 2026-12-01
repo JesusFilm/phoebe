@@ -1,6 +1,3 @@
-// Blocking a ticket whose run said it needs a human (#817): which comments count
-// as a live blocked marker, the comment the sweep posts, and the selection skip.
-
 import { describe, expect, test } from "vite-plus/test";
 import {
   BLOCKED_MARKER,

@@ -1,34 +1,3 @@
-// The reconcile vocabulary — what `phoebe boot` watches, and how it reads a sample.
-//
-// `boot` is the container's long-lived main process (#40): it resolves the
-// engine source and execs the engine as a long-running child. For the rest of
-// the container's life it polls the two things that decide *which* engine should
-// be running, and reconciles when they diverge:
-//
-//   - the mounted `phoebe.config.ts` (its `engine` field picks the source), and
-//   - the tip of the tracked branch, versus the commit the engine is running.
-//
-// On a change the engine is not killed: it is sent `SIGTERM`, which it treats as
-// a graceful drain (src/drain.ts) — finish the work unit in flight, start no new
-// one, exit 0. Only once it is gone does boot re-resolve the source (re-read the
-// config, fetch and check out the new ref) and spawn the replacement. So a
-// reconcile never interrupts a work unit and never restarts the container.
-//
-// A poll is deliberately cheap: one `stat` of the config plus at most one
-// `git ls-remote` (see bootstrap/github-engine.ts). No fetch, no checkout, and
-// no work at all when nothing moved.
-//
-// Following a branch means eventually following it onto a commit that does not
-// boot, so a finished run is reported and a self-exit is judged. The policy
-// behind those hooks — count fast crashes, pin back to the last-good commit — is
-// bootstrap/crash-loop.ts; all the watch knows is that a launch may be avoiding a
-// quarantined commit, which the ref-watch must then stop treating as a change.
-//
-// The loop that acts on all of this is bootstrap/supervise-fleet.ts, and since
-// #416 it is the only one: solo is a one-tenant fleet. This module holds what
-// both the loop and boot need to agree on — the launched-engine shape, the
-// sample, and `detectChange`.
-
 import { statSync } from "node:fs";
 import { type ResolvedEngineSource } from "./engine-source.ts";
 import type { ConfigCollector } from "./config-report.ts";
@@ -175,7 +144,6 @@ export function detectChange(opts: {
   current: WatchState;
 }): ReconcileReason | null {
   const { launched, current } = opts;
-  // Config first: re-reading it can change which ref is even tracked.
   if (launched.config !== null && current.config !== null && current.config !== launched.config) {
     return "config";
   }

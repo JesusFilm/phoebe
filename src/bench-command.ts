@@ -1,26 +1,3 @@
-// `phoebe bench` — the offline replay benchmark's CLI (#939; spec #925). Three
-// subcommands: `select` pins a suite of fixtures from issues Phoebe already
-// solved and prints it as JSON on stdout; `run <suite>` (#940, #941) replays
-// every fixture offline with every contender the bench config names (or the
-// tenant's own `issues` settings), records each trial under the tenant's
-// `bench/<runId>/` (src/bench-run.ts) and prints the report; `report <runId>`
-// prints a saved run's report again (src/bench-report.ts).
-//
-// Two arms, picked by the container marker as `status` picks its own:
-//
-//   - In the container it does the work: resolve the tenant, then either read
-//     GitHub with the tenant's token and compute each fixture's `baseSha` in
-//     the hub clone (`select`), run the trials (`run`), or read a saved
-//     report (`report`).
-//   - On the host it starts a one-off container from the deployment's image
-//     (`docker compose run --rm`, the way `--run-once` runs), with the same
-//     arguments, and passes its stdout through untouched. It takes none of the
-//     fleet's slots and needs the long-lived container neither up nor down.
-//
-// Selection reads GitHub and never writes to it. A run's trials have no
-// credential and no remote, but they keep outbound network: "offline" means cut
-// off from GitHub, not from the provider API or the package registry.
-
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseDotenv } from "../bootstrap/engine-child-env.ts";
@@ -429,8 +406,6 @@ export function benchComposeArgv(parsed: ParsedBenchSelectArgs): string[] {
   ];
 }
 
-// --- the tenant -------------------------------------------------------------
-
 /** The tenant a bench run reads, with the env its `gh` calls run under. */
 export type BenchTenant = {
   config: PhoebeConfig;
@@ -524,8 +499,6 @@ export async function ensureGhToken(
   if (!minted.ok) throw new Error(`Could not mint a GitHub App token: ${minted.reason}`);
   env["GH_TOKEN"] = minted.token;
 }
-
-// --- the verb ---------------------------------------------------------------
 
 export type BenchIo = {
   stdout: (text: string) => void;
@@ -653,7 +626,6 @@ function readOperatorFile(cwd: string, path: string, what: string): string {
   }
 }
 
-/** Print a report: the table, or with `--json` the `BenchReport` itself. */
 function printReport(io: BenchIo, report: BenchReport, json: boolean): void {
   io.stdout(json ? `${JSON.stringify(report, null, 2)}\n` : renderBenchReport(report));
 }

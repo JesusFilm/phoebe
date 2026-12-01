@@ -1,7 +1,3 @@
-// How the History tab reads one record and asks for a page (#931): the query
-// a filter becomes, the path a remote is asked on, how each kind of cost reads,
-// and where a unit's GitHub link points.
-
 import { describe, expect, test } from "vite-plus/test";
 import type {
   HistoryQuery,

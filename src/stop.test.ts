@@ -1,6 +1,3 @@
-// `phoebe stop` (#186): argument construction and every behaviour branch with
-// an injected command runner — no Docker in the test loop.
-
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -324,9 +321,6 @@ describe("runStop", () => {
   });
 });
 
-// The literal-command path (#189/#261): a `deployment` block replaces the
-// compose driver entirely. `exists` and `dockerAvailable` are deliberately set
-// to the failing values in these tests — reaching them at all is the bug.
 describe("runStop with a deployment block", () => {
   const literalDeps = (
     result: CommandResult,

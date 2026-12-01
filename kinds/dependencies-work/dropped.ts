@@ -1,10 +1,3 @@
-// The "Dropped" section of a dependencies PR (ADR 0003): the bumps the
-// implementer could not make pass, in a shape the detector reads back to
-// re-file each one on its own. When every bump drops there is no PR, and the
-// same section sits in the implementer's comment on the issue instead (#862).
-// The prompt tells the agent to write exactly this shape; this module is the
-// reading side.
-
 /**
  * One bump the implementer dropped: the package and the version it failed at.
  * `tooNew` marks a bump the package manager refused only because the release
@@ -24,12 +17,6 @@ export type DroppedBump = {
 /** The heading the section opens with. */
 export const DROPPED_HEADING = "## Dropped";
 
-// `- \`<package>@<version>\` (too new): <reason>`, the tag only on a
-// release-age refusal, or `(needs override)` on a row the lockfile alone
-// could not fix. The name match is greedy, so the version is whatever follows
-// the last `@`, and a scoped `@scope/name` keeps its leading `@`. It stops at
-// the code span's closing backtick, so a reason that quotes another scoped
-// package is never read as part of the entry.
 const ENTRY_RE = /^- `([^`]+)@([^@\s`]+)`(?:\s*\((too new|needs override)\))?/i;
 
 /**

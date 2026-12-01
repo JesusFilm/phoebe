@@ -1,5 +1,3 @@
-// The one global that says which surface this is.
-
 import { describe, expect, test } from "vite-plus/test";
 import { DESKTOP_BRIDGE_GLOBAL } from "phoebe-agent/contracts";
 import { desktopBridge } from "./companion.ts";

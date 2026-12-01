@@ -1,6 +1,3 @@
-// Grouping: each strategy, the majors rule, pattern overrides, and the rule
-// that a bundle never spans two managers.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { Candidate } from "./candidate.ts";
 import { groupCandidates, type Bundle } from "./grouping.ts";
@@ -21,7 +18,6 @@ function candidate(pkg: string, overrides: Partial<Candidate> = {}): Candidate {
   };
 }
 
-/** Each bundle as `manager group: package, package`, for readable assertions. */
 function shape(bundles: readonly Bundle[]): string[] {
   return bundles.map(
     (b) => `${b.manager} ${b.group}: ${b.candidates.map((c) => c.package).join(", ")}`,

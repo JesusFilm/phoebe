@@ -1,24 +1,3 @@
-// Poison-unit repeat protection (#75) — a unit-scoped quarantine policy layered
-// on #73's `UnitEvent`/`emitUnitEvent` rail and a GitHub-marker durable home.
-//
-// #72's timeout keeps a hung unit from starving the fleet, but it does not stop
-// a *genuinely* poisonous unit — one that hangs the agent every rotation — from
-// being re-picked forever, burning the full budget and producing nothing. This
-// module is the policy: count consecutive timeouts per `(kind, id)`, and at K
-// apply a `phoebe:quarantined` label + an escalation comment so a human takes
-// over. State lives entirely on GitHub (a timeout-counter marker + the label),
-// so it survives container/volume loss — the reason #73 chose markers over a
-// local file. Quarantine is not a one-way door: the engine sweeps labelled units
-// every cycle and clears the ones whose *content* has advanced past the baseline
-// the escalation comment recorded (`decideAutoUnstick`), and either exit — the
-// sweep or a hand-removed label — restarts the count from zero. All of this is
-// engine-side, in the per-tenant poll/selection layer: it touches zero of the
-// crash-loop guard and sends the supervisor nothing, so a poison *unit* can never
-// quarantine a healthy *engine SHA* (#60).
-//
-// The marker/comment builders here mirror the `*FailWatermark` family in
-// orchestrator.ts (`build*`/`parse*`, read via `parseLatestMarker`).
-
 import { createHash } from "node:crypto";
 
 import { envNames, readNumber, settingAt } from "./settings-catalogue.ts";
@@ -63,8 +42,6 @@ export function resolveMaxUnitTimeouts(
   return resolveMaxUnproductiveRuns(env, configValue);
 }
 
-// --- Timeout counter marker (posted on every timeout; embeds n) --------------
-
 const UNIT_TIMEOUT_MARKER_RE = /<!--\s*phoebe-unit-timeout:\s*n=(\d+)\s*-->/i;
 
 export function buildUnitTimeoutMarker(n: number): string {
@@ -76,14 +53,8 @@ export function parseUnitTimeoutMarker(text: string): { n: number } | null {
   return match ? { n: Number(match[1]) } : null;
 }
 
-// --- Quarantine baseline marker (in the escalation comment, for auto-unstick) -
-
-// Both markers are anchored to the start of a line: GitHub's "Quote reply"
-// reproduces a comment verbatim behind `> `, and an unanchored pattern would let
-// a human quoting an old escalation comment resurrect its stale baseline.
 const QUARANTINE_BASELINE_RE = /^<!--\s*phoebe-quarantine-baseline:\s*([^\s>]+)\s*-->/im;
 
-/** Stamped on the un-stick comment, marking the quarantine above it as spent. */
 const QUARANTINE_CLEARED_MARKER = "<!-- phoebe-quarantine-cleared -->";
 const QUARANTINE_CLEARED_RE = /^<!--\s*phoebe-quarantine-cleared\s*-->/im;
 
@@ -177,8 +148,6 @@ export function buildUnstickComment(): string {
   ].join("\n");
 }
 
-// --- Pure counting + quarantine decision -------------------------------------
-
 /**
  * The next timeout count to record for a unit. Reset-on-activity (#75): if the
  * unit has newer activity than the latest timeout marker (a newer commit or
@@ -241,7 +210,6 @@ export function newestForeignCommentAt(
   return newest;
 }
 
-/** Later of two optional ISO instants (`gh` returns them Z-normalized, so `>` is chronological). */
 function maxIso(a: string | null, b: string | null): string | null {
   if (a === null) return b;
   if (b === null) return a;
@@ -271,13 +239,6 @@ export function decideTimeoutRecord(opts: {
   );
   const staleActivity =
     marker !== null && latestActivityAt !== null && latestActivityAt > marker.createdAt;
-  // A marker already at or past K means the unit *was* quarantined — and
-  // selection skips quarantined units, so its being picked again at all means the
-  // label is gone: either a human removed it or the sweep did. Either way that is
-  // a deliberate retry and deserves a fresh K, not the single retry a carried-over
-  // count would buy (#153). (If the label write itself failed back at K, this
-  // resets too — so quarantine is re-attempted every K timeouts until one of those
-  // writes lands, rather than the unit being stuck uncounted.)
   const clearedSinceQuarantine = marker !== null && marker.n >= opts.k;
   const count = nextTimeoutCount(marker ? marker.n : null, staleActivity || clearedSinceQuarantine);
   return { count, quarantine: shouldQuarantine(count, opts.k) };

@@ -1,10 +1,3 @@
-// The bootstrapper pin (#832): the `ARG PHOEBE_AGENT_VERSION` line a
-// deployment's Dockerfile carries. It moves in step with the engine ref in
-// `phoebe.config.ts`, and `phoebe upgrade --both` moves the two together. A
-// dependency bundle would move the pin alone, and merging it could break the
-// deployment that merged it, so the detectors leave it out unless the tenant's
-// `bootstrapperPin` option asks for it.
-
 import type { Candidate } from "./candidate.ts";
 
 /** The bootstrapper's npm name, as the Dockerfile installs it. */
@@ -16,7 +9,6 @@ export type BootstrapperPinMode = (typeof BOOTSTRAPPER_PIN_MODES)[number];
 
 export const BOOTSTRAPPER_PIN_DEFAULT: BootstrapperPinMode = "skip";
 
-// `Dockerfile`, `Dockerfile.prod`, `Containerfile`, `app.dockerfile`.
 const CONTAINER_FILE_RE =
   /(?:^|\/)(?:(?:Dockerfile|Containerfile)(?:\.[^/]*)?|[^/]+\.(?:dockerfile|containerfile))$/i;
 

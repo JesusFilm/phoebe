@@ -1,13 +1,7 @@
-// The three agent CLIs Phoebe can drive. Invocation flags and stream-JSON
-// schemas were authored from Sandcastle 0.8.0's AgentProvider.ts (the
-// `@ai-hero/sandcastle` package sources) and carry its field-level
-// knowledge of each CLI's output format.
-
 import type { AgentCommand, AgentEvent, Provider } from "./types.ts";
 import type { ProviderName } from "../config-schema.ts";
 import { meterClaudeUsage, meterCodexUsage, meterCursorUsage } from "./usage.ts";
 
-/** Maps allowlisted tool names to the input field carrying the display arg. */
 const TOOL_ARG_FIELDS: Record<string, string> = {
   Bash: "command",
   WebSearch: "query",
@@ -15,11 +9,6 @@ const TOOL_ARG_FIELDS: Record<string, string> = {
   Agent: "description",
 };
 
-/**
- * Claude Code and Cursor share the Claude stream-json line schema:
- * `assistant` messages with text/tool_use content blocks, plus a terminal
- * `result` event.
- */
 const parseClaudeStreamLine = (line: string): AgentEvent[] => {
   if (!line.startsWith("{")) return [];
   try {
@@ -60,13 +49,10 @@ const parseClaudeStreamLine = (line: string): AgentEvent[] => {
     if (obj["type"] === "result" && typeof obj["result"] === "string") {
       return [{ type: "result", result: obj["result"] }];
     }
-  } catch {
-    // Not valid JSON — skip.
-  }
+  } catch {}
   return [];
 };
 
-/** Cursor additionally emits top-level `tool_call` events with per-tool shapes. */
 const parseCursorStreamLine = (line: string): AgentEvent[] => {
   if (!line.startsWith("{")) return [];
   let obj: Record<string, unknown>;
@@ -99,9 +85,7 @@ const parseCursorStreamLine = (line: string): AgentEvent[] => {
         if (typeof parsedArgs["command"] === "string") {
           return [{ type: "tool_call", name: "Bash", args: parsedArgs["command"] }];
         }
-      } catch {
-        // Fall through to the raw arguments string.
-      }
+      } catch {}
       return [{ type: "tool_call", name: fn.name, args: rawArgs }];
     }
     return [{ type: "tool_call", name: fn.name, args: "" }];
@@ -121,7 +105,6 @@ const extractErrorMessage = (obj: Record<string, unknown>): string | undefined =
   return undefined;
 };
 
-/** Codex `exec --json` emits item/turn events rather than message blocks. */
 const parseCodexStreamLine = (line: string): AgentEvent[] => {
   if (!line.startsWith("{")) return [];
   try {
@@ -144,22 +127,14 @@ const parseCodexStreamLine = (line: string): AgentEvent[] => {
     ) {
       return [{ type: "tool_call", name: "Bash", args: item.command }];
     }
-    // Codex reports auth/rate-limit/API errors on stdout, not stderr.
     if (obj["type"] === "error") {
       const msg = extractErrorMessage(obj);
       return msg ? [{ type: "result", result: msg }] : [];
     }
-  } catch {
-    // Not valid JSON — skip.
-  }
+  } catch {}
   return [];
 };
 
-/**
- * The Cursor CLI takes the prompt as a positional argv argument (stdin is not
- * documented for prompt delivery). Linux caps a single argument at ~128 KiB;
- * stay under it so users get a clear error instead of spawn E2BIG.
- */
 const CURSOR_PROMPT_MAX_BYTES = 120 * 1024;
 
 const cursor: Provider = {
@@ -201,8 +176,6 @@ const claude: Provider = {
         "stream-json",
         "--model",
         model,
-        // Reasoning effort (`low` | `medium` | `high` | `xhigh` | `max`).
-        // Omitted entirely when unconfigured, so the CLI's own default stands.
         ...(effort === undefined ? [] : ["--effort", effort]),
         "-p",
         "-",

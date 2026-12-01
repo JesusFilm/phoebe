@@ -1,39 +1,3 @@
-// The `observer` catalog kind (#934, spec #924, decisions #920 and #916): look
-// back over the tenant's unit history, flag the units that went wrong, have
-// one read-only agent run group them into findings, and file one proposal per
-// finding for a person to review.
-//
-// It ships in the engine and registers only when a tenant declares it, in a
-// pipeline of its own (`pipelines.observe.kinds.observer`, with
-// `path: "phoebe-agent/kinds/observer"`), so it may value-import engine helpers
-// where a tenant module could not.
-//
-// Shape:
-//   - one unit, ref `observer`. `fetch` reads the observer's own unit history
-//     and offers the unit once `every` has passed since its last completed
-//     run. The history is on disk, so a restart does not reset the clock.
-//     With no `every` it never offers one on its own;
-//   - a manual run (#937: `phoebe observe`, `POST /api/observe`) arrives
-//     through `ctx.takeManualRun`. `fetch` offers the unit for it whatever
-//     `every` says, carrying the run's own `lookback` when it named one;
-//   - `run` reads every other pipeline's history, read-only, and flags units
-//     from their records and from what became of their PRs (#935,
-//     pr-outcomes.ts). A unit on an observer proposal is never flagged. The
-//     agent sees only the flagged units and the proposals already filed. It
-//     writes its findings to scratch, with the problems it left out as
-//     already fixed under `omitted`;
-//   - code drops a finding whose units ran on fewer than two issues or PRs
-//     (#980), then files from the rest, each labelled `phoebe:observer`, never
-//     the ready label, and carrying
-//     `<!-- phoebe-observer finding=<category>:<target> -->`. In PR mode (the
-//     default, #936) a convention or factory finding gets one edit run in a
-//     fresh worktree, and code opens a PR from it when every path it changed
-//     is on the allowlist (edit.ts, pr-proposal.ts); every other finding, and
-//     an edit that strays, is an issue. GitHub is the record: one issue search
-//     and one PR search across every state read the markers back, and the
-//     rules in proposals.ts decide file, fold or skip;
-//   - the run's summary becomes its unit record's `detail`.
-
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { UnitRecord } from "../../src/contracts/unit-record.ts";
@@ -133,10 +97,8 @@ export type ObserverKindDeps = {
   runtimeRoot?: string;
 };
 
-/** The categories PR mode proposes as a PR. The rest are always issues. */
 const PR_CATEGORIES: ReadonlySet<Category> = new Set(["convention", "factory"]);
 
-/** How each fallback reads in the run's log. */
 const ATTEMPT_LOG: Record<EditAttemptNote["reason"], string> = {
   empty: "the edit run changed nothing",
   outside: "the edit run changed paths outside the allowlist",
@@ -167,7 +129,6 @@ export function observerPipelineOf(config: PhoebeConfig, at: string): string {
   throw new Error(`${at}: no pipeline declares the observer kind.`);
 }
 
-/** Every proposal filed before, issues and PRs alike. */
 function proposalsOf(ctx: WorkKindCtx): Proposal[] {
   const proposals: Proposal[] = [];
   for (const hit of ctx.github.listIssuesMentioning(MARKER_TEXT)) {
@@ -217,17 +178,14 @@ export function createObserverKind(
   const runtimeRoot = deps.runtimeRoot ?? process.cwd();
   const historyDir = (pipeline: string): string => join(config.paths.stateDir, pipeline);
 
-  /** The lookback a unit runs over: its manual run's own, else the configured one. */
   const lookbackOf = (unit: ObserverUnit): string => unit.manual?.lookback ?? options.lookback;
 
-  /** Every other pipeline's history, in declaration order. */
   function otherHistories(): PipelineHistory[] {
     return Object.keys(config.pipelines)
       .filter((pipeline) => pipeline !== ownPipeline)
       .map((pipeline) => ({ pipeline, records: readHistory(historyDir(pipeline)) }));
   }
 
-  /** The flagged units the grouping run is shown, each under a short id. */
   function writeFlagged(path: string, flagged: readonly FlaggedUnit[]): Map<string, FlaggedUnit> {
     const byId = new Map<string, FlaggedUnit>();
     const rows = flagged.map((unit, index) => {
@@ -253,12 +211,6 @@ export function createObserverKind(
     return byId;
   }
 
-  /**
-   * Revert commits on the default branch since `since`, from the run's own
-   * read-only checkout: no API call. A revert made with `git revert` says
-   * "This reverts commit <sha>". When git cannot answer, the revert PR search
-   * still stands, so this logs and reads none.
-   */
   function revertCommitsSince(ctx: WorkKindRunCtx, since: Date): RevertCommit[] {
     try {
       const output = git(
@@ -281,11 +233,6 @@ export function createObserverKind(
     }
   }
 
-  /**
-   * Every proposal filed before, with its title and the first paragraph of its
-   * problem, so the grouping run can tell whether the same fix would cover new
-   * units before it reuses a key.
-   */
   function writeProposals(path: string, proposals: readonly Proposal[]): void {
     const rows = proposals.map(
       ({ number, pr, key, title, body, state, stateReason, closedAt }) => ({
@@ -302,11 +249,7 @@ export function createObserverKind(
     writeFileSync(path, `${JSON.stringify(rows, null, 2)}\n`);
   }
 
-  /** Add the label to a filed proposal; a failure is logged, never thrown. */
   function label(ctx: WorkKindCtx, finding: Finding, number: number, pr: boolean): void {
-    // The proposal exists and carries the marker, so the finding is filed
-    // whatever happens next. A throw here would leave the run failed with the
-    // proposal up; the label is attempted and a failure logged for a person.
     const log = (line: string) => ctx.log(line);
     try {
       if (pr) {
@@ -349,11 +292,6 @@ export function createObserverKind(
     return number;
   }
 
-  /**
-   * File one proposal: in PR mode a convention or factory finding is an edit
-   * run and, when the edit stays on the allowlist, a PR. Everything else, and
-   * an edit that does not, is an issue.
-   */
   async function fileProposal(
     ctx: WorkKindRunCtx,
     finding: Finding,
@@ -400,9 +338,6 @@ export function createObserverKind(
     },
 
     async fetch(ctx) {
-      // A manual run skips the `every` gate. It is taken here whatever happens
-      // next, so one that finds a run in flight is dropped by `select`, never
-      // queued.
       const manual = ctx.takeManualRun?.() ?? null;
       if (manual !== null) {
         return {
@@ -435,8 +370,6 @@ export function createObserverKind(
         }
         return { unit: null, skipped: [{ reason: "in flight", count: 1 }], total: 1 };
       }
-      // An operator who asks for a run gets one: its revision is new, which is
-      // the engine's own exit from an in-memory quarantine.
       if (ctx.quarantined.has(candidate.ref) && candidate.manual === undefined) {
         return { unit: null, skipped: [{ reason: "quarantined in memory", count: 1 }], total: 1 };
       }
@@ -514,8 +447,6 @@ export function createObserverKind(
         );
       }
 
-      // A finding needs units on at least MIN_REFS issues or PRs; a PR's
-      // units count as the issue it was opened for.
       const issueOfPr = issuesByPr([...units, ...flagged]);
       const supported = parsed.findings.filter((finding) => {
         const refs = refsOf(
@@ -530,7 +461,6 @@ export function createObserverKind(
         return false;
       });
 
-      // The best-supported findings file first, so `maxProposals` keeps those.
       const findings = [...supported].sort((a, b) => b.units.length - a.units.length);
       for (const finding of findings) {
         const units = finding.units.map((id) => byId.get(id)!);

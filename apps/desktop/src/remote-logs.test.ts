@@ -1,8 +1,3 @@
-// A remote's log stream (map #690): the backlog resolves the follow, lines are
-// kept and forwarded, a second follow joins, a stop keeps nothing and reports
-// nothing, a drop is reported, and a refusal rejects with the deployment's
-// reason.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { RemoteLogLine, RemoteLogsEnded } from "phoebe-agent/contracts";
 import { createRemoteLogs } from "./remote-logs.ts";
@@ -31,9 +26,7 @@ function deployment(answer: { status: number; body?: unknown } | "stream" | Erro
         init?.signal?.addEventListener("abort", () => {
           try {
             controller.error(new DOMException("aborted", "AbortError"));
-          } catch {
-            // Already closed.
-          }
+          } catch {}
         });
         controller.enqueue(encoder.encode(": connected\n\n"));
       },
@@ -80,7 +73,6 @@ describe("follow", () => {
     h.dep.send(line("[acme:a/b:work] three"));
     await h.settle();
     expect(h.lines).toEqual([{ deploymentId: "dep_A", line: "[acme:a/b:work] three" }]);
-    // The joiner gets what is held now, and opens no second socket.
     await expect(h.logs.follow("dep_A", { url: URL_, bearer: "bearer-a" })).resolves.toEqual([
       "[phoebe] boot: one",
       "[acme:a/b:work] two",

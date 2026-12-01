@@ -1,25 +1,6 @@
-// How one work unit's names become its own (#423).
-//
-// Before several units ran inside one pipeline, everything a unit needed on
-// disk could be keyed by its kind: one `scratch/<kind>`, one
-// `worktrees/readonly/<kind>`, one lease reading `pipeline=<name>`. With two
-// units of one kind in flight that keying is a collision — the second unit's
-// preparation deletes the first's directory out from under a running agent —
-// and with two units of *different* kinds it is still a collision whenever
-// their branches derive the same worktree dir (an `issues` unit on issue 5 and
-// a `conflicts` unit on a PR whose head branch is `issue-5`).
-//
-// So the unit's identity, `(kind, ref)`, joins the name. `kind` is already a
-// safe segment: built-in names are hardcoded literals and custom ones are
-// validated against `CUSTOM_WORK_KIND_NAME_RE` at config load, so both are
-// `[a-z][a-z0-9-]*`. `ref` is not — it is kind-owned, contractually no more
-// than a non-empty single-line string, and nothing may parse it. It is
-// therefore the part that gets encoded.
-
 import { join } from "node:path";
 import type { UnitRef } from "./unit-event.ts";
 
-/** Characters a ref may keep: the portable filename set, minus `%`. */
 const SAFE_REF_CHAR = /^[A-Za-z0-9._-]$/;
 
 /**

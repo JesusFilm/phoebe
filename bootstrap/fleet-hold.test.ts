@@ -1,7 +1,3 @@
-// The fleet hold (map #690): a stop is a file, a start removes it, the
-// gate finds nothing while held, a restart under a stop comes back stopped,
-// and each move nudges the loop and tells the listeners.
-
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

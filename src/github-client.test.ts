@@ -1,9 +1,3 @@
-// The GitHub client's own tests, written against the internal executor seam —
-// the one place argv is observable. The loop's tests use the client's interface
-// (a stub), so nothing there would catch a mistyped `--json` field, a missing
-// `-R`, or a GraphQL cursor that never advances. Those three are what this file
-// covers; per the design record there is no obligation to reach every method.
-
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,7 +25,6 @@ function minimalUser(): PhoebeUserConfig {
 
 type Call = { args: readonly string[]; input?: string; inherit?: boolean };
 
-/** A recording executor returning canned stdout, one reply per call in order. */
 function stubExec(replies: readonly string[]): { exec: GhExecutor; calls: Call[] } {
   const calls: Call[] = [];
   let n = 0;
@@ -54,7 +47,6 @@ function clientWith(replies: readonly string[], overrides: Partial<PhoebeUserCon
   return { github, calls };
 }
 
-/** The value of `--json` in a recorded argv, or undefined when there is none. */
 function jsonFields(args: readonly string[]): string | undefined {
   const at = args.indexOf("--json");
   return at === -1 ? undefined : args[at + 1];
@@ -110,8 +102,6 @@ describe("GraphQL review-thread pagination", () => {
     };
     expect(queryOf(calls[0]!)).not.toContain("after:");
     expect(queryOf(calls[1]!)).toContain('after:"CUR1"');
-    // The page size must survive the cursor splice, or page two silently
-    // re-reads the first 100 threads forever.
     expect(queryOf(calls[1]!)).toContain('reviewThreads(first:100, after:"CUR1")');
   });
 
@@ -162,15 +152,10 @@ describe("GraphQL review-thread pagination", () => {
   });
 });
 
-// One table drives both argv axes: every method's `gh` invocation is checked for
-// the repo pin, and the ones that read JSON are checked for their exact field
-// list. Keeping them in one place means a method added to the client without a
-// case here is visibly absent rather than silently half-covered.
 type ArgvCase = {
   name: string;
   call: (g: GitHubClient) => void;
   replies: string[];
-  /** The exact `--json` value this method must ask for, when it reads JSON. */
   fields?: string;
 };
 
@@ -196,7 +181,6 @@ const ARGV_CASES: ArgvCase[] = [
   {
     name: "listOpenPhoebePrs",
     call: (g) => void g.listOpenPhoebePrs(),
-    // Two listings: the default branch, then the live-feature enumeration.
     replies: ["[]", "[]"],
     fields: "number,headRefName,isDraft,isCrossRepository,labels,author",
   },
@@ -341,9 +325,6 @@ describe("the -R repo suffix", () => {
 });
 
 describe("--json field lists", () => {
-  // A misspelled field is not an error to `gh`: it yields `undefined` at the
-  // mapper, so the loop sees an empty title, a null SHA, or no comments and
-  // simply finds no work. Each case pins the exact list its mapper reads.
   test.each(ARGV_CASES.filter((c) => c.fields !== undefined))(
     "$name asks for exactly $fields",
     (c) => {
@@ -376,10 +357,6 @@ describe("--json field lists", () => {
 });
 
 describe("deleted comment authors", () => {
-  // `gh` reports a comment from a deleted account with a null author. Every login
-  // read in the client keeps that `null` — nobody's login, and so never Phoebe's —
-  // so a single ghost comment cannot take a work unit down with a TypeError, and
-  // cannot be mistaken for a comment Phoebe posted either.
   test("reviewSummaryComments reads a null author as no login", () => {
     const { github } = clientWith([
       JSON.stringify({
@@ -407,10 +384,6 @@ describe("deleted comment authors", () => {
     expect(github.issueTimeoutInputs(1).comments[0]?.authorLogin).toBeNull();
   });
 
-  // The two halves of the divergence the design record named, asserted together
-  // for the first time: the client's read of a missing author, and the pure
-  // comparison that read feeds. Before this, one file coerced the login and a
-  // different file's test documented the coercion in prose.
   test("a ghost comment reaches decideTimeoutRecord as foreign activity", () => {
     const { github } = clientWith([
       JSON.stringify({
@@ -430,8 +403,6 @@ describe("deleted comment authors", () => {
       k: 3,
     });
 
-    // The ghost comment is newer than the timeout marker, so the count resets to
-    // this timeout alone rather than carrying the marker's 1.
     expect(record).toEqual({ count: 1, quarantine: false });
   });
 });
@@ -552,9 +523,6 @@ describe("error enrichment", () => {
 });
 
 describe("native PR stacking", () => {
-  // The Stacks API is a public preview: every call may 404 on a host that has
-  // not enabled it, so `stackPrOnto` reports an outcome instead of throwing —
-  // the loop degrades to the do-not-merge banner, it does not lose the unit.
   const STACK_LIST_PATH = "repos/acme/widget/stacks?pull_request=9";
 
   type StackResourceFixture = {
@@ -625,8 +593,6 @@ describe("native PR stacking", () => {
   });
 
   test("a blocker buried under another open layer reports unstackable", () => {
-    // `/add` appends to the top of the stack, so joining here would put the PR
-    // above a sibling it does not build on — base and stack position would lie.
     const { github, calls } = clientWith([JSON.stringify([stackResource(4, [9, 11])])]);
 
     const outcome = github.stackPrOnto(asPrNumber(12), asPrNumber(9));
@@ -765,7 +731,6 @@ describe("native PR stacking", () => {
 });
 
 describe("transient-failure retry", () => {
-  /** An executor whose replies may be `{throws}` markers, recorded like stubExec. */
   function flakyExec(replies: ReadonlyArray<string | { throws: string | null }>): {
     exec: GhExecutor;
     calls: Call[];
@@ -820,7 +785,6 @@ describe("transient-failure retry", () => {
   test("a non-transient failure is not retried and still enriches", () => {
     const { github, calls, slept } = clientOver([
       { throws: "gh: API rate limit exceeded for installation ID 12345." },
-      // The enrichment's follow-up `gh api rate_limit` probe.
       JSON.stringify({ resources: { core: { reset: 0 }, graphql: { reset: 0 } } }),
     ]);
     expect(() => github.issueBody(7)).toThrow(/rate limit/i);
@@ -835,10 +799,6 @@ describe("transient-failure retry", () => {
     expect(slept).toEqual([]);
   });
 });
-
-// ---------------------------------------------------------------------------
-// Feature membership reads (#341): the REST parent link and the integration PR
-// ---------------------------------------------------------------------------
 
 describe("issueGraphNode", () => {
   function restIssue(overrides: Record<string, unknown> = {}): string {
@@ -946,7 +906,6 @@ describe("createFeatureBranch", () => {
     error.stderr = text;
     return error;
   };
-  /** An executor whose second call (the branch probe) throws `probeError`, otherwise replying in order. */
   function probingExec(
     probeError: Error | null,
     replies: readonly string[],
@@ -1125,7 +1084,6 @@ describe("listFeatureIntegrationPrs", () => {
 });
 
 describe("listOpenPhoebePrs", () => {
-  /** One `gh pr list` row, defaulted to a PR every scope admits. */
   function prRow(over: Record<string, unknown>): Record<string, unknown> {
     return {
       number: 1,
@@ -1138,7 +1096,6 @@ describe("listOpenPhoebePrs", () => {
     };
   }
 
-  /** The reply `listFeatureIntegrationPrs` reads: one row per live feature. */
   function integrationPrs(featureIssueNumbers: readonly number[]): string {
     return JSON.stringify(
       featureIssueNumbers.map((n) => ({
@@ -1151,7 +1108,6 @@ describe("listOpenPhoebePrs", () => {
     );
   }
 
-  /** The `--base` of every `pr list` in a recorded argv, in call order. */
   function listedBases(calls: readonly Call[]): string[] {
     return calls
       .filter((call) => call.args[0] === "pr" && call.args[1] === "list")
@@ -1196,8 +1152,6 @@ describe("listOpenPhoebePrs", () => {
   });
 
   test("a retired feature contributes no listing", () => {
-    // A merged or closed integration PR never reaches this reply, so the
-    // feature it retired is never listed.
     const { github, calls } = clientWith([JSON.stringify([prRow({ number: 5 })]), "[]"]);
 
     expect(github.listOpenPhoebePrs().map((pr) => pr.number)).toEqual([5]);
@@ -1269,8 +1223,6 @@ describe("listOpenPhoebePrs", () => {
   });
 
   test("the listing admits what any one kind's prScope admits (#655)", () => {
-    // The tenant is on the default "phoebe" and only `checks` widened, so the
-    // shared listing has to carry the Renovate PR for that kind to ever see it.
     const { github } = clientWith(
       [
         JSON.stringify([
@@ -1318,7 +1270,6 @@ describe("listOpenPhoebePrs", () => {
   });
 
   test("a per-kind env var outside the enum stops the client being built", () => {
-    // Heard at startup, before any `gh` call, rather than on the first cycle.
     const { exec, calls } = stubExec([]);
     expect(() =>
       createGitHubClient({
@@ -1402,7 +1353,6 @@ describe("createGhExecutor", () => {
     for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  /** A fake `gh` on PATH that echoes its stdin, so forwarded input is observable. */
   function fakeGhOnPath(): NodeJS.ProcessEnv {
     const dir = mkdtempSync(join(tmpdir(), "phoebe-gh-"));
     tempDirs.push(dir);

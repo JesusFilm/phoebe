@@ -1,22 +1,3 @@
-// The two ways main reaches a local install's container (#527 §5).
-//
-// **The read is one exec.** The deployment already writes its whole read model
-// down — `state/deployment.json`, the file the relay sender ships and
-// `phoebe status` prints (#501, #532) — so reading a local install is running
-// that one verb inside the container and taking its stdout. No `config --json`
-// beside it, no `doctor --json`: effective config rides in the report and
-// doctor's fresh run is a verb run whose outcome is the report (#527 §5).
-//
-// **The watch is Compose's own event stream.** `docker compose events` is
-// `docker events` already filtered to this project, which is what makes it the
-// right subscription: main learns about a `start` or a `die` at the moment it
-// happens rather than up to 15 s later. The poll is still there, because an
-// event stream says nothing about a container that has been up all along.
-//
-// Both go through the same seams everything else host-side does — `runCompose`
-// for the capture, an injectable spawner for the stream — so the loop above can
-// be driven without a Docker daemon anywhere near it.
-
 import { spawn } from "node:child_process";
 import { DEPLOYMENT_FILE } from "../../../bootstrap/deployment-report.ts";
 import { DEFAULT_DATA_BASE } from "../../../src/paths.ts";
@@ -113,8 +94,6 @@ export async function readContainerReport(opts: {
   }
   const schema = (body as Record<string, unknown>)["schema"];
   if (typeof schema !== "number") {
-    // A body with no schema integer cannot be checked for readability, and a
-    // reader that guessed would be rendering fields it has no agreement about.
     return { ok: false, reason: "the report carries no `schema`" };
   }
   return { ok: true, schema, report: body };
@@ -167,7 +146,6 @@ export function watchContainerEvents(opts: {
     deps.setTimer ??
     ((fn, ms) => {
       const handle = setTimeout(fn, ms);
-      // A re-subscription must not be the reason the app will not quit.
       handle.unref?.();
       return handle;
     });
@@ -189,14 +167,11 @@ export function watchContainerEvents(opts: {
     try {
       spawned = spawner({ file: "docker", args: argv, cwd: opts.deployment.containerDir });
     } catch {
-      // No `docker` to spawn. Try again later; the poll is not running either,
-      // so this is the only thing that brings the install back.
       timer = setTimer(subscribe, restartMs);
       return;
     }
     child = spawned;
 
-    // Compose prints one JSON object per line, and a chunk is not a line.
     let rest = "";
     spawned.stdout?.on("data", (chunk) => {
       rest += String(chunk);
@@ -226,12 +201,6 @@ export function watchContainerEvents(opts: {
   };
 }
 
-/**
- * Is this event line about the engine's own container? Compose scopes the stream
- * to the project already, so the only thing left to drop is a sibling service —
- * and a line that does not parse, which is Compose writing something this does
- * not know about rather than a container moving.
- */
 function concernsPhoebe(line: string): boolean {
   const text = line.trim();
   if (text.length === 0) return false;

@@ -1,33 +1,3 @@
-// Which tracker-side sweeps a pipeline runs, and over what (#418).
-//
-// The four sweeps run once per cycle and repair state on GitHub objects nobody
-// is holding. With one engine process per tenant that was safe by arithmetic.
-// With two, both would sweep the same objects every cycle — and the
-// stranded-unit sweep re-arms an issue whose run produced no PR, which is
-// exactly what a sibling's in-flight run looks like from outside.
-//
-// Partition by ownership, not by leader election (#403): a sweep touches an
-// object only when the object's work kind is one this pipeline schedules. Two
-// pipelines that between them schedule every kind still cover every object
-// exactly once, with no coordination and nothing to fail over.
-//
-// A kind says what its units are through its definition's `unitKey` (#753), so
-// a custom or catalog kind gets the same sweeps as the built-in it resembles.
-// Each sweep names the unit key whose objects it repairs; where a listing
-// already carries enough to name the owning kind of one object (the stranded
-// sweep's labels), the filter is applied per object, and where it does not the
-// sweep runs only if the pipeline schedules at least one kind of that key. A
-// pipeline whose kinds are all `none` runs an empty sweep.
-//
-// Every issue kind claims with the same processing label, so a claimed ticket
-// names its kind only through the queue label it still wears, the kind's
-// `unitLabel`. Nothing in the engine removes a queue label, so a claimed
-// ticket still wears the one it was selected by. A pipeline's registry holds
-// every built-in but only its own custom kinds, so a pipeline cannot know
-// every queue label the tenant uses. The rule therefore fails closed: a kind
-// owns a ticket only when the ticket wears that kind's label, and a ticket
-// wearing no label this pipeline knows is some other pipeline's.
-
 import type { WorkKindRegistry } from "./work-kinds/registry.ts";
 import { registeredKind } from "./work-kinds/walk.ts";
 

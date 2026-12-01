@@ -1,15 +1,3 @@
-// The **Devices** panel: every session a deployment holds, as `GET
-// /api/sessions` and `phoebe sessions` show it (map #690, #696). Drawn under
-// the overview's cards on a remote route, and on a local install whose report
-// carries a `remote` block.
-//
-// Revoking needs `operate`; the caller's own row signs out instead, since
-// revoking yourself through the list is refused by the deployment (409). An
-// expired row stays, greyed, because it is still worth being able to revoke.
-// The red banner is the one limit the store owns (#696): a child sharing the
-// volume can append a row, and every row is on this page so a forged one is
-// where the owner looks.
-
 import type { SessionRow } from "phoebe-agent/contracts";
 import { age } from "./facts.ts";
 import { coarseDuration } from "./reachability.ts";
@@ -29,25 +17,17 @@ export function DevicesPanel({
   onSignOut,
   onRead,
 }: {
-  /** The rows, or null before they have been read. */
   rows: SessionRow[] | null;
-  /** This device's session id, for the "this device" mark; null on a local install. */
   self: string | null;
   canOperate: boolean;
-  /** The report says the file moved under the bootstrapper. */
   tampered: boolean;
-  /** The report's counts, said in the heading. */
   counts: { active: number; expired: number } | null;
   now: Date;
-  /** The line under the table: where this was read from, and the host's own verbs. */
   note: string;
-  /** Why the last action was refused, when it was. */
   trouble?: string | null;
-  /** A blocked remote: the list is not readable. */
   blocked?: boolean;
   onRevoke?: (sessionId: string) => void;
   onSignOut?: () => void;
-  /** Read the list now, where it is not read on its own (a local install). */
   onRead?: () => void;
 }) {
   return (

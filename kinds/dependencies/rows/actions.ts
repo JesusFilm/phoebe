@@ -1,13 +1,3 @@
-// The GitHub Actions row. Every `uses: owner/repo@ref` in a workflow under
-// `.github/workflows/` is a dependency of that workflow file. deps.dev has no
-// Actions system, so newer versions and their dates come from the action
-// repository's GitHub releases, read with `gh api`: the engine's `gh` is
-// already authenticated, where an anonymous client gets 60 requests an hour.
-// The repository's tags map each tag to its commit. That turns a SHA pin into
-// the tag it stands for, gives a SHA-pinned target its SHA, and gives OSV the
-// commit it needs, since OSV matches Actions advisories by commit and not by
-// version (docs/research/renovate-extraction-spike.md, #751).
-
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { compareCandidates, type Advisory, type Candidate, type UpdateType } from "../candidate.ts";
@@ -66,7 +56,6 @@ export function parseWorkflow(text: string): Pin[] {
   return pins;
 }
 
-/** A tag read as a version: `v4`, `v4.2`, `4.2.2`, `v5.0.0-beta.1`. */
 type Tag = { name: string; prefix: string; parts: number[]; pre: boolean };
 
 const TAG_RE = /^(v?)(\d+)(?:\.(\d+))?(?:\.(\d+))?(-[0-9A-Za-z.-]+)?$/;
@@ -85,11 +74,8 @@ function readTag(name: string): Tag | null {
   };
 }
 
-/** What one action repository publishes. */
 type Repo = {
-  /** Published releases whose tag reads as a version, pre-releases and drafts left out. */
   releases: { tag: Tag; publishedAt: string | null }[];
-  /** Every tag's commit, by tag name. */
   commits: Map<string, string>;
 };
 
@@ -134,12 +120,6 @@ async function fetchRepo(deps: RowDeps, checkout: string, pkg: string): Promise<
   return { ok: true, value: repo };
 }
 
-/**
- * The tag a pin stands for. A tag pin is its own tag when it reads as a
- * version. A SHA pin is the tag its comment names when that tag points at the
- * commit, else the most precise tag that does, a release before a pre-release
- * and the highest of a tie.
- */
 function currentTag(pin: Pin, repo: Repo): Tag | null {
   if (pin.style === "tag") return readTag(pin.ref);
   const sha = pin.ref.toLowerCase();
@@ -165,15 +145,6 @@ function earliest(a: string | null, b: string | null): string | null {
   return a === null ? b : b === null || a < b ? a : b;
 }
 
-/**
- * The newest release in the current major and the newest past it, each cut
- * to the precision of the current tag, so a floating `v4` moves to `v5` and
- * never to `v4.2.2`. A target must be a tag the repository has, or there is
- * nothing to pin to, and must point somewhere other than `commit`, the one
- * the pin runs today: tags moved onto one commit are no update. Its date is
- * the first release in the line it names: a floating `v5` became available
- * when `v5.0.0` shipped.
- */
 function targets(current: Tag, commit: string | undefined, repo: Repo): Target[] {
   const precision = current.parts.length;
   const lines = new Map<string, Target>();
@@ -201,7 +172,6 @@ function updateType(current: Tag, target: Tag): UpdateType {
   return current.parts.length >= 2 && target.parts[1] !== current.parts[1] ? "minor" : "patch";
 }
 
-/** The workflow files under `.github/workflows/`, as checkout-relative paths. */
 function workflowFiles(checkout: string): string[] {
   try {
     return readdirSync(join(checkout, WORKFLOWS_DIR), { withFileTypes: true })
@@ -281,8 +251,6 @@ export function actionsRow(deps: ActionsRowDeps): CandidateRow {
             ? `${repo.commits.get(target.tag.name)} # ${target.tag.name}`
             : target.tag.name,
           updateType: updateType(current, target.tag),
-          // Renovate files a workflow step under depType `action`, which its
-          // source reads as prod, so the two sources agree on the same bump.
           depType: "prod",
           workspace,
           advisories: [],
@@ -313,10 +281,6 @@ export function actionsRow(deps: ActionsRowDeps): CandidateRow {
     return { ok: true, value: proposals.map((p) => p.candidate).sort(compareCandidates) };
   }
 
-  /**
-   * OSV's advisories for each pinned commit. A failed lookup is a log line
-   * and the candidates go out without advisories; the next pass asks again.
-   */
   async function advisoriesByCommit(proposals: Proposal[]): Promise<Map<string, Advisory[]>> {
     const queries = new Map<string, OsvQuery>();
     for (const { candidate, commit } of proposals) {

@@ -1,28 +1,3 @@
-// The console: a deployment's container output, as the page the rail opens.
-//
-// Picking an install on the rail lands here, the way picking a project in T3
-// Code lands on its terminal. The header says which deployment and where it
-// runs, which pipelines have a unit in flight and on what, and how many things
-// are wrong (console-status.ts), with the gear onto its settings, the tabbed
-// page (install-page.tsx, remote-page.tsx). Below, one tab per pipeline that
-// has spoken (logs-channels.ts) and the lines, drawn on the chosen theme
-// (console-themes.ts, log-line.tsx). Beside a local install's tabs is `cli`:
-// what the last verb the companion ran on it printed (verb-run.ts). A start,
-// an upgrade and a doctor are output too, and the console is where output is
-// read. Open, it follows over the bridge and stops the stream when the
-// deployment changes underneath it. What it shows is logs.ts's view; this file
-// is the subscription and the drawing. The eraser in the header clears the tab
-// that is open the way a terminal clears: by marking what has been read, not by
-// throwing lines away (#677).
-//
-// **One pane, two arms** (map #690). A local install's lines come off Docker
-// through `logs`; a remote's come off the deployment itself through
-// `remotes.logs`, redacted before they left it. The pane does not know which:
-// it is handed a stream to follow and a header to draw, and the two wrappers
-// at the foot of this file build those from an install or a paired record.
-// Only the `cli` tab is one arm's — a verb runs on this machine, against a
-// folder here — so a remote console has no such tab.
-
 import { ArrowDownToLine, CircleAlert, Eraser, Settings, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type UIEvent } from "react";
 import { CANCELLABLE_VERBS } from "phoebe-agent/contracts";
@@ -118,26 +93,16 @@ export function ConsoleView({
 }: {
   bridge: DesktopBridge;
   install: LocalInstall;
-  /** The last read main emitted for the install: what is working, and what is wrong. */
   report?: LocalReportEvent | null;
-  /** Where the install runs, for the header's mark; null while unknown. */
   host: HostPlatform | null;
-  /** What is wrong with the install itself: a container running as root (harness.ts). */
   problems?: readonly RailProblem[];
-  /** A workspace child's slug, when the rail opened this from one: its lines first. */
   tenant?: string | null;
-  /** The tab to open on, when something asked for one: `cli`, to watch a run. */
   channel?: string | null;
-  /** The operator's theme choice (console-themes.ts, chosen on the settings page); "system" until read. */
   theme?: ConsoleThemeChoice;
-  /** The gear: the install's tabbed page. */
   onSettings: () => void;
 }) {
-  // The verb the companion is running on this install, or last ran.
   const { run } = useInstallRun(bridge, install.dir);
   const status = consoleStatus(install, report, problems);
-  // Followed again when the install's state moves: a container that came back
-  // is a new stream, and the ended one below is not it.
   const stream = useMemo<ConsoleStream>(
     () => ({
       key: `${install.dir}#${install.state}`,
@@ -188,10 +153,8 @@ export function RemoteConsoleView({
   bridge: DesktopBridge;
   record: RemoteRecord;
   now: Date;
-  /** A workspace child's slug, when the rail opened this from one: its lines first. */
   tenant?: string | null;
   theme?: ConsoleThemeChoice;
-  /** The gear: the remote's tabbed page. */
   onSettings: () => void;
 }) {
   const row = remoteRow(record, now);
@@ -245,25 +208,16 @@ export function ConsolePane({
   cli,
 }: {
   header: ConsoleHeader;
-  /** What the report says is happening now, beside what the lines say happened. */
   status: ConsoleStatus;
-  /** What is wrong with the deployment itself rather than with a tenant of it. */
   problems?: readonly RailProblem[];
   stream: ConsoleStream;
-  /** A workspace child's slug, when the rail opened this from one: its lines first. */
   tenant?: string | null;
-  /** The tab to open on, when something asked for one: `cli`, to watch a run. */
   channel?: string | null;
   theme?: ConsoleThemeChoice;
   onSettings: () => void;
-  /** The verb runs, where the arm has them: the `cli` tab and its cancel. */
   cli?: { run: VerbRun | null; cancel: (runId: string) => void };
 }) {
   const [view, setView] = useState<LogsView>(EMPTY_LOGS);
-  // The tab: every pipeline that has spoken is one (logs-channels.ts), and the
-  // stream stays one stream underneath — a tab only chooses which lines show.
-  // Opened from a workspace child, the child's own tab is there from the start
-  // and is the one open, before its first line.
   const scope = tenant === null ? null : tenantChannel(tenant);
   const [channel, setChannel] = useState(wanted ?? scope ?? ALL_CHANNEL);
   const run = cli?.run ?? null;
@@ -273,34 +227,22 @@ export function ConsolePane({
   const lines = isCli ? [] : drawnLines(view, shown);
   const cliRunning = run !== null && run.exit === undefined;
 
-  // Main holds one run per install and the next replaces it. A restart is two,
-  // and its stop is worth reading after its start has begun, so the runs this
-  // console has watched stay on the tab above the current one, as a terminal
-  // keeps what scrolled past. Only for as long as the console is open, and the
-  // eraser below is how the operator says they are done with them.
   const [past, setPast] = useState<VerbRun[]>([]);
-  // What a clear on that tab read: the run it was on, and how far down it.
   const [runMark, setRunMark] = useState<RunMark | null>(null);
   const current = run === null ? null : runDrawn(run, runMark);
   const latest = useRef<VerbRun | null>(null);
   useEffect(() => {
     const before = latest.current;
     if (before !== null && run !== null && before.runId !== run.runId) {
-      // As it was drawn, so a run cleared while it ran stays cleared once it
-      // has scrolled up into the runs above the current one.
       setPast((held) => [...held, runDrawn(before, runMark)].slice(-PAST_RUNS));
     }
     latest.current = run;
   }, [run, runMark]);
 
-  // A verb that starts while the console is open is what the operator just
-  // pressed, so its tab comes forward. The run that was already there when the
-  // console opened is left where it is: opening a console is not asking for it.
   const firstRun = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     const id = run?.runId ?? null;
     if (firstRun.current === undefined) {
-      // Null until main answers; the first answer is the run that was there.
       firstRun.current = id;
       return;
     }
@@ -309,10 +251,7 @@ export function ConsolePane({
       if (run?.exit === undefined) setChannel(CLI_CHANNEL);
     }
   }, [run?.runId, run?.exit]);
-  // The header speaks for what the console is showing: one tenant's, when the
-  // rail opened it from a child, and the whole deployment's otherwise.
   const scoped = channelStatus(status, scope ?? ALL_CHANNEL);
-  // The deployment's own trouble is every tenant's, so a tenant's header has it too.
   const headed =
     scope === null ? scoped : { ...scoped, problems: [...ofInstall, ...scoped.problems] };
   const working =
@@ -321,12 +260,10 @@ export function ConsolePane({
       : status.working.filter((pipeline) => pipeline.channel.startsWith(scope.slice(0, -1)));
   const [listing, setListing] = useState(false);
 
-  // "System" is Phoebe's own light or dark by the OS, and follows it as it moves.
   const systemDark = useSystemDark();
   const palette = resolveConsoleTheme(theme, systemDark);
   const themed = consoleThemeProperties(palette) as CSSProperties;
 
-  // Followed afresh whenever the stream's key moves (see ConsoleStream).
   useEffect(() => {
     let live = true;
     setView(EMPTY_LOGS);
@@ -350,8 +287,6 @@ export function ConsolePane({
     };
   }, [stream]);
 
-  // Pinned to the bottom until the operator scrolls up to read something, and
-  // pinned again when they scroll back down — or press the button.
   const box = useRef<HTMLPreElement>(null);
   const [pinned, setPinned] = useState(true);
   useEffect(() => {
@@ -363,15 +298,7 @@ export function ConsolePane({
     setPinned(element.scrollTop + element.clientHeight >= element.scrollHeight - 4);
   };
 
-  // There is something to clear while output is drawn: lines on a container's
-  // tab, and on the cli tab the runs above the current one and the current
-  // run's own lines. A run's `$ phoebe <verb>` heading is not output, the way
-  // the ending under the lines is not, so neither is what the button is for.
   const drawn = isCli ? past.length + (current?.lines.length ?? 0) : lines.length;
-  // Read, and done with: what the open tab shows stops being drawn and the pane
-  // pins back to the bottom, so the next line arrives under an empty console.
-  // The lines themselves stay where they are (logs.ts), and Docker holds the
-  // output regardless — a fresh follow re-tails it.
   const clear = (): void => {
     if (isCli) {
       setPast([]);
@@ -469,8 +396,6 @@ export function ConsolePane({
       </header>
       <nav className="console-tabs" aria-label="Pipelines">
         {channels.map((name) => {
-          // "all" is the header's own subject, so its tab carries nothing extra.
-          // The CLI's is lit while a verb runs, and marked when one failed.
           const tab =
             name === ALL_CHANNEL
               ? NOTHING
@@ -535,8 +460,6 @@ export function ConsolePane({
             ))
           )
         ) : view.lines.length === 0 ? (
-          // An empty pane says why it is empty where the eye is: a stream that
-          // was refused or ended before a line came has only this to show.
           <span className={view.ended === null ? "console-quiet" : "console-quiet console-refused"}>
             {view.ended ?? "Waiting for the container to print something…"}
           </span>
@@ -578,10 +501,8 @@ export function ConsolePane({
 
 const NOTHING = { active: false, units: [], problems: [] };
 
-/** How many earlier runs the cli tab keeps above the current one. */
 const PAST_RUNS = 50;
 
-/** The CLI tab's standing: lit while a verb runs, and an error when the last one failed. */
 function cliStatus(run: VerbRun | null): ChannelStatus {
   if (run === null) return NOTHING;
   if (run.exit === undefined) return { active: true, units: [run.verb], problems: [] };
@@ -594,16 +515,10 @@ function cliStatus(run: VerbRun | null): ChannelStatus {
       };
 }
 
-/** One problem as a line of hover text. */
 function problemLine(problem: RailProblem): string {
   return `${problem.level === "error" ? "Error" : "Warning"} — ${problem.text}`;
 }
 
-/**
- * How many errors and warnings, as two small counts with an icon each, in the
- * theme's red and yellow. Nothing at all when there are none, so the tabs and
- * the header that do carry one stand out.
- */
 function ProblemCounts({ problems }: { problems: readonly RailProblem[] }) {
   const { errors, warnings } = problemCounts(problems);
   if (errors === 0 && warnings === 0) return null;

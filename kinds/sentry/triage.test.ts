@@ -1,7 +1,3 @@
-// The triage contract: the draft the agent writes, and the issue the kind
-// renders from it — symptom block from Sentry, sections from the agent, the
-// marker last, labels by verdict and policy.
-
 import { describe, expect, test } from "vite-plus/test";
 import type { SentryEvent, SentryGroup } from "./adapter.ts";
 import { resolveSentryOptions } from "./options.ts";

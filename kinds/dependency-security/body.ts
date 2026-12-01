@@ -1,14 +1,3 @@
-// The body of a dependency-security issue (ADR 0003). A routed issue is a
-// table of fixes the `dependencies` kind applies; a tracking issue is the same
-// package with no fix to apply yet. Both say how each occurrence is reached,
-// because a transitive package is in no manifest and is fixed another way.
-// Rendered from the bundle alone, reading no clock, so the same bundle always
-// renders the same bytes.
-//
-// The transitive bundle (ADR 0005) has a body of its own: one row per package
-// and version, whatever the workspaces, and the instruction to make lockfile
-// fixes only.
-
 import { byText, compareCandidates, type Candidate } from "../dependencies/candidate.ts";
 import { bundleKey, fingerprint, renderMarker } from "../dependencies/fingerprint.ts";
 import type { Bundle } from "../dependencies/grouping.ts";
@@ -45,7 +34,6 @@ export function isTrackingBody(body: string): boolean {
   return body.startsWith("Tracking ");
 }
 
-/** One table row from its cells, the package and workspace first as the other bodies have them. */
 function row(c: Candidate, ...rest: string[]): string {
   return ["", cell(code(c.package)), cell(code(c.workspace)), c.depType, ...rest, ""]
     .join(" | ")
@@ -58,10 +46,6 @@ function reachedThrough(candidate: Candidate): string {
   return `transitive, through ${candidate.via.map(code).join(", ")}`;
 }
 
-/**
- * The threshold as a body names it: the one severity when both sides share
- * it, and each side's when a development dependency answers to another.
- */
 function thresholdPhrase(minSeverity: MinSeverity): string {
   return minSeverity.prod === minSeverity.dev
     ? code(minSeverity.prod)

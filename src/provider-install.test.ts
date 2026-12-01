@@ -1,6 +1,3 @@
-// The provider install blocks (#869): reading a provider list, the default a
-// scaffolded config names, and taking marked blocks out of a Dockerfile.
-
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";

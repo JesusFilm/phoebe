@@ -1,19 +1,7 @@
-// m003 — container-launcher-arg migration unit tests.
-//
-// Contract:
-//   detect: null when no container/Dockerfile, when PHOEBE_AGENT_VERSION ARG
-//           is already present, or when the install is unpinned.
-//   detect: non-null when a pinned phoebe-agent@<version> appears with no ARG.
-//   apply: rewrites a simple single-line RUN, inserting the ARG above it.
-//   apply: returns ConfigRefusal when the RUN line is too complex to rewrite
-//          (&&-chain, line continuation, multi-package), with the exact edit.
-//   idempotence: apply → detect returns null.
-
 import { describe, expect, test } from "vite-plus/test";
 import { isConfigRefusal } from "../config-handle.ts";
 import { containerLauncherArgMigration as m } from "./m003-container-launcher-arg.ts";
 
-// A minimal Dockerfile fragment around the bootstrapper RUN line.
 function dockerfile(runLine: string, extras = ""): string {
   return [
     "FROM node:24-bookworm-slim",
@@ -36,8 +24,6 @@ function noop(_relPath: string): string | null {
 function withDockerfile(content: string) {
   return (relPath: string): string | null => (relPath === "container/Dockerfile" ? content : null);
 }
-
-// ----------------------------------------------------------------- detect
 
 describe("detect", () => {
   test("returns null when container/Dockerfile is absent", () => {
@@ -69,8 +55,6 @@ describe("detect", () => {
     expect((data as { version: string }).version).toBe("1.23.456");
   });
 });
-
-// ----------------------------------------------------------------- apply (simple rewrite)
 
 describe("apply — simple RUN rewrite", () => {
   test("inserts ARG line before RUN and substitutes the version reference", () => {
@@ -105,8 +89,6 @@ describe("apply — simple RUN rewrite", () => {
     expect(written).toContain('ENTRYPOINT ["/usr/bin/tini", "--", "phoebe", "boot"]');
   });
 });
-
-// ----------------------------------------------------------------- apply (ConfigRefusal)
 
 describe("apply — ConfigRefusal on unexpected shapes", () => {
   test("&&-chain in the RUN line", () => {
@@ -143,8 +125,6 @@ describe("apply — ConfigRefusal on unexpected shapes", () => {
   });
 });
 
-// ----------------------------------------------------------------- idempotence
-
 describe("idempotence", () => {
   test("detect returns null after apply rewrites the file", () => {
     const content = dockerfile("RUN npm install -g phoebe-agent@0.3.0");
@@ -154,8 +134,6 @@ describe("idempotence", () => {
     expect(m.detect(".", withDockerfile(written))).toBeNull();
   });
 });
-
-// ----------------------------------------------------------------- appliesTo
 
 describe("appliesTo", () => {
   test("includes solo-root and workspace-root, not tenant", () => {

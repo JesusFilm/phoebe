@@ -1,18 +1,3 @@
-// Manual runs (#937, spec #924): the bootstrapper asks one engine child to run
-// a kind now, rather than when its own schedule says.
-//
-// The ask arrives as one parent-to-child IPC message, the first message on the
-// channel that flows that way unprompted. Every other one answers something
-// the child sent (a slot grant, a credential). The child keeps the newest ask
-// per kind in an inbox. The kind takes it in its next `fetch` through
-// `ctx.takeManualRun`, and the engine's idle wait ends on arrival so that
-// fetch is the next thing that happens. Only the observer kind takes one.
-//
-// Nothing here queues. A kind takes the ask once, and a kind that cannot run it
-// then (it is already in flight) drops it. The bootstrapper refuses in that
-// case before it ever sends, so a dropped ask is the narrow race between the
-// report it read and the pass the child is on.
-
 import type { ParentChannel } from "./slot-client.ts";
 
 /** The message type on the supervisor-to-child channel. */
@@ -30,7 +15,6 @@ export type ManualRun = {
   lookback: string | null;
 };
 
-/** A period like `14d` or `36h`, the shape `every` and `lookback` both take. */
 const PERIOD_RE = /^(\d+)([smhdw])$/;
 
 /** Whether `value` is a period the observer would take as its `lookback`. */

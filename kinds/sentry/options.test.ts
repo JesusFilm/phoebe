@@ -1,6 +1,3 @@
-// The sentry kind's options block: two required fields, nine defaults, and a
-// typo net over the root — validated at registration, not mid-unit.
-
 import { describe, expect, test } from "vite-plus/test";
 import { resolveSentryOptions, SENTRY_OPTION_DEFAULTS } from "./options.ts";
 
@@ -47,7 +44,6 @@ describe("resolveSentryOptions", () => {
       "kinds.sentry",
     );
     expect(resolved.environments).toEqual([]);
-    // Left out, the default still applies.
     expect(resolveSentryOptions({ org: "acme", project: 1 }, "kinds.sentry").environments).toEqual(
       SENTRY_OPTION_DEFAULTS.environments,
     );

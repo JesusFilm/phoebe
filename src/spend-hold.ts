@@ -1,15 +1,3 @@
-// The spend hold (#990, decision #978): the bootstrapper tells a pipeline that a
-// ceiling covering it is reached, and later that it has let go.
-//
-// Two parent-to-child IPC messages. `phoebe:spend:hold` carries the hold (the
-// limit, the measure, the window, since when, and when it should let go), and
-// `phoebe:spend:release` ends it. The bootstrapper sends the hold again to a
-// child it respawns, so a pipeline that restarts under a ceiling stays held.
-//
-// A held pipeline takes the admission loop's "admit no unit this cycle" branch
-// (src/main.ts). Units already running finish. A release ends the idle wait,
-// so admission resumes on the next pass rather than a whole poll interval on.
-
 import type { SpendHold } from "./contracts/spend.ts";
 import type { ParentChannel } from "./slot-client.ts";
 
@@ -65,8 +53,6 @@ export function createSpendHoldState(
   parent.on("message", (message) => {
     const parsed = parseSpendHoldMessage(message);
     if (parsed === null) return;
-    // The loop says what a hold is when it first skips a pass for it, which is
-    // the moment it means something; only the release is said here.
     if (parsed.kind === "hold") {
       hold = parsed.hold;
       return;

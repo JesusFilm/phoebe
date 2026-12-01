@@ -1,7 +1,3 @@
-// The deps.dev client against a fake fetch: a normal answer sorted by the
-// ecosystem's order, back-off on 429 and 5xx, failures as results, and the
-// per-package cache.
-
 import { describe, expect, test } from "vite-plus/test";
 import { createDepsDevClient } from "./deps-dev.ts";
 import type { Clock, Fetch } from "./http.ts";
