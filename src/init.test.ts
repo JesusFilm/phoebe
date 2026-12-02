@@ -1,4 +1,5 @@
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -9,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vite-plus/test";
 import { DEFAULT_DRAIN_TIMEOUT_MS } from "../bootstrap/supervise-fleet.ts";
 import { OTLP_ENV_NAMES } from "../bootstrap/otlp.ts";
@@ -35,6 +37,8 @@ import {
   TENANT_PLACEHOLDER_SLUG,
   TENANT_PLACEHOLDER_URL,
 } from "./tenant-commands.ts";
+
+const REPO_TEMPLATES = fileURLToPath(new URL("../templates", import.meta.url));
 
 function makeTempDir(): string {
   return mkdtempSync(join(tmpdir(), "phoebe-init-test-"));
@@ -352,12 +356,25 @@ describe("runInit", () => {
     expect(statSync(join(target, "phoebe.config.ts")).isFile()).toBe(true);
   });
 
-  test("scaffolded prompt files match the shipped templates verbatim", () => {
+  test("scaffolded prompt files match the package root's prompts verbatim", () => {
+    const packageRoot = makeTempDir();
+    cpSync(REPO_TEMPLATES, join(packageRoot, "templates"), { recursive: true });
+    const shipped = new Map<string, string>();
+    for (const output of planInitOutputs("solo")) {
+      if (output.source.kind !== "shipped-prompt") continue;
+      const content = `# fixture ${output.source.promptRelPath}\n\nIssue #{{ISSUE_NUMBER}}\n`;
+      mkdirSync(join(packageRoot, output.source.promptRelPath, ".."), { recursive: true });
+      writeFileSync(join(packageRoot, output.source.promptRelPath), content);
+      shipped.set(output.destRelPath, content);
+    }
+    expect(shipped.has("prompts/issues-prompt.md")).toBe(true);
+
     const target = makeTempDir();
-    runInit({ targetDir: target });
-    const scaffolded = readFileSync(join(target, "prompts/issues-prompt.md"), "utf8");
-    expect(scaffolded).toContain("{{ISSUE_NUMBER}}");
-    expect(scaffolded).toContain("Phoebe");
+    runInit({ targetDir: target, deps: { packageRoot } });
+
+    for (const [destRelPath, content] of shipped) {
+      expect(readFileSync(join(target, destRelPath), "utf8")).toBe(content);
+    }
   });
 
   test("a fresh solo scaffold has no promptFiles block, and its prompts sit at the kinds' defaults", () => {

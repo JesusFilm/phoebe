@@ -1061,6 +1061,37 @@ describe("a not-affected verdict", () => {
     expect(logged).toContain("#40: not-affected verdict; dismissed it as not planned.");
   });
 
+  test("a close that fails after the acknowledgement leaves the ticket for a person, and the next scan comments nothing more", async () => {
+    const native = [candidate("tar", [high])];
+    const issue = await ticket(native);
+    const comments: Record<number, Comment[]> = {
+      40: [{ body: verdict + blocked }],
+    };
+    const { overrides, writes } = gitHub([issue], [], comments);
+    const logged: string[] = [];
+    const failingClose: GitHubStubOverrides = {
+      ...overrides,
+      postUnitComment: (target, body) => {
+        writes.push(`comment #${target.id}`);
+        comments[target.id]!.push({ body });
+      },
+      closeIssue: () => {
+        throw new Error("HTTP 502");
+      },
+    };
+    await kindWith({}, { native }).run(
+      { ref: SCAN_REF, revision: "0" },
+      ctxFor(failingClose, clock, logged),
+    );
+    expect(writes).toEqual(["comment #40"]);
+    expect(logged).toContain(
+      "#40: not-affected verdict, but could not close it; do it by hand. HTTP 502",
+    );
+
+    const next = await scan(native, { issues: [issue], comments });
+    expect(next.writes).toEqual([]);
+  });
+
   test("on a ticket with a critical: left open and parked, the routing label taken off", async () => {
     const native = [candidate("tar", [high, critical])];
     const issue = await ticket(native);

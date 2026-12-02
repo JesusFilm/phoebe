@@ -601,6 +601,64 @@ describe("the report the event stream reads", () => {
     expect(signals).toBe(0);
   });
 
+  test("a spend-hold receiver that throws does not cost the report its write", () => {
+    const errors: unknown[] = [];
+    const h = harness({
+      onSpendHolds: () => {
+        throw new Error("hold receiver broke");
+      },
+      onWriteError: (error) => errors.push(error),
+    });
+
+    h.state.noteEngine({ ref: "main", sha: "abc", quarantinedSha: null });
+
+    expect(h.written).toHaveLength(1);
+    expect(h.state.latest()).toBe(h.written[0]);
+    expect(errors).toEqual([]);
+  });
+
+  test("an onReport that throws is the listener's failure, not a failure to write the report", () => {
+    const errors: unknown[] = [];
+    const h = harness({
+      onReport: () => {
+        throw new Error("socket closed");
+      },
+      onWriteError: (error) => errors.push(error),
+    });
+
+    expect(() => h.state.noteEngine({ ref: "main", sha: "abc", quarantinedSha: null })).toThrow(
+      "socket closed",
+    );
+
+    expect(errors).toEqual([]);
+    expect(h.written).toHaveLength(1);
+    expect(h.state.latest()).toBe(h.written[0]);
+  });
+
+  test("a pass moves lastPassAt and tells no listener: the next poll re-derives the verdict", () => {
+    let signals = 0;
+    let holdCalls = 0;
+    const h = harness({
+      onReport: () => {
+        signals += 1;
+      },
+      onSpendHolds: () => {
+        holdCalls += 1;
+      },
+    });
+    const pipeline = pipelineOf("/t/a", "work");
+    h.state.notePipelines([pipeline]);
+    h.state.noteSpawn(pipeline);
+    const before = { written: h.written.length, signals, holdCalls };
+
+    h.advance(1000);
+    h.state.noteEngineReport("/t/a#work", { kind: "pass", pollIntervalMs: POLL_MS });
+
+    expect({ written: h.written.length, signals, holdCalls }).toEqual(before);
+    h.state.noteEngine({ ref: "main", sha: "abc", quarantinedSha: null });
+    expect(h.latest()!.bootstrapper.children[0]!.lastPassAt).toBe("2026-05-05T00:00:01.000Z");
+  });
+
   test("each written report is its own object, which is what `changed` means to the link", () => {
     const h = harness();
     h.state.noteEngine({ ref: "main", sha: "abc", quarantinedSha: null });
