@@ -3,10 +3,19 @@ import { isAbsolute } from "node:path";
 /** Default asset dir: co-located with `phoebe.config.ts` (today's behavior). */
 export const DEFAULT_TENANT_CONFIG_DIR = ".";
 
-function isConfigDir(value: unknown): value is string {
-  if (typeof value !== "string" || value.trim().length === 0) return false;
-  if (isAbsolute(value)) return false;
-  return !value.split(/[/\\]/).some((segment) => segment === "..");
+/** Why a `configDir` value is refused: not a non-empty string, absolute, or escaping with `..`. */
+export type ConfigDirProblem = "blank" | "absolute" | "escapes";
+
+/**
+ * The one rule for `configDir`, shared by config validation and the supervisor's
+ * read: null when the value is a non-empty relative path with no `..` segment,
+ * else which part of that it breaks.
+ */
+export function configDirProblem(value: unknown): ConfigDirProblem | null {
+  if (typeof value !== "string" || value.trim().length === 0) return "blank";
+  if (isAbsolute(value)) return "absolute";
+  if (value.split(/[/\\]/).some((segment) => segment === "..")) return "escapes";
+  return null;
 }
 
 /**
@@ -18,7 +27,7 @@ function isConfigDir(value: unknown): value is string {
 export function readConfigDir(config: Record<string, unknown>): string {
   const field = config["configDir"];
   if (field === undefined) return DEFAULT_TENANT_CONFIG_DIR;
-  if (!isConfigDir(field)) {
+  if (typeof field !== "string" || configDirProblem(field) !== null) {
     throw new Error(
       `phoebe.config.ts \`configDir\` must be a non-empty relative path with no ` +
         `".." segment (got ${JSON.stringify(field)}).`,

@@ -8,6 +8,7 @@ import {
   compareVersions,
   dockerfileEditInstruction,
   engineEditInstruction,
+  ENGINE_PROPERTY,
   latestReleaseTag,
   parseUpgradeArgs,
   readDockerfilePin,
@@ -713,5 +714,25 @@ describe("ensureReportingConsent (#474)", () => {
     expect(r.asked()).toBe(1);
     expect(r.content).toBe(SCAFFOLD);
     expect(r.stdout).toEqual([]);
+  });
+});
+
+describe("ENGINE_PROPERTY", () => {
+  test.each([
+    ["a bare key", '{\n  engine: { source: "github" },\n}'],
+    ["a quoted key", '{\n  "engine": { source: "github" },\n}'],
+    ["a single-quoted key", "{ 'engine': makeEngine() }"],
+    ["a computed key", '{\n  ["engine"]: { source: "github" },\n}'],
+    ["a key at the start of the file", "engine: makeEngine()"],
+  ])("matches %s", (_label, source) => {
+    expect(ENGINE_PROPERTY.test(source)).toBe(true);
+  });
+
+  test.each([
+    ["a string literal holding `engine:`", 'const note = "engine:";'],
+    ["a sentence that mentions the engine", "the engine: ships from main"],
+    ["a different key ending in engine", "{ myengine: true }"],
+  ])("does not match %s", (_label, source) => {
+    expect(ENGINE_PROPERTY.test(source)).toBe(false);
   });
 });

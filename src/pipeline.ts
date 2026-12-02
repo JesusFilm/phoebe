@@ -3,8 +3,8 @@ import {
   DEFAULT_PIPELINE_NAME,
   PIPELINE_DEFAULTS,
   PROMPT_FILE_KEY_BY_KIND,
-  WORK_KIND_NAMES,
   customKindEntries,
+  registeredKindNames,
   workKindOverride,
   type PhoebeConfig,
   type PromptFilesConfig,
@@ -68,10 +68,6 @@ function kindOwners(pipelines: Record<string, ResolvedPipeline>): Map<string, st
   return owners;
 }
 
-function registeredKindNames(pipeline: ResolvedPipeline): string[] {
-  return [...WORK_KIND_NAMES, ...Object.keys(customKindEntries(pipeline.kinds))];
-}
-
 /**
  * Every kind this pipeline owns, in priority order: the ones it names first, in that
  * sequence, then the rest in declaration order. Switched-off kinds are still
@@ -85,7 +81,7 @@ export function pipelineOwnedKinds(opts: {
   pipeline: ResolvedPipeline;
 }): readonly string[] {
   const { pipelines, name, pipeline } = opts;
-  const registered = registeredKindNames(pipeline);
+  const registered = registeredKindNames(Object.keys(customKindEntries(pipeline.kinds)));
   for (const kind of pipeline.order) {
     if (!registered.includes(kind)) {
       throw new Error(

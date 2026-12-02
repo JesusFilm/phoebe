@@ -185,11 +185,18 @@ export function parseJsonLines(output: ToolOutput): RowResult<unknown[]> {
   const values: unknown[] = [];
   for (const line of output.stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
-    try {
-      values.push(JSON.parse(line) as unknown);
-    } catch {}
+    const record = tryParseJson(line);
+    if (record !== undefined) values.push(record);
   }
   return { ok: true, value: values };
+}
+
+function tryParseJson(recordOrProgressLine: string): unknown {
+  try {
+    return JSON.parse(recordOrProgressLine) as unknown;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The error a tool reported in its JSON output, as pnpm and npm do. */

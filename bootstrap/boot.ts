@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { installDrainSignal } from "../src/drain.ts";
 import { defaultGit, type GitRunner } from "../src/git-model.ts";
@@ -24,6 +23,7 @@ import {
   type CrashGuardEvent,
   type RunOutcome,
 } from "./crash-loop.ts";
+import { engineBaseDir } from "./engine-base-dir.mjs";
 import { readEngineSource, type ResolvedEngineSource } from "./engine-source.ts";
 import {
   createPipelineEnumerator,
@@ -301,10 +301,6 @@ export function resolveEngineEntry(
     );
   }
   return entry;
-}
-
-function engineBaseDir(): string {
-  return process.env["PHOEBE_ENGINE_DIR"] ?? join(tmpdir(), "phoebe-agent");
 }
 
 function reconcileIntervalMs(knobs: DeploymentHostKnobs): number {
@@ -1089,11 +1085,11 @@ function reportLaunchError(reporter: CrashReporter, error: unknown): void {
 
 function pipelineExitPolicy(guard: CrashGuard): PipelineExitPolicy {
   return {
-    decide: (run) => {
+    decide: (run, backoffMs) => {
       const outcome = run.engine.guarded ? runOutcome(run) : null;
       if (outcome === null || !guard.shouldRetry(outcome)) return "exit";
       console.log(
-        `[phoebe] boot: relaunching the engine in ${Math.round(CRASH_BACKOFF_MS / 1000)}s — ` +
+        `[phoebe] boot: relaunching the engine in ${Math.round(backoffMs / 1000)}s — ` +
           `a last-good engine commit is available to fall back to.`,
       );
       return "relaunch";

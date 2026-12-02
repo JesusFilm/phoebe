@@ -1,10 +1,10 @@
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
-import { defineConfig, type PluginOption } from "vite-plus";
+import { defineConfig } from "vite-plus";
 
 export default defineConfig({
   base: "./",
-  plugins: [tailwindcss() as unknown as PluginOption],
+  plugins: [tailwindcss()],
   resolve: {
     alias: { "~": fileURLToPath(new URL("./src", import.meta.url)) },
     dedupe: ["react", "react-dom"],

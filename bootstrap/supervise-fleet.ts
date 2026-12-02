@@ -119,8 +119,11 @@ export type PipelineExitPolicy = {
    * matching the crash-loop guard's own healthy window.
    */
   crashLooping?: (run: FleetRun) => boolean;
-  /** What to do with the dead pipeline. Consulted once, before the backoff. */
-  decide: (run: FleetRun) => PipelineExitAction;
+  /**
+   * What to do with the dead pipeline. Consulted once, before the backoff, and
+   * handed the backoff the supervisor will wait before acting on the answer.
+   */
+  decide: (run: FleetRun, backoffMs: number) => PipelineExitAction;
   /**
    * Whether a container stop exits with the supervised pipeline's own status rather
    * than a clean 0. Solo sets it: boot has always given the container its
@@ -493,7 +496,9 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
       children.delete(record.pipeline.id);
       deps.onRunEnd?.(run);
       pendingExit = exit;
-      const action = universal ? (deps.pipelineExit?.decide(run) ?? "respawn") : "respawn";
+      const action = universal
+        ? (deps.pipelineExit?.decide(run, backoffMs) ?? "respawn")
+        : "respawn";
       if (action === "exit") {
         await drainAll();
         return exit;

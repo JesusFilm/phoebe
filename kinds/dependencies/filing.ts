@@ -107,10 +107,8 @@ export function closedIssues(body: string): number[] {
 
 const pairKey = (key: string, print: string) => JSON.stringify([key, print]);
 
-const rowKey = (manager: string, pkg: string, workspace: string, target: string) =>
-  JSON.stringify([manager, pkg, workspace, target]);
-
-const managerOf = (key: string) => key.slice(0, key.indexOf(":"));
+const rowKey = (pkg: string, workspace: string, target: string) =>
+  JSON.stringify([pkg, workspace, target]);
 
 type RowVeto = { issue: number; advisories: ReadonlySet<string> };
 
@@ -130,12 +128,14 @@ function pushTo<T>(map: Map<string, T[]>, key: string, value: T): void {
  * the issue's at the time the PR opened, so the closing keyword is what holds
  * when the issue was refreshed after.
  *
- * A closed, unmerged issue vetoes each row it listed, by manager, package,
- * workspace and target, in whichever bundle the row turns up next. The row
+ * A closed, unmerged issue vetoes each row it listed, by package, workspace
+ * and target, in whichever bundle the row turns up next. The manager is left
+ * out: a bundle can hold rows under several managers, and two sources can name
+ * one line differently. The row
  * comes back once its target moves or it carries an advisory the issue did
  * not list against its package.
  *
- * An open issue holds each row it lists, by the same four fields, out of
+ * An open issue holds each row it lists, by the same three fields, out of
  * every bundle under another key, unless that bundle's own open issue lists
  * the row too. A row whose bundle moves to a new key between scans then stays
  * with the issue that already proposes it rather than being filed twice, and
@@ -175,7 +175,6 @@ export function decideFiling(
   for (const issue of issues) {
     const marker = parseMarker(issue.body);
     if (marker === null) continue;
-    const manager = managerOf(marker.key);
     const rows = readIssueRows(issue.body);
     if (issue.state === "open") {
       if (!open.has(marker.key)) {
@@ -189,7 +188,7 @@ export function decideFiling(
         inFlight.add(marker.key);
       }
       for (const row of rows) {
-        const key = rowKey(manager, row.package, row.workspace, row.target);
+        const key = rowKey(row.package, row.workspace, row.target);
         const advisories = new Set(row.advisories);
         pushTo(rowListings, key, { issue: issue.number, key: marker.key, advisories });
       }
@@ -199,7 +198,7 @@ export function decideFiling(
     if (mergedIssues.has(issue.number) || mergedPairs.has(pair)) continue;
     if (rows.length === 0 && !vetoes.has(pair)) vetoes.set(pair, issue.number);
     for (const row of rows) {
-      const key = rowKey(manager, row.package, row.workspace, row.target);
+      const key = rowKey(row.package, row.workspace, row.target);
       pushTo(rowVetoes, key, { issue: issue.number, advisories: new Set(row.advisories) });
     }
   }
@@ -208,7 +207,7 @@ export function decideFiling(
     const own = bundleKey(given.bundle);
     const held: HeldRow[] = [];
     const kept = [...given.bundle.candidates, ...(given.leftOut ?? [])].filter((c) => {
-      const row = rowKey(given.bundle.manager, c.package, c.workspace, c.target);
+      const row = rowKey(c.package, c.workspace, c.target);
       const covers = (v: RowVeto) => c.advisories.every((a) => v.advisories.has(a.id));
       const veto = rowVetoes.get(row)?.find(covers);
       if (veto !== undefined) {

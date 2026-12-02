@@ -13,7 +13,7 @@ export default defineConfig({
   lint: {
     ignorePatterns: ["templates/**", "src/migrations/vendor/**"],
     jsPlugins: ["./scripts/lint/no-comments.ts"],
-    rules: { "phoebe/no-comments": "error" },
+    rules: { "phoebe/no-comments": "error", "typescript/no-explicit-any": "error" },
     overrides: [
       {
         files: ["apps/console/**"],

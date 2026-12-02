@@ -14,7 +14,7 @@ import type {
   StoredReport,
 } from "phoebe-agent/contracts";
 import { DESCRIPTOR_PATH, REMOTE_PROTOCOL, REMOTE_ROUTES } from "phoebe-agent/contracts";
-import { ALERT_DARK_AFTER_MS } from "../../../src/contracts/alerts.ts";
+import { ALERT_DARK_AFTER_MS } from "phoebe-agent/contracts/alerts";
 import { ESTABLISH_TIMEOUT_MS } from "../../console/src/reachability.ts";
 import type { CompanionAlerts } from "./alerting.ts";
 import { BridgeRefusal } from "./channels.ts";
