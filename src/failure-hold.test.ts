@@ -58,6 +58,16 @@ describe("a failure streak", () => {
     expect(streak.settle(settled("#3", "failed"), START)).not.toBeNull();
   });
 
+  test("a new hold never ends before the hold already in force", () => {
+    const streak = createFailureStreak();
+    failAll(streak, ["#1", "#2", "#3"]);
+    streak.settle(settled("#9", "completed"), START);
+    const later = new Date(START.getTime() + 4 * MINUTE);
+    failAll(streak, ["#4", "#5", "#6"], later);
+    expect(streak.current(new Date(START.getTime() + 8 * MINUTE))).not.toBeNull();
+    expect(streak.current(new Date(START.getTime() + 9 * MINUTE))).toBeNull();
+  });
+
   test("a completed unit breaks the run of failures", () => {
     const streak = createFailureStreak();
     failAll(streak, ["#1", "#2"]);

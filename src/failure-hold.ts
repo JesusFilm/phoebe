@@ -65,10 +65,11 @@ export function createFailureStreak(): FailureStreak {
       }
       const lengthMs = failureHoldMs(holdsSinceSuccess);
       holdsSinceSuccess += 1;
+      const until = new Date(at.getTime() + lengthMs);
       hold = {
         units: streak.map((settled) => settled.name),
         lengthMs,
-        until: new Date(at.getTime() + lengthMs),
+        until: hold !== null && hold.until > until ? hold.until : until,
       };
       streak = [];
       return hold;

@@ -1683,9 +1683,14 @@ export function createEngine(options: EngineOptions): Engine {
       if (error instanceof RunTimeoutError) {
         const detail = `${Math.round(error.elapsedMs / 1000)}s budget exceeded`;
         emitUnitEvent({ unit: ref, event: "timed-out", detail });
-        const quarantined = recordUnitTimeout(picked, emitUnitEvent);
-        const claim = settleUnitClaim(picked);
-        record("timed-out", detail, quarantined || (claim?.quarantined ?? false));
+        if (scope.agentRuns.length === 0 && claimedIssueNumber(picked) !== null) {
+          if (releaseUntriedClaim(picked)) outcome = "released";
+          record("failed", detail, false);
+        } else {
+          const quarantined = recordUnitTimeout(picked, emitUnitEvent);
+          const claim = settleUnitClaim(picked);
+          record("timed-out", detail, quarantined || (claim?.quarantined ?? false));
+        }
       } else {
         const detail = error instanceof Error ? error.message : String(error);
         emitUnitEvent({ unit: ref, event: "failed", detail });

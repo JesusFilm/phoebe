@@ -1215,7 +1215,8 @@ its agent.
 
 **When a unit hangs.** A work unit that exceeds its wall-clock budget
 (`PHOEBE_RUN_TIMEOUT_MS`, default 45 min) is aborted so it can't starve the
-fleet, and the engine moves on. A unit that hangs **every** time is quarantined
+fleet, and the engine moves on. A deadline that expires before any agent ran
+releases the claim without counting a timeout, like any other failure in setup. A unit that hangs **every** time is quarantined
 after `PHOEBE_MAX_UNPRODUCTIVE_RUNS` (default 3) consecutive timeouts: Phoebe
 applies a `phoebe:quarantined` label and posts one escalation comment asking for
 a human. An issue unit can arrive at the same quarantine without ever hanging,

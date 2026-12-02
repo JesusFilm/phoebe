@@ -1334,7 +1334,8 @@ run deadline, and the prompt-existence check all apply uniformly.
 The run deadline wraps your whole `run`, not just the agent spawn. When the
 budget expires, the engine races the deadline against `definition.run`,
 propagates `RunTimeoutError`, releases the concurrency slot, and counts the
-timeout toward quarantine — regardless of where in `run` execution is. Your
+timeout toward quarantine once an agent has run (a deadline that expires first
+releases the claim uncounted) — regardless of where in `run` execution is. Your
 `run` receives `ctx.signal`, an `AbortSignal` that fires on expiry; a
 cooperative kind passes it to async operations (network calls, `sleep` loops)
 or polls `signal.aborted` to stop early. The engine races the deadline
