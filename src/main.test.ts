@@ -13,6 +13,7 @@ import {
 } from "./branded.ts";
 import { resolveConfig, type PhoebeUserConfig } from "./config-schema.ts";
 import type { GitRunner } from "./git-model.ts";
+import type { OriginHub } from "./origin-hub.ts";
 import { featureBranch, type IssueGraphNode } from "./feature-branch.ts";
 import { CLOSES_SECTION_START } from "./feature-closes.ts";
 import type { QuarantinedUnit } from "./github-client.ts";
@@ -2090,6 +2091,23 @@ describe("a custom kind in the walk", () => {
   });
 });
 
+function silentAgent(): SpawnAgent {
+  return () => {
+    const closers: ((code: number) => void)[] = [];
+    queueMicrotask(() => {
+      for (const close of closers) close(0);
+    });
+    return {
+      stdout: { on: () => {} },
+      stderr: { on: () => {} },
+      stdin: { write: () => {}, end: () => {} },
+      on: (event: string, listener: (...args: never[]) => void) => {
+        if (event === "close") closers.push(listener as (code: number) => void);
+      },
+    } as AgentChild;
+  };
+}
+
 function tenantRoot(): string {
   const root = mkdtempSync(join(tmpdir(), "phoebe-workspace-test-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
@@ -3538,6 +3556,9 @@ function concurrentEngine(opts: {
   manualRuns?: ManualRunInbox;
   spendHold?: SpendHoldState;
   recordUnit?: RecordUnit;
+  now?: () => Date;
+  originHub?: OriginHub;
+  spawnAgent?: SpawnAgent;
 }): {
   drain: ReturnType<typeof manualDrain>;
   lines: string[];
@@ -3583,7 +3604,12 @@ function concurrentEngine(opts: {
       ...opts.github,
     }),
     git: opts.git ? opts.git(stubGit({}).git) : stubGit({}).git,
-    clock: { sleep: () => Promise.resolve(), now: () => new Date("2026-08-19T00:00:00Z") },
+    clock: {
+      sleep: () => Promise.resolve(),
+      now: opts.now ?? (() => new Date("2026-08-19T00:00:00Z")),
+    },
+    ...(opts.originHub !== undefined ? { originHub: opts.originHub } : {}),
+    ...(opts.spawnAgent !== undefined ? { spawnAgent: opts.spawnAgent } : {}),
     drain,
     slotClient: opts.slotClient ?? null,
     credentialClient: opts.credentialClient ?? null,
@@ -4450,6 +4476,154 @@ function quarantineEnv(k: number): NodeJS.ProcessEnv {
   return { PHOEBE_RUN_TIMEOUT_MS: "1", PHOEBE_MAX_UNPRODUCTIVE_RUNS: String(k) };
 }
 
+describe("the failure hold", () => {
+  const MINUTE = 60_000;
+
+  function heldEngine(refs: readonly number[]) {
+    const gated = gatedKind({ refs, target: (id) => ({ objectType: "issue", id }) });
+    let now = new Date("2026-12-01T00:18:00Z").getTime();
+    const engine = concurrentEngine({
+      kinds: [gated],
+      concurrency: 1,
+      now: () => new Date(now),
+    });
+    return {
+      gated,
+      engine,
+      advance: (ms: number) => {
+        now += ms;
+      },
+      at: (offsetMs: number) => new Date(new Date("2026-12-01T00:18:00Z").getTime() + offsetMs),
+    };
+  }
+
+  async function settleWith(gated: GatedKind, ref: string, error?: Error): Promise<void> {
+    await gated.release(ref, error);
+    await settle();
+  }
+
+  async function nextPass(engine: ReturnType<typeof concurrentEngine>): Promise<void> {
+    engine.drain.tick();
+    await settle();
+  }
+
+  const holdLines = (engine: ReturnType<typeof concurrentEngine>): string[] =>
+    engine.lines.filter((line) => line.includes("failed in a row"));
+
+  test("three failures on different targets admit nothing for 5 minutes, then the pass resumes", async () => {
+    const { gated, engine, advance, at } = heldEngine([1, 2, 3, 4]);
+    const loop = engine.loop();
+    await settle();
+
+    await settleWith(gated, "u:1", new Error("Could not resolve host: github.com"));
+    await settleWith(gated, "u:2", new Error("Could not resolve host: github.com"));
+    await settleWith(gated, "u:3", new Error("Could not resolve host: github.com"));
+    expect(gated.started).toEqual(["u:1", "u:2", "u:3"]);
+    expect(holdLines(engine)).toEqual([
+      expect.stringContaining(
+        `gated u:1, gated u:2, gated u:3 failed in a row on different targets. ` +
+          `Admitting no unit for 5 min, until ${at(5 * MINUTE).toISOString()}.`,
+      ),
+    ]);
+
+    advance(5 * MINUTE - 1);
+    await nextPass(engine);
+    expect(gated.started).toEqual(["u:1", "u:2", "u:3"]);
+
+    advance(1);
+    await nextPass(engine);
+    expect(gated.started).toEqual(["u:1", "u:2", "u:3", "u:4"]);
+
+    engine.drain.request();
+    await gated.release("u:4");
+    await loop;
+  });
+
+  test("the next hold with no success between lasts 10 minutes", async () => {
+    const { gated, engine, advance } = heldEngine([1, 2, 3, 4, 5, 6, 7]);
+    const loop = engine.loop();
+    await settle();
+
+    for (const ref of ["u:1", "u:2", "u:3"]) await settleWith(gated, ref, new Error("down"));
+    advance(5 * MINUTE);
+    await nextPass(engine);
+    for (const ref of ["u:4", "u:5", "u:6"]) await settleWith(gated, ref, new Error("down"));
+    expect(holdLines(engine)[1]).toContain("Admitting no unit for 10 min");
+
+    advance(10 * MINUTE - 1);
+    await nextPass(engine);
+    expect(gated.started).toHaveLength(6);
+    advance(1);
+    await nextPass(engine);
+    expect(gated.started).toHaveLength(7);
+
+    engine.drain.request();
+    await gated.release("u:7");
+    await loop;
+  });
+
+  test("a completed unit resets the streak and the hold length", async () => {
+    const { gated, engine, advance } = heldEngine([1, 2, 3, 4, 5, 6, 7, 8]);
+    const loop = engine.loop();
+    await settle();
+
+    for (const ref of ["u:1", "u:2", "u:3"]) await settleWith(gated, ref, new Error("down"));
+    advance(5 * MINUTE);
+    await nextPass(engine);
+    await settleWith(gated, "u:4", new Error("down"));
+    await settleWith(gated, "u:5", new Error("down"));
+    await settleWith(gated, "u:6");
+    expect(holdLines(engine)).toHaveLength(1);
+
+    for (const ref of ["u:7", "u:8"]) await settleWith(gated, ref, new Error("down"));
+    expect(holdLines(engine)).toHaveLength(1);
+    gated.offer(9);
+    await nextPass(engine);
+    await settleWith(gated, "u:9", new Error("down"));
+    expect(holdLines(engine)).toHaveLength(2);
+    expect(holdLines(engine)[1]).toContain("gated u:7, gated u:8, gated u:9");
+    expect(holdLines(engine)[1]).toContain("Admitting no unit for 5 min");
+
+    engine.drain.request();
+    await loop;
+  });
+
+  test("a unit already in flight when the hold starts finishes as usual", async () => {
+    const gated = gatedKind({
+      refs: [1, 2, 3, 4, 5],
+      target: (id) => ({ objectType: "issue", id }),
+    });
+    const records: UnitRecordInput[] = [];
+    const engine = concurrentEngine({
+      kinds: [gated],
+      concurrency: 2,
+      recordUnit: (record) => records.push(record),
+    });
+    const loop = engine.loop();
+    await settle();
+    expect(gated.started).toEqual(["u:1", "u:2"]);
+
+    await settleWith(gated, "u:1", new Error("down"));
+    await settleWith(gated, "u:3", new Error("down"));
+    await settleWith(gated, "u:4", new Error("down"));
+    expect(holdLines(engine)).toHaveLength(1);
+    expect(gated.started).toEqual(["u:1", "u:2", "u:3", "u:4"]);
+
+    await settleWith(gated, "u:2");
+    await nextPass(engine);
+    expect(records.map((record) => [record.unit.id, record.outcome])).toEqual([
+      ["u:1", "failed"],
+      ["u:3", "failed"],
+      ["u:4", "failed"],
+      ["u:2", "completed"],
+    ]);
+    expect(gated.started).toEqual(["u:1", "u:2", "u:3", "u:4"]);
+
+    engine.drain.request();
+    await loop;
+  });
+});
+
 describe("the in-memory quarantine for units with no GitHub target", () => {
   test("K timeouts put the ref in ctx.quarantined, and the next pick is dropped", async () => {
     const hanging = hangingKind();
@@ -4544,10 +4718,9 @@ describe("the in-memory quarantine for units with no GitHub target", () => {
   });
 });
 
-describe("a claim whose run throws before any PR accrues to quarantine", () => {
+describe("a unit that throws before any agent run", () => {
   const FEATURE = 341;
   const MEMBER = 381;
-  const RUNS = 3;
   const BASELINE = "body:aabbcc";
 
   function graphNode(issueNumber: number, overrides: Partial<IssueGraphNode> = {}): IssueGraphNode {
@@ -4562,12 +4735,10 @@ describe("a claim whose run throws before any PR accrues to quarantine", () => {
     };
   }
 
-  test("the K-th run writes the quarantine label and the escalation comment", async () => {
+  test("releases its claim with no counter comment, and never quarantines the ticket", async () => {
     const writes: string[] = [];
     const records: UnitRecordInput[] = [];
     let claimed = false;
-    let markers = 0;
-    let quarantined = false;
     const engine = concurrentEngine({
       kinds: [],
       concurrency: 1,
@@ -4593,35 +4764,14 @@ describe("a claim whose run throws before any PR accrues to quarantine", () => {
         issueState: () => ({ state: "open", stateReason: null, closedAt: null }),
         issueLabels: () => (claimed ? ["ready-for-agent", "processing"] : ["ready-for-agent"]),
         blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: false }),
-        issueTimeoutInputs: () => ({
-          comments:
-            markers > 0
-              ? [
-                  {
-                    body: buildUnitTimeoutMarker(markers),
-                    createdAt: "2026-01-01T00:00:00Z",
-                    authorLogin: PHOEBE_LOGIN,
-                  },
-                ]
-              : [],
-          extraActivityAt: null,
-          baseline: BASELINE,
-        }),
+        issueTimeoutInputs: () => ({ comments: [], extraActivityAt: null, baseline: BASELINE }),
         addUnitLabel: (target, label) => {
           writes.push(`add-label ${target.objectType} #${target.id} ${label}`);
-          if (label === PHOEBE_QUARANTINE_LABEL) quarantined = true;
         },
         postUnitComment: (target, body) => {
           writes.push(`comment issue #${target.id} ${body}`);
-          if (parseUnitTimeoutMarker(body)?.n === markers + 1) markers += 1;
         },
-        listReadyIssues: () => [
-          anIssue(MEMBER, {
-            labels: quarantined
-              ? ["ready-for-agent", PHOEBE_QUARANTINE_LABEL]
-              : ["ready-for-agent"],
-          }),
-        ],
+        listReadyIssues: () => [anIssue(MEMBER, { labels: ["ready-for-agent"] })],
         issueGraphNode: (issueNumber) =>
           issueNumber === MEMBER
             ? graphNode(MEMBER, { parentNumber: FEATURE })
@@ -4634,38 +4784,124 @@ describe("a claim whose run throws before any PR accrues to quarantine", () => {
     });
     const loop = engine.loop();
 
-    await waitUntil(() => records.length === RUNS, "the member's third run to be recorded");
+    for (let run = 1; run <= 4; run++) {
+      await waitUntil(() => records.length === run, `run ${run} to be recorded`);
+      await settle();
+      expect(records).toHaveLength(run);
+      engine.drain.tick();
+    }
 
     const claim = `add-label issue #${MEMBER} processing`;
-    const rearm = `remove-label issue #${MEMBER} processing`;
-    expect(writes).toEqual([
-      claim,
-      rearm,
-      `comment issue #${MEMBER} ${unproductiveComment(1)}`,
-      claim,
-      rearm,
-      `comment issue #${MEMBER} ${unproductiveComment(2)}`,
-      claim,
-      rearm,
-      `comment issue #${MEMBER} ${unproductiveComment(3)}`,
-      `add-label issue #${MEMBER} ${PHOEBE_QUARANTINE_LABEL}`,
-      `comment issue #${MEMBER} ` +
-        buildQuarantineComment({
-          kind: "issues",
-          id: MEMBER,
-          k: RUNS,
-          baseline: BASELINE,
-          cause: "unproductive",
-        }),
-    ]);
-    expect(
-      engine.lines.filter((line) => line.includes(`Failed executing issue #${MEMBER}`)),
-    ).toHaveLength(RUNS);
+    const release = `remove-label issue #${MEMBER} processing`;
+    expect(writes).toEqual([claim, release, claim, release, claim, release, claim, release]);
     expect(records.map((record) => [record.outcome, record.quarantined])).toEqual([
       ["failed", false],
       ["failed", false],
-      ["failed", true],
+      ["failed", false],
+      ["failed", false],
     ]);
+    expect(records[0]?.detail).toBe("feature scaffolding exploded");
+    expect(
+      engine.lines.filter((line) =>
+        line.includes(`Released issue #${MEMBER} without counting a run`),
+      ),
+    ).toHaveLength(4);
+    expect(engine.lines.some((line) => line.includes("failed in a row"))).toBe(false);
+
+    engine.drain.request();
+    await loop;
+  });
+});
+
+describe("the 2026-12-01 DNS outage, replayed", () => {
+  const TICKETS = [1014, 1015, 1016, 1017];
+  const FETCH_ERROR =
+    "Command failed: git fetch origin (exit 128)\n" +
+    "fatal: unable to access 'https://github.com/JesusFilm/phoebe.git/': " +
+    "Could not resolve host: github.com";
+
+  function unreachableOrigin(): OriginHub {
+    const hub: OriginHub = new Proxy({} as OriginHub, {
+      get: (_target, method) => {
+        if (method === "withOutput") return () => hub;
+        if (method === "fetch") {
+          return () => {
+            throw new Error(FETCH_ERROR);
+          };
+        }
+        return () => {
+          throw new Error(`the origin hub's ${String(method)} was not expected`);
+        };
+      },
+    });
+    return hub;
+  }
+
+  test("every unit failing in git fetch origin quarantines none of the four tickets", async () => {
+    const writes: string[] = [];
+    const records: UnitRecordInput[] = [];
+    const claimed = new Set<number>();
+    const labelsOf = (n: number): string[] =>
+      claimed.has(n) ? ["ready-for-agent", "processing"] : ["ready-for-agent"];
+    const engine = concurrentEngine({
+      kinds: [],
+      concurrency: 2,
+      workOrder: ["issues"],
+      recordUnit: (record) => records.push(record),
+      originHub: unreachableOrigin(),
+      github: {
+        listQuarantinedIssues: () => [],
+        listNativelyStackedPrs: () => [],
+        listFeatureIntegrationPrs: () => [],
+        addIssueLabel: (issueNumber, label) => {
+          writes.push(`add-label issue #${issueNumber} ${label}`);
+          if (label === "processing") claimed.add(issueNumber);
+        },
+        removeIssueLabel: (issueNumber, label) => {
+          writes.push(`remove-label issue #${issueNumber} ${label}`);
+          if (label === "processing") claimed.delete(issueNumber);
+        },
+        createLabel: () => {},
+        listLabeledIssues: () =>
+          TICKETS.filter((n) => claimed.has(n)).map((n) => anIssue(n, { labels: labelsOf(n) })),
+        issueState: () => ({ state: "open", stateReason: null, closedAt: null }),
+        issueLabels: labelsOf,
+        blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: false }),
+        issueTimeoutInputs: () => ({ comments: [], extraActivityAt: null, baseline: "body:00" }),
+        addUnitLabel: (target, label) => {
+          writes.push(`add-label ${target.objectType} #${target.id} ${label}`);
+        },
+        postUnitComment: (target, body) => {
+          writes.push(`comment ${target.objectType} #${target.id} ${body}`);
+        },
+        listReadyIssues: () => TICKETS.map((n) => anIssue(n, { labels: labelsOf(n) })),
+        issueGraphNode: (n) => ({
+          number: n,
+          title: `Ticket ${n}`,
+          labels: [],
+          body: "",
+          closed: false,
+          parentNumber: null,
+        }),
+      },
+    });
+    const loop = engine.loop();
+
+    for (let pass = 0; pass < 6; pass++) {
+      await settle();
+      engine.drain.tick();
+    }
+    await settle();
+
+    expect(records.map((record) => record.unit.id)).toEqual(Array(7).fill("issue:1014"));
+    expect(records.every((record) => record.outcome === "failed")).toBe(true);
+    expect(records.every((record) => record.quarantined === false)).toBe(true);
+    expect(records[0]?.detail).toBe(FETCH_ERROR);
+    expect(writes.filter((write) => write.startsWith("comment"))).toEqual([]);
+    expect(writes.filter((write) => write.includes(PHOEBE_QUARANTINE_LABEL))).toEqual([]);
+    expect(claimed.size).toBe(0);
+    expect(engine.lines.filter((line) => line.includes("issueGraphNode"))).toEqual([]);
+    expect(engine.lines.filter((line) => line.includes("failed in a row"))).toEqual([]);
 
     engine.drain.request();
     await loop;
@@ -4676,7 +4912,11 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
   const TICKET = 12;
   const BASELINE = "body:aabbcc";
 
-  function claimingEngine(opts: { state: "open" | "closed"; priorMarkers: number }) {
+  function claimingEngine(opts: {
+    state: "open" | "closed";
+    priorMarkers: number;
+    agentThenThrow?: { promptFile: string; spawnAgent: SpawnAgent; dataBase: string };
+  }) {
     const writes: string[] = [];
     const records: UnitRecordInput[] = [];
     let offered = true;
@@ -4687,7 +4927,7 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
       definition: {
         name: "tickets",
         oneShotEligible: true,
-        promptFile: "prompts/tickets.md",
+        promptFile: opts.agentThenThrow?.promptFile ?? "prompts/tickets.md",
         workspace: "scratch",
         unitKey: "issue",
         unitLabel: "tickets",
@@ -4700,10 +4940,12 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
           skipped: [],
           total: offered ? 1 : 0,
         }),
-        run: (_unit: unknown, ctx: WorkKindRunCtx) => {
+        run: async (_unit: unknown, ctx: WorkKindRunCtx) => {
           offered = false;
           ctx.github.addIssueLabel(TICKET, "processing");
-          return Promise.resolve();
+          if (opts.agentThenThrow === undefined) return;
+          await ctx.agent.run();
+          throw new Error("push rejected");
         },
       } as AnyWorkKindDefinition,
     };
@@ -4711,6 +4953,9 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
       kinds: [{ kind }],
       concurrency: 1,
       recordUnit: (record) => records.push(record),
+      ...(opts.agentThenThrow !== undefined
+        ? { spawnAgent: opts.agentThenThrow.spawnAgent, dataBase: opts.agentThenThrow.dataBase }
+        : {}),
       github: {
         listQuarantinedIssues: () => [],
         listNativelyStackedPrs: () => [],
@@ -4795,6 +5040,34 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
           baseline: BASELINE,
           cause: "unproductive",
         }),
+    ]);
+
+    engine.drain.request();
+    await loop;
+  });
+
+  test("a run that throws after its agent ran is still counted toward quarantine", async () => {
+    const dataBase = tenantRoot();
+    const promptFile = join(dataBase, "tickets-prompt.md");
+    writeFileSync(promptFile, "Work the ticket.");
+    const { engine, writes, records } = claimingEngine({
+      state: "open",
+      priorMarkers: 0,
+      agentThenThrow: { promptFile, spawnAgent: silentAgent(), dataBase },
+    });
+    const loop = engine.loop();
+    await waitUntil(() => records.length === 1, "the run to be recorded");
+
+    expect(records[0]).toMatchObject({
+      outcome: "failed",
+      quarantined: false,
+      detail: "push rejected",
+    });
+    expect(records[0]?.agentRuns).toHaveLength(1);
+    expect(writes).toEqual([
+      `add-label issue #${TICKET} processing`,
+      `remove-label issue #${TICKET} processing`,
+      `comment issue #${TICKET} ${unproductiveComment(1)}`,
     ]);
 
     engine.drain.request();
