@@ -196,3 +196,17 @@ describe("the phoebe-agent/contracts subpath resolves", () => {
     expect(pkg.files).toContain("src");
   });
 });
+
+describe("the rule subpaths resolve to the contracts that define them", () => {
+  const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
+    exports: Record<string, Record<string, string>>;
+  };
+
+  test.each([
+    ["./contracts/alerts", "./src/contracts/alerts.ts"],
+    ["./contracts/spend", "./src/contracts/spend.ts"],
+  ])("%s is %s for types and import alike", (subpath, file) => {
+    expect(pkg.exports[subpath]).toEqual({ types: file, import: file });
+    expect(existsSync(join(repoRoot, file)), `${file} is missing`).toBe(true);
+  });
+});

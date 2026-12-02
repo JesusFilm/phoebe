@@ -1,4 +1,4 @@
-import { spendCrossingText } from "../../../src/contracts/spend.ts";
+import { spendCrossingText } from "phoebe-agent/contracts/spend";
 import { duration } from "./facts.ts";
 import {
   measureLabel,

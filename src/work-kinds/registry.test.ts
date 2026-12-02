@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vite-plus/test";
-import { resolveConfig, WORK_KIND_NAMES, type PhoebeUserConfig } from "../config-schema.ts";
+import {
+  registeredKindNames,
+  resolveConfig,
+  WORK_KIND_NAMES,
+  type PhoebeUserConfig,
+} from "../config-schema.ts";
 import type { AnyWorkKindDefinition } from "./definition.ts";
 import { buildRegistry } from "./registry.ts";
 import { validateWorkKindDefinition } from "./validate.ts";
@@ -85,6 +90,17 @@ describe("buildRegistry", () => {
     expect(registry.get("issues")?.definition.report.noun).toBe(replacement.report.noun);
     expect(registry.get("issues")?.options).toEqual({ staleDays: 7 });
     expect(registry.has("conflicts")).toBe(true);
+  });
+
+  test("registers in the order registeredKindNames gives, replacements in their built-in's slot", () => {
+    const customs = ["nudge", "issues", "zap"].map((name) => ({
+      name,
+      definition: customDefinition(name),
+      options: undefined,
+    }));
+    const registry = buildRegistry(testConfig(), customs);
+    expect([...registry.keys()]).toEqual(registeredKindNames(["nudge", "issues", "zap"]));
+    expect([...registry.keys()]).toEqual([...WORK_KIND_NAMES, "nudge", "zap"]);
   });
 
   test("a replacement whose definition names another kind is a boot error", () => {

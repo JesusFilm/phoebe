@@ -36,6 +36,14 @@
       "types": "./src/contracts/index.ts",
       "import": "./src/contracts/index.mjs"
     },
+    "./contracts/alerts": {
+      "types": "./src/contracts/alerts.ts",
+      "import": "./src/contracts/alerts.ts"
+    },
+    "./contracts/spend": {
+      "types": "./src/contracts/spend.ts",
+      "import": "./src/contracts/spend.ts"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
