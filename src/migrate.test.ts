@@ -16,7 +16,9 @@ import { ConfigRefusal, isConfigRefusal } from "./config-handle.ts";
 import { validateUserConfig, type PhoebeUserConfig } from "./config-schema.ts";
 import { researchPromptMigration } from "./migrations/m001-research-prompt.ts";
 import { addResearchToWorkOrderMigration } from "./migrations/m002-add-research-to-workorder.ts";
+import { MIGRATIONS } from "./migrations/index.ts";
 import { pipelinesWorkBlockMigration } from "./migrations/m005-pipelines-work-block.ts";
+import { flattenCustomKindsMigration } from "./migrations/m006-flatten-custom-kinds.ts";
 import {
   buildMigrateJson,
   formatFleetMigrateReport,
@@ -2238,6 +2240,40 @@ describe("m005 pipelinesWorkBlockMigration end-to-end", () => {
       expect(report.results).toHaveLength(0);
       expect(readFileSync(configPath, "utf8")).toBe(TENANT_CONFIG_WITH_WORK_FIELDS);
     }
+  });
+});
+
+describe("m006 and m005 in registry order (#465)", () => {
+  test("a config with a custom block and the old work fields takes both, because m006 flattens before m005 verifies", async () => {
+    const dir = makeTempDir();
+    const configPath = join(dir, "phoebe.config.ts");
+    writeFileSync(
+      configPath,
+      TENANT_CONFIG_WITH_WORK_FIELDS.replace(
+        `    issues: { effort: "high" },\n`,
+        `    issues: { effort: "high" },\n    custom: { digest: "./kinds/digest.ts" },\n`,
+      ),
+    );
+    const registered = MIGRATIONS.filter(
+      (migration) =>
+        migration === flattenCustomKindsMigration || migration === pipelinesWorkBlockMigration,
+    );
+
+    const report = await migrateDirectory({
+      dir,
+      role: "tenant",
+      configPath,
+      migrations: registered,
+    });
+
+    expect(report.results.map((result) => [result.id, result.state])).toEqual([
+      [flattenCustomKindsMigration.id, "applied"],
+      [pipelinesWorkBlockMigration.id, "applied"],
+    ]);
+    const migrated = readFileSync(configPath, "utf8");
+    expect(migrated).not.toContain("custom");
+    expect(migrated).toContain(`digest: "./kinds/digest.ts",`);
+    expect(migrated).toContain(`order: ["conflicts", "issues"],`);
   });
 });
 
