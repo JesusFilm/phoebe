@@ -41,13 +41,27 @@ describe("unionCandidates", () => {
   });
 
   test("a different current version or dependency type is a different occurrence", () => {
-    const list = [
-      candidate(),
-      candidate({ current: "5.5.0" }),
-      candidate({ depType: "prod" }),
-      candidate({ manager: "bun" }),
-    ];
-    expect(unionCandidates([list])).toHaveLength(4);
+    const list = [candidate(), candidate({ current: "5.5.0" }), candidate({ depType: "prod" })];
+    expect(unionCandidates([list])).toHaveLength(3);
+  });
+
+  test("one line two sources name under different managers is one occurrence, under the first", () => {
+    const line = {
+      package: "pnpm",
+      current: "12.18.0",
+      target: "12.23.0",
+      depType: "prod" as const,
+      workspace: ".phoebe/container/Dockerfile",
+    };
+    const agent = candidate({ ...line, manager: "dockerfile" });
+    const renovate = candidate({
+      ...line,
+      manager: "regex",
+      repositoryUrl: "https://github.com/pnpm/pnpm",
+    });
+    expect(unionCandidates([[agent], [renovate]])).toEqual([
+      candidate({ ...line, manager: "dockerfile", repositoryUrl: "https://github.com/pnpm/pnpm" }),
+    ]);
   });
 
   test("advisories union by id and peers union by name", () => {
