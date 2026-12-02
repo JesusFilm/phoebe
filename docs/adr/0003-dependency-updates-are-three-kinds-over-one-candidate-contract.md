@@ -29,7 +29,8 @@ Three sources feed that contract and are unioned. Two candidates are the same
 occurrence, and merge, only when manager, package, current version, target,
 dependency type and owning workspace package all match; the same package
 wanted by two workspace packages stays two candidates, so `by-workspace` can
-tell them apart. The native source is a table of ecosystem rows; a row only
+tell them apart. [ADR 0007](0007-one-package-at-one-target-is-one-bundle-across-managers.md)
+drops the manager from that list. The native source is a table of ecosystem rows; a row only
 lists direct dependencies with their current version using stock tooling, and
 deps.dev answers what is newer and when it shipped while OSV answers what is
 vulnerable, with the manager's own audit unioned in where it has one. An agent
@@ -87,7 +88,9 @@ results stand.
 - Grouping is a strategy enum (`individual`, `all`, `by-dependency-type`,
   `by-workspace`, `by-relation`) with pattern overrides. Defaults: production
   `by-relation`, development `all`, security `individual`, majors individual
-  unless `majors: "follow-strategy"`. A bundle never spans two ecosystems.
+  unless `majors: "follow-strategy"`. A bundle never spans two ecosystems,
+  except that [ADR 0007](0007-one-package-at-one-target-is-one-bundle-across-managers.md)
+  puts one package at one target in one bundle whatever the manager.
   Open dependency PRs are capped at 5. Nothing auto-merges.
 - State lives in GitHub. An HTML marker in each issue carries the bundle key
   and a fingerprint of the package, version and advisory-id set. Same

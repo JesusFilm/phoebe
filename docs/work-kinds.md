@@ -553,7 +553,10 @@ unioned, and then:
    not filed again. An entry tagged `(too new)` counts nothing: the package
    manager refused the release only for its age, and it passes once it ages.
 7. The rest are grouped, production and development each by its own strategy.
-   A bundle never spans two managers.
+   A bundle never spans two managers, except for one package going to one
+   target under several, such as `pnpm` in `package.json`'s `packageManager`
+   and a Dockerfile `ARG`. Those copies join one bundle, under the manager
+   with the most candidates, so one PR moves every copy.
 
 **Filing reads GitHub, not memory.** Each issue body ends with
 `<!-- phoebe-dependencies bundle=<key> fingerprint=<hex> -->`, and the

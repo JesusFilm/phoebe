@@ -183,6 +183,49 @@ describe("planBundles", () => {
     expect(parseMarker(retry.body)?.key).toBe("npm:retry:vite");
   });
 
+  describe("one pin in two files under two managers (#1014, #1016, #1017)", () => {
+    const pnpm = (manager: string, workspace: string, target = "12.23.0") =>
+      candidate("pnpm", { manager, workspace, current: "12.18.0", target });
+    const dockerfile = ".phoebe/container/Dockerfile";
+
+    test("files once, listing both files", () => {
+      const result = plan([
+        candidate("lodash"),
+        pnpm("npm", "package.json"),
+        pnpm("dockerfile", dockerfile),
+      ]);
+      expect(shape(result)).toEqual([
+        "npm:prod:relation:lodash: lodash@1.1.0",
+        "npm:prod:relation:pnpm: pnpm@12.23.0, pnpm@12.23.0",
+      ]);
+      expect(result.planned[1]!.body).toContain(`| \`${dockerfile}\` |`);
+      expect(result.planned[1]!.body).toContain("| `package.json` |");
+    });
+
+    test("the newest release of one line wins whichever manager each source named", () => {
+      const result = plan([
+        pnpm("npm", "package.json"),
+        pnpm("dockerfile", dockerfile, "12.22.0"),
+        pnpm("regex", dockerfile),
+      ]);
+      expect(shape(result)).toEqual(["npm:prod:relation:pnpm: pnpm@12.23.0, pnpm@12.23.0"]);
+    });
+
+    test("a retry files once too", () => {
+      const failures: Failures = new Map([["pnpm@12.23.0", [31]]]);
+      const result = plan(
+        [candidate("lodash"), pnpm("npm", "package.json"), pnpm("dockerfile", dockerfile)],
+        {},
+        failures,
+      );
+      expect(shape(result)).toEqual([
+        "npm:prod:relation:lodash: lodash@1.1.0",
+        "npm:retry:pnpm: pnpm@12.23.0, pnpm@12.23.0",
+      ]);
+      expect(result.planned[1]!.body.startsWith("Failed in #31;")).toBe(true);
+    });
+  });
+
   test("a failure at another version does not hold this one back", () => {
     const failures: Failures = new Map([["vite@1.0.5", [31]]]);
     expect(shape(plan([candidate("vite")], {}, failures))).toEqual([

@@ -29,7 +29,9 @@ import {
 import {
   buildQuarantineBaselineMarker,
   buildQuarantineComment,
+  buildUnitTimeoutComment,
   buildUnitTimeoutMarker,
+  parseUnitTimeoutMarker,
   buildUnstickComment,
   PHOEBE_QUARANTINE_LABEL,
 } from "./quarantine.ts";
@@ -71,6 +73,12 @@ import {
 import { RunTimeoutError } from "./run-timeout.ts";
 
 const PHOEBE_LOGIN = "phoebe-bot";
+
+const unproductiveComment = (count: number, k = 3) =>
+  buildUnitTimeoutComment({ count, k, cause: "unproductive" });
+
+const timeoutComment = (count: number, k = 3) =>
+  buildUnitTimeoutComment({ count, k, cause: "timeout" });
 
 function sha(label: string): Sha {
   return asSha(label.padEnd(40, "0"));
@@ -1628,7 +1636,7 @@ describe("the stranded-unit sweep", () => {
 
     expect(writes).toEqual([
       "remove-label issue #7 processing",
-      `comment issue #7 ${buildUnitTimeoutMarker(1)}`,
+      `comment issue #7 ${unproductiveComment(1)}`,
     ]);
     expect(result.lines).toContain(
       "[fleet:acme/widget:work] Re-armed issue #7 — stranded with no PR.",
@@ -1668,7 +1676,7 @@ describe("the stranded-unit sweep", () => {
       blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: false }),
     });
 
-    expect(writes).toContain(`comment issue #7 ${buildUnitTimeoutMarker(3)}`);
+    expect(writes).toContain(`comment issue #7 ${unproductiveComment(3)}`);
   });
 
   test("at K runs the issue is quarantined with an unproductive-runs comment", async () => {
@@ -1766,7 +1774,7 @@ describe("the stranded-unit sweep", () => {
       blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: false }),
     });
 
-    expect(writes).toContain(`comment issue #7 ${buildUnitTimeoutMarker(1)}`);
+    expect(writes).toContain(`comment issue #7 ${unproductiveComment(1)}`);
     expect(writes).not.toContain(`unit-label issue #7 ${PHOEBE_QUARANTINE_LABEL}`);
   });
 
@@ -4528,7 +4536,7 @@ describe("the in-memory quarantine for units with no GitHub target", () => {
     engine.drain.tick();
     await waitUntil(() => posted.length > 0, "the first timeout marker");
 
-    expect(posted[0]).toEqual({ id: 7, body: buildUnitTimeoutMarker(1) });
+    expect(posted[0]).toEqual({ id: 7, body: timeoutComment(1, 5) });
     expect(hanging.seen.every((refs) => refs.length === 0)).toBe(true);
 
     engine.drain.request();
@@ -4605,7 +4613,7 @@ describe("a claim whose run throws before any PR accrues to quarantine", () => {
         },
         postUnitComment: (target, body) => {
           writes.push(`comment issue #${target.id} ${body}`);
-          if (body === buildUnitTimeoutMarker(markers + 1)) markers += 1;
+          if (parseUnitTimeoutMarker(body)?.n === markers + 1) markers += 1;
         },
         listReadyIssues: () => [
           anIssue(MEMBER, {
@@ -4633,13 +4641,13 @@ describe("a claim whose run throws before any PR accrues to quarantine", () => {
     expect(writes).toEqual([
       claim,
       rearm,
-      `comment issue #${MEMBER} ${buildUnitTimeoutMarker(1)}`,
+      `comment issue #${MEMBER} ${unproductiveComment(1)}`,
       claim,
       rearm,
-      `comment issue #${MEMBER} ${buildUnitTimeoutMarker(2)}`,
+      `comment issue #${MEMBER} ${unproductiveComment(2)}`,
       claim,
       rearm,
-      `comment issue #${MEMBER} ${buildUnitTimeoutMarker(3)}`,
+      `comment issue #${MEMBER} ${unproductiveComment(3)}`,
       `add-label issue #${MEMBER} ${PHOEBE_QUARANTINE_LABEL}`,
       `comment issue #${MEMBER} ` +
         buildQuarantineComment({
@@ -4761,7 +4769,7 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
     expect(writes).toEqual([
       `add-label issue #${TICKET} processing`,
       `remove-label issue #${TICKET} processing`,
-      `comment issue #${TICKET} ${buildUnitTimeoutMarker(1)}`,
+      `comment issue #${TICKET} ${unproductiveComment(1)}`,
     ]);
 
     engine.drain.request();
@@ -4777,7 +4785,7 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
     expect(writes).toEqual([
       `add-label issue #${TICKET} processing`,
       `remove-label issue #${TICKET} processing`,
-      `comment issue #${TICKET} ${buildUnitTimeoutMarker(3)}`,
+      `comment issue #${TICKET} ${unproductiveComment(3)}`,
       `add-label issue #${TICKET} ${PHOEBE_QUARANTINE_LABEL}`,
       `comment issue #${TICKET} ` +
         buildQuarantineComment({

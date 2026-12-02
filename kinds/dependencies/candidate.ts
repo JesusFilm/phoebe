@@ -62,7 +62,7 @@ export function byText(a: string, b: string): number {
 }
 
 function occurrenceKey(c: Candidate): string {
-  return JSON.stringify([c.manager, c.package, c.current, c.target, c.depType, c.workspace]);
+  return JSON.stringify([c.package, c.current, c.target, c.depType, c.workspace]);
 }
 
 function uniqueSorted(values: Iterable<string>): string[] {
@@ -93,7 +93,10 @@ function merge(a: Candidate, b: Candidate): Candidate {
 /**
  * The union of every source's list, one candidate per occurrence, in the
  * order each occurrence was first seen. Earlier lists win conflicts, so the
- * caller passes sources in order of trust.
+ * caller passes sources in order of trust. The manager is not part of an
+ * occurrence: two sources can name one line differently (Renovate's `regex`
+ * custom manager and the agent's `dockerfile` for one Dockerfile `ARG`), and
+ * the merged candidate keeps the first source's name.
  */
 export function unionCandidates(lists: readonly (readonly Candidate[])[]): Candidate[] {
   const byKey = new Map<string, Candidate>();

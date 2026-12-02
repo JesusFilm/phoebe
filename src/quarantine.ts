@@ -48,6 +48,27 @@ export function buildUnitTimeoutMarker(n: number): string {
   return `<!-- phoebe-unit-timeout: n=${n} -->`;
 }
 
+/**
+ * The comment that records one more unproductive or timed-out run. The marker
+ * alone renders as an empty comment on GitHub, so a line a person can read
+ * goes before it.
+ */
+export function buildUnitTimeoutComment(opts: {
+  count: number;
+  k: number;
+  cause: "timeout" | "unproductive";
+}): string {
+  const what =
+    opts.cause === "unproductive"
+      ? "Phoebe's run on this ticket ended without a PR"
+      : "Phoebe's run on this PR timed out";
+  return [
+    `${what}, ${opts.count} of ${opts.k} in a row before quarantine.`,
+    "",
+    buildUnitTimeoutMarker(opts.count),
+  ].join("\n");
+}
+
 export function parseUnitTimeoutMarker(text: string): { n: number } | null {
   const match = UNIT_TIMEOUT_MARKER_RE.exec(text);
   return match ? { n: Number(match[1]) } : null;

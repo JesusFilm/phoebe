@@ -1,7 +1,12 @@
 import { parseDropped } from "../dependencies-work/dropped.ts";
 import { withoutBootstrapperPin } from "../dependencies/bootstrapper.ts";
 import { byText, compareCandidates, type Candidate } from "../dependencies/candidate.ts";
-import { groupCandidates, patternRegExp, type Bundle } from "../dependencies/grouping.ts";
+import {
+  groupCandidates,
+  linkAcrossManagers,
+  patternRegExp,
+  type Bundle,
+} from "../dependencies/grouping.ts";
 import { planBundle, type PlannedBundle } from "../dependencies/filing.ts";
 import { renderIssueBody, renderIssueTitle } from "../dependencies/issue-body.ts";
 import { isMature, overThreshold } from "../dependencies/policy.ts";
@@ -48,7 +53,6 @@ function newestPerLine(candidates: readonly Candidate[]): Candidate[] {
   const best = new Map<string, Candidate>();
   for (const c of candidates) {
     const key = JSON.stringify([
-      c.manager,
       c.package,
       c.current,
       c.depType,
@@ -70,6 +74,7 @@ function newestPerLine(candidates: readonly Candidate[]): Candidate[] {
 function groupBySide(
   candidates: readonly Candidate[],
   options: DependencyUpdatesOptions,
+  scan: readonly Candidate[],
 ): Bundle[] {
   const sides = [
     { side: "prod", list: candidates.filter((c) => c.depType !== "dev") },
@@ -90,9 +95,12 @@ function groupBySide(
       merged.set(key, seen);
     }
   }
-  return [...merged.values()]
-    .map((b) => ({ ...b, candidates: b.candidates.sort(compareCandidates) }))
-    .sort((a, b) => byText(a.manager, b.manager) || byText(a.group, b.group));
+  return linkAcrossManagers(
+    [...merged.values()]
+      .map((b) => ({ ...b, candidates: b.candidates.sort(compareCandidates) }))
+      .sort((a, b) => byText(a.manager, b.manager) || byText(a.group, b.group)),
+    scan,
+  );
 }
 
 export type Plan = {
@@ -143,9 +151,11 @@ export function planBundles(
   const immature = kept.length - mature.length;
 
   const fresh: Candidate[] = [];
-  const retries = new Map<string, { bundle: Bundle & { candidates: Candidate[] }; pr: number }>();
+  const retries = new Map<string, Bundle & { candidates: Candidate[] }>();
+  const retryPr = new Map<string, number>();
   let failedTwice = 0;
-  for (const c of newestPerLine(mature)) {
+  const lines = newestPerLine(mature);
+  for (const c of lines) {
     const prs = failures.get(failureKey(c.package, c.target)) ?? [];
     if (prs.length === 0) {
       fresh.push(c);
@@ -154,27 +164,32 @@ export function planBundles(
     } else {
       const group = `retry:${c.package}${c.updateType === "major" ? ":major" : ""}`;
       const key = JSON.stringify([c.manager, group]);
-      const seen = retries.get(key) ?? {
-        bundle: { manager: c.manager, group, candidates: [] },
-        pr: prs[0]!,
-      };
-      seen.bundle.candidates.push(c);
+      const seen = retries.get(key) ?? { manager: c.manager, group, candidates: [] };
+      seen.candidates.push(c);
       retries.set(key, seen);
+      if (!retryPr.has(group)) retryPr.set(group, prs[0]!);
     }
   }
 
   const planned: PlannedBundle[] = [
-    ...groupBySide(fresh, options).map((bundle) =>
+    ...groupBySide(fresh, options, lines).map((bundle) =>
       planBundle(bundle, (b) => ({
         title: renderIssueTitle(b),
         body: renderIssueBody(b, options.maturity),
       })),
     ),
-    ...[...retries.values()].map(({ bundle, pr }) =>
-      planBundle({ ...bundle, candidates: bundle.candidates.sort(compareCandidates) }, (b) => ({
+    ...linkAcrossManagers(
+      [...retries.values()].map((b) => ({
+        ...b,
+        candidates: b.candidates.sort(compareCandidates),
+      })),
+      lines,
+    ).map((bundle) =>
+      planBundle(bundle, (b) => ({
         title: renderIssueTitle(b),
         body:
-          `Failed in #${pr}; filed again on its own.\n\n` + renderIssueBody(b, options.maturity),
+          `Failed in #${retryPr.get(bundle.group)!}; filed again on its own.\n\n` +
+          renderIssueBody(b, options.maturity),
       })),
     ),
   ];
