@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import type { Candidate } from "./candidate.ts";
-import { groupCandidates, type Bundle } from "./grouping.ts";
+import { groupCandidates, linkAcrossManagers, type Bundle } from "./grouping.ts";
 
 function candidate(pkg: string, overrides: Partial<Candidate> = {}): Candidate {
   return {
@@ -238,5 +238,100 @@ describe("rules over every strategy", () => {
 
   test("no candidates, no bundles", () => {
     expect(groupCandidates([], "by-relation")).toEqual([]);
+  });
+});
+
+describe("linkAcrossManagers", () => {
+  const pnpm = (manager: string, workspace: string, target = "12.23.0") =>
+    candidate("pnpm", { manager, workspace, current: "12.18.0", target });
+  const dockerfile = ".phoebe/container/Dockerfile";
+
+  test("one package moving to one target under two managers files as one bundle", () => {
+    const bundles = linkAcrossManagers(
+      groupCandidates(
+        [candidate("lodash"), pnpm("npm", "package.json"), pnpm("dockerfile", dockerfile)],
+        "by-relation",
+      ),
+    );
+    expect(shape(bundles)).toEqual([
+      "npm relation:lodash: lodash",
+      "npm relation:pnpm: pnpm, pnpm",
+    ]);
+    expect(bundles[1]!.candidates.map((c) => [c.manager, c.workspace])).toEqual([
+      ["dockerfile", dockerfile],
+      ["npm", "package.json"],
+    ]);
+  });
+
+  test("the bundle keeps the manager with the most candidates, whichever copy sorts first", () => {
+    const fewer = linkAcrossManagers(
+      groupCandidates(
+        [
+          pnpm("npm", "package.json"),
+          pnpm("regex", dockerfile),
+          candidate("tar", { manager: "regex" }),
+        ],
+        "individual",
+      ),
+    );
+    expect(shape(fewer)).toEqual(["regex package:pnpm: pnpm, pnpm", "regex package:tar: tar"]);
+
+    const tied = linkAcrossManagers(
+      groupCandidates([pnpm("regex", dockerfile), pnpm("npm", "package.json")], "individual"),
+    );
+    expect(shape(tied)).toEqual(["npm package:pnpm: pnpm, pnpm"]);
+  });
+
+  test("the scan, not the bundles alone, ranks the managers", () => {
+    const bundles = groupCandidates(
+      [pnpm("npm", "package.json"), pnpm("dockerfile", dockerfile)],
+      "individual",
+    );
+    const scan = [...bundles.flatMap((b) => b.candidates), candidate("lodash")];
+    expect(shape(linkAcrossManagers(bundles))).toEqual(["dockerfile package:pnpm: pnpm, pnpm"]);
+    expect(shape(linkAcrossManagers(bundles, scan))).toEqual(["npm package:pnpm: pnpm, pnpm"]);
+  });
+
+  test("different targets under two managers stay apart", () => {
+    const bundles = linkAcrossManagers(
+      groupCandidates(
+        [pnpm("npm", "package.json"), pnpm("dockerfile", dockerfile, "12.22.0")],
+        "individual",
+      ),
+    );
+    expect(shape(bundles)).toEqual(["dockerfile package:pnpm: pnpm", "npm package:pnpm: pnpm"]);
+  });
+
+  test("copies under one manager stay where the strategy put them", () => {
+    const bundles = linkAcrossManagers(
+      groupCandidates(
+        [
+          candidate("react", { workspace: "apps/web/package.json" }),
+          candidate("react", { workspace: "apps/api/package.json" }),
+        ],
+        "by-workspace",
+      ),
+    );
+    expect(shape(bundles)).toEqual([
+      "npm workspace:apps/api/package.json: react",
+      "npm workspace:apps/web/package.json: react",
+    ]);
+  });
+
+  test("a copy under another manager joins the lead manager's first copy", () => {
+    const bundles = linkAcrossManagers(
+      groupCandidates(
+        [
+          candidate("react", { workspace: "apps/web/package.json" }),
+          candidate("react", { workspace: "apps/api/package.json" }),
+          candidate("react", { manager: "regex", workspace: "Dockerfile" }),
+        ],
+        "by-workspace",
+      ),
+    );
+    expect(shape(bundles)).toEqual([
+      "npm workspace:apps/api/package.json: react, react",
+      "npm workspace:apps/web/package.json: react",
+    ]);
   });
 });

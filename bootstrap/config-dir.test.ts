@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
-import { DEFAULT_TENANT_CONFIG_DIR, readConfigDir } from "./config-dir.ts";
+import { validateUserConfig, type PhoebeUserConfig } from "../src/config-schema.ts";
+import { configDirProblem, DEFAULT_TENANT_CONFIG_DIR, readConfigDir } from "./config-dir.ts";
 
 describe("readConfigDir", () => {
   test("absent field ⇒ default '.' (co-located)", () => {
@@ -26,5 +27,42 @@ describe("readConfigDir", () => {
     expect(() => readConfigDir({ configDir: "" })).toThrow(/configDir/);
     expect(() => readConfigDir({ configDir: "   " })).toThrow(/configDir/);
     expect(() => readConfigDir({ configDir: 42 })).toThrow(/configDir/);
+  });
+});
+
+describe("the supervisor's read and config validation", () => {
+  const userConfig = (configDir: unknown) =>
+    ({
+      repoSlug: "acme/widget",
+      repoUrl: "https://github.com/acme/widget.git",
+      installCommand: "npm ci",
+      checkCommand: "npm run check",
+      testCommand: "npm test",
+      configDir,
+    }) as PhoebeUserConfig;
+
+  test.each([".", ".phoebe", "deploy/phoebe", "a/..b", "deploy\\phoebe"])(
+    "both accept %j",
+    (configDir) => {
+      expect(configDirProblem(configDir)).toBeNull();
+      expect(readConfigDir({ configDir })).toBe(configDir);
+      expect(() => validateUserConfig(userConfig(configDir))).not.toThrow();
+    },
+  );
+
+  test.each([
+    ["", "blank"],
+    ["   ", "blank"],
+    [42, "blank"],
+    [null, "blank"],
+    ["/etc/phoebe", "absolute"],
+    ["..", "escapes"],
+    ["../sibling", "escapes"],
+    ["a/../../b", "escapes"],
+    ["a\\..\\b", "escapes"],
+  ])("both reject %j", (configDir, problem) => {
+    expect(configDirProblem(configDir)).toBe(problem);
+    expect(() => readConfigDir({ configDir })).toThrow(/configDir/);
+    expect(() => validateUserConfig(userConfig(configDir))).toThrow(/configDir/);
   });
 });

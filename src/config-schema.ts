@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 
+import { configDirProblem, type ConfigDirProblem } from "../bootstrap/config-dir.ts";
 import { validateWorkspaceField } from "../bootstrap/workspace-source.ts";
 import { validateGitIdentityField, type GitIdentity } from "../bootstrap/git-identity.ts";
 import { derivePaths } from "./paths.ts";
@@ -12,6 +13,20 @@ export type ProviderName = (typeof PROVIDER_NAMES)[number];
 
 export const WORK_KIND_NAMES = ["conflicts", "checks", "reviews", "issues", "research"] as const;
 export type WorkKindName = (typeof WORK_KIND_NAMES)[number];
+
+/** Whether `kind` names one of the built-in work kinds. */
+export function isWorkKindName(kind: string): kind is WorkKindName {
+  return (WORK_KIND_NAMES as readonly string[]).includes(kind);
+}
+
+/**
+ * The order kinds register in: the built-ins, then each custom name not already
+ * among them, in the order given. A custom kind that reuses a built-in name is
+ * that built-in's replacement and keeps the built-in's slot.
+ */
+export function registeredKindNames(customNames: readonly string[]): string[] {
+  return [...new Set<string>([...WORK_KIND_NAMES, ...customNames])];
+}
 
 /**
  * Which open PRs a PR janitor (`conflicts`, `checks`, `reviews`) scans — the
@@ -1678,25 +1693,19 @@ function validateDeploymentField(deployment: DeploymentField): void {
   }
 }
 
+const CONFIG_DIR_REFUSALS: Record<ConfigDirProblem, string> = {
+  blank: "must be a non-empty relative path",
+  absolute: "must be relative to the config's directory, not absolute",
+  escapes: 'must stay within the tenant directory — no ".." segments',
+};
+
 function validateConfigDir(configDir: NonNullable<PhoebeUserConfig["configDir"]>): void {
-  if (typeof configDir !== "string" || configDir.trim().length === 0) {
-    throw new Error(
-      `phoebe.config.ts \`configDir\` must be a non-empty relative path ` +
-        `(got ${JSON.stringify(configDir)}).`,
-    );
-  }
-  if (isAbsolute(configDir)) {
-    throw new Error(
-      `phoebe.config.ts \`configDir\` must be relative to the config's directory, ` +
-        `not absolute (got ${JSON.stringify(configDir)}).`,
-    );
-  }
-  if (configDir.split(/[/\\]/).some((segment) => segment === "..")) {
-    throw new Error(
-      `phoebe.config.ts \`configDir\` must stay within the tenant directory — ` +
-        `no ".." segments (got ${JSON.stringify(configDir)}).`,
-    );
-  }
+  const problem = configDirProblem(configDir);
+  if (problem === null) return;
+  throw new Error(
+    `phoebe.config.ts \`configDir\` ${CONFIG_DIR_REFUSALS[problem]} ` +
+      `(got ${JSON.stringify(configDir)}).`,
+  );
 }
 
 /**

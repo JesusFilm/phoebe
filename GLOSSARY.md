@@ -286,7 +286,8 @@ _Avoid_: detector (that is the kind), datasource (that is Renovate's word), prov
 
 **Bundle**:
 The candidates one dependency issue proposes together, named by a bundle key that stays put
-while their versions move. Never spans two managers.
+while their versions move. Spans two managers only when one package goes to one target
+under both, such as a pin repeated in a Dockerfile.
 _Avoid_: group (that is a grouping override's name), batch, PR
 
 **Fingerprint**:

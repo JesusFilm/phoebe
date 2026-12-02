@@ -61,6 +61,7 @@ import {
   type FeatureLookup,
 } from "./orchestrator.ts";
 import type { WorkKindCtx } from "./work-kinds/definition.ts";
+import type { IssueProducerUnit } from "./work-kinds/issue-producer.ts";
 import { buildRegistry } from "./work-kinds/registry.ts";
 import { featureBranch, type Feature } from "./feature-branch.ts";
 import { oneShotWorkKinds, selectWorkUnits, type WorkUnitSkip } from "./work-kinds/walk.ts";
@@ -923,14 +924,23 @@ const NO_WORK: WalkData = {
 
 const walkRegistry = buildRegistry(resolveConfig(sampleUserConfig));
 
+function unreachableFromSelect<Service extends object>(name: string): Service {
+  return new Proxy({} as Service, {
+    get(_target, prop) {
+      if (typeof prop !== "string" || prop === "then") return undefined;
+      throw new Error(`select reached ${name}.${prop}, which a walk must never touch`);
+    },
+  });
+}
+
 function walkCtx(kind: string, data: WalkData): WorkKindCtx {
   return {
     kind,
     config: installedConfig,
     options: undefined,
     env: data.phoebeBase !== undefined ? { PHOEBE_BASE: data.phoebeBase } : {},
-    github: null as never,
-    origin: null as never,
+    github: unreachableFromSelect<WorkKindCtx["github"]>("github"),
+    origin: unreachableFromSelect<WorkKindCtx["origin"]>("origin"),
     cycle: {
       issueBody: (n) => data.issueBodies.get(n) ?? null,
       registerIssues: () => {},
@@ -944,11 +954,17 @@ function walkCtx(kind: string, data: WalkData): WorkKindCtx {
   };
 }
 
+type FirstWorkUnit =
+  | { kind: "conflicts"; unit: ConflictingPrCandidate }
+  | { kind: "checks"; unit: ChecksCandidate }
+  | { kind: "reviews"; unit: ReviewsCandidate }
+  | { kind: "issues" | "research"; unit: IssueProducerUnit };
+
 function selectFirstWorkUnit(
   order: readonly string[],
   data: WalkData,
   opts?: { oneShotOnly?: boolean },
-): { unit: { kind: string; unit: any } | null; skipped: WorkUnitSkip[] } {
+): { unit: FirstWorkUnit | null; skipped: WorkUnitSkip[] } {
   if (opts?.oneShotOnly) {
     order = oneShotWorkKinds(order, walkRegistry);
   }
@@ -983,9 +999,9 @@ function selectFirstWorkUnit(
   });
   const unit = units[0];
   if (!unit) return { unit: null, skipped };
-  const raw = unit.unit as Record<string, unknown>;
-  const flattened = "pr" in raw ? raw["pr"] : raw;
-  return { unit: { kind: unit.kind, unit: flattened }, skipped };
+  const raw: object = unit.unit;
+  const flattened = "pr" in raw ? raw.pr : raw;
+  return { unit: { kind: unit.kind, unit: flattened } as FirstWorkUnit, skipped };
 }
 
 function conflictPick(

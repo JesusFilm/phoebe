@@ -2,6 +2,7 @@ import { describe, expect, test } from "vite-plus/test";
 import { asSha } from "./branded.ts";
 import {
   buildQuarantineComment,
+  buildUnitTimeoutComment,
   buildUnitTimeoutMarker,
   buildUnstickComment,
   decideAutoUnstick,
@@ -61,6 +62,19 @@ describe("markers", () => {
   test("timeout counter marker round-trips", () => {
     expect(parseUnitTimeoutMarker(buildUnitTimeoutMarker(2))).toEqual({ n: 2 });
     expect(parseUnitTimeoutMarker("no marker here")).toBeNull();
+  });
+
+  test("the counter comment reads as text on GitHub and still carries the marker", () => {
+    const unproductive = buildUnitTimeoutComment({ count: 1, k: 3, cause: "unproductive" });
+    expect(parseUnitTimeoutMarker(unproductive)).toEqual({ n: 1 });
+    expect(unproductive.replace(/<!--[\s\S]*?-->/g, "").trim()).not.toBe("");
+    expect(unproductive).toContain("ended without a PR");
+    expect(unproductive).toContain("1 of 3");
+
+    const timeout = buildUnitTimeoutComment({ count: 2, k: 3, cause: "timeout" });
+    expect(parseUnitTimeoutMarker(timeout)).toEqual({ n: 2 });
+    expect(timeout).toContain("timed out");
+    expect(timeout).toContain("2 of 3");
   });
 
   test("timeout escalation comment embeds the baseline marker and names the label", () => {

@@ -1,5 +1,6 @@
 import {
-  WORK_KIND_NAMES,
+  isWorkKindName,
+  registeredKindNames,
   workKindOverride,
   type PhoebeConfig,
   type WorkKindName,
@@ -70,14 +71,10 @@ export function buildRegistry(
     return declared === undefined ? definition : { ...definition, promptFile: declared };
   };
 
-  const replacements = new Map(
-    customs
-      .filter((custom) => (WORK_KIND_NAMES as readonly string[]).includes(custom.name))
-      .map((custom) => [custom.name, custom]),
-  );
-
-  for (const name of WORK_KIND_NAMES) {
-    const replacement = replacements.get(name);
+  const registerBuiltIn = (
+    name: WorkKindName,
+    replacement: LoadedCustomKind | undefined,
+  ): RegisteredWorkKind => {
     const at = replacement === undefined ? `built-in work kind "${name}"` : `kinds.${name}`;
     const definition = validateWorkKindDefinition(
       replacement?.definition ?? BUILT_IN_WORK_KIND_FACTORIES[name](config),
@@ -87,14 +84,10 @@ export function buildRegistry(
     if (definition.name !== name) {
       throw new Error(`${at}: its definition names itself "${definition.name}", not "${name}".`);
     }
-    registry.set(name, {
-      definition: withDeclaredPrompt(name, definition),
-      options: replacement?.options,
-    });
-  }
+    return { definition: withDeclaredPrompt(name, definition), options: replacement?.options };
+  };
 
-  for (const custom of customs) {
-    if (replacements.has(custom.name)) continue;
+  const registerCustom = (custom: LoadedCustomKind): RegisteredWorkKind => {
     const at = `kinds.${custom.name}`;
     const definition = validateWorkKindDefinition(custom.definition, at, providerKeys);
     if (definition.name !== custom.name) {
@@ -102,10 +95,14 @@ export function buildRegistry(
         `${at}: the definition's \`name\` ("${definition.name}") must match its declaration key.`,
       );
     }
-    registry.set(custom.name, {
-      definition: withDeclaredPrompt(custom.name, definition),
-      options: custom.options,
-    });
+    return { definition: withDeclaredPrompt(custom.name, definition), options: custom.options };
+  };
+
+  const loaded = new Map(customs.map((custom) => [custom.name, custom]));
+  for (const name of registeredKindNames([...loaded.keys()])) {
+    const custom = loaded.get(name);
+    if (isWorkKindName(name)) registry.set(name, registerBuiltIn(name, custom));
+    else if (custom !== undefined) registry.set(name, registerCustom(custom));
   }
 
   assertNoEnvNameCollisions([...registry.keys()]);

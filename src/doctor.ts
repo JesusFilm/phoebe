@@ -1,6 +1,5 @@
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
-import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import {
   CRASH_LOOP_THRESHOLD,
@@ -11,6 +10,7 @@ import {
 import { type CredentialArm, resolveCredentialArm } from "../bootstrap/credential-arm.ts";
 import { deploymentReportPath, readDeploymentReport } from "../bootstrap/deployment-report.ts";
 import { ENGINE_CHILD_DEPLOYMENT_KNOBS, parseDotenv } from "../bootstrap/engine-child-env.ts";
+import { engineBaseDir } from "../bootstrap/engine-base-dir.mjs";
 import { readEngineSource, type ResolvedEngineSource } from "../bootstrap/engine-source.ts";
 import {
   buildAuthenticatedRepoUrl,
@@ -636,10 +636,6 @@ async function defaultLocalApi(): Promise<RemoteCheckFacts["localApi"]> {
   const status = await readLocalApiStatus(get);
   if (status === null) return { status: null, servesSocket: null };
   return { status, servesSocket: await serveConfigProxiesTo(get, API_SOCKET_PATH) };
-}
-
-function engineBaseDir(env: NodeJS.ProcessEnv): string {
-  return env["PHOEBE_ENGINE_DIR"] ?? join(tmpdir(), "phoebe-agent");
 }
 
 /** The seams every check reaches the world through — all injectable (#552). */

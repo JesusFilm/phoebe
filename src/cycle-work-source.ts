@@ -8,7 +8,7 @@ import {
   type IssueGraphNode,
 } from "./feature-branch.ts";
 import { parseBlockedBy, type BlockerPrState, type Issue } from "./orchestrator.ts";
-import type { GitHubClient } from "./github-client.ts";
+import type { CycleGitHubClient, GitHubClient } from "./github-client.ts";
 import type { OriginHub } from "./origin-hub.ts";
 import type { ManualRun } from "./manual-run.ts";
 import type {
@@ -55,6 +55,27 @@ export type WorkSource = {
   gatherCycle(kinds: readonly string[]): Promise<GatheredCycle>;
 };
 
+/**
+ * The kind-facing GitHub surface: the cycle-scoped memoizing client, with
+ * `currentMergeInfo` read fresh from `github` on every call. Built as a
+ * forwarding proxy, never a spread, because the cycle client may itself be a
+ * Proxy whose members a spread would not see.
+ */
+export function withFreshMergeInfo(
+  cycle: CycleGitHubClient,
+  github: Pick<GitHubClient, "currentMergeInfo">,
+): WorkKindGitHub {
+  return new Proxy(cycle, {
+    get(target, prop, receiver) {
+      if (prop === "currentMergeInfo") {
+        return (prNumber: Parameters<GitHubClient["currentMergeInfo"]>[0]) =>
+          github.currentMergeInfo(prNumber);
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as WorkKindGitHub;
+}
+
 export function createWorkSource(opts: {
   github: GitHubClient;
   originHub: OriginHub;
@@ -96,15 +117,7 @@ export function createWorkSource(opts: {
 
   async function gatherCycle(kinds: readonly string[]): Promise<GatheredCycle> {
     const cycle = github.forCycle();
-    const workGitHub = new Proxy(cycle, {
-      get(target, prop, receiver) {
-        if (prop === "currentMergeInfo") {
-          return (prNumber: Parameters<GitHubClient["currentMergeInfo"]>[0]) =>
-            github.currentMergeInfo(prNumber);
-        }
-        return Reflect.get(target, prop, receiver);
-      },
-    }) as WorkKindGitHub;
+    const workGitHub = withFreshMergeInfo(cycle, github);
 
     const issueBodies = new Map<number, string | null>();
     const blockerStates = new Map<number, BlockerPrState>();

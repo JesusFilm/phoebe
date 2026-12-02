@@ -13,8 +13,8 @@ import type {
   ReportAlertFacts,
   StoredReport,
 } from "phoebe-agent/contracts";
-import { alertEdges, alertText, ALERT_SCHEMA } from "../../../src/contracts/alerts.ts";
-import { spendCrossingText, spendReleaseText } from "../../../src/contracts/spend.ts";
+import { alertEdges, alertText, ALERT_SCHEMA } from "phoebe-agent/contracts/alerts";
+import { spendCrossingText, spendReleaseText } from "phoebe-agent/contracts/spend";
 
 /** Where the `url` on a local install's alert points: this companion's own page. */
 export const COMPANION_ORIGIN = "phoebe://console";
