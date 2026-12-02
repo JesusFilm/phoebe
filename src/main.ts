@@ -28,6 +28,7 @@ import { createSlotClient, type SlotClient } from "./slot-client.ts";
 import { createReportClient, type ReportClient } from "./report-client.ts";
 import { createManualRunInbox, type ManualRunInbox } from "./manual-run.ts";
 import { createSpendHoldState, type SpendHoldState } from "./spend-hold.ts";
+import { createFailureStreak, type FailureHold } from "./failure-hold.ts";
 import { describeSpendHold } from "./spend.ts";
 import {
   RunTimeoutError,
@@ -916,17 +917,16 @@ export function createEngine(options: EngineOptions): Engine {
     return settled;
   }
 
-  function settleUnitClaim(picked: PickedWorkUnit): { quarantined: boolean } | null {
+  function claimedIssueNumber(picked: PickedWorkUnit): number | null {
     const target = picked.unit.github;
     if (picked.definition.unitKey !== "issue" || target?.objectType !== "issue") return null;
-    const label = `issue #${target.id}`;
     let labels: string[];
     try {
       if (github.issueState(target.id).state !== "open") return null;
       labels = github.issueLabels(target.id);
     } catch (error) {
       log.warn(
-        `Could not read ${label} to settle its claim — ` +
+        `Could not read issue #${target.id} to settle its claim — ` +
           `${error instanceof Error ? error.message : String(error)}; ` +
           `the stranded-unit sweep will.`,
       );
@@ -935,8 +935,34 @@ export function createEngine(options: EngineOptions): Engine {
     if (!labels.includes(config.processingLabel)) return null;
     if (isLandedMember({ labels }, config.mergedLabel)) return null;
     if (scope.issueOwner(labels)?.kind !== picked.kind) return null;
-    const settled = settleStrandedClaim(target.id, picked.kind, `settling its unit`);
+    return target.id;
+  }
+
+  function settleUnitClaim(picked: PickedWorkUnit): { quarantined: boolean } | null {
+    const issueNumber = claimedIssueNumber(picked);
+    if (issueNumber === null) return null;
+    const settled = settleStrandedClaim(issueNumber, picked.kind, `settling its unit`);
     return typeof settled === "object" ? { quarantined: settled.quarantined } : null;
+  }
+
+  function releaseUntriedClaim(picked: PickedWorkUnit): boolean {
+    const issueNumber = claimedIssueNumber(picked);
+    if (issueNumber === null) return false;
+    try {
+      github.removeIssueLabel(issueNumber, config.processingLabel);
+      log.say(
+        `Released issue #${issueNumber} without counting a run — its unit failed before ` +
+          `any agent started.`,
+      );
+      return true;
+    } catch (error) {
+      log.fail(
+        `Could not release issue #${issueNumber} — ` +
+          `${error instanceof Error ? error.message : String(error)}; ` +
+          `the stranded-unit sweep will.`,
+      );
+      return false;
+    }
   }
 
   function issueCoAuthorTrailer(issueNumber: number): string | null {
@@ -1510,7 +1536,7 @@ export function createEngine(options: EngineOptions): Engine {
     settled: Promise<void>;
   };
 
-  type UnitOutcome = "worked" | "skipped";
+  type UnitOutcome = "worked" | "released" | "skipped";
 
   const inFlight = new Map<string, InFlightUnit>();
   const inFlightRefs = new Map<string, Set<string>>();
@@ -1627,7 +1653,7 @@ export function createEngine(options: EngineOptions): Engine {
       outcome: UnitRecordOutcome,
       detail: string | null,
       quarantined?: boolean,
-    ): void =>
+    ): void => {
       recordSettledUnit({
         picked,
         scope,
@@ -1636,6 +1662,9 @@ export function createEngine(options: EngineOptions): Engine {
         detail,
         ...(quarantined !== undefined ? { quarantined } : {}),
       });
+      countTowardFailureHold(picked, outcome);
+    };
+    let outcome: UnitOutcome = "worked";
     try {
       const result = await runPickedUnit(picked, ctx, scope);
       emitUnitEvent({ unit: ref, event: "completed" });
@@ -1660,8 +1689,13 @@ export function createEngine(options: EngineOptions): Engine {
       } else {
         const detail = error instanceof Error ? error.message : String(error);
         emitUnitEvent({ unit: ref, event: "failed", detail });
-        const claim = settleUnitClaim(picked);
-        record("failed", detail, claim?.quarantined ?? false);
+        if (scope.agentRuns.length === 0) {
+          if (releaseUntriedClaim(picked)) outcome = "released";
+          record("failed", detail, false);
+        } else {
+          const claim = settleUnitClaim(picked);
+          record("failed", detail, claim?.quarantined ?? false);
+        }
       }
       if (runOnce) throw error;
       log.fail(
@@ -1671,7 +1705,35 @@ export function createEngine(options: EngineOptions): Engine {
     } finally {
       slotClient?.release();
     }
-    return "worked";
+    return outcome;
+  }
+
+  const failureStreak = createFailureStreak();
+
+  function countTowardFailureHold(picked: PickedWorkUnit, outcome: UnitRecordOutcome): void {
+    const target = picked.unit.github;
+    const hold = failureStreak.settle(
+      {
+        name: describeUnit(picked),
+        target:
+          target !== undefined ? describeUnitTarget(target) : `${picked.kind} ${picked.unit.ref}`,
+        outcome,
+      },
+      clock.now(),
+    );
+    if (hold !== null) log.warn(describeFailureHold(hold));
+  }
+
+  function describeFailureHold(hold: FailureHold): string {
+    return (
+      `${hold.units.join(", ")} failed in a row on different targets. ` +
+      `Admitting no unit for ${Math.round(hold.lengthMs / 60_000)} min, ` +
+      `until ${hold.until.toISOString()}.`
+    );
+  }
+
+  function failureHeld(): boolean {
+    return failureStreak.current(clock.now()) !== null;
   }
 
   type Admission = "started" | "refused" | "drain" | "stop";
@@ -1710,7 +1772,7 @@ export function createEngine(options: EngineOptions): Engine {
       return "drain";
     }
 
-    if (spendHold?.current() != null) {
+    if (spendHold?.current() != null || failureHeld()) {
       slotClient?.release();
       return "refused";
     }
@@ -1951,6 +2013,12 @@ export function createEngine(options: EngineOptions): Engine {
         continue;
       }
       lastSpendHoldLine = null;
+
+      if (failureHeld()) {
+        if (runOnce || dryRun) break;
+        await waitForNextPass();
+        continue;
+      }
 
       const free = concurrency - inFlight.size;
       if (free <= 0) {

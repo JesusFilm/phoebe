@@ -60,6 +60,28 @@ a claim that keeps dying before any PR exists ends up in front of a human instea
 of looping — same label, same ways out as [a unit that
 hangs](#running-many-repos-in-one-container).
 
+A unit that fails before its agent starts counts nothing. If the fetch, the
+worktree, the install command or a blocker merge throws, the engine removes
+`processingLabel` and posts no counter comment, because the ticket was never
+tried. Its unit history record reads `failed`. The ticket goes back in the
+queue, and the engine waits for the next pass before it picks the ticket again,
+so a setup step that keeps failing costs one try per pass and never
+quarantines the ticket. The stranded-unit sweep still counts a claim whose unit
+never settled, since it cannot tell why the unit stopped.
+
+**When failures span tickets, the pipeline holds.** A fault outside the
+tickets, such as DNS failing in the container or the model provider being down,
+fails every unit at once. When three units in a row end `failed`, `unproductive`
+or `timed-out` and they cover at least two different tickets or PRs, the
+pipeline admits no new unit for 5 minutes and logs one line naming the three
+units and the time the hold ends. Units already running finish as usual. Each
+hold that follows with no completed unit in between doubles, up to 60 minutes,
+and a completed unit resets the hold length. Units count toward
+`maxUnproductiveRuns` as before. The hold starts after three failures across two
+targets, so a shared fault stops the pipeline before any one ticket reaches the
+default limit of 3. One ticket that fails three times in a row with no other
+target in between starts no hold, and quarantine handles it.
+
 **Label ownership.** `readyLabel` is yours to apply and remove; `processingLabel`
 is Phoebe's. To pause a queued issue, remove `readyLabel`. Applying
 `processingLabel` by hand is not a pause — the sweep will treat it as a stale

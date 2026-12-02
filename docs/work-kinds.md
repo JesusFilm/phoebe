@@ -1448,6 +1448,23 @@ person a ticket only a person can move. The built-in kinds skip that label when 
 A custom kind has to filter it out in `select` itself, the same way it filters
 `phoebe:quarantined`.
 
+A unit that throws before it runs any agent is not counted against its ticket.
+For an issue-keyed kind the engine removes `processingLabel` from the claimed
+ticket, posts no counter comment, records the unit `failed`, and waits for the
+next pass before the ticket can be picked again. A setup failure says nothing
+about the ticket, so it never leads to `phoebe:quarantined`. The stranded-unit
+sweep still counts a claim whose unit never settled.
+
+Every kind's units also feed the pipeline's failure hold. When three units in a
+row end `failed`, `unproductive` or `timed-out` and cover at least two targets,
+the pipeline admits no unit for 5 minutes. A unit's target is its `github`
+object. A unit with no `github` object is its own target, keyed by its ref. The
+next hold with no completed unit between lasts 10 minutes, and holds stop
+growing at 60 minutes. A completed unit resets the length.
+Three failures on one target start no hold, so quarantine still catches a
+ticket that fails on its own. [`operating.md`](operating.md#processinglabel-means-in-flight)
+has the operator's view.
+
 ### The `ctx` surface
 
 Kind code can never import the engine — configs and kind modules load from a
