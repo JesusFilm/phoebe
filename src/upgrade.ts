@@ -25,6 +25,7 @@ import { ensureReportingConsent, promptReportingConsent } from "./reporting-cons
 import { isInsideContainer } from "./execution-gate.ts";
 import { defaultGit, type GitRunner } from "./git-model.ts";
 import { loadUserConfig, resolveConfigPath } from "./load-config.ts";
+import { overwriteKeepingInode } from "./overwrite-keeping-inode.ts";
 import { PROCESS_IO, SILENT_IO } from "./verb-io.ts";
 
 export type { UpgradeCheckReport, UpgradeHalfOutcome, UpgradeOutcome, UpgradeTarget };
@@ -187,7 +188,24 @@ const GITHUB_SOURCE = /(\bsource\s*:\s*(['"])github\2)/;
 const OBJECT_CLOSING = /^\};/gm;
 const CALL_CLOSING = /^\}\);/gm;
 
-const ENGINE_PROPERTY = /(?:^|[{,\n])\s*\[?\s*(['"`]?)engine\1\s*\]?\s*:/;
+const OBJECT_KEY_POSITION = String.raw`(?:^|[{,\n])\s*`;
+const OPTIONAL_COMPUTED_KEY_OPEN = String.raw`\[?\s*`;
+const ENGINE_NAME_BARE_OR_QUOTED = "(['\"`]?)engine\\1";
+const OPTIONAL_COMPUTED_KEY_CLOSE = String.raw`\s*\]?`;
+const PROPERTY_COLON = String.raw`\s*:`;
+
+/**
+ * `engine` as an object key: bare, quoted, or computed. A string literal that
+ * holds the text `engine:` does not match, because the key must follow the
+ * start of the file, `{`, `,`, or a newline.
+ */
+export const ENGINE_PROPERTY = new RegExp(
+  OBJECT_KEY_POSITION +
+    OPTIONAL_COMPUTED_KEY_OPEN +
+    ENGINE_NAME_BARE_OR_QUOTED +
+    OPTIONAL_COMPUTED_KEY_CLOSE +
+    PROPERTY_COLON,
+);
 
 function blankComments(source: string): string {
   const out = source.split("");
@@ -881,7 +899,7 @@ export async function upgradeEngineHalf(opts: {
     io.reportFault("flip", new Error(`refused to rewrite engine.ref — ${result.reason}`));
     return { kind: "refused", stage: "flip" };
   }
-  writeFileSync(configPath, result.content);
+  overwriteKeepingInode(configPath, result.content);
 
   const previous = result.previousRef ?? "main (default)";
   io.stdout(`engine: ${previous} → ${ref} written to ${configPath}.`);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   AgentRunRecord,
   FleetCell,
@@ -39,6 +39,7 @@ import {
   type HistoryReader,
   type SaveFile,
 } from "./history.ts";
+import { useLatest, useNewestRequest } from "./hooks.ts";
 import { summaryPieces, type ObserveRunner, type ObserverTarget } from "./observer.ts";
 import { RunObserver } from "./run-observer.tsx";
 
@@ -87,52 +88,53 @@ export function HistoryTab({
   const [attempt, setAttempt] = useState(0);
   const [format, setFormat] = useState<HistoryExportFormat>("csv");
   const [exported, setExported] = useState<ExportState>({ kind: "idle" });
-  const readerRef = useRef(reader);
-  readerRef.current = reader;
-  const asked = useRef(0);
+  const latestReader = useLatest(reader);
+  const asked = useNewestRequest();
 
-  const ask = (after: Loaded | null): void => {
-    const asking = after === null ? ++asked.current : asked.current;
-    const current = (): boolean => asking === asked.current;
-    if (after === null) setState({ kind: "loading" });
-    setMore({ busy: after !== null, trouble: null });
-    readerRef.current(historyQueryOf(filters, after?.nextBefore ?? undefined)).then(
-      (fetched: HistoryFetch) => {
-        if (!current()) return;
-        setMore({ busy: false, trouble: null });
-        if (fetched.kind === "too-old") {
-          setState({ kind: "too-old" });
-          return;
-        }
-        const page = fetched.page;
-        setState({
-          kind: "loaded",
-          loaded: {
-            records: after === null ? page.records : [...after.records, ...page.records],
-            summary: page.summary,
-            nextBefore: page.nextBefore,
-            retained: page.retained,
-          },
-        });
-        setSeen((before) => withChoicesOf(before, page.records));
-      },
-      (error: unknown) => {
-        if (!current()) return;
-        if (after === null) setState({ kind: "failed", message: messageOf(error) });
-        else setMore({ busy: false, trouble: messageOf(error) });
-      },
-    );
-  };
+  const ask = useCallback(
+    (after: Loaded | null): void => {
+      const current = after === null ? asked.start() : asked.follow();
+      if (after === null) setState({ kind: "loading" });
+      setMore({ busy: after !== null, trouble: null });
+      latestReader()(historyQueryOf(filters, after?.nextBefore ?? undefined)).then(
+        (fetched: HistoryFetch) => {
+          if (!current()) return;
+          setMore({ busy: false, trouble: null });
+          if (fetched.kind === "too-old") {
+            setState({ kind: "too-old" });
+            return;
+          }
+          const page = fetched.page;
+          setState({
+            kind: "loaded",
+            loaded: {
+              records: after === null ? page.records : [...after.records, ...page.records],
+              summary: page.summary,
+              nextBefore: page.nextBefore,
+              retained: page.retained,
+            },
+          });
+          setSeen((before) => withChoicesOf(before, page.records));
+        },
+        (error: unknown) => {
+          if (!current()) return;
+          if (after === null) setState({ kind: "failed", message: messageOf(error) });
+          else setMore({ busy: false, trouble: messageOf(error) });
+        },
+      );
+    },
+    [filters, latestReader, asked],
+  );
 
-  const filterKey = JSON.stringify(filters);
   useEffect(() => {
     ask(null);
-  }, [scope, filterKey, attempt]);
+  }, [ask, scope, attempt]);
+  const askAgain = useCallback(() => setAttempt((n) => n + 1), []);
 
   const runExport = (): void => {
     const asFormat = format;
     setExported({ kind: "busy", written: 0, total: null });
-    exportHistory(readerRef.current, filters, asFormat, (written, total) =>
+    exportHistory(latestReader(), filters, asFormat, (written, total) =>
       setExported({ kind: "busy", written, total }),
     ).then(
       ({ text, count }) => {
@@ -172,12 +174,7 @@ export function HistoryTab({
     ) : (
       <div className="history-head">
         <h2>History</h2>
-        <RunObserver
-          targets={observer.targets}
-          run={observer.run}
-          now={now}
-          onSettled={() => setAttempt((n) => n + 1)}
-        />
+        <RunObserver targets={observer.targets} run={observer.run} now={now} onSettled={askAgain} />
       </div>
     );
   const tenants = new Set(cells.map((cell) => cell.tenant.id));

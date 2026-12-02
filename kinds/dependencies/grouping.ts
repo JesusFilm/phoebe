@@ -23,7 +23,10 @@ export type GroupingOptions = {
 };
 
 export type Bundle = {
-  /** Every candidate in a bundle shares one manager. */
+  /**
+   * The manager the bundle is keyed under. Every candidate shares it, except
+   * the copies `linkAcrossManagers` moved in from another manager.
+   */
   manager: string;
   group: string;
   candidates: readonly Candidate[];
@@ -155,4 +158,55 @@ export function groupCandidates(
   return [...bundles.values()]
     .map((b) => ({ ...b, candidates: b.candidates.sort(compareCandidates) }))
     .sort((a, b) => byText(a.manager, b.manager) || byText(a.group, b.group));
+}
+
+/**
+ * Move every copy of a package that goes to one target under several managers
+ * into one bundle, so one change lands in one PR. A pin repeated in another
+ * file, such as `packageManager` in `package.json` and `ARG PNPM_VERSION` in a
+ * Dockerfile, otherwise files once per manager, and each PR alone breaks
+ * whatever keeps the two equal.
+ *
+ * The lead copy is the one under the manager with the most candidates in
+ * `scan`, which defaults to every candidate in `bundles`. A tie goes to the
+ * manager name that sorts first, then to the first copy by `compareCandidates`.
+ * Copies under other managers join the lead copy's bundle. Copies under the
+ * lead manager stay where the strategy put them. A bundle left empty is
+ * dropped. Counting candidates keeps the key on the repo's main ecosystem when
+ * a source that reports the other copy comes and goes between cycles.
+ */
+export function linkAcrossManagers(
+  bundles: readonly Bundle[],
+  scan: readonly Candidate[] = bundles.flatMap((b) => b.candidates),
+): Bundle[] {
+  const managerSize = new Map<string, number>();
+  for (const c of scan) managerSize.set(c.manager, (managerSize.get(c.manager) ?? 0) + 1);
+  const size = (manager: string) => managerSize.get(manager) ?? 0;
+  const home = new Map<Candidate, number>();
+  const copies = new Map<string, Candidate[]>();
+  bundles.forEach((bundle, at) => {
+    for (const c of bundle.candidates) {
+      home.set(c, at);
+      const key = JSON.stringify([c.package, c.target]);
+      copies.set(key, [...(copies.get(key) ?? []), c]);
+    }
+  });
+  const leadFirst = (a: Candidate, b: Candidate) =>
+    size(b.manager) - size(a.manager) || byText(a.manager, b.manager) || compareCandidates(a, b);
+
+  const moved = new Map<Candidate, number>();
+  for (const list of copies.values()) {
+    if (new Set(list.map((c) => c.manager)).size < 2) continue;
+    const lead = [...list].sort(leadFirst)[0]!;
+    for (const c of list) {
+      if (c.manager !== lead.manager) moved.set(c, home.get(lead)!);
+    }
+  }
+  if (moved.size === 0) return [...bundles];
+
+  const members = bundles.map((): Candidate[] => []);
+  for (const [c, at] of home) members[moved.get(c) ?? at]!.push(c);
+  return bundles
+    .map((bundle, at) => ({ ...bundle, candidates: members[at]!.sort(compareCandidates) }))
+    .filter((bundle) => bundle.candidates.length > 0);
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { TerminalSquare } from "lucide-react";
 import type {
   DesktopBridge,
@@ -55,7 +55,10 @@ export function RemotePage({
 }) {
   const row = remoteRow(record, now);
   const operate = canOperate(record);
-  const client = createRemoteClient(bridge, record.deploymentId);
+  const client = useMemo(
+    () => createRemoteClient(bridge, record.deploymentId),
+    [bridge, record.deploymentId],
+  );
   const banner = pageBanner(row, now);
   const section = remoteSectionOf(row.reading);
   const connection = {
@@ -381,7 +384,7 @@ function RemoteDevices({
   const [trouble, setTrouble] = useState<string | null>(null);
   const operate = canOperate(record);
 
-  const read = (): void => {
+  const read = useCallback((): void => {
     client.sessions().then(
       (listed) => {
         setRows(listed.sessions);
@@ -393,14 +396,14 @@ function RemoteDevices({
         setTrouble(requestTrouble(error));
       },
     );
-  };
+  }, [client]);
   useEffect(() => {
     if (blocked || !operate) {
       setRows([]);
       return;
     }
     read();
-  }, [record.deploymentId, record.reachability, operate, blocked]);
+  }, [read, record.reachability, operate, blocked]);
 
   return (
     <DevicesPanel

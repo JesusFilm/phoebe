@@ -314,6 +314,27 @@ describe("decideFiling", () => {
       ]);
     });
 
+    test("is held whichever manager names it, so a source renaming one line files nothing", () => {
+      const regex = (group: string, ...candidates: Candidate[]): PlannedBundle =>
+        planBundle({ manager: "regex", group, candidates }, (bundle) => ({
+          title: renderIssueTitle(bundle),
+          body: renderIssueBody(bundle),
+        }));
+      const actions = decideFiling(
+        [regex("prod:relation:renovate", { ...renovate, manager: "regex" })],
+        [openIssue(850, docker("prod:relation:renovate", renovate))],
+        [],
+        options,
+      );
+      expect(actions).toMatchObject([
+        {
+          action: "proposed",
+          issue: 850,
+          held: [{ package: "renovate", target: "44.239.1", issue: 850, by: "proposed" }],
+        },
+      ]);
+    });
+
     test("is held out of a refresh, while the rest of the bundle files", () => {
       const [action] = decideFiling(
         [docker("all", renovate, claude)],

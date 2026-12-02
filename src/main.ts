@@ -49,7 +49,7 @@ import {
 } from "./unit-event.ts";
 import {
   buildQuarantineComment,
-  buildUnitTimeoutMarker,
+  buildUnitTimeoutComment,
   buildUnstickComment,
   decideAutoUnstick,
   decideTimeoutRecord,
@@ -577,7 +577,7 @@ export function createEngine(options: EngineOptions): Engine {
         extraActivityAt: inputs.extraActivityAt,
         k,
       });
-      github.postUnitComment(target, buildUnitTimeoutMarker(count));
+      github.postUnitComment(target, buildUnitTimeoutComment({ count, k, cause: "timeout" }));
       if (quarantine) {
         addUnitLabelCreatingIfMissing(github, target, quarantineLabelOf(), (line) => log.say(line));
         quarantineLabelled = true;
@@ -891,7 +891,7 @@ export function createEngine(options: EngineOptions): Engine {
         extraActivityAt: inputs.extraActivityAt,
         k,
       });
-      github.postUnitComment(target, buildUnitTimeoutMarker(count));
+      github.postUnitComment(target, buildUnitTimeoutComment({ count, k, cause: "unproductive" }));
       if (quarantine) {
         addUnitLabelCreatingIfMissing(github, target, quarantineLabelOf(), (line) => log.say(line));
         settled = { rearmed: true, quarantined: true };

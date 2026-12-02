@@ -468,7 +468,21 @@ export type WorkKindDefinition<G = unknown, U extends WorkUnitShape = WorkUnitSh
  */
 export type WorkKindRunResult = { summary?: string };
 
-export type AnyWorkKindDefinition = WorkKindDefinition<any, any>;
+/**
+ * A definition with `G` and `U` erased, the shape the registry stores. Its
+ * functions are methods taking `unknown`, and method parameters are bivariant,
+ * so any `WorkKindDefinition<G, U>` assigns to it and the registry can still
+ * hand back the values it holds as `unknown`.
+ */
+export interface AnyWorkKindDefinition extends Omit<
+  WorkKindDefinition,
+  "report" | "fetch" | "select" | "run"
+> {
+  report: WorkKindReport<unknown, unknown>;
+  fetch(ctx: WorkKindCtx): Promise<unknown>;
+  select(gathered: unknown, ctx: WorkKindCtx): WorkKindSelection<WorkUnitShape>;
+  run(unit: unknown, ctx: WorkKindRunCtx): Promise<void | WorkKindRunResult>;
+}
 
 /**
  * Identity typing helper for authoring definitions with inference — in-engine
