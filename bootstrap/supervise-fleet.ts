@@ -9,6 +9,7 @@ import { engineSourcesEqual } from "./engine-source.ts";
 import { HEALTHY_RUN_MS } from "./crash-loop.ts";
 import {
   diffPipelines,
+  HOT_PIPELINE_FIELDS,
   IMPLICIT_WORK_PIPELINE,
   pipelineId,
   type Pipeline,
@@ -45,12 +46,7 @@ export const DEFAULT_FLEET_INTERVAL_MS = 60_000;
 export const DEFAULT_DRAIN_TIMEOUT_MS = 3_600_000;
 
 function hotKnobs(pipeline: Pipeline): string {
-  return JSON.stringify([
-    pipeline.disabled,
-    pipeline.priority,
-    pipeline.spend ?? null,
-    pipeline.tenantSpend ?? null,
-  ]);
+  return JSON.stringify(HOT_PIPELINE_FIELDS.map((field) => pipeline[field] ?? null));
 }
 
 /** A supervised pipeline's child — enough to drain it and await its exit. */

@@ -45,6 +45,19 @@ export type Pipeline = {
 };
 
 /**
+ * The fields the supervisor acts on without relaunching a pipeline: the knobs it
+ * consumes itself, and the spend limits the deployment report evaluates. The
+ * pipeline fingerprint leaves out exactly these, so a hot edit never relaunches
+ * and a cold edit always does.
+ */
+export const HOT_PIPELINE_FIELDS = [
+  "disabled",
+  "priority",
+  "spend",
+  "tenantSpend",
+] as const satisfies readonly (keyof Pipeline)[];
+
+/**
  * What every tenant runs on an engine checkout that cannot enumerate: the
  * reserved default pipeline, one unit at a time, with the tenant's clone — which is
  * what a pre-pipelines engine child has always been.

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import { PROVIDER_NAMES, type ProviderName } from "./config-schema.ts";
+import { MINT_DROP_DIR } from "../bootstrap/mint-drop.ts";
 import { providerBlock } from "./provider-install.ts";
 
 const repoRoot = join(import.meta.dirname, "..");
@@ -27,10 +28,12 @@ function instructionsOnly(source: string): string {
     .join("\n");
 }
 
-function instructionIndex(source: string, pattern: RegExp): number {
+function instructionIndex(source: string, pattern: RegExp | string): number {
   return instructionsOnly(source)
     .split("\n")
-    .findIndex((line) => pattern.test(line));
+    .findIndex((line) =>
+      typeof pattern === "string" ? line.includes(pattern) : pattern.test(line),
+    );
 }
 
 function providerInstructions(source: string, provider: ProviderName): string {
@@ -215,18 +218,20 @@ describe("the two Dockerfiles stay in step", () => {
     expect(renovateLines(read(DOGFOOD_DOCKERFILE))).toEqual(scaffold);
   });
 
-  test("identical mint-drop directory", () => {
+  test("identical mint-drop directory, at the path the bootstrapper reads", () => {
+    const mkdir = `mkdir -p ${MINT_DROP_DIR}`;
     const mintLine = (source: string) =>
       instructionsOnly(source)
         .split("\n")
-        .find((line) => line.includes("mkdir -p /run/phoebe-mint"));
+        .find((line) => line.includes(mkdir));
     const scaffold = mintLine(read(SCAFFOLD_DOCKERFILE));
     expect(scaffold).toBeDefined();
-    expect(scaffold).toContain("chown root:root /run/phoebe-mint");
+    expect(scaffold).toContain(`chown root:root ${MINT_DROP_DIR}`);
+    expect(scaffold).toContain(`chmod 0755 ${MINT_DROP_DIR}`);
     expect(mintLine(read(DOGFOOD_DOCKERFILE))).toBe(scaffold);
     for (const relPath of Object.values(DOCKERFILES)) {
       const dockerfile = read(relPath);
-      expect(instructionIndex(dockerfile, /mkdir -p \/run\/phoebe-mint/)).toBeLessThan(
+      expect(instructionIndex(dockerfile, mkdir)).toBeLessThan(
         instructionIndex(dockerfile, /^USER phoebe$/),
       );
     }

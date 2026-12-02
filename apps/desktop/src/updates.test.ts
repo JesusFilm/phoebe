@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { describe, expect, test } from "vite-plus/test";
 import type { CompanionUpdate } from "phoebe-agent/contracts";
 import { RELEASES_PAGE, type FeedChoice, type UpdateFeed } from "./update-feed.ts";
@@ -228,5 +229,23 @@ describe("refusing what is not the next step", () => {
     await expect(arm.download()).rejects.toMatchObject({
       error: { code: "refused", instruction: `Download it from ${RELEASES_PAGE}.` },
     });
+  });
+});
+
+describe("the macOS updater and the build's signing", () => {
+  type MacBuild = { identity?: string | null; notarize?: unknown };
+  const builderConfig = createRequire(import.meta.url)("../electron-builder.config.cjs") as {
+    mac?: MacBuild;
+  };
+  const signsAndNotarizes = (mac: MacBuild | undefined) =>
+    mac !== undefined && mac.identity !== null && Boolean(mac.notarize);
+
+  test("stays off until electron-builder signs and notarizes the macOS build", () => {
+    const { arm } = updates({ kind: "latest" }, { platform: "darwin", packaged: true });
+
+    const updaterOn = arm.state().kind !== "unsupported";
+    const signed = signsAndNotarizes(builderConfig.mac);
+
+    expect({ updaterOn, signed }).not.toEqual({ updaterOn: true, signed: false });
   });
 });

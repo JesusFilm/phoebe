@@ -87,6 +87,28 @@ Those are covered instead by the packed-artifact smoke in
 `github` engine source or the crash-loop fallback, which need a moving remote
 ref; flip `engine` to `{ source: "github", ref }` to try that path by hand.
 
+## Three rules `phoebe.config.ts` depends on
+
+Break one and the dogfood fails at run time. `src/deployment-prompts.test.ts`
+fails on a prompt path that does not resolve. Nothing checks the other two.
+
+- **`providerEnv.claude` names `ANTHROPIC_AUTH_TOKEN`.** That is the variable
+  `.phoebe/.env` holds and the gateway expects, sent by the CLI as
+  `Authorization: Bearer`. `buildAgentEnv` in `src/agent-env.ts` forwards only
+  the one variable `providerEnv` names to the agent. If `.env` holds a different
+  key, the CLI gets no credential and every unit dies on `Not logged in · Please
+  run /login`. To run on a subscription token without the gateway, name
+  `CLAUDE_CODE_OAUTH_TOKEN` here instead and follow
+  [`docs/claude-subscription-auth.md`](../docs/claude-subscription-auth.md).
+- **Each kind's `promptFile` is relative to `.phoebe/`.** The engine child runs
+  with this directory as its working directory in every deployment: compose's
+  `working_dir` here, and the pointer's `configDir` in a workspace. So every
+  path starts `../prompts/` and reaches the repo's own prompts.
+- **No kind block picks a Haiku model.** A block can override `effort` but cannot
+  clear it ([#335](https://github.com/JesusFilm/phoebe/issues/335)), so a Haiku
+  kind would still get the `--effort` flag from `defaultEfforts`, and Haiku does
+  not take that flag. This rule lasts until a block can clear `effort`.
+
 ## Prerequisites
 
 - Docker + Docker Compose, Node ≥ 24, pnpm (via corepack) on the host.

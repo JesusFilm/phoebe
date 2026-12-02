@@ -853,10 +853,37 @@ anything: the four write grants are probed by aiming a `POST`, `PATCH` or
 `DELETE` at a resource that cannot exist, so GitHub answers with the permission verdict and
 there is nothing to mutate. Trust the Workflows line least. Nobody has yet seen
 what GitHub answers that probe for a token without the grant, so a ✓ there
-could be wrong until someone has. It is safe against production, but note that it does
+could be wrong until someone has. [Proving the Workflows probe](#proving-the-workflows-probe)
+says how to check it. It is safe against production, but note that it does
 issue write-method requests, which matters if you are approving it through
 a network policy. It never prints the token, and `--all` does not abort when one
 tenant fails.
+
+### Proving the Workflows probe
+
+GitHub has no call of its own for the Workflows grant, so the script sends a
+`DELETE` for a workflow file that does not exist, on a branch that does not
+exist. A token with the grant gets 404 `Branch … not found`, and nothing is
+deleted. That much was observed on 2026-11-12. GitHub's documentation says a
+fine-grained token without the grant gets 403, but nobody has seen it. If GitHub
+looks up the branch before it checks the grant, that token gets 404 too, and the
+script reports the grant as held when it is not.
+
+Run this check once before you trust a ✓ on the Workflows line:
+
+1. Mint a fine-grained PAT for the same repository with every grant from
+   [onboarding §2](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat)
+   except **Workflows**, which stays at No access.
+2. Run `node scripts/verify-tenant-token.mjs --slug <owner>/<repo> --token <that token>`.
+3. Read the Workflows line. If it says missing, the probe tells the two tokens
+   apart, and a ✓ for a real token holds. If it says ✓, the probe cannot tell
+   them apart: check the grant on the token's settings page instead, and open an
+   issue on this repository with the status the script reported.
+4. Delete the test token.
+
+Whoever runs the check first should record the result and the date here and in
+[onboarding §2](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat),
+replacing the warning in both.
 
 ## Crash reporting
 

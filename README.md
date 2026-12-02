@@ -182,6 +182,7 @@ Docs live under [`docs/`](docs/), in two groups.
 - [`docs/architecture.md`](docs/architecture.md), topology, worktree isolation, engine updates and crash-loop fallback, named volumes.
 - [`docs/migrations.md`](docs/migrations.md), the `Migration` interface, roles, detect/describe/apply, refusal semantics, and idempotence tests.
 - [`docs/releasing.md`](docs/releasing.md), the Changesets + npm trusted-publishing release flow.
+- [`docs/development.md`](docs/development.md), this repository's own toolchain: which files the formatter leaves alone, and why.
 - [`docs/trust.md`](docs/trust.md), contributor trust list (`vouch`) for this repo, and how it relates to `ready-for-agent`. Governance for this repository, not a package feature.
 - [`docs/research/`](docs/research/), design records: the decision behind a seam, what was considered, and why.
 

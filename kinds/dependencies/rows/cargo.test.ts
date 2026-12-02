@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import { cargoRow } from "./cargo.ts";
 import type { Manifest, RowDeps, RunTool } from "./row.ts";
@@ -228,5 +228,20 @@ describe("finding Cargo projects", () => {
     expect(await row.audit!(manifest)).toEqual({ ok: true, value: [] });
     expect(logged).toEqual(["cargo row: cargo-audit is not installed; OSV alone."]);
     expect(incomplete).toBe(2);
+  });
+});
+
+describe("the Cargo fixtures", () => {
+  const fixtures = join(import.meta.dirname, "fixtures");
+
+  test("hold their manifests as JSON strings, so no dependency bot bumps their old crates", () => {
+    const cargoFiles = readdirSync(fixtures, { recursive: true, encoding: "utf8" }).filter((path) =>
+      /^Cargo\.(toml|lock)$/.test(basename(path)),
+    );
+    expect(cargoFiles).toEqual([]);
+    for (const name of ["cargo-single", "cargo-workspace"]) {
+      const fixture = JSON.parse(readFileSync(join(fixtures, `${name}.json`), "utf8")) as Fixture;
+      expect(Object.keys(fixture.files)).toContain("Cargo.toml");
+    }
   });
 });
