@@ -1,5 +1,17 @@
 # phoebe-agent
 
+## 0.19.1
+
+### Patch Changes
+
+- 4204106: The container template `phoebe init` scaffolds now pins Codex to `0.172.0`, up from `0.169.0`. An existing `container/Dockerfile` is left alone. To pick the new version up, change `ARG CODEX_VERSION` to `0.172.0` and rebuild the image.
+- a03cbd9: The dependency detectors now file one ticket for a package that moves to the same version in several places. Before, a version pinned in two files, such as `packageManager` in `package.json` and an `ARG` in a Dockerfile, got one ticket per manager. When two sources named the same Dockerfile line under different managers, it got a third. Each PR then moved one copy and left the others behind. The copies now share one bundle, keyed under the manager with the most candidates. A row that one scan reports under another manager is still held by the open ticket that already lists it.
+- 09098b0: A unit that fails before its agent starts no longer counts toward quarantine, and a pipeline whose units fail three times in a row across at least two tickets or PRs admits no new unit for 5 minutes, doubling up to 60 minutes until a unit completes. A fault every ticket shares, such as DNS failing in the container, no longer quarantines the whole queue.
+- f530b08: An issue kind (`issues`, `research`, `dependencies`) that picks up an issue whose PR is still open now starts from the PR branch's head on origin. Before, it reset the branch to the default branch, so the agent worked without the PR's commits. If the agent then committed, the force-with-lease push replaced the PR's commits. New commits are counted, and get the co-author trailer, from the PR head, so the PR's earlier commits are left as they are.
+- af19704: `phoebe-agent/contracts/alerts` and `phoebe-agent/contracts/spend` are new package exports. They give a bundled reader the alert edge rule and the spend texts from the files that define them. In a fleet, the line `phoebe boot` logs before it relaunches a crash-looping engine now gives the wait the supervisor actually uses.
+- 927f394: The `checks`, `conflicts` and `reviews` kinds now always start their worktree at the PR branch's tip on origin. Before, they checked out the hub clone's local branch when it existed. An issue kind that picked the same issue up again could reset that local branch to the default branch, and the next PR run then worked on the default branch and tried to push its commits onto the PR. The push was rejected as non-fast-forward. The catch-up merge uses the same worktree path and gets the same fix.
+- a03cbd9: The comment Phoebe posts after a run that ended without a PR, or after a timeout, now says so, with the count toward quarantine, for example "Phoebe's run on this ticket ended without a PR, 1 of 3 in a row before quarantine." Before, the comment held only the hidden counter marker, so GitHub showed it as an empty comment.
+
 ## 0.19.0
 
 ### Minor Changes
