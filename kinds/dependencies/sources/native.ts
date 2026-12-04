@@ -1,4 +1,5 @@
 import { byText, type Advisory, type Candidate, type UpdateType } from "../candidate.ts";
+import { isMature, type MaturityPolicy } from "../policy.ts";
 import type { DepsDevClient, DepsDevSystem, PackageVersion } from "../registry/deps-dev.ts";
 import type { RegistryResult } from "../registry/http.ts";
 import type { OsvClient, OsvQuery } from "../registry/osv.ts";
@@ -34,6 +35,10 @@ export type NativeSourceDeps = {
   depsDev: DepsDevClient;
   osv: OsvClient;
   log: (line: string) => void;
+  /** The wait the plan will apply, so the newest release past it is proposed too. */
+  maturity: MaturityPolicy;
+  /** The scan's clock. */
+  now: Date;
 };
 
 const SCHEME: Record<DepsDevSystem, VersionScheme> = {
@@ -89,20 +94,26 @@ export function moveOf(current: string, target: string): UpdateType {
   return from[1] !== to[1] ? "minor" : "patch";
 }
 
+/** The maturity wait a scan applies: the policy and the scan's clock. */
+export type MaturityWait = { policy: MaturityPolicy; now: Date };
+
 /**
  * The versions to propose for one dependency: the newest release on the
  * current major, the newest overall when that is a major move, and the
- * release that fixes each advisory on the current version. The fix release
- * is its own proposal because only it skips the maturity wait (policy.ts), so
- * a fix can ship while the newest release is still ageing. Deprecated
- * releases are never proposed, nor pre-releases unless the current version
- * is one.
+ * release that fixes each advisory on the current version. On each of those
+ * two lines the newest release that has cleared the maturity wait is proposed
+ * too, because a package that ships faster than its wait always has a newest
+ * release still ageing, and the plan drops that one. The fix release is its
+ * own proposal because only it skips the maturity wait (policy.ts), so a fix
+ * can ship while the newest release is still ageing. Deprecated releases are
+ * never proposed, nor pre-releases unless the current version is one.
  */
 export function chooseTargets(
   scheme: VersionScheme,
   current: string,
   versions: readonly PackageVersion[],
   fixes: readonly string[],
+  wait: MaturityWait,
 ): PackageVersion[] {
   const allowPre = isPrerelease(scheme, current);
   const newer = versions.filter(
@@ -111,15 +122,31 @@ export function chooseTargets(
       compareVersions(scheme, v.version, current) > 0 &&
       (allowPre || !isPrerelease(scheme, v.version)),
   );
+  const aged = (v: PackageVersion) =>
+    isMature(
+      {
+        current,
+        target: v.version,
+        updateType: moveOf(current, v.version),
+        advisories: [],
+        ...(v.publishedAt === undefined ? {} : { publishedAt: v.publishedAt }),
+      },
+      wait.now,
+      wait.policy,
+    );
   const chosen = new Map<string, PackageVersion>();
+  const propose = (line: readonly PackageVersion[]) => {
+    for (const release of [line.at(-1), line.findLast(aged)]) {
+      if (release !== undefined) chosen.set(release.version, release);
+    }
+  };
+  const onMajor = (major: number | undefined) =>
+    newer.filter((v) => segments(v.version)[0] === major);
   const major = segments(current)[0];
-  const sameMajor = newer.filter((v) => segments(v.version)[0] === major);
-  const newestSameMajor = sameMajor.at(-1);
-  if (newestSameMajor !== undefined) chosen.set(newestSameMajor.version, newestSameMajor);
+  propose(onMajor(major));
   const newest = newer.at(-1);
-  if (newest !== undefined && segments(newest.version)[0] !== major) {
-    chosen.set(newest.version, newest);
-  }
+  const newestMajor = newest === undefined ? major : segments(newest.version)[0];
+  if (newestMajor !== major) propose(onMajor(newestMajor));
   for (const fix of fixes) {
     const release = newer.find((v) => compareVersions(scheme, v.version, fix) === 0);
     if (release !== undefined) chosen.set(release.version, release);
@@ -256,6 +283,7 @@ export async function runNativeSource(
       dependency.current,
       answer.value,
       fixes,
+      { policy: deps.maturity, now: deps.now },
     )) {
       const candidate: Candidate = {
         manager: row.manager,
