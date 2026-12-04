@@ -39,9 +39,10 @@ env -i PATH="$prefix/bin:$PATH" HOME="$home" LOG_FORMAT=json \
 `env -i` leaves only `PATH` and `HOME` in the environment, which matches what the
 source passes to Renovate. The flags are the source's own.
 
-The last recording ran on a machine with no compiler, so npm skipped `re2`, and
-the report's top-level `problems` carries a warning about the missing module. The
-tests do not read that warning, so a recording with or without it passes.
+On a machine with no compiler npm skips `re2`, and the report's top-level
+`problems` then carries a warning about the missing module. The last recording
+built `re2`, so its report has no such warning. The tests do not read that
+warning, so a recording with or without it passes.
 
 ## After recording
 

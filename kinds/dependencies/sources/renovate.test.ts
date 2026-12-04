@@ -71,7 +71,7 @@ describe("parseRenovateReport on the recorded report", () => {
         manager: "dockerfile",
         package: "node",
         current: "22.11.0",
-        target: "26.13.1",
+        target: "26.14.0",
         updateType: "major",
         workspace: "Dockerfile",
         repositoryUrl: "https://github.com/nodejs/node",
