@@ -13,6 +13,7 @@ import type { SourceName } from "../dependencies/sources/assemble.ts";
 import type { SourceRun } from "../dependencies/sources/run.ts";
 import dependencySecurityKind, { createDependencySecurityKind, SCAN_REF } from "./index.ts";
 import { resolveDependencySecurityOptions } from "./options.ts";
+import { FREE_TITLES } from "../../src/pr-title.ts";
 
 function userConfig(kindBlock: Record<string, unknown>): PhoebeUserConfig {
   return {
@@ -58,6 +59,7 @@ function ctxFor(github: GitHubStubOverrides, clock: Clock, logged: string[] = []
         throw new Error("unused");
       },
       commitsBehind: () => 0,
+      titleConvention: () => FREE_TITLES,
     },
     cycle: {
       issueBody: () => null,

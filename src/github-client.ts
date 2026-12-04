@@ -67,6 +67,18 @@ export type OpenPhoebePr = {
 };
 
 /**
+ * One of Phoebe's own open PRs, whatever `prScope` says: its head is on
+ * `branchPrefix`, it is not from a fork, and it lacks `prOptOutLabel`. The
+ * title sweep reads these.
+ */
+export type OwnOpenPr = {
+  number: PrNumber;
+  title: string;
+  headRefName: BranchRef;
+  body: string;
+};
+
+/**
  * What came of asking GitHub to stack a PR natively. `stacked: false` is an
  * outcome, not an error: the Stacks API is a public preview (2026-07) and a
  * host without it answers 404 — the caller falls back to the banner flow.
@@ -384,6 +396,14 @@ export type GitHubClient = {
 
   /** Replace a PR's body wholesale (`gh pr edit --body-file -`). */
   updatePrBody(prNumber: PrNumber, body: string): void;
+  /** A PR's title, read fresh. */
+  prTitle(prNumber: PrNumber): string;
+  /** Replace a PR's title (`gh pr edit --title`), leaving everything else alone. */
+  retitlePr(prNumber: PrNumber, title: string): void;
+  /** Phoebe's own open PRs, drafts included, up to 200. */
+  listOwnOpenPrs(): OwnOpenPr[];
+  /** The titles of the newest `limit` merged PRs, newest first. */
+  recentMergedPrTitles(limit: number): string[];
   postPrComment(prNumber: PrNumber, body: string): void;
   postUnitComment(target: UnitTarget, body: string): void;
   /**
@@ -1493,6 +1513,58 @@ export function createGitHubClient({
     updatePrBody: (prNumber, body) => {
       ghWrite(["pr", "edit", String(prNumber), "--body-file", "-"], { input: body });
     },
+
+    prTitle: (prNumber) =>
+      ghJson<{ title: string }>(["pr", "view", String(prNumber), "--json", "title"]).title,
+
+    retitlePr: (prNumber, title) => {
+      ghWrite(["pr", "edit", String(prNumber), "--title", title]);
+    },
+
+    listOwnOpenPrs: () => {
+      type GhOwnPr = {
+        number: number;
+        title: string;
+        headRefName: string;
+        body: string | null;
+        isCrossRepository: boolean;
+        labels: Array<{ name: string }>;
+      };
+      return ghJson<GhOwnPr[]>([
+        "pr",
+        "list",
+        "--state",
+        "open",
+        "--json",
+        "number,title,headRefName,body,isCrossRepository,labels",
+        "--limit",
+        "200",
+      ])
+        .filter(
+          (pr) =>
+            !pr.isCrossRepository &&
+            pr.headRefName.startsWith(config.branchPrefix) &&
+            !pr.labels.some((label) => label.name === config.prOptOutLabel),
+        )
+        .map((pr) => ({
+          number: asPrNumber(pr.number),
+          title: pr.title,
+          headRefName: asBranchRef(pr.headRefName),
+          body: pr.body ?? "",
+        }));
+    },
+
+    recentMergedPrTitles: (limit) =>
+      ghJson<Array<{ title: string }>>([
+        "pr",
+        "list",
+        "--state",
+        "merged",
+        "--limit",
+        String(limit),
+        "--json",
+        "title",
+      ]).map((pr) => pr.title),
 
     postPrComment: (prNumber, body) => {
       ghWrite(["pr", "comment", String(prNumber), "--body", body]);

@@ -10,7 +10,8 @@ import {
   type WorkKindRunCtx,
   type WorkUnitGitHubTarget,
 } from "../../src/work-kinds/definition.ts";
-import { prTitle, renderBody, renderNewerComment, shortRef } from "./body.ts";
+import { bumpIntent, bumpTitle, renderBody, renderNewerComment, shortRef } from "./body.ts";
+import { commitSubject } from "../../src/pr-title.ts";
 import { everyMs, resolveSkillUpdatesOptions, type SkillUpdatesOptions } from "./options.ts";
 import {
   decide,
@@ -227,7 +228,15 @@ export function createSkillUpdatesKind(
       ctx.log(`${unit.source}@${shortRef(unit.to)} changes nothing here; no PR.`);
       return;
     }
-    commit(tree, `Phoebe: update ${unit.source} skills to ${shortRef(unit.to)}`);
+    const convention = ctx.origin.titleConvention();
+    commit(
+      tree,
+      commitSubject(
+        convention,
+        bumpIntent(unit.source, unit.to),
+        `Phoebe: update ${unit.source} skills to ${shortRef(unit.to)}`,
+      ),
+    );
     const synced = git(["rev-parse", "HEAD"], tree).trim();
 
     const diffFile = join(scratch, "upstream.diff");
@@ -262,7 +271,18 @@ export function createSkillUpdatesKind(
     }
     git(["add", "--all"], tree);
     if (git(["diff", "--cached", "--name-only", synced], tree).trim() !== "") {
-      commit(tree, `Phoebe: fix references to the ${unit.source} skills`);
+      commit(
+        tree,
+        commitSubject(
+          convention,
+          {
+            type: "chore",
+            scope: "skills",
+            subject: `fix references to the ${unit.source} skills`,
+          },
+          `Phoebe: fix references to the ${unit.source} skills`,
+        ),
+      );
     }
 
     const mismatched = hashMismatches(
@@ -296,7 +316,7 @@ export function createSkillUpdatesKind(
     );
 
     const flags = readText(flagsFile);
-    const title = prTitle(unit.source, unit.to);
+    const title = bumpTitle(convention, unit.source, unit.to);
     const body = renderBody({
       source: unit.source,
       from: unit.from,

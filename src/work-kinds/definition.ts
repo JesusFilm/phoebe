@@ -4,6 +4,7 @@ import type { Feature } from "../feature-branch.ts";
 import type { CycleGitHubClient, GitHubClient } from "../github-client.ts";
 import type { ManualRun } from "../manual-run.ts";
 import type { BlockerPrState, Issue } from "../orchestrator.ts";
+import type { TitleConvention } from "../pr-title.ts";
 
 /**
  * The one structural window the engine has into an otherwise opaque unit: the
@@ -113,6 +114,14 @@ export type WorkKindOrigin = {
    * notice it drifting.
    */
   commitsBehind(branch: string, upstream: string): number;
+  /**
+   * The PR title rule origin's default branch sets (src/pr-title.ts), read
+   * again only when that branch moves. A kind that opens a PR renders its
+   * title through it, with `prTitle` and `commitSubject`, so the title passes
+   * the repository's own check. A failed read is the free convention, which
+   * keeps the `Phoebe:` titles.
+   */
+  titleConvention(): TitleConvention;
 };
 
 /** The engine's clock, injected so kind time is testable and fake-able. */

@@ -94,6 +94,66 @@ feature retires when its integration PR merges or closes, and `prOptOutLabel` on
 that PR takes the whole feature out of scope; either way it contributes no
 listing.
 
+## PR titles
+
+Phoebe titles each PR it opens by the rule the repository sets. It reads the
+rule from `origin/<defaultBranch>`, and reads it again when that branch moves.
+It looks for these, in order:
+
+1. A commitlint config: `commitlint.config.*`, `.commitlintrc*`, or a
+   `commitlint` key in `package.json`. Phoebe reads the config as text and
+   never runs it. A `type-enum`, `scope-enum` or `header-max-length` written in
+   the file applies. An `extends` of `@commitlint/config-angular` drops `chore`.
+   Phoebe takes any other preset to be `@commitlint/config-conventional`, which
+   most shared configs extend.
+2. A workflow under `.github/workflows/` that runs
+   `amannn/action-semantic-pull-request` or a similar title action, or that
+   pipes `pull_request.title` to commitlint. The action's `types` and `scopes`
+   inputs apply.
+3. A `dangerfile.*` that lints `pr.title` with commitlint.
+4. A Conventional Commits rule written in `AGENTS.md`, `CLAUDE.md`,
+   `CONTRIBUTING.md`, `.github/CONTRIBUTING.md`, `docs/CONTRIBUTING.md` or
+   `.github/pull_request_template.md`. Phoebe reads these only when it found
+   none of the above.
+5. The titles of the last 20 merged PRs, read only when it found none of the
+   above. When five or more of them were not written by Phoebe and at least 80%
+   of those read `<type>: <subject>`, the rule is Conventional Commits.
+
+A repository with none of these keeps today's titles, `Phoebe: …`. Under a
+Conventional Commits rule:
+
+- The `issues`, `dependencies` and `checks` prompts get the rule as
+  `{{PR_TITLE_RULES}}`: the allowed types and scopes, the length limit, and,
+  when the repository has a commitlint config, the command that checks a title
+  with the installed commitlint. A prompt override that leaves the placeholder
+  out still gets its PR retitled, after the run or by the sweep.
+- A PR the engine opens takes its type from the work: `fix(deps)` for a
+  security or production dependency bundle, `chore(deps)` for any other
+  bundle, `chore(skills)` for a skill update, `chore(phoebe)` for an observer
+  proposal, and `feat` for a feature's integration PR. An issue's PR goes by
+  the first verb of the issue title: `fix` for "Fix …", `feat` for "Add …",
+  and `chore` when the verb says nothing.
+- A type the repository does not allow becomes the nearest one it does, such
+  as `build` for `chore` under config-angular. A scope it does not allow is
+  dropped. A title stays 10 characters under the header limit, which leaves
+  room for the ` (#123)` a squash merge appends.
+- After an issue run the engine checks the PR's title. It uses the checkout's
+  `node_modules/.bin/commitlint` when the install put one there, and its own
+  reading of the rule otherwise. A title that fails is rewritten.
+- Each pass of a pipeline that schedules a janitor runs the title sweep. Every
+  open PR on a `branchPrefix` branch that is not a fork and lacks
+  `prOptOutLabel` is checked, and one whose title breaks the rule is retitled.
+  The sweep changes the title and nothing else. A title that passes stays, so a
+  PR someone retitled by hand is left alone.
+- Commit subjects on Phoebe's branches keep the `Phoebe:` prefix, which the
+  prompts get as `{{COMMIT_RULES}}`. When a workflow lints the branch's
+  commits, with `wagoid/commitlint-github-action` or `commitlint --from`,
+  commits follow the title rule too.
+
+Nothing in the engine reads the `Phoebe:` prefix to find Phoebe's work. It finds
+its PRs by their `branchPrefix` branch and the markers in their bodies, and the
+prompts list recent Phoebe PRs with `gh pr list --search "head:<branchPrefix>"`.
+
 ## `issues`, start new work
 
 The producer. Selection (`selectIssue`):
@@ -164,8 +224,10 @@ issue number).
    `Co-authored-by:` trailer for the issue's author. See
    [`configuration.md`](configuration.md#issue-author-credit).
 5. Push. If no open PR exists for the branch, open one titled
-   `Phoebe: <issue title> (#<n>)` with body `Closes #<n>` (plus a "stacked on"
-   note when applicable); otherwise post a follow-up note.
+   `Phoebe: <issue title> (#<n>)`, or by the repository's title rule when it
+   has one ([PR titles](#pr-titles)), with body `Closes #<n>` (plus a "stacked
+   on" note when applicable). Otherwise post a follow-up note, and retitle the
+   open PR when its title breaks the rule.
 6. For stacked work, put the PR into the blocker PR's native stack
    (`stackPrOnto`): join the blocker's stack when the blocker is its top open
    layer, found a stack when it has none. When the PR cannot be stacked — the
@@ -1485,7 +1547,10 @@ resolve. Everything arrives on `ctx` (types via `import type` from
 - `ctx.github` — the cycle-scoped GitHub client (memoized `openPrs`/`mergeInfo`
   per cycle) plus the always-fresh `currentMergeInfo` for post-run re-checks.
 - `ctx.origin` — read-only views of the private clone: `fetch()` and
-  `branchHead(branch)` for watermark snapshots.
+  `branchHead(branch)` for watermark snapshots, and `titleConvention()`, the
+  repository's PR title rule as data ([PR titles](#pr-titles)):
+  `{ style: "free" }`, or `{ style: "conventional", types, scopes, maxLength, … }`.
+  A kind that opens PRs titles them by it.
 - `ctx.cycle` — the shared stack facility: `issueBody(n)` (cycle-cached; `null`
   means unreadable — drop that candidate), `registerIssues(issues)` (feed the
   blocker index during fetch), `blockerStates()` (read it during select).

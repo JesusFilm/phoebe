@@ -1,8 +1,19 @@
+import { prTitle, type TitleConvention, type TitleIntent } from "../../src/pr-title.ts";
 import { renderMarker, renderNewerMarker } from "./plan.ts";
 import type { SyncReport } from "./sync.ts";
 
-export function prTitle(source: string, ref: string): string {
-  return `Phoebe: update ${source} skills to ${shortRef(ref)}`;
+/** What a bump of one source is about, for its PR title and commit subject. */
+export function bumpIntent(source: string, ref: string): TitleIntent {
+  return { type: "chore", scope: "skills", subject: `update ${source} skills to ${shortRef(ref)}` };
+}
+
+/** The PR title for a bump: `Phoebe: update … skills to …`, or the repository's own form when it has one. */
+export function bumpTitle(convention: TitleConvention, source: string, ref: string): string {
+  return prTitle(
+    convention,
+    bumpIntent(source, ref),
+    `Phoebe: update ${source} skills to ${shortRef(ref)}`,
+  );
 }
 
 /** A tag as it is; a commit to its first 12 characters. */

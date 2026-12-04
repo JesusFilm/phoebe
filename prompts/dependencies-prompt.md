@@ -10,9 +10,9 @@ The marker, which the PR body must carry:
 
 !`gh issue view {{ISSUE_NUMBER}} --json body --jq '[.body | scan("<!-- phoebe-dependencies [^>]*-->")] | last // "(no marker found)"'`
 
-## Recent Phoebe commits (last 10)
+## Recent Phoebe PRs (last 10 merged)
 
-!`git log --oneline --grep="Phoebe" -10`
+!`gh pr list --state merged --search "head:{{BRANCH_PREFIX}}" --limit 10 --json number,title --jq '.[] | "#\(.number) \(.title)"'`
 
 # Task
 
@@ -34,14 +34,14 @@ You are Phoebe — an autonomous coding agent finishing a dependency upgrade in 
 5. **Drop what cannot pass.** If a package still fails after a real attempt, revert that one bump (manifest and lockfile) and any fix you made for it, keep a copy of the failing output, and carry on with the rest of the bundle. Every bump that stays must pass the gate. A bump the package manager refuses only because the release is too new (a minimum release age such as pnpm's `minimumReleaseAge` turning the version away) cannot be fixed in the repo: drop it at once, marked `(too new)` as the section below shows, and do not loosen the setting to let it through. If every bump is dropped, make no commit; leave the comment described under Rules instead.
 6. **Satisfy the changeset gate** the way the repo's own instructions say (`AGENTS.md`, its contributing or release docs). A runtime dependency bump usually ships a changeset; a dev-only bump often takes a skip label instead. Do what the repo asks, not what another repo would.
 7. **Commit** — make a single git commit. The message MUST:
-   - Start with the `Phoebe:` prefix
+   - Follow this rule: {{COMMIT_RULES}}
    - Name the bundle and the issue (#{{ISSUE_NUMBER}})
    - List the bumps applied, and any dropped
    - List the fixes the bumps required and the files changed
-8. **PR** — open a pull request targeting `{{PR_BASE}}`. The title names the bundle, for example `Phoebe: update npm production dependencies (react, react-dom)`. The body MUST include `Closes #{{ISSUE_NUMBER}}`, a summary of the bumps applied and the fixes they needed, the **Dropped** section below when anything was dropped, and the marker shown above as its last line, copied byte for byte:
+8. **PR** — open a pull request targeting `{{PR_BASE}}`. The title names the bundle. {{PR_TITLE_RULES}} Under a Conventional Commits rule, a dependency title takes the `deps` scope when the rules allow it: `fix(deps): …` for a security fix or a production dependency, `chore(deps): …` for a development-only one, for example `fix(deps): update npm production dependencies (react, react-dom)`. Under the `Phoebe:` rule the same title reads `Phoebe: update npm production dependencies (react, react-dom)`. The body MUST include `Closes #{{ISSUE_NUMBER}}`, a summary of the bumps applied and the fixes they needed, the **Dropped** section below when anything was dropped, and the marker shown above as its last line, copied byte for byte:
 
    ```sh
-   gh pr create --base {{PR_BASE}} --title "Phoebe: <bundle title>" --body-file <file>
+   gh pr create --base {{PR_BASE}} --title "<bundle title>" --body-file <file>
    ```
 
 9. **Address** — leave a pointer comment on the issue:

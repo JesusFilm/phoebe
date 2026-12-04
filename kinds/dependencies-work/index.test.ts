@@ -7,6 +7,7 @@ import type { WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
 import { createWorkKindRegistry } from "../../src/work-kinds/load-custom.ts";
 import { renderMarker } from "../dependencies/fingerprint.ts";
 import dependenciesKind, { DEPENDENCIES_PROMPT_FILE } from "./index.ts";
+import { FREE_TITLES } from "../../src/pr-title.ts";
 
 function userConfig(kindBlock: Record<string, unknown>): PhoebeUserConfig {
   return {
@@ -71,6 +72,7 @@ function ctxFor(
         throw new Error("unused");
       },
       commitsBehind: () => 0,
+      titleConvention: () => FREE_TITLES,
     },
     workspace: { mode: "worktree", dir: "/tmp/w", scratch: "/tmp/s" },
     signal: new AbortController().signal,

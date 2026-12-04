@@ -15,6 +15,7 @@ import {
   type WorkUnitGitHubTarget,
 } from "./definition.ts";
 import { readSetting, settingAt } from "../settings-catalogue.ts";
+import { intentFromTitle, prTitle } from "../pr-title.ts";
 
 const BASE_SETTING = settingAt("kinds.issues.base");
 
@@ -151,9 +152,15 @@ export function issueProducerKind(opts: {
       }
       if (resolution.featureIssueNumber !== undefined) {
         ctx.github.createFeatureBranch(resolution.featureIssueNumber);
+        const featureTitle =
+          resolution.featureIssueTitle ?? `Feature #${resolution.featureIssueNumber}`;
         ctx.github.ensureDraftIntegrationPr(
           resolution.featureIssueNumber,
-          resolution.featureIssueTitle ?? `Feature #${resolution.featureIssueNumber}`,
+          prTitle(
+            ctx.origin.titleConvention(),
+            intentFromTitle(featureTitle, { feature: true }),
+            featureTitle,
+          ),
         );
       }
       const trailer = opts.prBodyTrailer?.(issue) ?? null;

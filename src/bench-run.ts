@@ -50,6 +50,7 @@ import { defaultGit, type GitRunner } from "./git-model.ts";
 import { pipelineOwnedKinds, selectPipeline } from "./pipeline.ts";
 import { outputLines } from "./prefixed-output.ts";
 import { buildDefaultPromptArgs, loadPromptTemplate, renderPrompt } from "./prompt.ts";
+import { discoverTitleConvention, worktreeFiles } from "./pr-title.ts";
 import { selectProviderForKind } from "./provider-selection.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 import { runAgent, type SpawnAgent } from "./providers/run-agent.ts";
@@ -690,7 +691,10 @@ async function runTrial(opts: {
         const prompt = renderPrompt(
           plan.template,
           {
-            ...buildDefaultPromptArgs(config),
+            ...buildDefaultPromptArgs(
+              config,
+              discoverTitleConvention(worktreeFiles(trialDirs.repo), () => []),
+            ),
             ISSUE_NUMBER: String(issue),
             PR_BASE: config.defaultBranch,
           },

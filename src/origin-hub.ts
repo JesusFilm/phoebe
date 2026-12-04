@@ -25,11 +25,14 @@ import {
 import { type BranchRef, type Sha } from "./branded.ts";
 import type { PhoebeConfig } from "./config-schema.ts";
 import { leasePipeline, type WorktreeEntry } from "./worktree-lease.ts";
+import type { RepoFiles } from "./pr-title.ts";
 
 export type OriginHub = {
   fetch(): void;
   branchHead(branch: BranchRef): Sha;
   commitsBehind(branch: BranchRef, upstream: string): number;
+  /** The files of `ref` (`origin/main`, a sha) in the clone, read through git with no checkout. */
+  filesAt(ref: string): RepoFiles;
   worktreeDirFor(branch: BranchRef): string;
   addWorktreeForNew(opts: { worktreeDir: string; branch: BranchRef; baseRef: string }): void;
   addWorktreeForExisting(opts: { worktreeDir: string; branch: BranchRef }): void;
@@ -92,6 +95,9 @@ export function createOriginHub(
     commitsBehind(branch, upstream) {
       return commitCount(repo, `origin/${branch}..origin/${upstream}`, git);
     },
+    filesAt(ref) {
+      return gitTreeFiles(repo, ref, git);
+    },
     worktreeDirFor(branch) {
       return worktreeDirForBranch(worktrees, branch);
     },
@@ -137,6 +143,24 @@ export function createOriginHub(
     withOutput(echo) {
       return createOriginHub(config, inContainer, withOutputPrefix(git, echo), opts);
     },
+  };
+}
+
+/** {@link RepoFiles} over `ref` in the clone at `repoDir`: `git ls-tree` to list, `git show` to read. */
+export function gitTreeFiles(repoDir: string, ref: string, git: GitRunner = defaultGit): RepoFiles {
+  const run = (args: string[]): string | null => {
+    try {
+      return git(args, { cwd: repoDir, stdio: "pipe" });
+    } catch {
+      return null;
+    }
+  };
+  return {
+    list: (dir) =>
+      (run(["ls-tree", "--name-only", `${ref}:${dir}`]) ?? "")
+        .split("\n")
+        .filter((name) => name !== ""),
+    read: (path) => run(["show", `${ref}:${path}`]),
   };
 }
 

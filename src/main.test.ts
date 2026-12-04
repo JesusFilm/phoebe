@@ -261,18 +261,41 @@ function stubGit(
   dirtyPaths: readonly string[] = [],
   worktreeList = "",
   gone: readonly string[] = [],
+  tree: { files?: Record<string, string>; materialize?: boolean } = {},
 ): { git: GitRunner; calls: string[][] } {
   const calls: string[][] = [];
   const leases = parseLeases(worktreeList);
+  const files = tree.files ?? {};
+  const pathOf = (spec: string): string => spec.slice(spec.indexOf(":") + 1);
   const git: GitRunner = (args) => {
     calls.push([...args]);
     if (args[0] === "fetch") return "";
+    if (args[0] === "push") return "";
+    if (args[0] === "ls-tree") {
+      const dir = pathOf(args.at(-1) ?? "");
+      const prefix = dir === "" ? "" : `${dir}/`;
+      const names = new Set(
+        Object.keys(files)
+          .filter((path) => path.startsWith(prefix))
+          .map((path) => path.slice(prefix.length).split("/")[0]!),
+      );
+      if (names.size === 0) throw new Error(`stubGit: no tree at \`${args.join(" ")}\``);
+      return `${[...names].join("\n")}\n`;
+    }
+    if (args[0] === "show") {
+      const text = files[pathOf(args[1] ?? "")];
+      if (text === undefined) throw new Error(`stubGit: no file at \`${args.join(" ")}\``);
+      return text;
+    }
     if (args[0] === "rev-list") {
       const branch = (args[2] ?? "").split("..")[0]?.replace(/^origin\//, "") ?? "";
       return `${behind[branch] ?? 0}\n`;
     }
     if (args[0] === "worktree") {
       if (args[1] === "list") return renderWorktrees(leases);
+      if (args[1] === "add" && tree.materialize === true) {
+        mkdirSync(String(args[4]), { recursive: true });
+      }
       if (args[1] === "lock") leases.set(String(args[4]), String(args[3]));
       if (args[1] === "unlock") leases.delete(String(args[2]));
       return "";
@@ -310,6 +333,8 @@ async function runCycle(opts: {
   forgetInherited?: () => void;
   records?: UnitRecordInput[];
   gitCalls?: string[][];
+  files?: Record<string, string>;
+  materializeWorktrees?: boolean;
 }): Promise<CycleResult> {
   const { git: stub, calls: gitCalls } = stubGit(
     opts.shas ?? {},
@@ -317,6 +342,12 @@ async function runCycle(opts: {
     opts.dirtyPaths ?? [],
     opts.worktreeList ?? "",
     opts.gone ?? [],
+    {
+      ...(opts.files !== undefined ? { files: opts.files } : {}),
+      ...(opts.materializeWorktrees !== undefined
+        ? { materialize: opts.materializeWorktrees }
+        : {}),
+    },
   );
   const sink = opts.gitCalls;
   const git: GitRunner =
@@ -5155,5 +5186,205 @@ describe("the idle report prints only on change", () => {
 
     engine.drain.request();
     await loop;
+  });
+});
+
+describe("PR titles under the repository's title rule", () => {
+  const COMMITLINT = {
+    "commitlint.config.js": "module.exports = { extends: ['@vidavidorra/commitlint-config'] }\n",
+  };
+  const TINYPOOL_MARKER =
+    "<!-- phoebe-dependencies bundle=npm%3Asecurity%3Atinypool fingerprint=9e3e659e684a -->";
+
+  function quietAgent(): SpawnAgent {
+    return () => {
+      const listeners = new Map<string, ((...args: never[]) => void)[]>();
+      const on = (key: string, listener: (...args: never[]) => void): void => {
+        listeners.set(key, [...(listeners.get(key) ?? []), listener]);
+      };
+      const child: AgentChild = {
+        stdout: { on: (event, l) => on(`stdout:${event}`, l as never) },
+        stderr: { on: (event, l) => on(`stderr:${event}`, l as never) },
+        stdin: { write: () => {}, end: () => {} },
+        on: (event: string, l) => on(`child:${event}`, l as never),
+      };
+      queueMicrotask(() => {
+        for (const listener of listeners.get("child:close") ?? []) {
+          (listener as (code: number) => void)(0);
+        }
+      });
+      return child;
+    };
+  }
+
+  describe("the title sweep", () => {
+    function titleCycle(github: GitHubStubOverrides, files: Record<string, string>) {
+      return runCycle({
+        env: { GH_TOKEN: "a-token" },
+        config: { workOrder: ["checks"] },
+        shas: { main: MAIN_HEAD },
+        files,
+        github: {
+          openPrs: () => [],
+          listQuarantinedPrs: () => [],
+          resolveLogin: () => PHOEBE_LOGIN,
+          newestUnitMarkerAuthor: () => PHOEBE_LOGIN,
+          ...github,
+        },
+        run: { runOnce: true, dryRun: false },
+      });
+    }
+
+    test("retitles Phoebe's PR whose title breaks the commitlint rule, and leaves a passing one", async () => {
+      const writes: string[] = [];
+      const result = await titleCycle(
+        {
+          listOwnOpenPrs: () => [
+            {
+              number: asPrNumber(10670),
+              title: "Phoebe: security override for tinypool (npm)",
+              headRefName: issueBranch(10655),
+              body: `Closes #10655\n\n${TINYPOOL_MARKER}`,
+            },
+            {
+              number: asPrNumber(10659),
+              title: "chore(deps): update npm security dependencies (fast-xml-parser)",
+              headRefName: issueBranch(10648),
+              body: "Closes #10648",
+            },
+          ],
+          retitlePr: (prNumber, title) => {
+            writes.push(`${prNumber} ${title}`);
+          },
+        },
+        COMMITLINT,
+      );
+
+      expect(writes).toEqual(["10670 fix(deps): security override for tinypool (npm)"]);
+      expect(result.lines).toContain(
+        `${TAG} Retitled PR #10670 from "Phoebe: security override for tinypool (npm)" to ` +
+          `"fix(deps): security override for tinypool (npm)", the title rule in commitlint.config.js.`,
+      );
+    });
+
+    test("lists no PR in a repository with no title rule", async () => {
+      let listed = false;
+      await titleCycle(
+        {
+          recentMergedPrTitles: () => ["Add a widget", "Phoebe: fix the widget"],
+          listOwnOpenPrs: () => {
+            listed = true;
+            return [];
+          },
+        },
+        { "README.md": "# widget\n" },
+      );
+
+      expect(listed).toBe(false);
+    });
+  });
+
+  describe("an issue run's PR", () => {
+    async function issueRun(opts: {
+      files: Record<string, string>;
+      agentOpened: { number: number; title: string } | null;
+    }): Promise<{ created: string[]; retitled: string[]; prompts: string[] }> {
+      const dataBase = tenantRoot();
+      const promptFile = join(dataBase, "issue-prompt.md");
+      writeFileSync(promptFile, "Work #{{ISSUE_NUMBER}}.\n{{PR_TITLE_RULES}}\n");
+      const created: string[] = [];
+      const retitled: string[] = [];
+      const prompts: string[] = [];
+      let finds = 0;
+      const agent = quietAgent();
+      await runCycle({
+        config: {
+          workOrder: ["issues"],
+          installCommand: "true",
+          creditIssueAuthor: false,
+          promptFiles: { issue: promptFile },
+        },
+        dataBase,
+        files: opts.files,
+        materializeWorktrees: true,
+        shas: { main: MAIN_HEAD },
+        behind: { main: 1 },
+        spawnAgent: (file, args, spawnOpts) => {
+          const child = agent(file, args, spawnOpts);
+          return {
+            ...child,
+            stdin: {
+              write: (chunk: string) => {
+                prompts.push(String(chunk));
+                return true;
+              },
+              end: () => {},
+            },
+          };
+        },
+        github: {
+          listReadyIssues: () => [anIssue(7, { title: "Fix the widget crash on save" })],
+          issueLabels: () => ["ready-for-agent"],
+          addIssueLabel: () => {},
+          removeIssueLabel: () => {},
+          findIssuePr: () => {
+            finds += 1;
+            return finds === 1 || opts.agentOpened === null
+              ? null
+              : asPrNumber(opts.agentOpened.number);
+          },
+          createPr: (pr) => {
+            created.push(pr.title);
+          },
+          prTitle: () => opts.agentOpened?.title ?? "",
+          retitlePr: (prNumber, title) => {
+            retitled.push(`${prNumber} ${title}`);
+          },
+          postPrComment: () => {},
+          recentMergedPrTitles: () => [],
+          resolveLogin: () => PHOEBE_LOGIN,
+          newestUnitMarkerAuthor: () => PHOEBE_LOGIN,
+        },
+        env: { GH_TOKEN: "t" },
+        inContainer: true,
+        run: { runOnce: true, dryRun: false },
+      });
+      return { created, retitled, prompts };
+    }
+
+    test("is opened under a conventional title when the repository lints titles", async () => {
+      const { created } = await issueRun({ files: COMMITLINT, agentOpened: null });
+      expect(created).toEqual(["fix: fix the widget crash on save"]);
+    });
+
+    test("keeps the Phoebe title when the repository has no rule", async () => {
+      const { created } = await issueRun({
+        files: { "README.md": "# widget\n" },
+        agentOpened: null,
+      });
+      expect(created).toEqual(["Phoebe: Fix the widget crash on save (#7)"]);
+    });
+
+    test("the agent's prompt carries the repository's title rules", async () => {
+      const { prompts } = await issueRun({ files: COMMITLINT, agentOpened: null });
+      expect(prompts.join("\n")).toContain("checks PR titles against Conventional Commits");
+    });
+
+    test("an agent-opened PR with a Phoebe title is retitled to the rule", async () => {
+      const { created, retitled } = await issueRun({
+        files: COMMITLINT,
+        agentOpened: { number: 70, title: "Phoebe: Fix the widget crash on save" },
+      });
+      expect(created).toEqual([]);
+      expect(retitled).toEqual(["70 fix: fix the widget crash on save"]);
+    });
+
+    test("an agent-opened PR whose title passes is left alone", async () => {
+      const { retitled } = await issueRun({
+        files: COMMITLINT,
+        agentOpened: { number: 70, title: "fix(widget): stop the crash on save" },
+      });
+      expect(retitled).toEqual([]);
+    });
   });
 });

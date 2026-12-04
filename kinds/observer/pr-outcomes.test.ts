@@ -181,7 +181,7 @@ describe("failed Actions runs", () => {
 describe("reverts, found from the revert side", () => {
   const revertPr = (overrides: Partial<RevertPr>): RevertPr => ({
     number: asPrNumber(57),
-    title: 'Revert "Phoebe: something"',
+    title: 'Revert "fix(deps): bump tar"',
     body: "",
     headRefName: "revert-7-phoebe/issue-6",
     merged: true,
@@ -220,7 +220,7 @@ describe("reverts, found from the revert side", () => {
 
   test("a revert commit names the merge commit, or one of the PR's commits", () => {
     const log = [
-      `${"r".repeat(40)}\x1fRevert "Phoebe: something"\n\nThis reverts commit ${"e".repeat(40)}.\n\x1e`,
+      `${"r".repeat(40)}\x1fRevert "fix(deps): bump tar"\n\nThis reverts commit ${"e".repeat(40)}.\n\x1e`,
       `${"s".repeat(40)}\x1fRevert one\n\nThis reverts commit ${"b".repeat(12)}.\n\x1e`,
     ].join("\n");
     const commits = parseRevertLog(log);

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import type { Candidate } from "./candidate.ts";
 import { bundleKey, fingerprint, parseMarker, renderMarker } from "./fingerprint.ts";
+import { dependencyGroupOf } from "../../src/pr-title.ts";
 
 function candidate(pkg: string, overrides: Partial<Candidate> = {}): Candidate {
   return {
@@ -82,5 +83,18 @@ describe("marker", () => {
   test("no marker, no bundle", () => {
     expect(parseMarker("just prose mentioning phoebe-dependencies")).toBeNull();
     expect(parseMarker("<!-- phoebe-sentry group=4507123 -->")).toBeNull();
+  });
+});
+
+describe("the marker the PR title rewrite reads", () => {
+  test("names the bundle's group, which decides fix(deps) or chore(deps)", () => {
+    expect(
+      dependencyGroupOf(
+        renderMarker({ key: "npm:security:tinypool", fingerprint: "9e3e659e684a" }),
+      ),
+    ).toBe("security:tinypool");
+    expect(
+      dependencyGroupOf(renderMarker({ key: "npm:dev:all", fingerprint: "0123456789ab" })),
+    ).toBe("dev:all");
   });
 });
