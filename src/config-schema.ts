@@ -926,6 +926,14 @@ export type PhoebeConfig = {
    */
   featureBranchCatchUp: boolean;
   /**
+   * Whether each engine start wipes the last error and timeout its pipelines'
+   * snapshots carried over from earlier runs. Off keeps them as history, so the
+   * console goes on showing a failure from days ago until a later one replaces
+   * it; on makes every warning on the report one the current run produced.
+   * Default false.
+   */
+  clearErrorsOnStart: boolean;
+  /**
    * Human off-switch for this tenant (#202). When `true`, the engine starts no
    * new work units; a unit already in flight finishes. Quarantine state is
    * cleared when disabled — no work means nothing to get stuck on, and a
@@ -1098,6 +1106,8 @@ export type PhoebeUserConfig = {
   creditIssueAuthor?: boolean;
   /** Keep live feature branches current with the default branch (#341); default true. */
   featureBranchCatchUp?: boolean;
+  /** Wipe each pipeline's last error and timeout when the engine starts; default false. */
+  clearErrorsOnStart?: boolean;
   /**
    * Human off-switch for this tenant (#202). When `true`, the engine starts no
    * new work. Hot — takes effect on the next engine cycle without a restart. A
@@ -1170,6 +1180,7 @@ export const CONFIG_DEFAULTS = {
   maxUnproductiveRuns: 3,
   creditIssueAuthor: true,
   featureBranchCatchUp: true,
+  clearErrorsOnStart: false,
   disabled: false,
 } as const;
 
@@ -1758,6 +1769,7 @@ export function resolveConfig(
       user.maxUnproductiveRuns ?? user.maxUnitTimeouts ?? CONFIG_DEFAULTS.maxUnproductiveRuns,
     creditIssueAuthor: user.creditIssueAuthor ?? CONFIG_DEFAULTS.creditIssueAuthor,
     featureBranchCatchUp: user.featureBranchCatchUp ?? CONFIG_DEFAULTS.featureBranchCatchUp,
+    clearErrorsOnStart: user.clearErrorsOnStart ?? CONFIG_DEFAULTS.clearErrorsOnStart,
     disabled: user.disabled ?? CONFIG_DEFAULTS.disabled,
     ...spendOf(user),
     paths: derivePaths(user.repoSlug, opts.dataBase),

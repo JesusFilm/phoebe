@@ -233,6 +233,23 @@ janitors and the catch-up never runs whatever this knob says. How the catch-up
 selects and what it does with what it selects:
 [`work-kinds.md`](work-kinds.md#the-feature-branch-catch-up).
 
+## Clearing old errors on start
+
+| Field                | Default | Meaning                                                                                                                        |
+| -------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `clearErrorsOnStart` | `false` | Whether each engine start wipes the last error and timeout that every pipeline's `status.json` carried over from earlier runs. |
+
+A pipeline's snapshot keeps the reason its last unit failed or was quarantined
+until a later failure replaces it. Restarts don't clear it, so the deployment
+report and the console keep showing that warning long after the cause is fixed.
+With this on, each engine start empties both fields, and every warning the
+console shows came from the current run. The engine logs one line for each
+pipeline it clears.
+
+The History tab keeps every unit record. This setting resets only the snapshot.
+`PHOEBE_CLEAR_ERRORS_ON_START` is a setting like any other, so a workspace sets
+it once for every tenant in the root `.env`.
+
 ## Pipelines
 
 This section is the field reference. For the model, meaning why a pipeline is a
@@ -1341,6 +1358,7 @@ bootstrapper-only setting never reaches an engine child.
 | `PHOEBE_PR_SCOPE`                         | `prScope`                        | engine       | `phoebe` \| `all`. The array form is file-only. Per kind: `PHOEBE_<KIND>_PR_SCOPE`, same two values.                                                         |
 | `PHOEBE_DRAFT_PRS`                        | `draftPrs`                       | engine       | `skip-non-phoebe` \| `skip-all` \| `include`.                                                                                                                |
 | `PHOEBE_FEATURE_BRANCH_CATCH_UP`          | `featureBranchCatchUp`           | engine       | `true` \| `false`.                                                                                                                                           |
+| `PHOEBE_CLEAR_ERRORS_ON_START`            | `clearErrorsOnStart`             | engine       | `true` \| `false`.                                                                                                                                           |
 | `PHOEBE_DEFAULT_PROVIDER`                 | `defaultProvider`                | engine       | `claude` \| `cursor` \| `codex`. Per kind: `PHOEBE_<KIND>_PROVIDER`.                                                                                         |
 | `PHOEBE_MODEL`                            | `model`                          | engine       | For the active provider. Per kind: `PHOEBE_<KIND>_MODEL`.                                                                                                    |
 | `PHOEBE_EFFORT`                           | `effort`                         | engine       | For the active provider; only `claude` honours it. Per kind: `PHOEBE_<KIND>_EFFORT`.                                                                         |

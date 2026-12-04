@@ -333,6 +333,37 @@ describe("forgetInherited", () => {
     expect(forgetInherited(clean, BOOT)).toBeNull();
     expect(forgetInherited(emptyStatus("acme/widget", "work"), BOOT)).toBeNull();
   });
+
+  test("asked to clear errors, history goes too", () => {
+    const inherited = forgetInherited(abandoned, BOOT, { clearErrors: true });
+    expect(inherited?.next.lastError).toBeNull();
+    expect(inherited?.next.lastTimeoutAt).toBeNull();
+    expect(inherited?.next.currentUnits).toEqual([]);
+    expect(inherited?.clearedErrors).toBe(true);
+  });
+
+  test("asked to clear errors, a snapshot with only history is rewritten", () => {
+    const idle = { ...abandoned, currentUnits: [] };
+    const inherited = forgetInherited(idle, BOOT, { clearErrors: true });
+    expect(inherited?.next).toEqual({
+      ...idle,
+      lastError: null,
+      lastTimeoutAt: null,
+      updatedAt: BOOT,
+    });
+    expect(inherited?.abandoned).toEqual([]);
+    expect(inherited?.clearedErrors).toBe(true);
+  });
+
+  test("asked to clear errors, a clean snapshot is still left alone", () => {
+    expect(
+      forgetInherited(emptyStatus("acme/widget", "work"), BOOT, { clearErrors: true }),
+    ).toBeNull();
+  });
+
+  test("not asked, clearedErrors says nothing was cleared", () => {
+    expect(forgetInherited(abandoned, BOOT)?.clearedErrors).toBe(false);
+  });
 });
 
 describe("createForgetInherited", () => {
@@ -341,7 +372,11 @@ describe("createForgetInherited", () => {
     updatedAt: "2026-10-09T03:12:17.540Z",
     ...over,
   });
-  const harness = (found: StatusSnapshot | null, write?: () => void) => {
+  const harness = (
+    found: StatusSnapshot | null,
+    write?: () => void,
+    options: { clearErrors?: boolean } = {},
+  ) => {
     const lines: string[] = [];
     const reported: StatusSnapshot[] = [];
     const recorded: { unit: CurrentUnit; writesBefore: number }[] = [];
@@ -364,6 +399,7 @@ describe("createForgetInherited", () => {
         onSnapshot: (snapshot) => reported.push(snapshot),
       },
       (unit) => recorded.push({ unit, writesBefore: writes }),
+      options,
     );
     return { forget, lines, reported, recorded, onDisk: () => onDisk, writes: () => writes };
   };
@@ -462,6 +498,30 @@ describe("createForgetInherited", () => {
     expect(h.lines).toEqual([
       "[fleet:acme/widget:work] cleared a slot wait in status.json — the pass that was parked is gone.",
     ]);
+  });
+
+  test("asked to clear errors, the last error is wiped, said in the log, and reported", () => {
+    const h = harness(
+      snapshotWith({ lastError: "push rejected", lastTimeoutAt: "2026-09-01T00:00:00.000Z" }),
+      undefined,
+      { clearErrors: true },
+    );
+    h.forget();
+    expect(h.onDisk()?.lastError).toBeNull();
+    expect(h.onDisk()?.lastTimeoutAt).toBeNull();
+    expect(h.lines).toEqual([
+      "[fleet:acme/widget:work] cleared the last error and timeout from status.json — " +
+        "clearErrorsOnStart is on.",
+    ]);
+    expect(h.reported).toHaveLength(1);
+    expect(h.reported[0]?.lastError).toBeNull();
+  });
+
+  test("not asked, the last error stays and nothing is written", () => {
+    const h = harness(snapshotWith({ lastError: "push rejected" }));
+    h.forget();
+    expect(h.onDisk()?.lastError).toBe("push rejected");
+    expect(h.writes()).toBe(0);
   });
 
   test("a clean snapshot, or none at all, is not written and not announced", () => {
