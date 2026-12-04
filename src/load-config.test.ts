@@ -94,6 +94,15 @@ describe("applyEnvOverlay", () => {
     ).toBe(false);
   });
 
+  test("PHOEBE_CLEAR_ERRORS_ON_START overlays a boolean", () => {
+    expect(
+      applyEnvOverlay(baseUser(), { PHOEBE_CLEAR_ERRORS_ON_START: "true" }).clearErrorsOnStart,
+    ).toBe(true);
+    expect(() => applyEnvOverlay(baseUser(), { PHOEBE_CLEAR_ERRORS_ON_START: "yes" })).toThrow(
+      /PHOEBE_CLEAR_ERRORS_ON_START/,
+    );
+  });
+
   test("PHOEBE_DEFAULT_PROVIDER overlays and validates the enum", () => {
     expect(applyEnvOverlay(baseUser(), { PHOEBE_DEFAULT_PROVIDER: "claude" }).defaultProvider).toBe(
       "claude",
