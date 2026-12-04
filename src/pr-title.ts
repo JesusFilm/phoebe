@@ -353,7 +353,9 @@ export function titleProblems(convention: TitleConvention, title: string): strin
   if (!convention.types.includes(type!)) {
     problems.push(`type \`${type}\` is not one of ${convention.types.join(", ")}`);
   }
-  if (scope === undefined && convention.scopeRequired) problems.push("has no `(<scope>)`");
+  if (convention.scopeRequired && scopesOf(scope ?? "").length === 0) {
+    problems.push("has no `(<scope>)`");
+  }
   if (scope !== undefined && convention.scopes !== null) {
     const outside = scopesOf(scope).filter((part) => !convention.scopes!.includes(part));
     if (outside.length > 0) {
@@ -416,9 +418,10 @@ export function conventionalHeader(convention: ConventionalTitles, intent: Title
   const budget = headerBudget(convention);
   const type = allowedType(convention, intent.type);
   const bang = intent.breaking === true ? "!" : "";
+  const parts = scopesOf(intent.scope ?? "");
   const allowed =
-    intent.scope !== undefined &&
-    (convention.scopes === null || convention.scopes.includes(intent.scope));
+    parts.length > 0 &&
+    (convention.scopes === null || parts.every((part) => convention.scopes!.includes(part)));
   const scoped = allowed ? `${type}(${intent.scope})${bang}: ` : null;
   const head =
     scoped !== null && (scoped.length < budget || convention.scopeRequired)

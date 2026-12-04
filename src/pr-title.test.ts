@@ -300,6 +300,10 @@ describe("titleProblems", () => {
     expect(titleProblems(conventional({ scopeRequired: true }), "fix: x")).toEqual([
       "has no `(<scope>)`",
     ]);
+    expect(titleProblems(conventional({ scopeRequired: true }), "fix(): x")).toEqual([
+      "has no `(<scope>)`",
+    ]);
+    expect(titleProblems(conventional({ scopeRequired: true }), "fix(api): x")).toEqual([]);
   });
 
   test("a capitalised name inside the subject is not sentence case", () => {
@@ -354,6 +358,16 @@ describe("conventionalHeader", () => {
         subject: "remove legacy endpoint.",
       }),
     ).toBe("feat(api)!: remove legacy endpoint");
+  });
+
+  test("keeps a composite scope whose every part is allowed", () => {
+    expect(
+      conventionalHeader(conventional({ scopes: ["api", "web"], scopeRequired: true }), {
+        type: "fix",
+        scope: "api/web",
+        subject: "repair bug.",
+      }),
+    ).toBe("fix(api/web): repair bug");
   });
 
   test("never makes up a scope a rule requires", () => {

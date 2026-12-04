@@ -42,7 +42,7 @@ const MERGEABLE_RETRY_COUNT = 3;
 const TRANSIENT_RETRY_SCHEDULE_MS = [2_000, 8_000];
 const OBSERVED_PRS_PER_QUERY = 10;
 const BRANCH_PRS_PER_QUERY = 50;
-const MERGED_TITLE_CANDIDATES = 100;
+const MERGED_TITLE_POOLS = [100, 1000];
 
 function chunksOf<T>(items: readonly T[], size: number): T[][] {
   const chunks: T[][] = [];
@@ -405,8 +405,9 @@ export type GitHubClient = {
   listOwnOpenPrs(): OwnOpenPr[];
   /**
    * The titles of the `limit` most recently merged PRs not on Phoebe's branch
-   * prefix, newest merge first, picked from the 100 merged PRs updated last.
-   * A merge updates a PR, so a long-lived PR merged today is among them.
+   * prefix, newest merge first, picked from the 100 merged PRs updated last,
+   * or the last 1000 when Phoebe's own PRs fill too much of the first 100. A
+   * merge updates a PR, so a long-lived PR merged today is among them.
    */
   recentMergedPrTitles(limit: number): string[];
   postPrComment(prNumber: PrNumber, body: string): void;
@@ -1559,23 +1560,30 @@ export function createGitHubClient({
         }));
     },
 
-    recentMergedPrTitles: (limit) =>
-      ghJson<Array<{ title: string; headRefName: string; mergedAt: string | null }>>([
-        "pr",
-        "list",
-        "--state",
-        "merged",
-        "--search",
-        "sort:updated-desc",
-        "--limit",
-        String(MERGED_TITLE_CANDIDATES),
-        "--json",
-        "title,headRefName,mergedAt",
-      ])
-        .filter((pr) => !pr.headRefName.startsWith(config.branchPrefix))
+    recentMergedPrTitles: (limit) => {
+      type GhMergedPr = { title: string; headRefName: string; mergedAt: string | null };
+      let eligible: GhMergedPr[] = [];
+      for (const pool of MERGED_TITLE_POOLS) {
+        const rows = ghJson<GhMergedPr[]>([
+          "pr",
+          "list",
+          "--state",
+          "merged",
+          "--search",
+          "sort:updated-desc",
+          "--limit",
+          String(pool),
+          "--json",
+          "title,headRefName,mergedAt",
+        ]);
+        eligible = rows.filter((pr) => !pr.headRefName.startsWith(config.branchPrefix));
+        if (eligible.length >= limit || rows.length < pool) break;
+      }
+      return eligible
         .sort((a, b) => (b.mergedAt ?? "").localeCompare(a.mergedAt ?? ""))
         .slice(0, limit)
-        .map((pr) => pr.title),
+        .map((pr) => pr.title);
+    },
 
     postPrComment: (prNumber, body) => {
       ghWrite(["pr", "comment", String(prNumber), "--body", body]);

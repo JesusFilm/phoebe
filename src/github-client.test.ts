@@ -1872,6 +1872,21 @@ describe("recentMergedPrTitles", () => {
     expect(github.recentMergedPrTitles(2)).toEqual(["feat: merged last", "docs: in between"]);
     expect(calls[0]!.args).toContain("sort:updated-desc");
   });
+
+  test("reads further back when Phoebe's own PRs fill the first page", () => {
+    const mine = Array.from({ length: 100 }, (_, i) => ({
+      title: `Phoebe: ${i}`,
+      headRefName: `phoebe/issue-${i}`,
+      mergedAt: "2026-12-02T00:00:00Z",
+    }));
+    const theirs = { title: "fix: older", headRefName: "fix-a", mergedAt: "2026-10-01T00:00:00Z" };
+    const { github, calls } = clientWith([JSON.stringify(mine), JSON.stringify([...mine, theirs])]);
+    expect(github.recentMergedPrTitles(20)).toEqual(["fix: older"]);
+    expect(calls.map((call) => call.args[call.args.indexOf("--limit") + 1])).toEqual([
+      "100",
+      "1000",
+    ]);
+  });
 });
 
 describe("retitlePr", () => {

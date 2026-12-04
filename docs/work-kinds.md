@@ -139,8 +139,8 @@ Conventional Commits rule:
   as `build` for `chore` under config-angular. A scope it does not allow is
   dropped, and so is an optional scope when the limit leaves no room for a
   subject after it. A `!` that marks a breaking change stays. Phoebe never
-  makes up a scope, so under a rule that requires one, only a title the agent
-  wrote with a scope passes. A title stays 10 characters under the header limit, which leaves
+  makes up a scope, so under a rule that requires one, a title passes only
+  when whoever wrote it, the agent or a person, gave it a scope. A title stays 10 characters under the header limit, which leaves
   room for the ` (#123)` a squash merge appends.
 - After an issue run the engine checks the title of the issue's PR, whether
   or not the run made commits. It uses the checkout's
