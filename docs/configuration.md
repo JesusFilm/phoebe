@@ -235,14 +235,14 @@ selects and what it does with what it selects:
 
 ## Clearing old errors on start
 
-| Field                | Default | Meaning                                                                                                                        |
-| -------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `clearErrorsOnStart` | `false` | Whether each engine start wipes the last error and timeout that every pipeline's `status.json` carried over from earlier runs. |
+| Field                | Default | Meaning                                                                                                                                                                                                                |
+| -------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `clearErrorsOnStart` | `false` | Whether each engine start in the container wipes the last error and timeout that every pipeline's `status.json` carried over from earlier runs. A start on the host, `--dry-run` and `--run-once` leave both in place. |
 
 A pipeline's snapshot keeps the reason its last unit failed or was quarantined
 until a later failure replaces it. Restarts don't clear it, so the deployment
 report and the console keep showing that warning long after the cause is fixed.
-With this on, each engine start empties both fields, and every warning the
+With this on, each engine start in the container empties both fields, and every warning the
 console shows came from the current run. The engine logs one line for each
 pipeline it clears.
 
