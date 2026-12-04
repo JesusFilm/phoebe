@@ -29,10 +29,10 @@ export type CreateSources = (
   names: readonly SourceName[],
 ) => Promise<SourceRun[]>;
 
-/** The native pass a detector runs over the projects the rows claimed. */
+/** The native pass a detector runs over the projects the rows claimed, at the run's clock. */
 export type NativePass = (
   projects: readonly NativeProject[],
-  deps: RegistryClients & { log: (line: string) => void },
+  deps: RegistryClients & { log: (line: string) => void; now: Date },
 ) => Promise<SourceResult>;
 
 let shared: RegistryClients | null = null;
@@ -55,6 +55,7 @@ export function sharedClients(): RegistryClients {
 export function realSources(clients: RegistryClients, native: NativePass): CreateSources {
   return async (ctx, names) => {
     const log = (line: string) => ctx.log(line);
+    const now = ctx.clock.now();
     const env: NodeJS.ProcessEnv = {};
     for (const name of TOOL_ENV) if (ctx.env[name] !== undefined) env[name] = ctx.env[name];
     const nativeDeadline = new AbortController();
@@ -79,7 +80,7 @@ export function realSources(clients: RegistryClients, native: NativePass): Creat
             timeoutMs,
             run: async (signal) => {
               signal.addEventListener("abort", () => nativeDeadline.abort(), { once: true });
-              const result = await native(detection.projects, { ...clients, log });
+              const result = await native(detection.projects, { ...clients, log, now });
               return result.ok && (detection.partial || unseen)
                 ? { ...result, partial: true }
                 : result;
