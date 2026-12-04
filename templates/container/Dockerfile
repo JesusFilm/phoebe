@@ -47,7 +47,7 @@
 # local platform experimental. Bumping it in this repo means recording that
 # report again (kinds/dependencies/sources/renovate.test.ts says how).
 FROM node:26-bookworm AS renovate-build
-ARG RENOVATE_VERSION=44.263.5
+ARG RENOVATE_VERSION=44.264.1
 RUN npm install -g --allow-scripts=re2 "renovate@${RENOVATE_VERSION}" \
  && test -f /usr/local/lib/node_modules/renovate/node_modules/re2/build/Release/re2.node
 
