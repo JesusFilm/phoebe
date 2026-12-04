@@ -103,21 +103,23 @@ It looks for these, in order:
 1. A commitlint config: `commitlint.config.*`, `.commitlintrc*`, or a
    `commitlint` key in `package.json`. Phoebe reads the config as text and
    never runs it. A `type-enum`, `scope-enum` or `header-max-length` written in
-   the file applies. An `extends` of `@commitlint/config-angular` drops `chore`.
+   the file applies, and a `scope-empty` set to `never` makes a scope
+   required. An `extends` of `@commitlint/config-angular` drops `chore`.
    Phoebe takes any other preset to be `@commitlint/config-conventional`, which
    most shared configs extend.
 2. A workflow under `.github/workflows/` that runs
    `amannn/action-semantic-pull-request` or a similar title action, or that
-   pipes `pull_request.title` to commitlint. The action's `types` and `scopes`
-   inputs apply.
+   pipes `pull_request.title` to commitlint. The action's `types`, `scopes`
+   and `requireScope` inputs apply.
 3. A `dangerfile.*` that lints `pr.title` with commitlint.
 4. A Conventional Commits rule written in `AGENTS.md`, `CLAUDE.md`,
    `CONTRIBUTING.md`, `.github/CONTRIBUTING.md`, `docs/CONTRIBUTING.md` or
    `.github/pull_request_template.md`. Phoebe reads these only when it found
    none of the above.
-5. The titles of the last 20 merged PRs, read only when it found none of the
-   above. When five or more of them were not written by Phoebe and at least 80%
-   of those read `<type>: <subject>`, the rule is Conventional Commits.
+5. The titles of the last 20 merged PRs not on a `branchPrefix` branch, read
+   only when it found none of the above. When five or more of them do not start
+   with `Phoebe:` and at least 80% of those read `<type>: <subject>`, the rule
+   is Conventional Commits.
 
 A repository with none of these keeps today's titles, `Phoebe: …`. Under a
 Conventional Commits rule:
@@ -135,9 +137,13 @@ Conventional Commits rule:
   and `chore` when the verb says nothing.
 - A type the repository does not allow becomes the nearest one it does, such
   as `build` for `chore` under config-angular. A scope it does not allow is
-  dropped. A title stays 10 characters under the header limit, which leaves
+  dropped, and so is an optional scope when the limit leaves no room for a
+  subject after it. A `!` that marks a breaking change stays. Phoebe never
+  makes up a scope, so under a rule that requires one, only a title the agent
+  wrote with a scope passes. A title stays 10 characters under the header limit, which leaves
   room for the ` (#123)` a squash merge appends.
-- After an issue run the engine checks the PR's title. It uses the checkout's
+- After an issue run the engine checks the title of the issue's PR, whether
+  or not the run made commits. It uses the checkout's
   `node_modules/.bin/commitlint` when the install put one there, and its own
   reading of the rule otherwise. A title that fails is rewritten.
 - Each pass of a pipeline that schedules a janitor runs the title sweep. Every
@@ -147,8 +153,8 @@ Conventional Commits rule:
   PR someone retitled by hand is left alone.
 - Commit subjects on Phoebe's branches keep the `Phoebe:` prefix, which the
   prompts get as `{{COMMIT_RULES}}`. When a workflow lints the branch's
-  commits, with `wagoid/commitlint-github-action` or `commitlint --from`,
-  commits follow the title rule too.
+  commits, with `wagoid/commitlint-github-action`, `commitlint --from`, or a
+  title action's `validateSingleCommit`, commits follow the title rule too.
 
 Nothing in the engine reads the `Phoebe:` prefix to find Phoebe's work. It finds
 its PRs by their `branchPrefix` branch and the markers in their bodies, and the

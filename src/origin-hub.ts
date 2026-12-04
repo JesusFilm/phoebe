@@ -146,21 +146,45 @@ export function createOriginHub(
   };
 }
 
-/** {@link RepoFiles} over `ref` in the clone at `repoDir`: `git ls-tree` to list, `git show` to read. */
+type TreeEntry = { name: string; type: string };
+
+/**
+ * {@link RepoFiles} over `ref` in the clone at `repoDir`: `git ls-tree` to
+ * list, `git show` to read. A path counts as absent only when its parent
+ * tree's listing lacks it; any git failure throws, so a reader that caches
+ * what it found does not keep an empty tree from one failed read.
+ */
 export function gitTreeFiles(repoDir: string, ref: string, git: GitRunner = defaultGit): RepoFiles {
-  const run = (args: string[]): string | null => {
-    try {
-      return git(args, { cwd: repoDir, stdio: "pipe" });
-    } catch {
-      return null;
-    }
+  const listings = new Map<string, readonly TreeEntry[]>();
+  const entries = (dir: string): readonly TreeEntry[] => {
+    const known = listings.get(dir);
+    if (known !== undefined) return known;
+    const slash = dir.lastIndexOf("/");
+    const parent = slash === -1 ? "" : dir.slice(0, slash);
+    const name = dir.slice(slash + 1);
+    const present =
+      dir === "" || entries(parent).some((entry) => entry.type === "tree" && entry.name === name);
+    const found = present
+      ? git(["ls-tree", "-z", `${ref}:${dir}`], { cwd: repoDir, stdio: "pipe" })
+          .split("\0")
+          .filter((line) => line !== "")
+          .map((line) => {
+            const tab = line.indexOf("\t");
+            return { name: line.slice(tab + 1), type: line.split(" ")[1] ?? "" };
+          })
+      : [];
+    listings.set(dir, found);
+    return found;
   };
   return {
-    list: (dir) =>
-      (run(["ls-tree", "--name-only", `${ref}:${dir}`]) ?? "")
-        .split("\n")
-        .filter((name) => name !== ""),
-    read: (path) => run(["show", `${ref}:${path}`]),
+    list: (dir) => entries(dir).map((entry) => entry.name),
+    read: (path) => {
+      const slash = path.lastIndexOf("/");
+      const dir = slash === -1 ? "" : path.slice(0, slash);
+      const name = path.slice(slash + 1);
+      if (!entries(dir).some((entry) => entry.type === "blob" && entry.name === name)) return null;
+      return git(["show", `${ref}:${path}`], { cwd: repoDir, stdio: "pipe" });
+    },
   };
 }
 

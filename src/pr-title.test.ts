@@ -46,6 +46,7 @@ function conventional(overrides: Partial<ConventionalTitles> = {}): Conventional
     sources: ["commitlint.config.js"],
     types: CONVENTIONAL_TYPES,
     scopes: null,
+    scopeRequired: false,
     maxLength: 100,
     lowercaseSubject: true,
     commitsLinted: false,
@@ -70,6 +71,7 @@ describe("discoverTitleConvention", () => {
       sources: ["commitlint.config.js", "dangerfile.ts"],
       types: CONVENTIONAL_TYPES,
       scopes: null,
+      scopeRequired: false,
       maxLength: 100,
       lowercaseSubject: true,
       commitsLinted: false,
@@ -160,6 +162,44 @@ describe("discoverTitleConvention", () => {
     });
   });
 
+  test("a title action's requireScope and a scope-empty rule require a scope", () => {
+    const action = (requireScope: string) =>
+      discoverTitleConvention(
+        filesOf({
+          ".github/workflows/pr-title.yml": [
+            "steps:",
+            "  - uses: amannn/action-semantic-pull-request@v5",
+            "    with:",
+            `      requireScope: ${requireScope}`,
+          ].join("\n"),
+        }),
+        noTitles,
+      );
+    expect(action("true")).toMatchObject({ scopeRequired: true });
+    expect(action("false")).toMatchObject({ scopeRequired: false });
+    expect(
+      discoverTitleConvention(
+        filesOf({ ".commitlintrc.yml": "rules:\n  scope-empty: [2, never]\n" }),
+        noTitles,
+      ),
+    ).toMatchObject({ scopeRequired: true });
+  });
+
+  test("a title action that validates a lone commit lints commits", () => {
+    const found = discoverTitleConvention(
+      filesOf({
+        ".github/workflows/pr-title.yml": [
+          "steps:",
+          "  - uses: amannn/action-semantic-pull-request@v5",
+          "    with:",
+          "      validateSingleCommit: true",
+        ].join("\n"),
+      }),
+      noTitles,
+    );
+    expect(found).toMatchObject({ commitsLinted: true });
+  });
+
   test("a workflow that lints the branch's commits makes commit subjects follow the rule", () => {
     const found = discoverTitleConvention(
       filesOf({
@@ -197,7 +237,7 @@ describe("discoverTitleConvention", () => {
     });
   });
 
-  test("a mixed history, too few titles, or a failed read leaves titles free", () => {
+  test("a mixed history or too few titles leaves titles free", () => {
     expect(
       discoverTitleConvention(filesOf({}), () => [
         "fix: a",
@@ -208,11 +248,14 @@ describe("discoverTitleConvention", () => {
       ]),
     ).toEqual(FREE_TITLES);
     expect(discoverTitleConvention(filesOf({}), () => ["fix: a", "feat: b"])).toEqual(FREE_TITLES);
-    expect(
+  });
+
+  test("a failed read of the merged titles throws rather than reading as no rule", () => {
+    expect(() =>
       discoverTitleConvention(filesOf({}), () => {
         throw new Error("gh: rate limited");
       }),
-    ).toEqual(FREE_TITLES);
+    ).toThrow("gh: rate limited");
   });
 
   test("merged titles are not read when the repository configures a rule", () => {
@@ -254,6 +297,9 @@ describe("titleProblems", () => {
       "scope `web` is not one of api",
     ]);
     expect(titleProblems(rule, `fix: ${"a".repeat(90)}`)).toEqual(["longer than 90 characters"]);
+    expect(titleProblems(conventional({ scopeRequired: true }), "fix: x")).toEqual([
+      "has no `(<scope>)`",
+    ]);
   });
 
   test("a capitalised name inside the subject is not sentence case", () => {
@@ -288,6 +334,32 @@ describe("conventionalHeader", () => {
     });
     expect(header).toBe("fix: keep environment…");
     expect(header.length).toBeLessThanOrEqual(30);
+  });
+
+  test("drops an optional scope when the limit leaves no room for a subject after it", () => {
+    const header = conventionalHeader(conventional({ maxLength: 20 }), {
+      type: "fix",
+      scope: "deps",
+      subject: "x",
+    });
+    expect(header).toBe("fix: x");
+  });
+
+  test("keeps a breaking-change marker before the colon", () => {
+    expect(
+      conventionalHeader(conventional(), {
+        type: "feat",
+        scope: "api",
+        breaking: true,
+        subject: "remove legacy endpoint.",
+      }),
+    ).toBe("feat(api)!: remove legacy endpoint");
+  });
+
+  test("never makes up a scope a rule requires", () => {
+    expect(
+      conventionalHeader(conventional({ scopeRequired: true }), { type: "fix", subject: "x" }),
+    ).toBe("fix: x");
   });
 });
 
@@ -430,6 +502,16 @@ describe("retitleFor on JesusFilm/core's open Phoebe PRs", () => {
       ),
     ).toBe("feat: video slug redirects");
   });
+
+  test("a rewrite keeps the breaking-change marker", () => {
+    expect(
+      retitleFor(
+        rule,
+        { title: "feat(api)!: remove legacy endpoint.", headRefName: "phoebe/issue-1", body: "" },
+        "phoebe/",
+      ),
+    ).toBe("feat(api)!: remove legacy endpoint");
+  });
 });
 
 describe("dependencyGroupOf", () => {
@@ -460,6 +542,15 @@ describe("titlePromptArgs", () => {
     expect(args["PR_TITLE_RULES"]).toContain("at most 90 characters");
     expect(args["PR_TITLE_RULES"]).toContain("npx --no-install commitlint");
     expect(args["COMMIT_PREFIX"]).toBe("Phoebe: ");
+  });
+
+  test("a required scope reads as required", () => {
+    expect(titlePromptArgs(conventional({ scopeRequired: true }))["PR_TITLE_RULES"]).toContain(
+      "`(<scope>)` is required: one word",
+    );
+    expect(
+      titlePromptArgs(conventional({ scopeRequired: true, scopes: ["api"] }))["PR_TITLE_RULES"],
+    ).toContain("`(<scope>)` is required, and one of `api`.");
   });
 
   test("commits linted in CI drop the Phoebe prefix from commits too", () => {

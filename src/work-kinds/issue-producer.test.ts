@@ -546,6 +546,7 @@ describe("issueProducerKind.run — feature branch and draft PR creation", () =>
           sources: ["AGENTS.md"],
           types: CONVENTIONAL_TYPES,
           scopes: null,
+          scopeRequired: false,
           maxLength: 100,
           lowercaseSubject: false,
           commitsLinted: false,

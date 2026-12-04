@@ -1449,6 +1449,9 @@ export function createEngine(options: EngineOptions): Engine {
       });
 
       const newCommitCount = scope.hub.commitCount(worktreeDir, `${startRef}..HEAD`);
+      const convention = titleConvention();
+      const dependencyGroup =
+        opts.prBodyTrailer === undefined ? null : dependencyGroupOf(opts.prBodyTrailer);
 
       if (newCommitCount > 0) {
         if (config.creditIssueAuthor) {
@@ -1456,9 +1459,6 @@ export function createEngine(options: EngineOptions): Engine {
         }
         scope.hub.pushBranchWithLease(worktreeDir, agentBranch);
         const existingPr = github.findIssuePr(issueNumber);
-        const convention = titleConvention();
-        const dependencyGroup =
-          opts.prBodyTrailer === undefined ? null : dependencyGroupOf(opts.prBodyTrailer);
         if (existingPr === null) {
           const title = issuePrTitle({
             convention,
@@ -1501,6 +1501,15 @@ export function createEngine(options: EngineOptions): Engine {
         }
       } else {
         log.say("No commits — skipping PR creation.");
+        if (openPr !== null) {
+          conformPrTitle({
+            convention,
+            prNumber: openPr,
+            worktreeDir,
+            dependencyGroup,
+            echo: scope.echo,
+          });
+        }
       }
     } finally {
       releaseWorktree(worktreeDir, scope);

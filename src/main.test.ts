@@ -274,13 +274,12 @@ function stubGit(
     if (args[0] === "ls-tree") {
       const dir = pathOf(args.at(-1) ?? "");
       const prefix = dir === "" ? "" : `${dir}/`;
-      const names = new Set(
-        Object.keys(files)
-          .filter((path) => path.startsWith(prefix))
-          .map((path) => path.slice(prefix.length).split("/")[0]!),
-      );
-      if (names.size === 0) throw new Error(`stubGit: no tree at \`${args.join(" ")}\``);
-      return `${[...names].join("\n")}\n`;
+      const entries = new Map<string, string>();
+      for (const path of Object.keys(files).filter((each) => each.startsWith(prefix))) {
+        const [name, ...rest] = path.slice(prefix.length).split("/");
+        entries.set(name!, rest.length > 0 ? "040000 tree" : "100644 blob");
+      }
+      return [...entries].map(([name, kind]) => `${kind} 0000\t${name}\0`).join("");
     }
     if (args[0] === "show") {
       const text = files[pathOf(args[1] ?? "")];
@@ -5288,6 +5287,7 @@ describe("PR titles under the repository's title rule", () => {
     async function issueRun(opts: {
       files: Record<string, string>;
       agentOpened: { number: number; title: string } | null;
+      openBeforeRun?: boolean;
     }): Promise<{ created: string[]; retitled: string[]; prompts: string[] }> {
       const dataBase = tenantRoot();
       const promptFile = join(dataBase, "issue-prompt.md");
@@ -5307,7 +5307,10 @@ describe("PR titles under the repository's title rule", () => {
         dataBase,
         files: opts.files,
         materializeWorktrees: true,
-        shas: { main: MAIN_HEAD },
+        shas: {
+          main: MAIN_HEAD,
+          ...(opts.openBeforeRun === true ? { [issueBranch(7)]: sha("bb") } : {}),
+        },
         behind: { main: 1 },
         spawnAgent: (file, args, spawnOpts) => {
           const child = agent(file, args, spawnOpts);
@@ -5329,7 +5332,7 @@ describe("PR titles under the repository's title rule", () => {
           removeIssueLabel: () => {},
           findIssuePr: () => {
             finds += 1;
-            return finds === 1 || opts.agentOpened === null
+            return (finds === 1 && opts.openBeforeRun !== true) || opts.agentOpened === null
               ? null
               : asPrNumber(opts.agentOpened.number);
           },
@@ -5374,6 +5377,16 @@ describe("PR titles under the repository's title rule", () => {
       const { created, retitled } = await issueRun({
         files: COMMITLINT,
         agentOpened: { number: 70, title: "Phoebe: Fix the widget crash on save" },
+      });
+      expect(created).toEqual([]);
+      expect(retitled).toEqual(["70 fix: fix the widget crash on save"]);
+    });
+
+    test("a run that makes no commits still retitles the PR already open for the issue", async () => {
+      const { created, retitled } = await issueRun({
+        files: COMMITLINT,
+        agentOpened: { number: 70, title: "Phoebe: Fix the widget crash on save" },
+        openBeforeRun: true,
       });
       expect(created).toEqual([]);
       expect(retitled).toEqual(["70 fix: fix the widget crash on save"]);

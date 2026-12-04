@@ -309,7 +309,7 @@ const ARGV_CASES: ArgvCase[] = [
     name: "recentMergedPrTitles",
     call: (g) => void g.recentMergedPrTitles(20),
     replies: ["[]"],
-    fields: "title",
+    fields: "title,headRefName,mergedAt",
   },
 ];
 
@@ -1856,6 +1856,21 @@ describe("listOwnOpenPrs", () => {
       { number: 1, title: "Phoebe: t", headRefName: "phoebe/issue-1", body: "" },
       { number: 5, title: "Phoebe: t", headRefName: "phoebe/feature-9", body: "Part of #9." },
     ]);
+  });
+});
+
+describe("recentMergedPrTitles", () => {
+  test("orders by merge time and leaves out Phoebe's own PRs", () => {
+    const { github, calls } = clientWith([
+      JSON.stringify([
+        { title: "fix: updated last", headRefName: "fix-a", mergedAt: "2026-11-01T00:00:00Z" },
+        { title: "Phoebe: mine", headRefName: "phoebe/issue-3", mergedAt: "2026-12-02T00:00:00Z" },
+        { title: "feat: merged last", headRefName: "feat-b", mergedAt: "2026-12-01T00:00:00Z" },
+        { title: "docs: in between", headRefName: "docs-c", mergedAt: "2026-11-15T00:00:00Z" },
+      ]),
+    ]);
+    expect(github.recentMergedPrTitles(2)).toEqual(["feat: merged last", "docs: in between"]);
+    expect(calls[0]!.args).toContain("sort:updated-desc");
   });
 });
 

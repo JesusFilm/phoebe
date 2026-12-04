@@ -43,6 +43,8 @@ export type ConventionalTitles = {
   types: readonly string[];
   /** The scopes a `scope-enum` allows, or `null` when any scope goes. */
   scopes: readonly string[] | null;
+  /** Every title needs a scope: `scope-empty` set to `never`, or a title action's `requireScope`. */
+  scopeRequired: boolean;
   maxLength: number;
   /** The subject may not be sentence case, start case or upper case, as config-conventional says. */
   lowercaseSubject: boolean;
@@ -64,8 +66,8 @@ export type RepoFiles = {
   read(path: string): string | null;
 };
 
-/** What a title is about, before a convention renders it. */
-export type TitleIntent = { type: string; scope?: string; subject: string };
+/** What a title is about, before a convention renders it. `breaking` renders the `!` before the colon. */
+export type TitleIntent = { type: string; scope?: string; breaking?: boolean; subject: string };
 
 const HEADER_RE = /^([A-Za-z]+)(?:\(([^()\r\n]*)\))?(!)?: (\S.*)$/;
 const LEGACY_PREFIX_RE = /^(?:phoebe|observer)\s*:\s*/i;
@@ -77,7 +79,9 @@ const TITLE_ACTION_RE =
   /amannn\/action-semantic-pull-request|ytanikin\/pr-conventional-commits|aslafy-z\/conventional-pr-title-action/;
 const TITLE_COMMITLINT_RE =
   /pull_request\.title[^\n]*commitlint|commitlint[^\n]*pull_request\.title/;
-const COMMITS_LINTED_RE = /wagoid\/commitlint-github-action|commitlint\s[^\n]*--(?:from|last)\b/;
+const COMMITS_LINTED_RE =
+  /wagoid\/commitlint-github-action|commitlint\s[^\n]*--(?:from|last)\b|validateSingleCommit:\s*['"]?true\b/;
+const REQUIRE_SCOPE_RE = /requireScope:\s*['"]?true\b/;
 const DOC_FILES = [
   "AGENTS.md",
   "CLAUDE.md",
@@ -107,6 +111,10 @@ function headerMaxLength(text: string): number | null {
     /['"]?header-max-length['"]?\s*:\s*\[\s*(\d)\s*,\s*['"]?always['"]?\s*,\s*(\d+)/.exec(text);
   if (match === null || match[1] === "0") return null;
   return Number(match[2]);
+}
+
+function scopeEmptyNever(text: string): boolean {
+  return /['"]?scope-empty['"]?\s*:\s*\[\s*[1-9]\s*,\s*['"]?never['"]?/.test(text);
 }
 
 function subjectCaseOff(text: string): boolean {
@@ -150,7 +158,12 @@ function blockList(text: string, key: string): string[] | null {
 }
 
 type Workflows = {
-  titleCheck: { path: string; types: string[] | null; scopes: string[] | null } | null;
+  titleCheck: {
+    path: string;
+    types: string[] | null;
+    scopes: string[] | null;
+    requireScope: boolean;
+  } | null;
   titleCommitlint: string | null;
   commitsLinted: string | null;
 };
@@ -167,6 +180,7 @@ function readWorkflows(files: RepoFiles): Workflows {
         path,
         types: blockList(text, "types"),
         scopes: blockList(text, "scopes"),
+        requireScope: REQUIRE_SCOPE_RE.test(text),
       };
     }
     if (found.titleCommitlint === null && TITLE_COMMITLINT_RE.test(text))
@@ -223,6 +237,9 @@ function mergedTitleRule(titles: readonly string[]): string[] | null {
  * drops `chore`, a `type-enum`, `scope-enum` or `header-max-length` written
  * in the file replaces the preset's, and a preset it cannot read is taken to
  * be config-conventional, which nearly every shared config extends.
+ *
+ * A failed read throws rather than passing for an absent file, so a caller
+ * that caches the result can try again.
  */
 export function discoverTitleConvention(
   files: RepoFiles,
@@ -245,19 +262,14 @@ export function discoverTitleConvention(
   }
 
   if (sources.length === 0) {
-    let titles: readonly string[] = [];
-    try {
-      titles = recentTitles();
-    } catch {
-      titles = [];
-    }
-    const types = mergedTitleRule(titles);
+    const types = mergedTitleRule(recentTitles());
     if (types === null) return FREE_TITLES;
     return {
       style: "conventional",
       sources: ["recent merged PR titles"],
       types,
       scopes: null,
+      scopeRequired: false,
       maxLength: DEFAULT_HEADER_MAX_LENGTH,
       lowercaseSubject: false,
       commitsLinted: false,
@@ -272,6 +284,7 @@ export function discoverTitleConvention(
     sources,
     types: ruleArray(text, "type-enum") ?? workflows.titleCheck?.types ?? presetTypes,
     scopes: ruleArray(text, "scope-enum") ?? workflows.titleCheck?.scopes ?? null,
+    scopeRequired: scopeEmptyNever(text) || workflows.titleCheck?.requireScope === true,
     maxLength: headerMaxLength(text) ?? DEFAULT_HEADER_MAX_LENGTH,
     lowercaseSubject: config !== null && !subjectCaseOff(text),
     commitsLinted: workflows.commitsLinted !== null,
@@ -340,6 +353,7 @@ export function titleProblems(convention: TitleConvention, title: string): strin
   if (!convention.types.includes(type!)) {
     problems.push(`type \`${type}\` is not one of ${convention.types.join(", ")}`);
   }
+  if (scope === undefined && convention.scopeRequired) problems.push("has no `(<scope>)`");
   if (scope !== undefined && convention.scopes !== null) {
     const outside = scopesOf(scope).filter((part) => !convention.scopes!.includes(part));
     if (outside.length > 0) {
@@ -383,6 +397,7 @@ function normalizedSubject(subject: string): string {
 
 function truncated(text: string, limit: number): string {
   if (text.length <= limit) return text;
+  if (limit < 1) return "";
   const cut = text.slice(0, limit - 1);
   const space = cut.lastIndexOf(" ");
   return `${(space > limit / 2 ? cut.slice(0, space) : cut).replace(/[.\s]+$/, "")}…`;
@@ -392,17 +407,24 @@ function truncated(text: string, limit: number): string {
  * The Conventional Commits header for `intent`: the type swapped for the
  * nearest one the repository allows, a scope it does not allow dropped, the
  * subject's first word lowercased when it is a plain capitalised word, any
- * trailing period removed, and the whole cut to fit the header limit.
+ * trailing period removed, and the whole cut to fit the header limit. An
+ * optional scope is dropped too when the header limit leaves no room for a
+ * subject after it. A scope is never made up, so under a rule that requires
+ * one an intent without one renders a header {@link titleProblems} rejects.
  */
 export function conventionalHeader(convention: ConventionalTitles, intent: TitleIntent): string {
+  const budget = headerBudget(convention);
   const type = allowedType(convention, intent.type);
-  const scope =
+  const bang = intent.breaking === true ? "!" : "";
+  const allowed =
     intent.scope !== undefined &&
-    (convention.scopes === null || convention.scopes.includes(intent.scope))
-      ? `(${intent.scope})`
-      : "";
-  const head = `${type}${scope}: `;
-  return `${head}${truncated(normalizedSubject(intent.subject), headerBudget(convention) - head.length)}`;
+    (convention.scopes === null || convention.scopes.includes(intent.scope));
+  const scoped = allowed ? `${type}(${intent.scope})${bang}: ` : null;
+  const head =
+    scoped !== null && (scoped.length < budget || convention.scopeRequired)
+      ? scoped
+      : `${type}${bang}: `;
+  return `${head}${truncated(normalizedSubject(intent.subject), budget - head.length)}`;
 }
 
 /** The title for a PR Phoebe opens: `legacy`, today's `Phoebe:` title, when the repository has no rule. */
@@ -486,6 +508,7 @@ export function intentFromTitle(title: string, hint: TitleHint = {}): TitleInten
     return {
       type: header[1]!,
       ...(header[2] !== undefined ? { scope: header[2] } : {}),
+      ...(header[3] !== undefined ? { breaking: true } : {}),
       subject: header[4]!,
     };
   }
@@ -537,6 +560,18 @@ const TYPE_GUIDE: ReadonlyArray<[string, string]> = [
   ["chore", "maintenance"],
 ];
 
+function scopeSentence(convention: ConventionalTitles): string {
+  const allowed = convention.scopes === null ? null : convention.scopes.map(code).join(", ");
+  if (convention.scopeRequired) {
+    return allowed === null
+      ? "`(<scope>)` is required: one word that names the area the change is in."
+      : `\`(<scope>)\` is required, and one of ${allowed}.`;
+  }
+  return allowed === null
+    ? "`(<scope>)` is optional. Leave it out unless one word names the area the change is in."
+    : `\`(<scope>)\` is optional, and when present one of ${allowed}.`;
+}
+
 /** The command that checks a title with the repository's own commitlint, from its checkout. */
 export const COMMITLINT_CHECK = "printf '%s\\n' \"<title>\" | npx --no-install commitlint";
 
@@ -565,9 +600,7 @@ export function titlePromptArgs(convention: TitleConvention): Record<string, str
       "`<type>(<scope>): <subject>` with no `Phoebe:` prefix.",
     `\`<type>\` is one of ${convention.types.map(code).join(", ")}` +
       (guide === "" ? "." : `. Use ${guide}.`),
-    convention.scopes === null
-      ? "`(<scope>)` is optional. Leave it out unless one word names the area the change is in."
-      : `\`(<scope>)\` is optional, and when present one of ${convention.scopes.map(code).join(", ")}.`,
+    scopeSentence(convention),
     "`<subject>` starts with a lowercase word and does not end with a period.",
     `The whole title is at most ${headerBudget(convention)} characters.`,
   ];

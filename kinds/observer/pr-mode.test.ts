@@ -357,6 +357,7 @@ describe("PR mode", () => {
         sources: ["commitlint.config.js"],
         types: CONVENTIONAL_TYPES,
         scopes: null,
+        scopeRequired: false,
         maxLength: 100,
         lowercaseSubject: true,
         commitsLinted: false,

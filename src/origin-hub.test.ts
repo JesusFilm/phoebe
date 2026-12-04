@@ -205,4 +205,10 @@ describe("filesAt", () => {
     const files = hub().filesAt(`origin/${FEATURE}`);
     expect(files.list("")).toEqual(["seed.txt"]);
   });
+
+  test("a failed git read throws instead of reading as an empty tree", () => {
+    const files = hub().filesAt("origin/gone");
+    expect(() => files.list("")).toThrow();
+    expect(() => files.read("commitlint.config.js")).toThrow();
+  });
 });
