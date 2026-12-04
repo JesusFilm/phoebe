@@ -42,8 +42,11 @@ export const DEFAULT_FLEET_INTERVAL_MS = 60_000;
  * timeout also fails), guaranteeing `drain` — and therefore `drainAll`, which
  * gates both the container-stop path and the in-process engine-relaunch path —
  * always completes rather than hanging on the container's stop grace alone.
+ * It is 55 min, 5 min under the 1h `stop_grace_period` the scaffolded compose
+ * file sets, so boot escalates and winds down before Docker sends its own
+ * `SIGKILL` to the container.
  */
-export const DEFAULT_DRAIN_TIMEOUT_MS = 3_600_000;
+export const DEFAULT_DRAIN_TIMEOUT_MS = 3_300_000;
 
 function hotKnobs(pipeline: Pipeline): string {
   return JSON.stringify(HOT_PIPELINE_FIELDS.map((field) => pipeline[field] ?? null));

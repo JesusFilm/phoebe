@@ -45,7 +45,10 @@ describe("the inbox", () => {
     const channel = new EventEmitter();
     const logged: string[] = [];
     const box = createManualRunInbox(
-      { on: (event, listener) => channel.on(event, listener) },
+      {
+        on: (event, listener) => channel.on(event, listener),
+        off: (event, listener) => channel.off(event, listener),
+      },
       { schedules: (kind) => schedules.includes(kind), log: (line) => logged.push(line) },
     )!;
     return { channel, logged, box };
@@ -68,6 +71,15 @@ describe("the inbox", () => {
       "Manual observer run asked for by shell.",
       "Manual observer run asked for by shell.",
     ]);
+  });
+
+  test("leaves no listener on the channel once disposed", () => {
+    const { channel, box } = inbox(["observer"]);
+    expect(channel.listenerCount("message")).toBe(1);
+    box.dispose();
+    expect(channel.listenerCount("message")).toBe(0);
+    channel.emit("message", { type: MANUAL_RUN, run: RUN });
+    expect(box.take("observer")).toBeNull();
   });
 
   test("drops an ask for a kind this pipeline does not run", () => {

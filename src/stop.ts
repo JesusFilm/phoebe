@@ -9,7 +9,7 @@ import {
 import {
   assertHostLifecycle,
   composeFailureError,
-  DRAIN_TIMEOUT_SEC,
+  STOP_GRACE_SEC,
   dockerOnPath,
   findPhoebeService,
   formatResolveFailure,
@@ -79,7 +79,7 @@ type StopDeps = {
 };
 
 function formatTimeoutSec(seconds: number): string {
-  if (seconds === DRAIN_TIMEOUT_SEC) return "1h";
+  if (seconds === STOP_GRACE_SEC) return "1h";
   if (seconds === STOP_NOW_TIMEOUT_SEC) return "1s";
   return `${seconds}s`;
 }
@@ -154,7 +154,7 @@ export async function runStop(opts: { now: boolean; deps?: StopDeps }): Promise<
     return { kind: "already-stopped" };
   }
 
-  const timeoutSec = opts.now ? STOP_NOW_TIMEOUT_SEC : DRAIN_TIMEOUT_SEC;
+  const timeoutSec = opts.now ? STOP_NOW_TIMEOUT_SEC : STOP_GRACE_SEC;
   if (opts.now) {
     io.stdout(
       `[phoebe] --now: abandoning any in-flight work unit with a ${formatTimeoutSec(timeoutSec)} grace ` +

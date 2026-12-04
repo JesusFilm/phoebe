@@ -42,6 +42,8 @@ export type ManualRunInbox = {
   take: (kind: string) => ManualRun | null;
   /** Called on every ask the inbox keeps. Returns the unsubscribe. */
   onArrival: (listener: () => void) => () => void;
+  /** Stop listening on the channel, so it no longer keeps the process alive. */
+  dispose: () => void;
 };
 
 /**
@@ -57,7 +59,7 @@ export function createManualRunInbox(
   if (typeof parent.on !== "function") return null;
   const waiting = new Map<string, ManualRun>();
   const listeners = new Set<() => void>();
-  parent.on("message", (message) => {
+  const onMessage = (message: unknown): void => {
     const run = parseManualRunMessage(message);
     if (run === null) return;
     if (!opts.schedules(run.kind)) {
@@ -69,7 +71,8 @@ export function createManualRunInbox(
     waiting.set(run.kind, run);
     opts.log(`Manual ${run.kind} run asked for by ${run.by}.`);
     for (const listener of listeners) listener();
-  });
+  };
+  parent.on("message", onMessage);
   return {
     take(kind) {
       const run = waiting.get(kind) ?? null;
@@ -79,6 +82,10 @@ export function createManualRunInbox(
     onArrival(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    dispose() {
+      listeners.clear();
+      parent.off?.("message", onMessage);
     },
   };
 }

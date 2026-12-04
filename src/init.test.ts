@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vite-plus/test";
 import { DEFAULT_DRAIN_TIMEOUT_MS } from "../bootstrap/supervise-fleet.ts";
+import { STOP_GRACE_SEC } from "./deployment-compose.ts";
 import { OTLP_ENV_NAMES } from "../bootstrap/otlp.ts";
 import {
   DEFAULT_PROMPT_FILE_BY_KIND,
@@ -586,13 +587,14 @@ describe("runInit — workspace profile (#93)", () => {
     expect(compose).toContain("working_dir: /etc/phoebe");
   });
 
-  test("compose stop_grace_period matches the fleet drain timeout (#185)", () => {
+  test("compose stop_grace_period is the stop grace, above the fleet drain timeout (#185)", () => {
     const target = makeTempDir();
     runInit({ targetDir: target, profile: "solo" });
     const compose = readFileSync(join(target, "container/compose.yml"), "utf8");
     expect(stopGracePeriodForService(compose, "phoebe")).toBe(
-      msToComposeDuration(DEFAULT_DRAIN_TIMEOUT_MS),
+      msToComposeDuration(STOP_GRACE_SEC * 1000),
     );
+    expect(STOP_GRACE_SEC * 1000).toBeGreaterThan(DEFAULT_DRAIN_TIMEOUT_MS);
   });
 });
 
