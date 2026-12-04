@@ -56,6 +56,7 @@ function pipeline(
             ],
       waitingForSlot: false,
       lastError: lastError ?? null,
+      lastErrorAt: null,
       lastTimeoutAt: null,
       updatedAt: ago(30),
     },

@@ -17,6 +17,7 @@ import type {
   VerbRun,
   VerbRunRequest,
 } from "phoebe-agent/contracts";
+import { age } from "./facts.ts";
 import { harnessPin, providerOf } from "./harness.ts";
 import { childrenOf, readReport } from "./report.ts";
 import type { ConfigReading, ConnectionCard, DeploymentTab } from "./tabs.ts";
@@ -453,10 +454,15 @@ export function crashLoopingCells(report: DeploymentReport): Set<string> {
  * A spend ceiling holding the pipeline is an error, since no unit starts; a
  * warning limit reached is a warning, and work goes on (#991). Both are the
  * report's verdict, read off `cell.spend`.
+ *
+ * The pipeline's last error is a warning that says how long ago it happened
+ * against `now`, when the snapshot recorded the time (#1053). The engine clears
+ * it once a later unit completes, so a warning here is one nothing has fixed.
  */
 export function cellProblems(
   cell: FleetCell,
   crashLooping: ReadonlySet<string>,
+  now: Date = new Date(),
 ): { errors: RailProblem[]; warnings: RailProblem[] } {
   const errors: RailProblem[] = [];
   if (cell.wedged.wedged) errors.push({ level: "error", text: `${cell.pipeline}: wedged` });
@@ -474,8 +480,11 @@ export function cellProblems(
   }
   const warnings: RailProblem[] = [];
   const lastError = cell.snapshot?.lastError ?? null;
-  if (lastError !== null)
-    warnings.push({ level: "warning", text: `${cell.pipeline}: ${lastError}` });
+  if (lastError !== null) {
+    const at = cell.snapshot?.lastErrorAt ?? null;
+    const when = at === null ? "" : ` (${age(at, now)} ago)`;
+    warnings.push({ level: "warning", text: `${cell.pipeline}: ${lastError}${when}` });
+  }
   for (const crossing of cell.spend?.warnings ?? []) {
     warnings.push({
       level: "warning",
