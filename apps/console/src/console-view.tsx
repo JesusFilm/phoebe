@@ -1,4 +1,12 @@
-import { ArrowDownToLine, CircleAlert, Eraser, Settings, TriangleAlert } from "lucide-react";
+import {
+  ArrowDownToLine,
+  Check,
+  CircleAlert,
+  Copy,
+  Eraser,
+  Settings,
+  TriangleAlert,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type UIEvent } from "react";
 import { CANCELLABLE_VERBS } from "phoebe-agent/contracts";
 import type {
@@ -20,6 +28,8 @@ import {
   channelStatus,
   channelTitle,
   consoleStatus,
+  problemLine,
+  problemsText,
   remoteConsoleStatus,
   type ChannelStatus,
   type ConsoleStatus,
@@ -427,18 +437,21 @@ export function ConsolePane({
         })}
       </nav>
       {listing && headed.problems.length > 0 ? (
-        <ul className="console-problem-list" aria-label="What is wrong">
-          {headed.problems.map((problem, index) => (
-            <li key={index} className={problem.level}>
-              {problem.level === "error" ? (
-                <CircleAlert size={12} aria-hidden="true" />
-              ) : (
-                <TriangleAlert size={12} aria-hidden="true" />
-              )}
-              {problem.text}
-            </li>
-          ))}
-        </ul>
+        <div className="console-problem-panel">
+          <ul className="console-problem-list" aria-label="What is wrong">
+            {headed.problems.map((problem, index) => (
+              <li key={index} className={problem.level}>
+                {problem.level === "error" ? (
+                  <CircleAlert size={12} aria-hidden="true" />
+                ) : (
+                  <TriangleAlert size={12} aria-hidden="true" />
+                )}
+                {problem.text}
+              </li>
+            ))}
+          </ul>
+          <CopyProblems text={problemsText(tenant ?? header.name, headed.problems)} />
+        </div>
       ) : null}
       <pre className="logs-lines" ref={box} onScroll={onScroll}>
         {isCli ? (
@@ -515,8 +528,36 @@ function cliStatus(run: VerbRun | null): ChannelStatus {
       };
 }
 
-function problemLine(problem: RailProblem): string {
-  return `${problem.level === "error" ? "Error" : "Warning"} — ${problem.text}`;
+const COPIED_MS = 1500;
+
+function CopyProblems({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const copy = (): void => {
+    void Promise.resolve()
+      .then(() => navigator.clipboard.writeText(text))
+      .then(
+        () => setCopied(true),
+        () => setCopied(false),
+      );
+  };
+  return (
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      className="console-problems-copy"
+      title={copied ? "Copied" : "Copy the problems"}
+      aria-label="Copy the problems"
+      data-copied={copied}
+      onClick={copy}
+    >
+      {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+    </Button>
+  );
 }
 
 function ProblemCounts({ problems }: { problems: readonly RailProblem[] }) {
