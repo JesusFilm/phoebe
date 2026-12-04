@@ -12,12 +12,13 @@ export const COMPOSE_REL_PATH = join("container", "compose.yml");
 export const DEPLOYMENT_ENV_REL_PATH = ".env";
 
 /**
- * Drain grace in seconds — matches {@link DEFAULT_DRAIN_TIMEOUT_MS} in
- * bootstrap/supervise-fleet.ts (1h). Kept as a local constant so host lifecycle
- * commands do not import the fleet supervisor just for a number; the two must
- * stay equal (asserted in tests).
+ * Container stop grace in seconds — the scaffolded compose file's
+ * `stop_grace_period` (1h), 5 min above `DEFAULT_DRAIN_TIMEOUT_MS` in
+ * bootstrap/supervise-fleet.ts so boot's own drain escalation runs first. Kept
+ * as a local constant so host lifecycle commands do not import the fleet
+ * supervisor just for a number; the gap is asserted in tests.
  */
-export const DRAIN_TIMEOUT_SEC = 3_600;
+export const STOP_GRACE_SEC = 3_600;
 
 /**
  * The overlay a transport arm adds to the Compose argv (map #690): one file per

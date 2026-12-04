@@ -20,15 +20,15 @@ import { buildInstallCommandEnv, buildPromptShellEnv } from "./shell-env.ts";
 import { installDrainSignal, type DrainSignal } from "./drain.ts";
 import {
   BrokerDisconnectedError,
-  createCredentialClient,
   CredentialLeaseTimedOutError,
   CredentialRefreshBlockedError,
   type CredentialClient,
 } from "./credential-client.ts";
-import { createSlotClient, type SlotClient } from "./slot-client.ts";
-import { createReportClient, type ReportClient } from "./report-client.ts";
-import { createManualRunInbox, type ManualRunInbox } from "./manual-run.ts";
-import { createSpendHoldState, type SpendHoldState } from "./spend-hold.ts";
+import type { SlotClient } from "./slot-client.ts";
+import type { ReportClient } from "./report-client.ts";
+import type { ManualRunInbox } from "./manual-run.ts";
+import type { SpendHoldState } from "./spend-hold.ts";
+import { createEngineIpc, processChannel } from "./engine-ipc.ts";
 import { createFailureStreak, type FailureHold } from "./failure-hold.ts";
 import { describeSpendHold } from "./spend.ts";
 import {
@@ -2355,29 +2355,11 @@ export async function runEngine(
     }
   }
 
-  const ipcChannel = {
-    send:
-      process.send === undefined
-        ? undefined
-        : (message: unknown, callback?: (error: Error | null) => void): void => {
-            process.send?.(message, undefined, undefined, callback);
-          },
-    on: (event: "message" | "disconnect", listener: (message: unknown) => void) => {
-      process.on(event, listener);
-    },
-    off: (event: "message" | "disconnect", listener: (message: unknown) => void) => {
-      process.off(event, listener);
-    },
-    connected: process.connected,
-  };
-  const slotClient = createSlotClient(ipcChannel);
-  const credentialClient = createCredentialClient(ipcChannel);
-  const reportClient = createReportClient(ipcChannel);
-  const manualRuns = createManualRunInbox(ipcChannel, {
+  const ipc = createEngineIpc(processChannel(), {
     schedules: (kind) => workOrder.includes(kind),
     log: (line) => log.say(line),
   });
-  const spendHold = createSpendHoldState(ipcChannel, { log: (line) => log.say(line) });
+  const { slotClient, credentialClient, reportClient, manualRuns, spendHold } = ipc;
 
   const snapshotWriter: SnapshotWriterDeps = {
     deployment,
@@ -2424,5 +2406,6 @@ export async function runEngine(
     await engine.runLoop();
   } finally {
     drain.dispose();
+    ipc.dispose();
   }
 }

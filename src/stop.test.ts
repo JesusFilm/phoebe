@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 import { LIFECYCLE_SHELL } from "./deployment-command.ts";
 import {
   COMPOSE_REL_PATH,
-  DRAIN_TIMEOUT_SEC,
+  STOP_GRACE_SEC,
   MISSING_ENV_MESSAGE,
   type CommandRunner,
   type CommandResult,
@@ -193,9 +193,7 @@ describe("runStop", () => {
     expect(log.out.join("\n")).toMatch(/waiting up to 1h/);
     expect(log.out.join("\n")).toMatch(/Stopped\./);
     const stopCall = calls.find((c) => c.args.includes("stop"));
-    expect(stopCall?.args).toEqual(
-      expect.arrayContaining(["stop", "-t", String(DRAIN_TIMEOUT_SEC)]),
-    );
+    expect(stopCall?.args).toEqual(expect.arrayContaining(["stop", "-t", String(STOP_GRACE_SEC)]));
     expect(stopCall?.args).toEqual(expect.arrayContaining(["--env-file", "/deploy/.env"]));
     expect(stopCall?.inheritStdio).toBe(true);
   });
