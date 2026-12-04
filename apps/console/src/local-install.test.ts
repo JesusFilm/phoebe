@@ -39,6 +39,7 @@ import {
   environment,
   install,
   localReport,
+  NOW,
   report,
   tenant,
 } from "./test-fixture.ts";
@@ -761,6 +762,7 @@ describe("what a workspace's children are doing, for the rail", () => {
                   currentUnits: [],
                   waitingForSlot: false,
                   lastError: "gh: rate limited",
+                  lastErrorAt: null,
                   lastTimeoutAt: null,
                   updatedAt: ago(30),
                 },
@@ -807,6 +809,34 @@ describe("what a workspace's children are doing, for the rail", () => {
     ]);
     expect(problemCounts(troubledChild!.problems)).toEqual({ errors: 3, warnings: 3 });
     expect(workspaceChildren(workspace, event)[1]!.problems).toEqual([]);
+  });
+});
+
+describe("a pipeline's last error on the rail (#1053)", () => {
+  const failed = (lastErrorAt: string | null) =>
+    cell({
+      snapshot: {
+        tenant: "JesusFilm/youtube-studio",
+        pipeline: "work",
+        currentUnits: [],
+        waitingForSlot: false,
+        lastError: "Could not resolve host: github.com",
+        lastErrorAt,
+        lastTimeoutAt: null,
+        updatedAt: ago(60),
+      },
+    });
+
+  test("the warning says how long ago the error happened", () => {
+    expect(cellProblems(failed(ago(3 * 86_400)), new Set(), NOW).warnings).toEqual([
+      { level: "warning", text: "work: Could not resolve host: github.com (3 d ago)" },
+    ]);
+  });
+
+  test("an error an older engine recorded, with no time, is the error alone", () => {
+    expect(cellProblems(failed(null), new Set(), NOW).warnings).toEqual([
+      { level: "warning", text: "work: Could not resolve host: github.com" },
+    ]);
   });
 });
 
@@ -929,6 +959,7 @@ describe("a tenant whose .env the container cannot read", () => {
                   currentUnits: [],
                   waitingForSlot: false,
                   lastError: "App mode active but GH_APP_ID is missing",
+                  lastErrorAt: null,
                   lastTimeoutAt: null,
                   updatedAt: ago(30),
                 },

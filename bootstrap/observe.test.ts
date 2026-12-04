@@ -82,6 +82,7 @@ function reportOf(cells: readonly Cell[]): DeploymentReport {
           currentUnits: running ?? [],
           waitingForSlot: false,
           lastError: null,
+          lastErrorAt: null,
           lastTimeoutAt: null,
           updatedAt: "2026-11-25T11:59:00.000Z",
         },

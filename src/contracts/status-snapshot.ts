@@ -34,7 +34,14 @@ export type StatusSnapshot = {
   currentUnits: CurrentUnit[];
   /** A pass selected a unit and is parked on the broker's slot grant (#422). */
   waitingForSlot: boolean;
+  /**
+   * Why the last unit failed or was quarantined, until a later unit completes
+   * (#1053). A claim about the pipeline now, not history: the unit log and
+   * `phoebe history` keep every failure.
+   */
   lastError: string | null;
+  /** When `lastError` was recorded; `null` with it, and in a snapshot an older engine wrote. */
+  lastErrorAt: string | null;
   lastTimeoutAt: string | null;
   updatedAt: string;
 };

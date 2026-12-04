@@ -140,6 +140,7 @@ describe("stampReport", () => {
                 currentUnits: [],
                 waitingForSlot: true,
                 lastError: null,
+                lastErrorAt: null,
                 lastTimeoutAt: null,
                 updatedAt,
               },

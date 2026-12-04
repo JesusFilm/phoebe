@@ -3851,6 +3851,7 @@ describe("a snapshot inherited from a child that is gone", () => {
     ],
     waitingForSlot: false,
     lastError: "push rejected",
+    lastErrorAt: null,
     lastTimeoutAt: null,
     updatedAt: "2026-08-18T03:12:17.540Z",
   };
