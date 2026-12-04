@@ -29,6 +29,7 @@ import benchKind, {
 } from "./index.ts";
 import { resolveBenchOptions } from "./options.ts";
 import { defaultRunSettingsChild, type RunSettingsChild } from "./sides.ts";
+import { FREE_TITLES } from "../../src/pr-title.ts";
 
 const saved: Record<string, string | undefined> = {};
 let root: string;
@@ -356,6 +357,7 @@ function harness(opts: {
       },
       branchHead: (branch) => asSha(git(fx.repoDir, ["rev-parse", `origin/${branch}`]).trim()),
       commitsBehind: () => 0,
+      titleConvention: () => FREE_TITLES,
     },
     cycle: {
       issueBody: () => null,

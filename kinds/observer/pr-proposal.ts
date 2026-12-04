@@ -100,6 +100,7 @@ export async function proposeByPr(opts: {
   slot: number;
   branch: string;
   title: string;
+  commitSubject: string;
   body: string;
   runtimeRoot: string;
   evidence: string;
@@ -175,7 +176,7 @@ export async function proposeByPr(opts: {
 
     git(["reset", "--quiet", "--soft", base], tree);
     if (seeded.length > 0) git(["reset", "--quiet", "--", ...seeded], tree);
-    git(["commit", "--quiet", "--no-verify", "-m", `Phoebe: ${opts.title}`], tree);
+    git(["commit", "--quiet", "--no-verify", "-m", opts.commitSubject], tree);
     ctx.origin.fetch();
     const expected = originSha(repoDir, opts.branch) ?? "";
     git(

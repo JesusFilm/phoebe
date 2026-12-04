@@ -10,6 +10,7 @@ import type { SentryEvent, SentryGroup, SentrySource } from "./adapter.ts";
 import sentryKind, { createSentryKind, SENTRY_PROMPT_FILE, type SentryUnit } from "./index.ts";
 import { resolveSentryOptions } from "./options.ts";
 import { parseMarker, renderMarker } from "./watermark.ts";
+import { FREE_TITLES } from "../../src/pr-title.ts";
 
 function config(overrides: Partial<PhoebeUserConfig> = {}) {
   return resolveConfig({
@@ -82,6 +83,7 @@ function ctxWith(github: GitHubStubOverrides, extra: Partial<WorkKindCtx> = {}):
         throw new Error("unused");
       },
       commitsBehind: () => 0,
+      titleConvention: () => FREE_TITLES,
     },
     cycle: {
       issueBody: () => null,

@@ -10,6 +10,7 @@ import {
   createGitHubClient,
   type FeatureIntegrationPr,
   type GitHubClient,
+  type OwnOpenPr,
   type QuarantinedUnit,
   type StackedPhoebePr,
   type UnitTarget,
@@ -119,6 +120,16 @@ import {
 } from "./orchestrator.ts";
 import { featureBranch, resolveFeature, type Feature } from "./feature-branch.ts";
 import {
+  cachedTitleConvention,
+  commitlintTitle,
+  dependencyGroupOf,
+  intentFromTitle,
+  prTitle,
+  retitleFor,
+  titleProblems,
+  type TitleConvention,
+} from "./pr-title.ts";
+import {
   memberIssueNumber,
   membersToMark,
   withClosesSection,
@@ -172,6 +183,7 @@ type CredentialArm = "pat" | "app";
 
 const CHILD_PROCESS_TIMEOUT_MS = 120_000;
 const SHELL_COMMAND_TIMEOUT_MS = 600_000;
+const MERGED_TITLE_SAMPLE = 20;
 
 type CleanMergeOutcome = "pushed" | "conflicted" | "failed";
 
@@ -417,6 +429,12 @@ export function createEngine(options: EngineOptions): Engine {
   const hub =
     options.originHub ??
     createOriginHub(config, inContainer, git, { warn: (line) => log.warn(line) });
+
+  const titleConvention: () => TitleConvention = cachedTitleConvention({
+    head: () => hub.branchHead(asBranchRef(config.defaultBranch)),
+    files: () => hub.filesAt(`origin/${config.defaultBranch}`),
+    recentTitles: () => github.recentMergedPrTitles(MERGED_TITLE_SAMPLE),
+  });
 
   type UnitScope = {
     ref: UnitRef;
@@ -754,6 +772,108 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
+  function sweepPrTitles(): void {
+    if (!scope.prs) return;
+    const convention = titleConvention();
+    if (convention.style === "free") return;
+    let prs: OwnOpenPr[];
+    try {
+      prs = github.listOwnOpenPrs();
+    } catch (error) {
+      log.fail(
+        `Could not list Phoebe's open PRs for the title sweep — ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+      return;
+    }
+    for (const pr of prs) {
+      if (targetInFlight({ objectType: "pr", id: pr.number })) continue;
+      const title = retitleFor(convention, pr, config.branchPrefix);
+      if (title === null) continue;
+      try {
+        github.retitlePr(pr.number, title);
+        log.say(
+          `Retitled PR #${pr.number} from "${pr.title}" to "${title}", the title rule in ` +
+            `${convention.sources.join(", ")}.`,
+        );
+      } catch (error) {
+        log.fail(
+          `Could not retitle PR #${pr.number} — ` +
+            `${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  }
+
+  function titlePasses(convention: TitleConvention, worktreeDir: string, title: string): boolean {
+    const verdict = commitlintTitle(
+      convention,
+      worktreeDir,
+      title,
+      buildInstallCommandEnv(env, Object.values(config.providerEnv), pipelineDeclaredEnv),
+    );
+    return verdict === null ? titleProblems(convention, title).length === 0 : verdict.ok;
+  }
+
+  function issuePrTitle(opts: {
+    convention: TitleConvention;
+    issueNumber: number;
+    issueTitle: string;
+    worktreeDir: string;
+    dependencyGroup: string | null;
+    echo: (line: string) => void;
+  }): string {
+    const title = prTitle(
+      opts.convention,
+      intentFromTitle(opts.issueTitle, { dependencyGroup: opts.dependencyGroup }),
+      `Phoebe: ${opts.issueTitle} (#${opts.issueNumber})`,
+    );
+    if (
+      opts.convention.style === "conventional" &&
+      !titlePasses(opts.convention, opts.worktreeDir, title)
+    ) {
+      opts.echo(
+        `The PR title "${title}" breaks the title rule in ` +
+          `${opts.convention.sources.join(", ")}; opening the PR with it anyway.`,
+      );
+    }
+    return title;
+  }
+
+  function conformPrTitle(opts: {
+    convention: TitleConvention;
+    prNumber: PrNumber;
+    worktreeDir: string;
+    dependencyGroup: string | null;
+    echo: (line: string) => void;
+  }): void {
+    const { convention } = opts;
+    if (convention.style === "free") return;
+    try {
+      const current = github.prTitle(opts.prNumber);
+      if (titlePasses(convention, opts.worktreeDir, current)) return;
+      const next = prTitle(
+        convention,
+        intentFromTitle(current, { dependencyGroup: opts.dependencyGroup }),
+        current,
+      );
+      if (next === current || !titlePasses(convention, opts.worktreeDir, next)) {
+        opts.echo(
+          `PR #${opts.prNumber}'s title "${current}" breaks the title rule in ` +
+            `${convention.sources.join(", ")}, and no rewrite passes it; leaving it.`,
+        );
+        return;
+      }
+      github.retitlePr(opts.prNumber, next);
+      opts.echo(`Retitled PR #${opts.prNumber} from "${current}" to "${next}".`);
+    } catch (error) {
+      opts.echo(
+        `Could not check PR #${opts.prNumber}'s title — ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
   function sweepFeatureCloses(): void {
     if (!scope.issues) return;
     let integrationPrs: FeatureIntegrationPr[];
@@ -1042,7 +1162,10 @@ export function createEngine(options: EngineOptions): Engine {
     const template = loadPromptTemplate(opts.promptFile);
     const prompt = renderPrompt(
       template,
-      { ...buildDefaultPromptArgs(config), ...opts.promptArgs },
+      {
+        ...buildDefaultPromptArgs(config, titleConvention()),
+        ...opts.promptArgs,
+      },
       promptShell(opts.worktreeDir, env, Object.values(config.providerEnv), pipelineDeclaredEnv),
     );
     const agentEnv = buildAgentEnv({
@@ -1326,6 +1449,9 @@ export function createEngine(options: EngineOptions): Engine {
       });
 
       const newCommitCount = scope.hub.commitCount(worktreeDir, `${startRef}..HEAD`);
+      const convention = titleConvention();
+      const dependencyGroup =
+        opts.prBodyTrailer === undefined ? null : dependencyGroupOf(opts.prBodyTrailer);
 
       if (newCommitCount > 0) {
         if (config.creditIssueAuthor) {
@@ -1334,7 +1460,14 @@ export function createEngine(options: EngineOptions): Engine {
         scope.hub.pushBranchWithLease(worktreeDir, agentBranch);
         const existingPr = github.findIssuePr(issueNumber);
         if (existingPr === null) {
-          const prTitle = `Phoebe: ${issueTitle} (#${issueNumber})`;
+          const title = issuePrTitle({
+            convention,
+            issueNumber,
+            issueTitle,
+            worktreeDir,
+            dependencyGroup,
+            echo: scope.echo,
+          });
           const prBody = buildInitialPrBody({
             issueNumber,
             commitCount: newCommitCount,
@@ -1344,12 +1477,19 @@ export function createEngine(options: EngineOptions): Engine {
           github.createPr({
             head: agentBranch,
             base: intendedPrBase,
-            title: prTitle,
+            title,
             body: prBody,
           });
         } else {
           log.say(`PR #${existingPr} already exists for ${agentBranch} — posting follow-up note.`);
           github.postPrComment(existingPr, followUpPrComment(issueNumber, newCommitCount));
+          conformPrTitle({
+            convention,
+            prNumber: existingPr,
+            worktreeDir,
+            dependencyGroup,
+            echo: scope.echo,
+          });
         }
         if (stackedOn) {
           ensureNativeStack({
@@ -1361,6 +1501,15 @@ export function createEngine(options: EngineOptions): Engine {
         }
       } else {
         log.say("No commits — skipping PR creation.");
+        if (openPr !== null) {
+          conformPrTitle({
+            convention,
+            prNumber: openPr,
+            worktreeDir,
+            dependencyGroup,
+            echo: scope.echo,
+          });
+        }
       }
     } finally {
       releaseWorktree(worktreeDir, scope);
@@ -1819,6 +1968,7 @@ export function createEngine(options: EngineOptions): Engine {
     inFlight: refsInFlight,
     quarantined: quarantinedRefs,
     ...(manualRuns !== null ? { takeManualRun: (kind: string) => manualRuns.take(kind) } : {}),
+    titleConvention,
   });
 
   function kindReported(kind: string, fallback: string, produce: () => string | undefined): string {
@@ -2001,6 +2151,7 @@ export function createEngine(options: EngineOptions): Engine {
         sweepQuarantine("content-advanced");
         sweepStaleNativeStacks();
         sweepFeatureCloses();
+        sweepPrTitles();
       }
 
       const held = spendHold?.current() ?? null;

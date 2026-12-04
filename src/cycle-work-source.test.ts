@@ -100,6 +100,7 @@ function noopOriginHub(): OriginHub {
     pushBranchWithLease: () => {},
     appendTrailerToCommits: () => "nothing" as const,
     withOutput: () => noopOriginHub(),
+    filesAt: () => ({ list: () => [], read: () => null }),
   };
 }
 

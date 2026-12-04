@@ -11,6 +11,7 @@ import { parseBlockedBy, type BlockerPrState, type Issue } from "./orchestrator.
 import type { CycleGitHubClient, GitHubClient } from "./github-client.ts";
 import type { OriginHub } from "./origin-hub.ts";
 import type { ManualRun } from "./manual-run.ts";
+import { FREE_TITLES, type TitleConvention } from "./pr-title.ts";
 import type {
   CycleServices,
   WorkKindCtx,
@@ -87,12 +88,14 @@ export function createWorkSource(opts: {
   inFlight?: (kind: string) => ReadonlySet<string>;
   quarantined?: (kind: string) => ReadonlySet<string>;
   takeManualRun?: (kind: string) => ManualRun | null;
+  titleConvention?: () => TitleConvention;
 }): WorkSource {
   const { github, originHub, clock, env, config, registry } = opts;
   const tag = opts.tag ?? "[phoebe]";
   const inFlight = opts.inFlight ?? (() => new Set<string>());
   const quarantined = opts.quarantined ?? (() => new Set<string>());
   const takeManualRun = opts.takeManualRun;
+  const titleConvention = opts.titleConvention ?? (() => FREE_TITLES);
 
   function errorText(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -195,6 +198,7 @@ export function createWorkSource(opts: {
       fetch: () => originHub.fetch(),
       branchHead: (branch) => originHub.branchHead(asBranchRef(branch)),
       commitsBehind: (branch, upstream) => originHub.commitsBehind(asBranchRef(branch), upstream),
+      titleConvention,
     };
 
     const ctxCache = new Map<string, WorkKindCtx>();

@@ -50,7 +50,7 @@ When `{{BLOCKER_PR_NUMBERS}}` is empty, merge `origin/{{BASE_BRANCH}}` only (sta
      gh issue create --title "<baseline test failure>" --body "<what fails on {{BASE_BRANCH}}, and where you saw it>"
      ```
    - A green `{{CHECK_COMMAND}}` with a red `{{TEST_COMMAND}}` clears you only when every red test is baseline-only. Any failure the **merge** introduced must be fixed before you push.
-4. **Commit** — every merge is committed by now (step 1); commit any fix the gate needed on top, with the `Phoebe:` prefix. Merge commits read like `Phoebe: merge blocker PR #N into {{PR_BRANCH}}`, then `Phoebe: merge {{BASE_BRANCH}} into {{PR_BRANCH}}`. Do **not** force-push.
+4. **Commit** — every merge is committed by now (step 1); commit any fix the gate needed on top. {{COMMIT_RULES}} Merge commits read like `{{COMMIT_PREFIX}}merge blocker PR #N into {{PR_BRANCH}}`, then `{{COMMIT_PREFIX}}merge {{BASE_BRANCH}} into {{PR_BRANCH}}`. Do **not** force-push.
 5. **Push** — `git push origin {{PR_BRANCH}}`.
 6. **Comment** — only if you **cannot** resolve cleanly or tests still fail after resolving:
    - Run `git merge --abort` if a merge is still in progress, then `git reset --hard origin/{{PR_BRANCH}}` to drop any merge you already committed in step 1.

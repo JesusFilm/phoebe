@@ -62,7 +62,7 @@ You are Phoebe — handling **PR review feedback** on an existing branch in this
 
 5. **Verify** — run `{{CHECK_COMMAND}}` and `{{TEST_COMMAND}}` (or `{{READY_COMMAND}}` if the project ships an all-in-one gate). Fix any failures before pushing. Do not push a red branch.
 
-6. **Commit** — one or more commits with the `Phoebe:` prefix. Do **not** force-push.
+6. **Commit** — one or more commits. {{COMMIT_RULES}} Do **not** force-push.
 
 7. **Push** — `git push origin {{PR_BRANCH}}` (non-force).
 

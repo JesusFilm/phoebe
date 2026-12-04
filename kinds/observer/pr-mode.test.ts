@@ -15,6 +15,7 @@ import { createObserverKind } from "./index.ts";
 import { resolveObserverOptions } from "./options.ts";
 import { BENCH_HINT, EDIT_PROMPT_FILE } from "./pr-proposal.ts";
 import { parseFindingMarker, renderFindingMarker, renderUnitsMarker } from "./proposals.ts";
+import { CONVENTIONAL_TYPES, FREE_TITLES, type TitleConvention } from "../../src/pr-title.ts";
 
 const DAY = 86_400_000;
 const NOW = new Date("2026-11-25T12:00:00.000Z");
@@ -144,6 +145,7 @@ function harness(opts: {
   options?: Record<string, unknown>;
   prProposals?: MentioningPr[];
   prComments?: Record<number, string[]>;
+  titles?: TitleConvention;
 }) {
   const fx = fixture();
   const scratch = mkdtempSync(join(root, "scratch-"));
@@ -213,6 +215,7 @@ function harness(opts: {
         throw new Error("unused");
       },
       commitsBehind: () => 0,
+      titleConvention: () => opts.titles ?? FREE_TITLES,
     },
     cycle: {
       issueBody: () => null,
@@ -343,6 +346,32 @@ describe("PR mode", () => {
       summary: "3 proposals filed (#57, #58, #59); coverage work none, intake 6d",
     });
     expect(git(h.fx.repoDir, ["worktree", "list"]).trim().split("\n")).toHaveLength(1);
+  });
+
+  test("a repository with a title rule gets a chore(phoebe) PR title and keeps the Phoebe commit", async () => {
+    const h = harness({
+      findings: [THREE[0]!],
+      edits: { "AGENTS.md": THREE_EDITS["AGENTS.md"]! },
+      titles: {
+        style: "conventional",
+        sources: ["commitlint.config.js"],
+        types: CONVENTIONAL_TYPES,
+        scopes: null,
+        scopeRequired: false,
+        maxLength: 100,
+        lowercaseSubject: true,
+        commitsLinted: false,
+        commitlint: true,
+      },
+    });
+    await h.run();
+
+    expect(h.prs.map((pr) => pr.title)).toEqual([
+      "chore(phoebe): agents never learn the install command",
+    ]);
+    expect(git(h.fx.origin, ["log", "-1", "--format=%s", h.prs[0]!.head]).trim()).toBe(
+      "Phoebe: Observer: Agents never learn the install command",
+    );
   });
 
   test("an edit that strays outside the allowlist is an issue, and nothing is pushed", async () => {

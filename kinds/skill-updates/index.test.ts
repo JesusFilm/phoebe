@@ -27,6 +27,7 @@ import skillUpdatesKind, {
 import { resolveSkillUpdatesOptions } from "./options.ts";
 import { parseMarker, type SourcePr } from "./plan.ts";
 import type { SkillPrs } from "./prs.ts";
+import { CONVENTIONAL_TYPES, FREE_TITLES, type TitleConvention } from "../../src/pr-title.ts";
 
 const DAY = 86_400_000;
 const SOURCE = "acme/skills";
@@ -254,7 +255,11 @@ type Harness = {
   cycle(): Promise<SkillUnit[]>;
 };
 
-function harness(fx: Fixture, block: Record<string, unknown> = {}): Harness {
+function harness(
+  fx: Fixture,
+  block: Record<string, unknown> = {},
+  titles: TitleConvention = FREE_TITLES,
+): Harness {
   const github = fakeGitHub();
   const logged: string[] = [];
   const clock = { now: new Date("2026-11-17T00:00:00Z") };
@@ -281,6 +286,7 @@ function harness(fx: Fixture, block: Record<string, unknown> = {}): Harness {
           throw new Error("unused");
         },
         commitsBehind: () => 0,
+        titleConvention: () => titles,
       },
       cycle: {
         issueBody: () => null,
@@ -346,6 +352,37 @@ describe("registration", () => {
       validateWorkKindDefinition(skillUpdatesKind(baseConfig, undefined), "kinds.skill-updates"),
     ).not.toThrow();
     expect(() => skillUpdatesKind(baseConfig, { nope: 1 })).toThrow(/unknown option `nope`/);
+  });
+});
+
+describe("a repository with a title rule", () => {
+  test("gets a chore(skills) PR title, and conventional commits when CI lints them", async () => {
+    const fx = fixture();
+    fx.release(V1_4_0, "v1.4.0");
+    const h = harness(
+      fx,
+      {},
+      {
+        style: "conventional",
+        sources: ["commitlint.config.js"],
+        types: CONVENTIONAL_TYPES,
+        scopes: null,
+        scopeRequired: false,
+        maxLength: 100,
+        lowercaseSubject: true,
+        commitsLinted: true,
+        commitlint: true,
+      },
+    );
+
+    await h.cycle();
+    expect(h.github.prs.map((pr) => pr.title)).toEqual([
+      "chore(skills): update acme/skills skills to v1.4.0",
+    ]);
+    git(fx.hub, ["fetch", "--quiet", "origin"]);
+    expect(git(fx.hub, ["log", "-1", "--format=%s", `origin/${BRANCH}`]).trim()).toBe(
+      "chore(skills): update acme/skills skills to v1.4.0",
+    );
   });
 });
 

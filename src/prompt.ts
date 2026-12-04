@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { REVIEWS_FAILURE_HEADING, type PhoebeConfig } from "./config-schema.ts";
+import { FREE_TITLES, titlePromptArgs, type TitleConvention } from "./pr-title.ts";
 
 export type PromptArgs = Record<string, string>;
 
@@ -85,9 +86,15 @@ export function loadPromptTemplate(promptPath: string, runtimeRoot: string): str
  * derived once per run from the resolved config so callers can retarget the
  * toolchain by editing `phoebe.config.ts` alone. Per-callsite args
  * (`ISSUE_NUMBER`, `PR_NUMBER`, …) are merged on top by `runAgentInWorktree`.
+ * `titles` is the repository's PR title rule, which fills `PR_TITLE_RULES`,
+ * `COMMIT_RULES` and `COMMIT_PREFIX` (see `titlePromptArgs`).
  */
-export function buildDefaultPromptArgs(config: PhoebeConfig): PromptArgs {
+export function buildDefaultPromptArgs(
+  config: PhoebeConfig,
+  titles: TitleConvention = FREE_TITLES,
+): PromptArgs {
   return {
+    ...titlePromptArgs(titles),
     INSTALL_COMMAND: config.installCommand,
     CHECK_COMMAND: config.checkCommand,
     TEST_COMMAND: config.testCommand,

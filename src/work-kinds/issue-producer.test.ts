@@ -6,6 +6,7 @@ import { isLabelNotFoundError } from "../gh-error.ts";
 import { issueProducerKind, type IssueProducerUnit } from "./issue-producer.ts";
 import type { WorkKindCtx, WorkKindRunCtx } from "./definition.ts";
 import { issueBranch, type Issue } from "../orchestrator.ts";
+import { CONVENTIONAL_TYPES, FREE_TITLES, type TitleConvention } from "../pr-title.ts";
 
 const BASE_CONFIG = resolveConfig({
   repoSlug: "acme/widget",
@@ -69,6 +70,7 @@ function makeCtx(overrides: {
       fetch: () => {},
       branchHead: () => "abc".padEnd(40, "0") as ReturnType<WorkKindRunCtx["origin"]["branchHead"]>,
       commitsBehind: () => 0,
+      titleConvention: () => FREE_TITLES,
     },
     workspace: {
       mode: "worktree",
@@ -282,6 +284,7 @@ function makeSelectCtx(featureFor: (n: number) => Feature | null): WorkKindCtx {
       fetch: () => {},
       branchHead: () => "abc".padEnd(40, "0") as ReturnType<WorkKindCtx["origin"]["branchHead"]>,
       commitsBehind: () => 0,
+      titleConvention: () => FREE_TITLES,
     },
   };
 }
@@ -439,6 +442,7 @@ describe("issueProducerKind.run — feature branch and draft PR creation", () =>
     opts: {
       createFeatureBranch?: (n: number) => void;
       ensureDraftIntegrationPr?: (n: number, title: string) => void;
+      titles?: TitleConvention;
     } = {},
   ): WorkKindRunCtx {
     const { createFeatureBranch, ensureDraftIntegrationPr } = opts;
@@ -472,6 +476,7 @@ describe("issueProducerKind.run — feature branch and draft PR creation", () =>
         branchHead: () =>
           "abc".padEnd(40, "0") as ReturnType<WorkKindRunCtx["origin"]["branchHead"]>,
         commitsBehind: () => 0,
+        titleConvention: () => opts.titles ?? FREE_TITLES,
       },
       workspace: { mode: "worktree", dir: "/tmp/test-worktree", scratch: "/tmp/test-scratch" },
       signal: new AbortController().signal,
@@ -526,6 +531,30 @@ describe("issueProducerKind.run — feature branch and draft PR creation", () =>
     });
     await kind.run(unit, ctx);
     expect(calls).toEqual([{ n: 1, title: "My feature" }]);
+  });
+
+  test("a repository with a title rule gets a feat integration PR", async () => {
+    const titles: string[] = [];
+    await buildKind([]).run(
+      featureUnit(10, 1, "My feature"),
+      makeRunCtxWithFeature({
+        ensureDraftIntegrationPr: (_n, title) => {
+          titles.push(title);
+        },
+        titles: {
+          style: "conventional",
+          sources: ["AGENTS.md"],
+          types: CONVENTIONAL_TYPES,
+          scopes: null,
+          scopeRequired: false,
+          maxLength: 100,
+          lowercaseSubject: false,
+          commitsLinted: false,
+          commitlint: false,
+        },
+      }),
+    );
+    expect(titles).toEqual(["feat: my feature"]);
   });
 
   test("non-member: createFeatureBranch and ensureDraftIntegrationPr are not called", async () => {

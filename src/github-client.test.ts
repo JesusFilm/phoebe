@@ -292,6 +292,25 @@ const ARGV_CASES: ArgvCase[] = [
       g.createPr({ head: asBranchRef("phoebe/issue-1"), base: "main", title: "t", body: "b" }),
     replies: [""],
   },
+  {
+    name: "prTitle",
+    call: (g) => void g.prTitle(asPrNumber(1)),
+    replies: [JSON.stringify({ title: "t" })],
+    fields: "title",
+  },
+  { name: "retitlePr", call: (g) => g.retitlePr(asPrNumber(1), "fix: t"), replies: [""] },
+  {
+    name: "listOwnOpenPrs",
+    call: (g) => void g.listOwnOpenPrs(),
+    replies: ["[]"],
+    fields: "number,title,headRefName,body,isCrossRepository,labels",
+  },
+  {
+    name: "recentMergedPrTitles",
+    call: (g) => void g.recentMergedPrTitles(20),
+    replies: ["[]"],
+    fields: "title,headRefName,mergedAt",
+  },
 ];
 
 describe("the -R repo suffix", () => {
@@ -1806,6 +1825,80 @@ describe("the observer's PR outcome reads (#935)", () => {
       "repos/acme/widget/actions/runs?branch=phoebe%2Fissue-6&per_page=100",
       "--jq",
       "[.workflow_runs[] | {name, head_sha, conclusion, created_at}]",
+    ]);
+  });
+});
+
+describe("listOwnOpenPrs", () => {
+  function row(over: Record<string, unknown>): Record<string, unknown> {
+    return {
+      number: 1,
+      title: "Phoebe: t",
+      headRefName: "phoebe/issue-1",
+      body: null,
+      isCrossRepository: false,
+      labels: [],
+      ...over,
+    };
+  }
+
+  test("keeps Phoebe's own branches, drafts included, and drops forks and opted-out PRs", () => {
+    const { github } = clientWith([
+      JSON.stringify([
+        row({ number: 1 }),
+        row({ number: 2, headRefName: "renovate/react" }),
+        row({ number: 3, isCrossRepository: true }),
+        row({ number: 4, labels: [{ name: "ready-for-human" }] }),
+        row({ number: 5, headRefName: "phoebe/feature-9", body: "Part of #9." }),
+      ]),
+    ]);
+    expect(github.listOwnOpenPrs()).toEqual([
+      { number: 1, title: "Phoebe: t", headRefName: "phoebe/issue-1", body: "" },
+      { number: 5, title: "Phoebe: t", headRefName: "phoebe/feature-9", body: "Part of #9." },
+    ]);
+  });
+});
+
+describe("recentMergedPrTitles", () => {
+  test("orders by merge time and leaves out Phoebe's own PRs", () => {
+    const { github, calls } = clientWith([
+      JSON.stringify([
+        { title: "fix: updated last", headRefName: "fix-a", mergedAt: "2026-11-01T00:00:00Z" },
+        { title: "Phoebe: mine", headRefName: "phoebe/issue-3", mergedAt: "2026-12-02T00:00:00Z" },
+        { title: "feat: merged last", headRefName: "feat-b", mergedAt: "2026-12-01T00:00:00Z" },
+        { title: "docs: in between", headRefName: "docs-c", mergedAt: "2026-11-15T00:00:00Z" },
+      ]),
+    ]);
+    expect(github.recentMergedPrTitles(2)).toEqual(["feat: merged last", "docs: in between"]);
+    expect(calls[0]!.args).toContain("sort:updated-desc");
+  });
+
+  test("reads further back when Phoebe's own PRs fill the first page", () => {
+    const mine = Array.from({ length: 100 }, (_, i) => ({
+      title: `Phoebe: ${i}`,
+      headRefName: `phoebe/issue-${i}`,
+      mergedAt: "2026-12-02T00:00:00Z",
+    }));
+    const theirs = { title: "fix: older", headRefName: "fix-a", mergedAt: "2026-10-01T00:00:00Z" };
+    const { github, calls } = clientWith([JSON.stringify(mine), JSON.stringify([...mine, theirs])]);
+    expect(github.recentMergedPrTitles(20)).toEqual(["fix: older"]);
+    expect(calls.map((call) => call.args[call.args.indexOf("--limit") + 1])).toEqual([
+      "100",
+      "1000",
+    ]);
+  });
+});
+
+describe("retitlePr", () => {
+  test("edits the title and nothing else", () => {
+    const { github, calls } = clientWith([""]);
+    github.retitlePr(asPrNumber(7), "fix(deps): bump tar");
+    expect(calls[0]!.args.slice(0, -2)).toEqual([
+      "pr",
+      "edit",
+      "7",
+      "--title",
+      "fix(deps): bump tar",
     ]);
   });
 });

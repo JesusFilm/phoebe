@@ -1,3 +1,9 @@
+import {
+  commitSubject,
+  prTitle,
+  type TitleConvention,
+  type TitleIntent,
+} from "../../src/pr-title.ts";
 import type { FlaggedUnit } from "./evidence.ts";
 import { ALLOWLIST_TEXT } from "./edit.ts";
 import { CATEGORY_TEXT, type Finding, type Omission } from "./findings.ts";
@@ -41,6 +47,20 @@ export function evidenceLine(unit: FlaggedUnit): string {
 
 export function renderTitle(finding: Finding): string {
   return `Observer: ${finding.title}`;
+}
+
+function proposalIntent(finding: Finding): TitleIntent {
+  return { type: "chore", scope: "phoebe", subject: finding.title };
+}
+
+/** A PR proposal's title: {@link renderTitle}, or the repository's own form when it has one. */
+export function renderPrTitle(convention: TitleConvention, finding: Finding): string {
+  return prTitle(convention, proposalIntent(finding), renderTitle(finding));
+}
+
+/** The subject of a PR proposal's one commit: `Phoebe: Observer: …` unless CI lints commits. */
+export function renderCommitSubject(convention: TitleConvention, finding: Finding): string {
+  return commitSubject(convention, proposalIntent(finding), `Phoebe: ${renderTitle(finding)}`);
 }
 
 /**

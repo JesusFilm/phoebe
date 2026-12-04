@@ -42,6 +42,7 @@ const MERGEABLE_RETRY_COUNT = 3;
 const TRANSIENT_RETRY_SCHEDULE_MS = [2_000, 8_000];
 const OBSERVED_PRS_PER_QUERY = 10;
 const BRANCH_PRS_PER_QUERY = 50;
+const MERGED_TITLE_POOLS = [100, 1000];
 
 function chunksOf<T>(items: readonly T[], size: number): T[][] {
   const chunks: T[][] = [];
@@ -64,6 +65,18 @@ export type OpenPhoebePr = {
   number: PrNumber;
   headRefName: BranchRef;
   authorLogin: string | null;
+};
+
+/**
+ * One of Phoebe's own open PRs, whatever `prScope` says: its head is on
+ * `branchPrefix`, it is not from a fork, and it lacks `prOptOutLabel`. The
+ * title sweep reads these.
+ */
+export type OwnOpenPr = {
+  number: PrNumber;
+  title: string;
+  headRefName: BranchRef;
+  body: string;
 };
 
 /**
@@ -384,6 +397,19 @@ export type GitHubClient = {
 
   /** Replace a PR's body wholesale (`gh pr edit --body-file -`). */
   updatePrBody(prNumber: PrNumber, body: string): void;
+  /** A PR's title, read fresh. */
+  prTitle(prNumber: PrNumber): string;
+  /** Replace a PR's title (`gh pr edit --title`), leaving everything else alone. */
+  retitlePr(prNumber: PrNumber, title: string): void;
+  /** Phoebe's own open PRs, drafts included, read from up to 1000 open PRs. */
+  listOwnOpenPrs(): OwnOpenPr[];
+  /**
+   * The titles of the `limit` most recently merged PRs not on Phoebe's branch
+   * prefix, newest merge first, picked from the 100 merged PRs updated last,
+   * or the last 1000 when Phoebe's own PRs fill too much of the first 100. A
+   * merge updates a PR, so a long-lived PR merged today is among them.
+   */
+  recentMergedPrTitles(limit: number): string[];
   postPrComment(prNumber: PrNumber, body: string): void;
   postUnitComment(target: UnitTarget, body: string): void;
   /**
@@ -1492,6 +1518,71 @@ export function createGitHubClient({
 
     updatePrBody: (prNumber, body) => {
       ghWrite(["pr", "edit", String(prNumber), "--body-file", "-"], { input: body });
+    },
+
+    prTitle: (prNumber) =>
+      ghJson<{ title: string }>(["pr", "view", String(prNumber), "--json", "title"]).title,
+
+    retitlePr: (prNumber, title) => {
+      ghWrite(["pr", "edit", String(prNumber), "--title", title]);
+    },
+
+    listOwnOpenPrs: () => {
+      type GhOwnPr = {
+        number: number;
+        title: string;
+        headRefName: string;
+        body: string | null;
+        isCrossRepository: boolean;
+        labels: Array<{ name: string }>;
+      };
+      return ghJson<GhOwnPr[]>([
+        "pr",
+        "list",
+        "--state",
+        "open",
+        "--json",
+        "number,title,headRefName,body,isCrossRepository,labels",
+        "--limit",
+        "1000",
+      ])
+        .filter(
+          (pr) =>
+            !pr.isCrossRepository &&
+            pr.headRefName.startsWith(config.branchPrefix) &&
+            !pr.labels.some((label) => label.name === config.prOptOutLabel),
+        )
+        .map((pr) => ({
+          number: asPrNumber(pr.number),
+          title: pr.title,
+          headRefName: asBranchRef(pr.headRefName),
+          body: pr.body ?? "",
+        }));
+    },
+
+    recentMergedPrTitles: (limit) => {
+      type GhMergedPr = { title: string; headRefName: string; mergedAt: string | null };
+      let eligible: GhMergedPr[] = [];
+      for (const pool of MERGED_TITLE_POOLS) {
+        const rows = ghJson<GhMergedPr[]>([
+          "pr",
+          "list",
+          "--state",
+          "merged",
+          "--search",
+          "sort:updated-desc",
+          "--limit",
+          String(pool),
+          "--json",
+          "title,headRefName,mergedAt",
+        ]);
+        eligible = rows.filter((pr) => !pr.headRefName.startsWith(config.branchPrefix));
+        if (eligible.length >= limit || rows.length < pool) break;
+      }
+      return eligible
+        .sort((a, b) => (b.mergedAt ?? "").localeCompare(a.mergedAt ?? ""))
+        .slice(0, limit)
+        .map((pr) => pr.title);
     },
 
     postPrComment: (prNumber, body) => {

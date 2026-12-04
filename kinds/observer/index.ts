@@ -22,7 +22,9 @@ import {
   evidenceLine,
   problemParagraph,
   renderBody,
+  renderCommitSubject,
   renderFoldComment,
+  renderPrTitle,
   renderSummary,
   renderTitle,
   type EditAttemptNote,
@@ -307,13 +309,14 @@ export function createObserverKind(
         note: "",
       };
     }
-    const title = renderTitle(finding);
+    const convention = ctx.origin.titleConvention();
     const outcome = await proposeByPr({
       ctx,
       finding,
       slot,
       branch: proposalBranch(ctx.config.branchPrefix, finding.key),
-      title,
+      title: renderPrTitle(convention, finding),
+      commitSubject: renderCommitSubject(convention, finding),
       body: renderBody({ finding, units, lookback, regressionOf, as: "pr" }),
       runtimeRoot,
       evidence: units.map(evidenceLine).join("\n"),

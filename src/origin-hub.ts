@@ -25,11 +25,14 @@ import {
 import { type BranchRef, type Sha } from "./branded.ts";
 import type { PhoebeConfig } from "./config-schema.ts";
 import { leasePipeline, type WorktreeEntry } from "./worktree-lease.ts";
+import type { RepoFiles } from "./pr-title.ts";
 
 export type OriginHub = {
   fetch(): void;
   branchHead(branch: BranchRef): Sha;
   commitsBehind(branch: BranchRef, upstream: string): number;
+  /** The files of `ref` (`origin/main`, a sha) in the clone, read through git with no checkout. */
+  filesAt(ref: string): RepoFiles;
   worktreeDirFor(branch: BranchRef): string;
   addWorktreeForNew(opts: { worktreeDir: string; branch: BranchRef; baseRef: string }): void;
   addWorktreeForExisting(opts: { worktreeDir: string; branch: BranchRef }): void;
@@ -92,6 +95,9 @@ export function createOriginHub(
     commitsBehind(branch, upstream) {
       return commitCount(repo, `origin/${branch}..origin/${upstream}`, git);
     },
+    filesAt(ref) {
+      return gitTreeFiles(repo, ref, git);
+    },
     worktreeDirFor(branch) {
       return worktreeDirForBranch(worktrees, branch);
     },
@@ -136,6 +142,48 @@ export function createOriginHub(
     },
     withOutput(echo) {
       return createOriginHub(config, inContainer, withOutputPrefix(git, echo), opts);
+    },
+  };
+}
+
+type TreeEntry = { name: string; type: string };
+
+/**
+ * {@link RepoFiles} over `ref` in the clone at `repoDir`: `git ls-tree` to
+ * list, `git show` to read. A path counts as absent only when its parent
+ * tree's listing lacks it; any git failure throws, so a reader that caches
+ * what it found does not keep an empty tree from one failed read.
+ */
+export function gitTreeFiles(repoDir: string, ref: string, git: GitRunner = defaultGit): RepoFiles {
+  const listings = new Map<string, readonly TreeEntry[]>();
+  const entries = (dir: string): readonly TreeEntry[] => {
+    const known = listings.get(dir);
+    if (known !== undefined) return known;
+    const slash = dir.lastIndexOf("/");
+    const parent = slash === -1 ? "" : dir.slice(0, slash);
+    const name = dir.slice(slash + 1);
+    const present =
+      dir === "" || entries(parent).some((entry) => entry.type === "tree" && entry.name === name);
+    const found = present
+      ? git(["ls-tree", "-z", `${ref}:${dir}`], { cwd: repoDir, stdio: "pipe" })
+          .split("\0")
+          .filter((line) => line !== "")
+          .map((line) => {
+            const tab = line.indexOf("\t");
+            return { name: line.slice(tab + 1), type: line.split(" ")[1] ?? "" };
+          })
+      : [];
+    listings.set(dir, found);
+    return found;
+  };
+  return {
+    list: (dir) => entries(dir).map((entry) => entry.name),
+    read: (path) => {
+      const slash = path.lastIndexOf("/");
+      const dir = slash === -1 ? "" : path.slice(0, slash);
+      const name = path.slice(slash + 1);
+      if (!entries(dir).some((entry) => entry.type === "blob" && entry.name === name)) return null;
+      return git(["show", `${ref}:${path}`], { cwd: repoDir, stdio: "pipe" });
     },
   };
 }

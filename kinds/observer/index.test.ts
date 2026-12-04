@@ -22,6 +22,7 @@ import observerKind, {
 } from "./index.ts";
 import { resolveObserverOptions } from "./options.ts";
 import { parseFindingMarker, renderFindingMarker, renderUnitsMarker } from "./proposals.ts";
+import { FREE_TITLES } from "../../src/pr-title.ts";
 
 const DAY = 86_400_000;
 const NOW = new Date("2026-11-25T12:00:00.000Z");
@@ -105,6 +106,7 @@ function baseCtx(github: GitHubStubOverrides, logged: string[]): WorkKindCtx {
         throw new Error("unused");
       },
       commitsBehind: () => 0,
+      titleConvention: () => FREE_TITLES,
     },
     cycle: {
       issueBody: () => null,
