@@ -37,6 +37,8 @@ export type SpendHoldState = {
   current: () => SpendHold | null;
   /** Called when a hold lets go. Returns the unsubscribe. */
   onRelease: (listener: () => void) => () => void;
+  /** Stop listening on the channel, so it no longer keeps the process alive. */
+  dispose: () => void;
 };
 
 /**
@@ -50,7 +52,7 @@ export function createSpendHoldState(
   if (typeof parent.on !== "function") return null;
   let hold: SpendHold | null = null;
   const listeners = new Set<() => void>();
-  parent.on("message", (message) => {
+  const onMessage = (message: unknown): void => {
     const parsed = parseSpendHoldMessage(message);
     if (parsed === null) return;
     if (parsed.kind === "hold") {
@@ -61,12 +63,17 @@ export function createSpendHoldState(
     hold = null;
     opts.log("Spend hold released — admitting units again.");
     for (const listener of listeners) listener();
-  });
+  };
+  parent.on("message", onMessage);
   return {
     current: () => hold,
     onRelease(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    dispose() {
+      listeners.clear();
+      parent.off?.("message", onMessage);
     },
   };
 }

@@ -60,4 +60,14 @@ describe("the spend hold state", () => {
     channel.emit("message", { type: SPEND_RELEASE });
     expect(released).toBe(1);
   });
+
+  test("leaves no listener on the channel once disposed", () => {
+    const channel = new EventEmitter();
+    const state = createSpendHoldState(channel, { log: () => {} })!;
+    expect(channel.listenerCount("message")).toBe(1);
+    state.dispose();
+    expect(channel.listenerCount("message")).toBe(0);
+    channel.emit("message", { type: SPEND_HOLD, hold: HOLD });
+    expect(state.current()).toBeNull();
+  });
 });

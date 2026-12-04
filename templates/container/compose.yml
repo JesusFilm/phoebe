@@ -8,8 +8,9 @@
 #
 #   phoebe start         # bring the container up detached
 #   phoebe stop          # SIGTERM → the engine drains, finishing its current
-#                        # work unit and starting no new one (grace: 1h, matching
-#                        # DEFAULT_DRAIN_TIMEOUT_MS — not Compose's 10s default)
+#                        # work unit and starting no new one (grace: 1h, 5 min
+#                        # above DEFAULT_DRAIN_TIMEOUT_MS — not Compose's 10s
+#                        # default)
 #   phoebe start --build # rebuild the image then start (when toolchain changes)
 #
 # Follow logs with raw compose (the wrappers cover start/stop, not log tailing):
@@ -43,9 +44,11 @@ services:
         PHOEBE_INSTALL_COMMAND: "{{INSTALL_COMMAND}}"
     image: phoebe-runtime:latest
     restart: unless-stopped
-    # Match bootstrap/supervise-fleet.ts DEFAULT_DRAIN_TIMEOUT_MS (1h). A work
-    # unit may run up to the per-unit timeout (45 min by default); without this,
-    # Compose's 10s default SIGKILLs mid-drain.
+    # 5 min above bootstrap/supervise-fleet.ts DEFAULT_DRAIN_TIMEOUT_MS (55 min),
+    # so boot SIGKILLs a child that will not drain and winds down before Docker
+    # SIGKILLs the container. A work unit may run up to the per-unit timeout
+    # (45 min by default); without this, Compose's 10s default SIGKILLs
+    # mid-drain.
     stop_grace_period: 1h
     # No memory limit is set here, and none is required. If you set one and run
     # the dependency kinds with their Renovate source, keep it at 4 GiB or more

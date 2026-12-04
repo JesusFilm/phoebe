@@ -3,7 +3,7 @@ import { DEFAULT_DRAIN_TIMEOUT_MS } from "../bootstrap/supervise-fleet.ts";
 import {
   buildComposeArgv,
   COMPOSE_REL_PATH,
-  DRAIN_TIMEOUT_SEC,
+  STOP_GRACE_SEC,
   dockerOnPath,
   findPhoebeService,
   formatResolveFailure,
@@ -17,9 +17,9 @@ import {
   type DeploymentCompose,
 } from "./deployment-compose.ts";
 
-describe("DRAIN_TIMEOUT_SEC", () => {
-  test("matches the fleet supervisor drain timeout", () => {
-    expect(DRAIN_TIMEOUT_SEC * 1000).toBe(DEFAULT_DRAIN_TIMEOUT_MS);
+describe("STOP_GRACE_SEC", () => {
+  test("sits 5 min above the fleet supervisor drain timeout, so boot escalates first", () => {
+    expect(STOP_GRACE_SEC * 1000 - DEFAULT_DRAIN_TIMEOUT_MS).toBe(5 * 60_000);
   });
 });
 

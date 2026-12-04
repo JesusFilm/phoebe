@@ -1,45 +1,32 @@
 {
-  "problems": [
-    {
-      "name": "renovate",
-      "level": 40,
-      "logContext": "8b777e7e-89bd-4d65-a4b8-dc2eddcbdb70",
-      "err": {
-        "code": "MODULE_NOT_FOUND",
-        "requireStack": ["/tmp/renovate-rec/lib/node_modules/renovate/dist/expose.js"],
-        "message": "Cannot find module 're2'\nRequire stack:\n- /tmp/renovate-rec/lib/node_modules/renovate/dist/expose.js",
-        "stack": "Error: Cannot find module 're2'\nRequire stack:\n- /tmp/renovate-rec/lib/node_modules/renovate/dist/expose.js\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1603:15)\n    at wrapResolveFilename (node:internal/modules/cjs/loader:1145:27)\n    at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1169:10)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1196:12)\n    at Module._load (node:internal/modules/cjs/loader:1370:5)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.require (node:internal/modules/cjs/loader:1713:12)\n    at require (node:internal/modules/helpers:318:16)\n    at re2 (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/expose.ts:12:10)\n    at file:///tmp/renovate-rec/lib/node_modules/renovate/lib/util/regex.ts:23:17"
-      },
-      "msg": "RE2 not usable, falling back to RegExp"
-    }
-  ],
+  "problems": [],
   "repositories": {
     "local": {
       "problems": [
         {
           "name": "renovate",
           "level": 40,
-          "logContext": "8b777e7e-89bd-4d65-a4b8-dc2eddcbdb70",
+          "logContext": "aef4574d-269c-45c8-9518-5eab2ae29650",
           "err": {
             "message": "The platform you're using (local) does not support local presets.",
-            "stack": "Error: The platform you're using (local) does not support local presets.\n    at getPreset (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/config/presets/local/index.ts:54:11)\n    at searchDefaultOnboardingPreset (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/config.ts:88:9)\n    at getOnboardingConfig (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/config.ts:22:23)\n    at checkOnboardingBranch (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/index.ts:105:30)\n    at getRepoConfig (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/init/config.ts:13:12)\n    at initRepo (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/init/index.ts:58:12)\n    at instrument.attributes (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/index.ts:87:18)\n    at renovateRepository (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/index.ts:62:39)\n    at instrument.attributes (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/global/index.ts:241:13)\n    at start (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/global/index.ts:222:7)\n    at file:///tmp/renovate-rec/lib/node_modules/renovate/lib/renovate.ts:29:22"
+            "stack": "Error: The platform you're using (local) does not support local presets.\n    at getPreset (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/config/presets/local/index.ts:54:11)\n    at searchDefaultOnboardingPreset (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/config.ts:88:9)\n    at getOnboardingConfig (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/config.ts:22:23)\n    at checkOnboardingBranch (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/index.ts:105:30)\n    at getRepoConfig (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/init/config.ts:13:12)\n    at initRepo (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/init/index.ts:58:12)\n    at instrument.attributes (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/index.ts:87:18)\n    at renovateRepository (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/index.ts:62:39)\n    at instrument.attributes (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/global/index.ts:241:13)\n    at start (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/global/index.ts:222:7)\n    at file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/renovate.ts:29:22"
           },
           "msg": "Unknown error fetching default owner preset"
         },
         {
           "name": "renovate",
           "level": 40,
-          "logContext": "8b777e7e-89bd-4d65-a4b8-dc2eddcbdb70",
+          "logContext": "aef4574d-269c-45c8-9518-5eab2ae29650",
           "err": {
             "message": "The platform you're using (local) does not support local presets.",
-            "stack": "Error: The platform you're using (local) does not support local presets.\n    at getPreset (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/config/presets/local/index.ts:54:11)\n    at searchDefaultOnboardingPreset (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/config.ts:88:9)\n    at getOnboardingConfig (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/config.ts:22:23)\n    at getOnboardingConfigContents (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/config.ts:114:28)\n    at createOnboardingBranch (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/create.ts:15:20)\n    at checkOnboardingBranch (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/index.ts:120:20)\n    at getRepoConfig (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/init/config.ts:13:12)\n    at initRepo (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/init/index.ts:58:12)\n    at instrument.attributes (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/index.ts:87:18)\n    at renovateRepository (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/repository/index.ts:62:39)\n    at instrument.attributes (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/global/index.ts:241:13)\n    at start (file:///tmp/renovate-rec/lib/node_modules/renovate/lib/workers/global/index.ts:222:7)\n    at file:///tmp/renovate-rec/lib/node_modules/renovate/lib/renovate.ts:29:22"
+            "stack": "Error: The platform you're using (local) does not support local presets.\n    at getPreset (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/config/presets/local/index.ts:54:11)\n    at searchDefaultOnboardingPreset (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/config.ts:88:9)\n    at getOnboardingConfig (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/config.ts:22:23)\n    at getOnboardingConfigContents (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/config.ts:114:28)\n    at createOnboardingBranch (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/create.ts:15:20)\n    at checkOnboardingBranch (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/onboarding/branch/index.ts:120:20)\n    at getRepoConfig (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/init/config.ts:13:12)\n    at initRepo (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/init/index.ts:58:12)\n    at instrument.attributes (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/index.ts:87:18)\n    at renovateRepository (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/repository/index.ts:62:39)\n    at instrument.attributes (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/global/index.ts:241:13)\n    at start (file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/workers/global/index.ts:222:7)\n    at file:///tmp/ren-1052-dYdb/prefix/lib/node_modules/renovate/lib/renovate.ts:29:22"
           },
           "msg": "Unknown error fetching default owner preset"
         },
         {
           "name": "renovate",
           "level": 40,
-          "logContext": "8b777e7e-89bd-4d65-a4b8-dc2eddcbdb70",
+          "logContext": "aef4574d-269c-45c8-9518-5eab2ae29650",
           "githubDeps": ["actions/checkout"],
           "msg": "GitHub token is required for some dependencies"
         }
@@ -63,7 +50,7 @@
                     "newVersion": "1.0.229",
                     "newValue": "1.0.150",
                     "releaseTimestamp": "2026-07-18T23:05:13.000Z",
-                    "newVersionAgeInDays": 130,
+                    "newVersionAgeInDays": 138,
                     "newMajor": 1,
                     "newMinor": 0,
                     "newPatch": 229,
@@ -83,7 +70,7 @@
                 "mostRecentTimestamp": "2026-07-18T23:05:13.000Z",
                 "currentVersion": "1.0.150",
                 "currentVersionTimestamp": "2022-12-12T00:25:28.000Z",
-                "currentVersionAgeInDays": 1445,
+                "currentVersionAgeInDays": 1453,
                 "isSingleVersion": true,
                 "fixedVersion": "1.0.150"
               }
@@ -118,11 +105,11 @@
                   },
                   {
                     "bucket": "major",
-                    "newVersion": "26.13.1",
-                    "newValue": "26.13.1-bookworm-slim",
+                    "newVersion": "26.14.0",
+                    "newValue": "26.14.0-bookworm-slim",
                     "newMajor": 26,
-                    "newMinor": 13,
-                    "newPatch": 1,
+                    "newMinor": 14,
+                    "newPatch": 0,
                     "updateType": "major",
                     "isBreaking": true,
                     "branchName": "renovate/node-26.x"
@@ -205,7 +192,7 @@
                     "downloadUrl": "https://registry.npmjs.org/react/-/react-18.3.1.tgz",
                     "newDigest": "sha512-wS+hAgJShR0KhEvPJArfuPVN1+Hz1t0Y6n5jLrGQbkb4urgPE/0Rve+1kMB1v/oWgHgm4WIcV+i7F2pTVj+2iQ==",
                     "releaseTimestamp": "2024-04-26T16:42:26.496Z",
-                    "newVersionAgeInDays": 943,
+                    "newVersionAgeInDays": 952,
                     "newMajor": 18,
                     "newMinor": 3,
                     "newPatch": 1,
@@ -222,7 +209,7 @@
                     "downloadUrl": "https://registry.npmjs.org/react/-/react-19.3.1.tgz",
                     "newDigest": "sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw==",
                     "releaseTimestamp": "2026-10-14T16:47:15.290Z",
-                    "newVersionAgeInDays": 42,
+                    "newVersionAgeInDays": 51,
                     "newMajor": 19,
                     "newMinor": 3,
                     "newPatch": 1,
@@ -240,7 +227,7 @@
                 "homepage": "https://react.dev/",
                 "currentVersion": "18.2.0",
                 "currentVersionTimestamp": "2022-06-14T19:46:38.369Z",
-                "currentVersionAgeInDays": 1625,
+                "currentVersionAgeInDays": 1634,
                 "isSingleVersion": true,
                 "fixedVersion": "18.2.0"
               },
@@ -260,7 +247,7 @@
                 "mostRecentTimestamp": "2026-04-01T21:01:20.458Z",
                 "currentVersion": "4.18.1",
                 "currentVersionTimestamp": "2026-04-01T21:01:20.458Z",
-                "currentVersionAgeInDays": 238
+                "currentVersionAgeInDays": 247
               },
               {
                 "depType": "devDependencies",
@@ -278,7 +265,7 @@
                     "downloadUrl": "https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz",
                     "newDigest": "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==",
                     "releaseTimestamp": "2025-09-30T21:19:38.784Z",
-                    "newVersionAgeInDays": 421,
+                    "newVersionAgeInDays": 430,
                     "newMajor": 5,
                     "newMinor": 9,
                     "newPatch": 3,
@@ -295,7 +282,7 @@
                     "downloadUrl": "https://registry.npmjs.org/typescript/-/typescript-7.0.2.tgz",
                     "newDigest": "sha512-8FYau96o3NKOhbjKi/qNvG/W5jhzxkbdm5sj9AbZ/5T5sWqn3hJgLfGx27sRKZWTvyzCP8dLRBTf5tBTSRVUNA==",
                     "releaseTimestamp": "2026-07-08T15:55:18.431Z",
-                    "newVersionAgeInDays": 140,
+                    "newVersionAgeInDays": 149,
                     "newMajor": 7,
                     "newMinor": 0,
                     "newPatch": 2,
@@ -310,10 +297,9 @@
                 "sourceUrl": "https://github.com/microsoft/TypeScript",
                 "registryUrl": "https://registry.npmjs.org",
                 "homepage": "https://www.typescriptlang.org/",
-                "mostRecentTimestamp": "2026-11-25T08:26:23.126Z",
                 "currentVersion": "5.4.5",
                 "currentVersionTimestamp": "2024-04-10T14:25:19.427Z",
-                "currentVersionAgeInDays": 959,
+                "currentVersionAgeInDays": 968,
                 "isSingleVersion": true,
                 "fixedVersion": "5.4.5"
               },
@@ -333,7 +319,7 @@
                     "downloadUrl": "https://registry.npmjs.org/fsevents/-/fsevents-2.3.3.tgz",
                     "newDigest": "sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==",
                     "releaseTimestamp": "2023-08-21T16:24:22.854Z",
-                    "newVersionAgeInDays": 1192,
+                    "newVersionAgeInDays": 1201,
                     "newMajor": 2,
                     "newMinor": 3,
                     "newPatch": 3,
@@ -350,7 +336,7 @@
                 "mostRecentTimestamp": "2023-08-21T16:24:22.854Z",
                 "currentVersion": "2.3.2",
                 "currentVersionTimestamp": "2021-02-05T14:46:33.925Z",
-                "currentVersionAgeInDays": 2119,
+                "currentVersionAgeInDays": 2128,
                 "isSingleVersion": true,
                 "fixedVersion": "2.3.2"
               },
@@ -370,7 +356,7 @@
                     "downloadUrl": "https://registry.npmjs.org/react-dom/-/react-dom-19.3.1.tgz",
                     "newDigest": "sha512-Y0bARz53lhEC1NMCASs0/j+faB/zqt3R8hpvg1e8+61ZVJ4UL0UdC4cBbXfZMcIuhrfgeILTLe+ZeBCavQPtKQ==",
                     "releaseTimestamp": "2026-10-14T16:49:10.081Z",
-                    "newVersionAgeInDays": 42,
+                    "newVersionAgeInDays": 51,
                     "newMajor": 19,
                     "newMinor": 3,
                     "newPatch": 1,
@@ -389,7 +375,7 @@
                 "homepage": "https://react.dev/",
                 "currentVersion": "18.3.1",
                 "currentVersionTimestamp": "2024-04-26T16:42:49.931Z",
-                "currentVersionAgeInDays": 943,
+                "currentVersionAgeInDays": 952,
                 "isSingleVersion": false
               }
             ],
@@ -420,7 +406,7 @@
                     "newVersion": "2.34.2",
                     "newValue": "==2.34.2",
                     "releaseTimestamp": "2026-05-14T19:25:26.000Z",
-                    "newVersionAgeInDays": 195,
+                    "newVersionAgeInDays": 204,
                     "newMajor": 2,
                     "newMinor": 34,
                     "newPatch": 2,
@@ -438,7 +424,7 @@
                 "changelogUrl": "https://github.com/psf/requests/blob/master/HISTORY.md",
                 "mostRecentTimestamp": "2026-05-14T19:25:26.000Z",
                 "currentVersionTimestamp": "2023-05-22T15:12:42.000Z",
-                "currentVersionAgeInDays": 1283,
+                "currentVersionAgeInDays": 1292,
                 "isSingleVersion": true,
                 "fixedVersion": "2.31.0"
               }
