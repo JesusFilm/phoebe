@@ -220,8 +220,16 @@ export function channelTitle(what: string, status: ChannelStatus): string {
     ...(status.active
       ? [status.units.length === 0 ? "Working" : `Working on ${status.units.join(", ")}`]
       : []),
-    ...status.problems.map(
-      (problem) => `${problem.level === "error" ? "Error" : "Warning"} — ${problem.text}`,
-    ),
+    ...status.problems.map(problemLine),
   ].join("\n");
+}
+
+/** One problem as text: its level, then all of what it says. */
+export function problemLine(problem: RailProblem): string {
+  return `${problem.level === "error" ? "Error" : "Warning"} — ${problem.text}`;
+}
+
+/** A problems list as the clipboard takes it: whose it is, then each problem in list order. */
+export function problemsText(name: string, problems: readonly RailProblem[]): string {
+  return [`Problems in ${name}`, ...problems.map(problemLine)].join("\n");
 }
