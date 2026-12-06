@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import type { Advisory } from "../candidate.ts";
+import { MATURITY_DEFAULTS } from "../policy.ts";
 import type { DepsDevClient, PackageVersion } from "../registry/deps-dev.ts";
 import type { OsvClient } from "../registry/osv.ts";
 import type { ListedDependency, Manifest, Row } from "../rows/row.ts";
@@ -9,7 +10,12 @@ import {
   fixTarget,
   runNativeSecuritySource,
   runNativeSource,
+  type MaturityWait,
 } from "./native.ts";
+
+const SCAN = new Date("2026-12-04T21:16:00Z");
+const WAIT: MaturityWait = { policy: MATURITY_DEFAULTS, now: SCAN };
+const WAIT_DEPS = { maturity: MATURITY_DEFAULTS, now: SCAN };
 
 function versions(...list: Array<string | [string, Partial<PackageVersion>]>): PackageVersion[] {
   return list.map((entry) => {
@@ -80,14 +86,14 @@ describe("chooseTargets", () => {
   const list = versions("1.0.0", "1.2.0", "1.3.0-rc.1", "1.2.1", "2.0.0", "2.1.0");
 
   test("the newest on the current major and the newest overall, pre-releases skipped", () => {
-    expect(chooseTargets("semver", "1.0.0", list, []).map((v) => v.version)).toEqual([
+    expect(chooseTargets("semver", "1.0.0", list, [], WAIT).map((v) => v.version)).toEqual([
       "1.2.1",
       "2.1.0",
     ]);
   });
 
   test("an advisory's fix release is a target of its own", () => {
-    expect(chooseTargets("semver", "1.0.0", list, ["1.2.0"]).map((v) => v.version)).toEqual([
+    expect(chooseTargets("semver", "1.0.0", list, ["1.2.0"], WAIT).map((v) => v.version)).toEqual([
       "1.2.0",
       "1.2.1",
       "2.1.0",
@@ -96,16 +102,67 @@ describe("chooseTargets", () => {
 
   test("a deprecated release is never proposed, and an up-to-date dependency gets nothing", () => {
     const deprecated = versions("1.0.0", ["1.1.0", { isDeprecated: true }]);
-    expect(chooseTargets("semver", "1.0.0", deprecated, [])).toEqual([]);
-    expect(chooseTargets("semver", "2.1.0", list, [])).toEqual([]);
+    expect(chooseTargets("semver", "1.0.0", deprecated, [], WAIT)).toEqual([]);
+    expect(chooseTargets("semver", "2.1.0", list, [], WAIT)).toEqual([]);
   });
 
   test("a current pre-release may move to a newer pre-release", () => {
     expect(
-      chooseTargets("semver", "1.3.0-rc.0", versions("1.3.0-rc.0", "1.3.0-rc.1"), []).map(
+      chooseTargets("semver", "1.3.0-rc.0", versions("1.3.0-rc.0", "1.3.0-rc.1"), [], WAIT).map(
         (v) => v.version,
       ),
     ).toEqual(["1.3.0-rc.1"]);
+  });
+
+  describe("a line whose newest release is still in its maturity wait", () => {
+    const at = (version: string, day: string): [string, Partial<PackageVersion>] => [
+      version,
+      { publishedAt: `2026-${day}T12:00:00Z` },
+    ];
+    const pick = (current: string, list: PackageVersion[], fixes: string[] = [], wait = WAIT) =>
+      chooseTargets("semver", current, list, fixes, wait).map((v) => v.version);
+
+    test("also proposes the newest release past the wait", () => {
+      const list = versions(at("1.0.0", "10-01"), at("1.1.0", "11-20"), at("1.2.0", "12-03"));
+      expect(pick("1.0.0", list)).toEqual(["1.1.0", "1.2.0"]);
+    });
+
+    test("does so on the newest major too, when that is a move", () => {
+      const list = versions(
+        at("1.0.0", "10-01"),
+        at("1.1.0", "11-01"),
+        at("2.0.0", "11-01"),
+        at("2.1.0", "12-03"),
+      );
+      expect(pick("1.0.0", list)).toEqual(["1.1.0", "2.0.0", "2.1.0"]);
+    });
+
+    test("the wait counts from the size of each move", () => {
+      const list = versions(at("1.0.0", "10-01"), at("1.0.1", "12-01"), at("1.1.0", "12-03"));
+      expect(pick("1.0.0", list)).toEqual(["1.0.1", "1.1.0"]);
+      const strict = { ...WAIT, policy: { ...MATURITY_DEFAULTS, patch: 7 } };
+      expect(pick("1.0.0", list, [], strict)).toEqual(["1.1.0"]);
+    });
+
+    test("still proposes an advisory's fix release on its own", () => {
+      const list = versions(
+        at("1.0.0", "10-01"),
+        at("1.1.0", "11-20"),
+        at("1.2.0", "12-02"),
+        at("1.3.0", "12-03"),
+      );
+      expect(pick("1.0.0", list, ["1.2.0"])).toEqual(["1.1.0", "1.2.0", "1.3.0"]);
+    });
+
+    test("an undated release is past the wait unless the policy holds it", () => {
+      const list = versions(at("1.0.0", "10-01"), at("1.1.0", "11-20"), [
+        "1.2.0",
+        { publishedAt: undefined },
+      ]);
+      expect(pick("1.0.0", list)).toEqual(["1.2.0"]);
+      const hold = { ...WAIT, policy: { ...MATURITY_DEFAULTS, undated: "hold" as const } };
+      expect(pick("1.0.0", list, [], hold)).toEqual(["1.1.0", "1.2.0"]);
+    });
   });
 });
 
@@ -150,6 +207,7 @@ describe("runNativeSource", () => {
     const logged: string[] = [];
     const result = await runNativeSource([{ row: r, manifest }], {
       ...c,
+      ...WAIT_DEPS,
       log: (l) => logged.push(l),
     });
     expect(result.ok).toBe(true);
@@ -179,6 +237,7 @@ describe("runNativeSource", () => {
     const logged: string[] = [];
     const result = await runNativeSource([{ row: r, manifest }], {
       ...c,
+      ...WAIT_DEPS,
       log: (l) => logged.push(l),
     });
     expect(result.ok && result.candidates.map((x) => x.package)).toEqual(["a"]);
@@ -194,7 +253,11 @@ describe("runNativeSource", () => {
       listed: [dep("a", "1.0.0"), dep("a", "1.0.0", { workspace: "web/package.json" })],
     });
     const c = clients({ a: versions("1.0.0", "1.0.1") });
-    const result = await runNativeSource([{ row: r, manifest }], { ...c, log: () => {} });
+    const result = await runNativeSource([{ row: r, manifest }], {
+      ...c,
+      ...WAIT_DEPS,
+      log: () => {},
+    });
     expect(c.asked).toEqual(["a"]);
     expect(result.ok && result.candidates.map((x) => x.workspace)).toEqual([
       "package.json",
@@ -207,14 +270,41 @@ describe("runNativeSource", () => {
     const logged: string[] = [];
     const result = await runNativeSource([{ row: r, manifest }], {
       ...clients({}),
+      ...WAIT_DEPS,
       log: (l) => logged.push(l),
     });
     expect(result).toEqual({ ok: false, problem: "no project the rows claimed could be listed" });
     expect(logged).toEqual(["pnpm row: could not list package.json (no lockfile)."]);
-    expect(await runNativeSource([], { ...clients({}), log: () => {} })).toEqual({
+    expect(await runNativeSource([], { ...clients({}), ...WAIT_DEPS, log: () => {} })).toEqual({
       ok: true,
       candidates: [],
     });
+  });
+});
+
+describe("runNativeSource with a package that releases faster than its wait (#1061)", () => {
+  test("proposes pnpm 12.24.0 next to the newest release, which is still ageing", async () => {
+    const r = row({ listed: [dep("pnpm", "12.18.0", { depType: "dev" })] });
+    const c = clients({
+      pnpm: versions(
+        ["12.18.0", { publishedAt: "2026-11-01T00:00:00Z" }],
+        ["12.23.0", { publishedAt: "2026-11-22T00:00:00Z" }],
+        ["12.24.0", { publishedAt: "2026-11-26T00:00:00Z" }],
+        ["12.25.0", { publishedAt: "2026-11-29T00:00:00Z" }],
+        ["12.25.1", { publishedAt: "2026-11-29T12:00:00Z" }],
+        ["12.26.0", { publishedAt: "2026-12-02T00:00:00Z" }],
+        ["12.27.0", { publishedAt: "2026-12-04T00:00:00Z" }],
+      ),
+    });
+    const result = await runNativeSource([{ row: r, manifest }], {
+      ...c,
+      ...WAIT_DEPS,
+      log: () => {},
+    });
+    expect(result.ok && result.candidates.map((x) => [x.target, x.publishedAt])).toEqual([
+      ["12.24.0", "2026-11-26T00:00:00Z"],
+      ["12.27.0", "2026-12-04T00:00:00Z"],
+    ]);
   });
 });
 

@@ -45,7 +45,11 @@ export function createDependencyUpdatesKind(
         `"${config.readyLabel}"; a pipeline running \`issues\` would take the ticket for its own.`,
     );
   }
-  const createSources = deps.createSources ?? realSources(sharedClients(), runNativeSource);
+  const createSources =
+    deps.createSources ??
+    realSources(sharedClients(), (projects, native) =>
+      runNativeSource(projects, { ...native, maturity: options.maturity }),
+    );
   const window = everyMs(options.every);
   const routingLabel: PhoebeLabel = {
     name: options.label,

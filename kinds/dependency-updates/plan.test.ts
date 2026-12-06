@@ -211,6 +211,17 @@ describe("planBundles", () => {
       expect(shape(result)).toEqual(["npm:prod:relation:pnpm: pnpm@12.23.0, pnpm@12.23.0"]);
     });
 
+    test("of the newest release and the newest mature one, the highest past the wait files (#1061)", () => {
+      const ageing = { ...pnpm("npm", "package.json", "12.27.0"), publishedAt: YESTERDAY };
+      const aged = pnpm("npm", "package.json", "12.24.0");
+      const result = plan([ageing, aged]);
+      expect(shape(result)).toEqual(["npm:prod:relation:pnpm: pnpm@12.24.0"]);
+      expect(result.dropped.immature).toBe(1);
+      expect(shape(plan([{ ...ageing, publishedAt: OLD }, aged]))).toEqual([
+        "npm:prod:relation:pnpm: pnpm@12.27.0",
+      ]);
+    });
+
     test("a retry files once too", () => {
       const failures: Failures = new Map([["pnpm@12.23.0", [31]]]);
       const result = plan(
