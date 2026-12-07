@@ -382,6 +382,7 @@ describe("the two lines per pipeline", () => {
             ],
             waitingForSlot: false,
             lastError: null,
+            lastErrorAt: null,
             lastTimeoutAt: null,
             updatedAt: MINUTES_AGO(5),
           },

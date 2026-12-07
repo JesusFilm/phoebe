@@ -111,11 +111,35 @@ describe("applyUnitEvent", () => {
     expect(s.currentUnits.map((current) => current.unit.id)).toEqual(["43"]);
   });
 
-  test("failed drops the unit and records the error as lastError", () => {
+  test("failed drops the unit and records the error as lastError, with its time", () => {
     const started = applyUnitEvent(base, event({ event: "started" }));
-    const s = applyUnitEvent(started, event({ event: "failed", detail: "push rejected" }));
+    const s = applyUnitEvent(
+      started,
+      event({ event: "failed", detail: "push rejected", ts: "2026-07-31T12:05:00.000Z" }),
+    );
     expect(s.currentUnits).toEqual([]);
     expect(s.lastError).toBe("push rejected");
+    expect(s.lastErrorAt).toBe("2026-07-31T12:05:00.000Z");
+  });
+
+  test("a unit completed after a failure clears lastError", () => {
+    const failed = applyUnitEvent(base, event({ event: "failed", detail: "push rejected" }));
+    const s = applyUnitEvent(
+      failed,
+      event({ event: "completed", unit: { kind: "issues", id: "43" } }),
+    );
+    expect(s.lastError).toBeNull();
+    expect(s.lastErrorAt).toBeNull();
+  });
+
+  test("a failure after a completion sets lastError again", () => {
+    const completed = applyUnitEvent(base, event({ event: "completed" }));
+    const s = applyUnitEvent(
+      completed,
+      event({ event: "failed", detail: "Could not resolve host", ts: "2026-07-31T14:00:00.000Z" }),
+    );
+    expect(s.lastError).toBe("Could not resolve host");
+    expect(s.lastErrorAt).toBe("2026-07-31T14:00:00.000Z");
   });
 
   test("timed-out drops the unit and stamps lastTimeoutAt", () => {
@@ -124,9 +148,13 @@ describe("applyUnitEvent", () => {
     expect(s.lastTimeoutAt).toBe("2026-07-31T13:00:00.000Z");
   });
 
-  test("quarantined records the reason as lastError", () => {
-    const s = applyUnitEvent(base, event({ event: "quarantined", detail: "3 timeouts" }));
+  test("quarantined records the reason as lastError, with its time", () => {
+    const s = applyUnitEvent(
+      base,
+      event({ event: "quarantined", detail: "3 timeouts", ts: "2026-07-31T15:00:00.000Z" }),
+    );
     expect(s.lastError).toBe("3 timeouts");
+    expect(s.lastErrorAt).toBe("2026-07-31T15:00:00.000Z");
   });
 
   test("skipped drops the unit without blaming this pipeline for it", () => {
@@ -167,6 +195,16 @@ describe("writeStatus (atomic)", () => {
 
     expect(readStatus(path)).toEqual(snapshot);
     expect(readdirSync(join(dir, "state"))).toEqual(["status.json"]);
+  });
+
+  test("an error an older engine wrote reads back with no time", () => {
+    const path = join(dir, "status.json");
+    const { lastErrorAt: _dropped, ...older } = {
+      ...emptyStatus("acme/widget", "work"),
+      lastError: "push rejected",
+    };
+    writeFileSync(path, JSON.stringify(older));
+    expect(readStatus(path)).toMatchObject({ lastError: "push rejected", lastErrorAt: null });
   });
 
   test("a unit an older engine wrote reads back with a null provider, model and effort", () => {
@@ -300,6 +338,7 @@ describe("forgetInherited", () => {
     ],
     waitingForSlot: false,
     lastError: "push rejected",
+    lastErrorAt: "2026-09-01T00:00:00.000Z",
     lastTimeoutAt: "2026-09-01T00:00:00.000Z",
     updatedAt: "2026-10-09T03:12:17.540Z",
   };
@@ -337,6 +376,7 @@ describe("forgetInherited", () => {
   test("asked to clear errors, history goes too", () => {
     const inherited = forgetInherited(abandoned, BOOT, { clearErrors: true });
     expect(inherited?.next.lastError).toBeNull();
+    expect(inherited?.next.lastErrorAt).toBeNull();
     expect(inherited?.next.lastTimeoutAt).toBeNull();
     expect(inherited?.next.currentUnits).toEqual([]);
     expect(inherited?.clearedErrors).toBe(true);
@@ -348,6 +388,7 @@ describe("forgetInherited", () => {
     expect(inherited?.next).toEqual({
       ...idle,
       lastError: null,
+      lastErrorAt: null,
       lastTimeoutAt: null,
       updatedAt: BOOT,
     });
@@ -502,12 +543,17 @@ describe("createForgetInherited", () => {
 
   test("asked to clear errors, the last error is wiped, said in the log, and reported", () => {
     const h = harness(
-      snapshotWith({ lastError: "push rejected", lastTimeoutAt: "2026-09-01T00:00:00.000Z" }),
+      snapshotWith({
+        lastError: "push rejected",
+        lastErrorAt: "2026-09-01T00:00:00.000Z",
+        lastTimeoutAt: "2026-09-01T00:00:00.000Z",
+      }),
       undefined,
       { clearErrors: true },
     );
     h.forget();
     expect(h.onDisk()?.lastError).toBeNull();
+    expect(h.onDisk()?.lastErrorAt).toBeNull();
     expect(h.onDisk()?.lastTimeoutAt).toBeNull();
     expect(h.lines).toEqual([
       "[fleet:acme/widget:work] cleared the last error and timeout from status.json — " +

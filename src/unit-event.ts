@@ -121,6 +121,7 @@ export function emptyStatus(tenant: string, pipeline: string): StatusSnapshot {
     currentUnits: [],
     waitingForSlot: false,
     lastError: null,
+    lastErrorAt: null,
     lastTimeoutAt: null,
     updatedAt: "1970-01-01T00:00:00.000Z",
   };
@@ -135,10 +136,12 @@ function sameUnit(a: UnitRef, b: UnitRef): boolean {
  * `currentUnits`; every settling event (`completed`, `failed`, `timed-out`,
  * `quarantined`, `skipped`) removes that one unit and leaves its siblings
  * alone, which is the whole difference concurrency makes here. `failed` and
- * `quarantined` also record the reason as `lastError` so `phoebe list` can tell
- * a repo that keeps failing from one that succeeds; `timed-out` stamps
- * `lastTimeoutAt`; `skipped` records nothing, because a unit deferred to its
- * lease holder is not this pipeline's error.
+ * `quarantined` also record the reason as `lastError`, and when as
+ * `lastErrorAt`, so `phoebe list` can tell a repo that keeps failing from one
+ * that succeeds; `completed` clears both, because a pipeline that has finished
+ * a unit since is not failing now (#1053). `timed-out` stamps `lastTimeoutAt`;
+ * `skipped` records nothing, because a unit deferred to its lease holder is not
+ * this pipeline's error.
  *
  * `waitingForSlot` is set by `waiting-for-slot` and cleared only by `started`.
  * Not by the settling events: a sibling finishing while a pass is parked on the
@@ -170,12 +173,17 @@ export function applyUnitEvent(prev: StatusSnapshot, event: UnitEvent): StatusSn
       next.waitingForSlot = true;
       break;
     case "completed":
+      next.currentUnits = without();
+      next.lastError = null;
+      next.lastErrorAt = null;
+      break;
     case "skipped":
       next.currentUnits = without();
       break;
     case "failed":
       next.currentUnits = without();
       next.lastError = event.detail ?? "failed";
+      next.lastErrorAt = event.ts;
       break;
     case "timed-out":
       next.currentUnits = without();
@@ -184,6 +192,7 @@ export function applyUnitEvent(prev: StatusSnapshot, event: UnitEvent): StatusSn
     case "quarantined":
       next.currentUnits = without();
       next.lastError = event.detail ?? "quarantined";
+      next.lastErrorAt = event.ts;
       break;
   }
   return next;
@@ -204,7 +213,7 @@ export type Inherited = {
 /** What a starting child drops beyond the claims no process is making. */
 export type ForgetOptions = {
   /**
-   * Also drop `lastError` and `lastTimeoutAt`, so the report starts this
+   * Also drop `lastError`, `lastErrorAt` and `lastTimeoutAt`, so the report starts this
    * child's life with no warning a previous one left. The tenant's
    * `clearErrorsOnStart`.
    */
@@ -228,9 +237,11 @@ export type ForgetOptions = {
  *
  * A pipeline's snapshot has one writer, and a writer that has just started has
  * admitted nothing and is waiting on nothing. So both claims are, at that
- * moment, a dead process's. `lastError` and `lastTimeoutAt` are history, not
- * claims about now, and are left as they were unless `options.clearErrors`
- * says the operator would rather each start begin with none.
+ * moment, a dead process's. `lastError`, `lastErrorAt` and `lastTimeoutAt`
+ * are left as they were: a restart says nothing about whether the failure is
+ * fixed, and the next completed unit is what clears `lastError`. The exception
+ * is `options.clearErrors`, the operator's choice that each start begins with
+ * none.
  */
 export function forgetInherited(
   prev: StatusSnapshot,
@@ -245,7 +256,7 @@ export function forgetInherited(
       ...prev,
       currentUnits: [],
       waitingForSlot: false,
-      ...(clearedErrors ? { lastError: null, lastTimeoutAt: null } : {}),
+      ...(clearedErrors ? { lastError: null, lastErrorAt: null, lastTimeoutAt: null } : {}),
       updatedAt: ts,
     },
     abandoned: prev.currentUnits,
@@ -298,6 +309,7 @@ export function readStatus(path: string): StatusSnapshot | null {
     currentUnits,
     waitingForSlot: parsed.waitingForSlot ?? empty.waitingForSlot,
     lastError: parsed.lastError ?? empty.lastError,
+    lastErrorAt: parsed.lastErrorAt ?? empty.lastErrorAt,
     lastTimeoutAt: parsed.lastTimeoutAt ?? empty.lastTimeoutAt,
     updatedAt: parsed.updatedAt ?? empty.updatedAt,
   };

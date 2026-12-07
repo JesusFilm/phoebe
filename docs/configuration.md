@@ -240,11 +240,12 @@ selects and what it does with what it selects:
 | `clearErrorsOnStart` | `false` | Whether each engine start in the container wipes the last error and timeout that every pipeline's `status.json` carried over from earlier runs. A start on the host, `--dry-run` and `--run-once` leave both in place. |
 
 A pipeline's snapshot keeps the reason its last unit failed or was quarantined
-until a later failure replaces it. Restarts don't clear it, so the deployment
-report and the console keep showing that warning long after the cause is fixed.
-With this on, each engine start in the container empties both fields, and every warning the
-console shows came from the current run. The engine logs one line for each
-pipeline it clears.
+until the pipeline completes a unit. Restarts don't clear it, so a pipeline with
+nothing to do keeps showing that warning on the deployment report and the
+console after the cause is fixed. With this on, each engine start in the
+container clears `lastError`, `lastErrorAt` and `lastTimeoutAt`, and every
+warning the console shows came from the current run. The engine logs one line
+for each pipeline it clears.
 
 The History tab keeps every unit record. This setting resets only the snapshot.
 `PHOEBE_CLEAR_ERRORS_ON_START` is a setting like any other, so a workspace sets
