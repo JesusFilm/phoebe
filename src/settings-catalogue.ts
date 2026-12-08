@@ -175,6 +175,12 @@ export const SETTINGS: readonly Setting[] = [
     overlay: "all",
   }),
   setting({
+    path: "clearErrorsOnStart",
+    reader: "engine",
+    type: "boolean",
+    overlay: "all",
+  }),
+  setting({
     path: "defaultProvider",
     aliases: ["PHOEBE_AGENT"],
     reader: "engine",

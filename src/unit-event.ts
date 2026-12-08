@@ -206,6 +206,18 @@ export type Inherited = {
   abandoned: CurrentUnit[];
   /** A previous child's pass was parked on the broker when it went away. */
   wasWaitingForSlot: boolean;
+  /** `lastError` or `lastTimeoutAt` was set, and was cleared because the caller asked. */
+  clearedErrors: boolean;
+};
+
+/** What a starting child drops beyond the claims no process is making. */
+export type ForgetOptions = {
+  /**
+   * Also drop `lastError`, `lastErrorAt` and `lastTimeoutAt`, so the report starts this
+   * child's life with no warning a previous one left. The tenant's
+   * `clearErrorsOnStart`.
+   */
+  clearErrors?: boolean;
 };
 
 /**
@@ -225,16 +237,31 @@ export type Inherited = {
  *
  * A pipeline's snapshot has one writer, and a writer that has just started has
  * admitted nothing and is waiting on nothing. So both claims are, at that
- * moment, a dead process's. `lastError` and `lastTimeoutAt` are left as they
- * were: a restart says nothing about whether the failure is fixed, and the next
- * completed unit is what clears `lastError`.
+ * moment, a dead process's. `lastError`, `lastErrorAt` and `lastTimeoutAt`
+ * are left as they were: a restart says nothing about whether the failure is
+ * fixed, and the next completed unit is what clears `lastError`. The exception
+ * is `options.clearErrors`, the operator's choice that each start begins with
+ * none.
  */
-export function forgetInherited(prev: StatusSnapshot, ts: string): Inherited | null {
-  if (prev.currentUnits.length === 0 && !prev.waitingForSlot) return null;
+export function forgetInherited(
+  prev: StatusSnapshot,
+  ts: string,
+  options: ForgetOptions = {},
+): Inherited | null {
+  const clearedErrors =
+    options.clearErrors === true && (prev.lastError !== null || prev.lastTimeoutAt !== null);
+  if (prev.currentUnits.length === 0 && !prev.waitingForSlot && !clearedErrors) return null;
   return {
-    next: { ...prev, currentUnits: [], waitingForSlot: false, updatedAt: ts },
+    next: {
+      ...prev,
+      currentUnits: [],
+      waitingForSlot: false,
+      ...(clearedErrors ? { lastError: null, lastErrorAt: null, lastTimeoutAt: null } : {}),
+      updatedAt: ts,
+    },
     abandoned: prev.currentUnits,
     wasWaitingForSlot: prev.waitingForSlot,
+    clearedErrors,
   };
 }
 
@@ -378,6 +405,7 @@ export function createEmitUnitEvent(deps: SnapshotWriterDeps): EmitUnitEvent {
 export function createForgetInherited(
   deps: SnapshotWriterDeps,
   recordAbandoned?: (abandoned: CurrentUnit) => void,
+  options: ForgetOptions = {},
 ): () => void {
   const now = deps.now ?? (() => new Date().toISOString());
   const log = deps.log ?? ((line) => console.log(line));
@@ -389,7 +417,7 @@ export function createForgetInherited(
     try {
       const prev = read(deps.statusPath);
       if (prev === null) return;
-      const inherited = forgetInherited(prev, now());
+      const inherited = forgetInherited(prev, now(), options);
       if (inherited === null) return;
       write(deps.statusPath, inherited.next);
       for (const abandoned of inherited.abandoned) {
@@ -402,6 +430,11 @@ export function createForgetInherited(
       }
       if (inherited.wasWaitingForSlot) {
         log(`${tag} cleared a slot wait in status.json — the pass that was parked is gone.`);
+      }
+      if (inherited.clearedErrors) {
+        log(
+          `${tag} cleared the last error and timeout from status.json — clearErrorsOnStart is on.`,
+        );
       }
       deps.onSnapshot?.(inherited.next);
     } catch (error) {

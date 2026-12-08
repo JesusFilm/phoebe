@@ -92,6 +92,11 @@ export const SETTING_COPY: Readonly<Record<string, SettingCopy>> = {
     description:
       "Whether the conflicts kind keeps a live feature branch up to date with the default branch.",
   },
+  clearErrorsOnStart: {
+    label: "Clear errors on start",
+    description:
+      "Whether each start wipes the last error and timeout earlier runs left, so a pipeline's error warning is this run's.",
+  },
   defaultProvider: {
     label: "Provider",
     description: "Which agent CLI does the work: claude (the default), cursor or codex.",
