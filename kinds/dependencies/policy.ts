@@ -63,7 +63,13 @@ function isFixRelease(target: string, fixedIn: string): boolean {
   return target.replace(/^v/, "") === fixedIn.replace(/^v/, "");
 }
 
-function waitFor(candidate: Candidate, policy: MaturityPolicy): Wait {
+/** The fields of a candidate its maturity reads. */
+export type Release = Pick<
+  Candidate,
+  "current" | "target" | "updateType" | "publishedAt" | "advisories"
+>;
+
+function waitFor(candidate: Release, policy: MaturityPolicy): Wait {
   const fixed = candidate.advisories
     .filter((a) => a.fixedIn !== null && isFixRelease(candidate.target, a.fixedIn))
     .map((a) => a.id);
@@ -101,7 +107,7 @@ function waitFor(candidate: Candidate, policy: MaturityPolicy): Wait {
  * the policy holds undated candidates. A target past the fix release waits.
  */
 export function isMature(
-  candidate: Candidate,
+  candidate: Release,
   now: Date,
   policy: MaturityPolicy = MATURITY_DEFAULTS,
 ): boolean {

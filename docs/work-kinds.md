@@ -608,10 +608,16 @@ unioned, and then:
    release that fixes an advisory under `minSeverity`, which ships at once.
    With the defaults that covers a high on a development dependency, which
    `dependency-security` does not file. A release past the fix waits like any
-   other.
+   other. The native source proposes two releases on the current major, and
+   two on the newest major when that is a move: the newest release, and the
+   newest one past the wait. A package that ships more often than its wait
+   always has a newest release still ageing, so without the second it would
+   never be proposed.
 5. Of several targets for one dependency, the highest that survived is kept,
-   one for the majors and one for the rest. While the newest release ages, the
-   fix release can go out alone.
+   one for the majors and one for the rest. That is the newest release once it
+   has aged, and the newest mature one until then. When a newer release
+   matures, the next scan files it in place of the older one. While the newest
+   release ages, the fix release can go out alone.
 6. A bump the implementer dropped (a ``- `<package>@<version>` `` line under
    `## Dropped`) is pulled out and filed on its own, its body opening
    "Failed in #N". The scan reads the section from dependency PR bodies, and
