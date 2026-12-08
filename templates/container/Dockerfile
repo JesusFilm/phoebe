@@ -143,7 +143,7 @@ RUN ln -s ../lib/node_modules/renovate/dist/renovate.js /usr/local/bin/renovate
 # The pin is also a floor set by the model: the CLI refuses a model released
 # after it ("Claude Code <v> does not support this model"). Move it in the
 # same change as a model bump in phoebe.config.ts.
-ARG CLAUDE_CODE_VERSION=2.1.332
+ARG CLAUDE_CODE_VERSION=2.1.337
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 # phoebe:end-provider claude
 
