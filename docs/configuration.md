@@ -253,10 +253,12 @@ each pipeline it clears.
 The History tab keeps every unit record. This setting resets only the snapshot.
 
 The setting is per tenant. Set it in the tenant's `phoebe.config.ts` or in the
-`.env` beside it. In a workspace, a value in the root `.env` does not reach the
-tenants: the engine child gets only the deployment-wide settings from the
-supervisor's environment, and `clearErrorsOnStart` is not one of them. Set it
-in each tenant that wants it.
+tenant's `.env`. That file sits beside `phoebe.config.ts`, or in the folder
+[`configDir`](#asset-directory-configdir) names when the tenant sets one. In a
+workspace, a value in the root `.env` does not reach the tenants: the engine
+child gets only the deployment-wide settings from the supervisor's environment,
+and `clearErrorsOnStart` is not one of them. Set it in each tenant that wants
+it.
 
 ## Pipelines
 
