@@ -95,7 +95,7 @@ export const SETTING_COPY: Readonly<Record<string, SettingCopy>> = {
   clearErrorsOnStart: {
     label: "Clear errors on start",
     description:
-      "Whether each start wipes the last error and timeout earlier runs left, so the warnings shown are this run's.",
+      "Whether each start wipes the last error and timeout earlier runs left, so a pipeline's error warning is this run's.",
   },
   defaultProvider: {
     label: "Provider",

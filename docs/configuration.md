@@ -243,13 +243,20 @@ A pipeline's snapshot keeps the reason its last unit failed or was quarantined
 until the pipeline completes a unit. Restarts don't clear it, so a pipeline with
 nothing to do keeps showing that warning on the deployment report and the
 console after the cause is fixed. With this on, each engine start in the
-container clears `lastError`, `lastErrorAt` and `lastTimeoutAt`, and every
-warning the console shows came from the current run. The engine logs one line
-for each pipeline it clears.
+container clears `lastError`, `lastErrorAt` and `lastTimeoutAt`, so any
+pipeline error or timeout warning came from the current run. Other warnings
+are unchanged. A spend warning limit still counts spend over its 24-hour and
+7-day windows, and doctor warnings such as an active quarantine or stale state
+still read the state the engine keeps on disk. The engine logs one line for
+each pipeline it clears.
 
 The History tab keeps every unit record. This setting resets only the snapshot.
-`PHOEBE_CLEAR_ERRORS_ON_START` is a setting like any other, so a workspace sets
-it once for every tenant in the root `.env`.
+
+The setting is per tenant. Set it in the tenant's `phoebe.config.ts` or in the
+`.env` beside it. In a workspace, a value in the root `.env` does not reach the
+tenants: the engine child gets only the deployment-wide settings from the
+supervisor's environment, and `clearErrorsOnStart` is not one of them. Set it
+in each tenant that wants it.
 
 ## Pipelines
 
