@@ -1,5 +1,33 @@
 # phoebe-agent
 
+## 0.20.0
+
+### Minor Changes
+
+- 27b8a36: A new tenant setting, `clearErrorsOnStart` (`PHOEBE_CLEAR_ERRORS_ON_START`), clears each pipeline's last error and last timeout from its `status.json` when the engine starts in the container. A start on the host, `--dry-run` and `--run-once` leave both in place. Without it, an error stays on the deployment report until the pipeline completes a unit, so a pipeline with nothing to do keeps showing a fixed failure as a warning. With it, any pipeline error or timeout warning came from the current run. Spend warning limits and doctor warnings are unchanged. The setting is off by default, so nothing changes until you turn it on. It is per tenant: set it in the tenant's config or its own `.env`, since a workspace's root `.env` does not reach the tenants for this setting. The engine logs one line for each pipeline it clears, and unit history is untouched.
+- 7d8493f: Phoebe now titles its PRs by the target repository's own title rule instead of always writing `Phoebe: …`. It reads the rule from the default branch: a commitlint config, a semantic-PR-title workflow, a dangerfile that lints `pr.title`, a Conventional Commits rule in `AGENTS.md`, `CLAUDE.md` or a contributing guide, and, when none of those exists, the last 20 merged PR titles. A repository with no rule keeps `Phoebe: …` titles.
+  
+  Under a Conventional Commits rule, the `issues`, `dependencies` and `checks` prompts get the rule as the new `{{PR_TITLE_RULES}}` placeholder, with the commitlint command that checks a title when the repository has a commitlint config. A `requireScope` input or a `scope-empty` rule makes the prompts ask for a scope. Titles the engine writes follow the rule: `fix(deps)` or `chore(deps)` for dependency bundles, `chore(skills)` for skill updates, `chore(phoebe)` for observer proposals, and `feat` for a feature's integration PR. After an issue run, with or without new commits, the engine checks the PR's title, with the checkout's commitlint when it is installed, and rewrites one that fails.
+  
+  A pipeline that schedules a janitor kind now runs a title sweep each pass. It retitles any open Phoebe PR whose title breaks the rule and changes nothing else, so PRs opened before this release get fixed titles too. Commit subjects keep the `Phoebe:` prefix unless the repository lints commits in CI. The new `{{COMMIT_RULES}}` and `{{COMMIT_PREFIX}}` placeholders carry that choice into the prompts. The prompts now list recent Phoebe PRs by branch prefix rather than grepping commit messages for `Phoebe`.
+  
+  `ctx.origin` gains `titleConvention()`, the GitHub client gains `prTitle`, `retitlePr`, `listOwnOpenPrs` and `recentMergedPrTitles`, and the origin hub gains `filesAt(ref)`. A prompt override that uses none of the new placeholders still renders.
+
+### Patch Changes
+
+- eacdbfd: Update the vendored `@babel/parser` bundle to v8.1.5
+- 2251c43: The container template `phoebe init` scaffolds now pins Claude Code to `2.1.337`, up from `2.1.332`. An existing `container/Dockerfile` is left alone. To pick the new version up, change `ARG CLAUDE_CODE_VERSION` to `2.1.337` and rebuild the image.
+- 8cb3f58: A pipeline's `lastError` in `status.json` now clears when the pipeline completes a unit. Until now it stayed until the next failure replaced it, so the console kept warning about failures the pipeline had recovered from days earlier. A failed or quarantined unit still sets `lastError`, and the snapshot now also records when it happened as `lastErrorAt`. The console warning shows how long ago that was. A snapshot written by an older engine still loads, with no time on its error. The unit log and `phoebe history` still keep every failure.
+- 7a1b81c: The console's problems list has a copy button. One click puts every problem in the list on the clipboard as plain text, under a line naming the workspace or tenant, with each problem's level and every line of its text. The button turns into a check mark for a moment once the copy lands.
+- 74e7c6b: Engine children exit on their own again after a drain. Since 0.19.0 the manual-run inbox and the spend hold each left a `message` listener on the IPC channel, and that listener kept the child running after its loop returned. Boot then waited out its full drain grace and sent SIGKILL, so a container stop took an hour and ended in exit 137, and an in-process fleet relaunch could stall the same way. The engine now removes both listeners when its loop returns.
+  
+  Boot's drain grace is now 55 minutes, 5 minutes under the 1h `stop_grace_period` in the scaffolded compose file. If a child still fails to exit, boot kills it and winds down before Docker kills the container.
+- 7e33719: Update the console fonts `@fontsource-variable/geist-mono` and `@fontsource-variable/inter` to 5.3.1
+- 5ab7a6b: The native dependency source now also proposes the newest release that has cleared the maturity wait, on the current major and on the newest major when that is a move. A package that releases more often than its wait, such as pnpm, used to get no update at all, because its newest release was always still ageing.
+- 1f00409: The container template `phoebe init` scaffolds now pins Renovate to `44.264.1`, up from `44.263.5`. An existing `container/Dockerfile` is left alone. To pick the new version up, change `ARG RENOVATE_VERSION` in the `renovate-build` stage to `44.264.1`.
+- 2e87a74: Update simple-icons to 16.39.0
+- ac4b907: Update tailwind-merge to 3.7.3
+
 ## 0.19.1
 
 ### Patch Changes
