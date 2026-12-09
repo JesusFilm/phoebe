@@ -651,6 +651,14 @@ describe("resolveConfig", () => {
     ).toBe(false);
   });
 
+  test("clearErrorsOnStart defaults off and can be switched on", () => {
+    expect(CONFIG_DEFAULTS.clearErrorsOnStart).toBe(false);
+    expect(resolveConfig(minimalUserConfig()).clearErrorsOnStart).toBe(false);
+    expect(resolveConfig(minimalUserConfig({ clearErrorsOnStart: true })).clearErrorsOnStart).toBe(
+      true,
+    );
+  });
+
   test("disabled defaults false and can be switched on (#202)", () => {
     expect(CONFIG_DEFAULTS.disabled).toBe(false);
     expect(resolveConfig(minimalUserConfig()).disabled).toBe(false);

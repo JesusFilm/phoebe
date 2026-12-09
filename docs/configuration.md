@@ -233,6 +233,33 @@ janitors and the catch-up never runs whatever this knob says. How the catch-up
 selects and what it does with what it selects:
 [`work-kinds.md`](work-kinds.md#the-feature-branch-catch-up).
 
+## Clearing old errors on start
+
+| Field                | Default | Meaning                                                                                                                                                                                                                |
+| -------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `clearErrorsOnStart` | `false` | Whether each engine start in the container wipes the last error and timeout that every pipeline's `status.json` carried over from earlier runs. A start on the host, `--dry-run` and `--run-once` leave both in place. |
+
+A pipeline's snapshot keeps the reason its last unit failed or was quarantined
+until the pipeline completes a unit. Restarts don't clear it, so a pipeline with
+nothing to do keeps showing that warning on the deployment report and the
+console after the cause is fixed. With this on, each engine start in the
+container clears `lastError`, `lastErrorAt` and `lastTimeoutAt`, so any
+pipeline error or timeout warning came from the current run. Other warnings
+are unchanged. A spend warning limit still counts spend over its 24-hour and
+7-day windows, and doctor warnings such as an active quarantine or stale state
+still read the state the engine keeps on disk. The engine logs one line for
+each pipeline it clears.
+
+The History tab keeps every unit record. This setting resets only the snapshot.
+
+The setting is per tenant. Set it in the tenant's `phoebe.config.ts` or in the
+tenant's `.env`. That file sits beside `phoebe.config.ts`, or in the folder
+[`configDir`](#asset-directory-configdir) names when the tenant sets one. In a
+workspace, a value in the root `.env` does not reach the tenants: the engine
+child gets only the deployment-wide settings from the supervisor's environment,
+and `clearErrorsOnStart` is not one of them. Set it in each tenant that wants
+it.
+
 ## Pipelines
 
 This section is the field reference. For the model, meaning why a pipeline is a
@@ -1341,6 +1368,7 @@ bootstrapper-only setting never reaches an engine child.
 | `PHOEBE_PR_SCOPE`                         | `prScope`                        | engine       | `phoebe` \| `all`. The array form is file-only. Per kind: `PHOEBE_<KIND>_PR_SCOPE`, same two values.                                                         |
 | `PHOEBE_DRAFT_PRS`                        | `draftPrs`                       | engine       | `skip-non-phoebe` \| `skip-all` \| `include`.                                                                                                                |
 | `PHOEBE_FEATURE_BRANCH_CATCH_UP`          | `featureBranchCatchUp`           | engine       | `true` \| `false`.                                                                                                                                           |
+| `PHOEBE_CLEAR_ERRORS_ON_START`            | `clearErrorsOnStart`             | engine       | `true` \| `false`.                                                                                                                                           |
 | `PHOEBE_DEFAULT_PROVIDER`                 | `defaultProvider`                | engine       | `claude` \| `cursor` \| `codex`. Per kind: `PHOEBE_<KIND>_PROVIDER`.                                                                                         |
 | `PHOEBE_MODEL`                            | `model`                          | engine       | For the active provider. Per kind: `PHOEBE_<KIND>_MODEL`.                                                                                                    |
 | `PHOEBE_EFFORT`                           | `effort`                         | engine       | For the active provider; only `claude` honours it. Per kind: `PHOEBE_<KIND>_EFFORT`.                                                                         |

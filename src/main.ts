@@ -2397,8 +2397,10 @@ export async function runEngine(
       manualRuns,
       spendHold,
       emitUnitEvent,
-      forgetInherited: createForgetInherited(snapshotWriter, (abandoned) =>
-        recordUnit(abandonedRecord(abandoned)),
+      forgetInherited: createForgetInherited(
+        snapshotWriter,
+        (abandoned) => recordUnit(abandonedRecord(abandoned)),
+        { clearErrors: config.clearErrorsOnStart },
       ),
       ...(dryRun ? {} : { recordUnit }),
       run: { runOnce, dryRun, pollIntervalMs, concurrency },
