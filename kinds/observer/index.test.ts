@@ -966,7 +966,7 @@ describe("a run in issue mode", () => {
     const h = harness({ byPipeline: byPipeline(), findings: () => ({ findings: [] }) });
     await h.run();
     const template = readFileSync(OBSERVER_PROMPT_FILE, "utf8");
-    const out = renderPrompt(
+    const out = await renderPrompt(
       template,
       { ...buildDefaultPromptArgs(config()), ...h.agentCalls[0]! },
       () => "",

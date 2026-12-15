@@ -14,6 +14,7 @@ import {
   runBenchRunInContainer,
   runBenchSelectInContainer,
 } from "./bench-command.ts";
+import { WORK_DIR } from "./bench-run.ts";
 import { asBranchRef, asPrNumber, asSha } from "./branded.ts";
 import type { BenchSuite } from "./contracts/bench.ts";
 import type { BenchReport } from "./contracts/bench-report.ts";
@@ -580,6 +581,52 @@ describe("the container arm of run", () => {
     expect(stdout.join("")).toContain("1 fixture(s) unstable, not scored: #12 (test exited 1)");
     expect(stderr.at(-1)).toBe("[phoebe] bench: no stable fixture: nothing to compare");
   });
+
+  test("exits 130 when interrupted while a prompt command runs, its trial tree removed", async () => {
+    const hubDir = join(dataBase, "acme", "widget", "repo");
+    writeSuite("acme/widget", hubWithOneCommit(hubDir));
+    const started = join(root, "prompt-command-started");
+    writeFileSync(
+      join(root, "prompts", "issues-prompt.md"),
+      `Work #{{ISSUE_NUMBER}}.\n!\`touch ${started}; trap '' TERM; sleep 60\`\n`,
+    );
+    const stdout: string[] = [];
+    const spawned: string[] = [];
+    const controller = new AbortController();
+    const watch = setInterval(() => {
+      if (existsSync(started)) controller.abort();
+    }, 20);
+    const before = process.exitCode;
+    try {
+      await runBenchCli(["run", "bench/suite.json", "--json"], {
+        inContainer: true,
+        cwd: root,
+        env: { PHOEBE_DATA_DIR: dataBase, PATH: process.env["PATH"], ANTHROPIC_API_KEY: "k" },
+        io: { stdout: (text) => stdout.push(text), stderr: () => {} },
+        prepareClone: () => {},
+        signal: controller.signal,
+        run: {
+          spawnAgent: (_file, _args, opts) => {
+            spawned.push(opts.cwd);
+            return spawn("true", [], { stdio: ["pipe", "pipe", "pipe"] });
+          },
+          runGate: (opts) => Promise.resolve({ command: opts.command, exitCode: 0, durationMs: 1 }),
+          engineCommit: null,
+        },
+      });
+      expect(process.exitCode).toBe(130);
+    } finally {
+      process.exitCode = before;
+      clearInterval(watch);
+    }
+    expect(spawned).toEqual([]);
+    const report = JSON.parse(stdout.join("")) as BenchReport;
+    expect(report).toMatchObject({ interrupted: true, planned: 1, recorded: 0 });
+    const benchDir = join(dataBase, "acme", "widget", "bench");
+    const runs = readdirSync(benchDir);
+    expect(runs).toHaveLength(1);
+    expect(readdirSync(join(benchDir, runs[0]!))).not.toContain(WORK_DIR);
+  }, 30_000);
 
   test("refuses a bench config it cannot read, and a contender with no provider key", async () => {
     const hubDir = join(dataBase, "acme", "widget", "repo");

@@ -1,4 +1,4 @@
-import { execSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -50,6 +50,7 @@ import { defaultGit, type GitRunner } from "./git-model.ts";
 import { pipelineOwnedKinds, selectPipeline } from "./pipeline.ts";
 import { outputLines } from "./prefixed-output.ts";
 import { buildDefaultPromptArgs, loadPromptTemplate, renderPrompt } from "./prompt.ts";
+import { runPromptShell } from "./prompt-shell.ts";
 import { discoverTitleConvention, worktreeFiles } from "./pr-title.ts";
 import { selectProviderForKind } from "./provider-selection.ts";
 import { PROVIDERS } from "./providers/providers.ts";
@@ -688,7 +689,7 @@ async function runTrial(opts: {
         detail = `installCommand exited ${gates.install?.exitCode ?? "without a code"}`;
       } else {
         const provider = PROVIDERS[contender.provider as keyof typeof PROVIDERS];
-        const prompt = renderPrompt(
+        const prompt = await renderPrompt(
           plan.template,
           {
             ...buildDefaultPromptArgs(
@@ -699,12 +700,14 @@ async function runTrial(opts: {
             PR_BASE: config.defaultBranch,
           },
           (command) =>
-            execSync(command, {
+            runPromptShell({
+              command,
               cwd: trialDirs.repo,
               env: trialPromptShellEnv(plan.env, config, trialDirs),
-              encoding: "utf8",
-              timeout: PROMPT_SHELL_TIMEOUT_MS,
+              timeoutMs: PROMPT_SHELL_TIMEOUT_MS,
+              signal,
             }),
+          signal,
         );
         const agentEnv = trialAgentEnv({
           parentEnv: plan.env,
