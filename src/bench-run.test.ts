@@ -536,6 +536,37 @@ describe("runBench", () => {
     expect(existsSync(join(reportsDir, "issue-9-tenant-0.prompt.json"))).toBe(false);
   }, 20_000);
 
+  test("an interrupt during a prompt command stops it and leaves a partial report", async () => {
+    const started = join(root, "prompt-command-started");
+    writeFileSync(
+      join(runtimeRoot, config.promptFiles.issue),
+      `Work issue #{{ISSUE_NUMBER}}.\n!\`touch ${started}; trap '' TERM; sleep 60\`\n`,
+    );
+    const controller = new AbortController();
+    const watch = setInterval(() => {
+      if (existsSync(started)) controller.abort();
+    }, 20);
+    const begun = Date.now();
+    try {
+      const { runDir, trials, report } = await run(
+        [7, 8],
+        { 7: "commit" },
+        {
+          signal: controller.signal,
+        },
+      );
+      expect(Date.now() - begun).toBeLessThan(15_000);
+      expect(trials).toEqual([]);
+      expect(trialsOf(runDir)).toEqual([]);
+      expect(report).toMatchObject({ interrupted: true, planned: 2, recorded: 0 });
+      expect(JSON.parse(readFileSync(join(runDir, REPORT_FILE), "utf8"))).toEqual(report);
+      expect(existsSync(join(runDir, WORK_DIR))).toBe(false);
+      expect(readdirSync(reportsDir)).toEqual([]);
+    } finally {
+      clearInterval(watch);
+    }
+  }, 30_000);
+
   test("two contenders over one suite give one row each, the tenant filling what each left unset", async () => {
     config = { ...config, model: "tenant-model", effort: "medium" };
     const { runDir, trials, report } = await run(
