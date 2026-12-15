@@ -1,4 +1,3 @@
-import { execSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { DEFAULT_PIPELINE_NAME, type PhoebeConfig } from "./config-schema.ts";
 import { selectProviderForKind } from "./provider-selection.ts";
@@ -104,7 +103,9 @@ import {
   buildDefaultPromptArgs,
   loadPromptTemplate as loadPromptTemplateFromRoot,
   renderPrompt,
+  type PromptShell,
 } from "./prompt.ts";
+import { runPromptShell } from "./prompt-shell.ts";
 import {
   buildInitialPrBody,
   followUpPrComment,
@@ -221,13 +222,14 @@ function promptShell(
   parentEnv: NodeJS.ProcessEnv,
   providerKeys: readonly string[],
   declaredKeys: readonly string[],
-): (command: string) => string {
-  return (command) =>
-    execSync(command, {
+): PromptShell {
+  return (command, signal) =>
+    runPromptShell({
+      command,
       cwd,
       env: buildPromptShellEnv(parentEnv, providerKeys, declaredKeys),
-      encoding: "utf8",
-      timeout: SHELL_COMMAND_TIMEOUT_MS,
+      timeoutMs: SHELL_COMMAND_TIMEOUT_MS,
+      ...(signal !== undefined ? { signal } : {}),
     });
 }
 
@@ -1160,13 +1162,14 @@ export function createEngine(options: EngineOptions): Engine {
   }): Promise<void> {
     const { provider, model, effort } = selectProvider(opts.picked);
     const template = loadPromptTemplate(opts.promptFile);
-    const prompt = renderPrompt(
+    const prompt = await renderPrompt(
       template,
       {
         ...buildDefaultPromptArgs(config, titleConvention()),
         ...opts.promptArgs,
       },
       promptShell(opts.worktreeDir, env, Object.values(config.providerEnv), pipelineDeclaredEnv),
+      opts.signal,
     );
     const agentEnv = buildAgentEnv({
       parentEnv: env,

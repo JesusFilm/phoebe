@@ -129,19 +129,35 @@ export function substitutePromptArgs(template: string, args: PromptArgs): string
   });
 }
 
-/** Execute marked shell blocks and splice their trimmed stdout into the prompt. */
-export function expandShellBlocks(prompt: string, execShell: (command: string) => string): string {
-  return prompt
-    .replace(MARKED_SHELL_BLOCK_PATTERN, (_m, command: string) => {
-      return execShell(command).trimEnd();
-    })
-    .replaceAll(SHELL_BLOCK_MARKER, "");
+/** Runs one prompt `!` command and returns its stdout; `signal` interrupts it. */
+export type PromptShell = (command: string, signal?: AbortSignal) => string | Promise<string>;
+
+/**
+ * Execute marked shell blocks one at a time, in template order, and splice
+ * their trimmed stdout into the prompt. Rejects with the abort reason before
+ * starting a block once `signal` has aborted.
+ */
+export async function expandShellBlocks(
+  prompt: string,
+  execShell: PromptShell,
+  signal?: AbortSignal,
+): Promise<string> {
+  let expanded = "";
+  let consumed = 0;
+  for (const match of prompt.matchAll(MARKED_SHELL_BLOCK_PATTERN)) {
+    signal?.throwIfAborted();
+    const output = await execShell(match[1]!, signal);
+    expanded += prompt.slice(consumed, match.index) + output.trimEnd();
+    consumed = match.index + match[0].length;
+  }
+  return (expanded + prompt.slice(consumed)).replaceAll(SHELL_BLOCK_MARKER, "");
 }
 
-export function renderPrompt(
+export async function renderPrompt(
   template: string,
   args: PromptArgs,
-  execShell: (command: string) => string,
-): string {
-  return expandShellBlocks(substitutePromptArgs(template, args), execShell);
+  execShell: PromptShell,
+  signal?: AbortSignal,
+): Promise<string> {
+  return await expandShellBlocks(substitutePromptArgs(template, args), execShell, signal);
 }
