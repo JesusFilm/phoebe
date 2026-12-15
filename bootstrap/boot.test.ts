@@ -865,6 +865,7 @@ describe("crash reporting hooks (#474)", () => {
           events.push(event);
         },
         flush: async () => {},
+        redact: (text: string) => text.replaceAll("s3cretvalue", "[redacted]"),
       },
     };
   }
@@ -948,6 +949,96 @@ describe("crash reporting hooks (#474)", () => {
     });
     expect(events).toHaveLength(1);
     expect(recorded).toHaveLength(1);
+  });
+
+  function fastExitRun(stderr: readonly string[], sha = "abc", elapsedMs = 800) {
+    return {
+      engine: { sha, guarded: true } as never,
+      exit: { code: 1, signal: null },
+      elapsedMs,
+      requestedStop: false,
+      pipelineId: "t#work",
+      tenantId: "t",
+      pipeline: { tenant: { slug: "acme/widget" }, pipeline: { name: "work" } } as never,
+      everyPipelineCrashLooping: false,
+      stderr,
+    };
+  }
+
+  const guard = {
+    fallbackFor: () => null,
+    record: () => {},
+    noteAlive: () => {},
+    state: () => ({ lastGoodSha: null, failingSha: null, failureCount: 0 }),
+    shouldRetry: () => false,
+  };
+
+  test("a fast exit names its redacted stderr cause and groups by it", async () => {
+    const { recordRunEnd } = await loadHooks();
+    const { events, reporter } = fakeReporter();
+    const onRunEnd = recordRunEnd(guard, reporter);
+    onRunEnd(
+      fastExitRun([
+        "Error: token s3cretvalue rejected 401",
+        "    at login (/app/src/cli.ts:3:9)",
+        "",
+        "Node.js v26.14.0",
+      ]),
+    );
+    expect(events).toHaveLength(1);
+    expect((events[0]!["error"] as Error).message).toBe(
+      "engine abc exited 1 after 1s: Error: token [redacted] rejected 401",
+    );
+    expect(events[0]!["extra"]).toEqual({
+      stderr: [
+        "Error: token [redacted] rejected 401",
+        "    at login (/app/src/cli.ts:3:9)",
+        "",
+        "Node.js v26.14.0",
+      ].join("\n"),
+    });
+    expect(events[0]!["fingerprint"]).toEqual([
+      "fast-exit",
+      "Error: token [redacted] rejected <n>",
+    ]);
+  });
+
+  test("the same cause on another SHA and duration shares a fingerprint; another cause does not", async () => {
+    const { recordRunEnd } = await loadHooks();
+    const { events, reporter } = fakeReporter();
+    const onRunEnd = recordRunEnd(guard, reporter);
+    onRunEnd(fastExitRun(["[phoebe] engine 1a2b3c4d failed after 2s"], "1a2b3c4d", 2_000));
+    onRunEnd(fastExitRun(["[phoebe] engine 9f8e7d6c failed after 40s"], "9f8e7d6c", 40_000));
+    onRunEnd(fastExitRun(["[phoebe] no config found"]));
+    const fingerprints = events.map((event) => event["fingerprint"]);
+    expect(fingerprints[0]).toEqual(fingerprints[1]);
+    expect(fingerprints[0]).not.toEqual(fingerprints[2]);
+  });
+
+  test("the tail names no tenant slug, so includeRef still gates it", async () => {
+    const { recordRunEnd } = await loadHooks();
+    const { events, reporter } = fakeReporter();
+    recordRunEnd(
+      guard,
+      reporter,
+    )(fastExitRun(["[fleet:acme/widget:work] could not append to the unit log"]));
+    expect(JSON.stringify(events[0]!["extra"])).not.toContain("acme/widget");
+    expect((events[0]!["error"] as Error).message).toContain(
+      "[fleet:<tenant>:work] could not append",
+    );
+    expect(events[0]!["fingerprint"]).toEqual([
+      "fast-exit",
+      "[fleet:<tenant>:work] could not append to the unit log",
+    ]);
+  });
+
+  test("a fast exit with nothing on stderr keeps the bare message and says so in the fingerprint", async () => {
+    const { recordRunEnd } = await loadHooks();
+    const { events, reporter } = fakeReporter();
+    recordRunEnd(guard, reporter)(fastExitRun([]));
+    expect((events[0]!["error"] as Error).message).toBe("engine abc exited 1 after 1s");
+    expect(events[0]).not.toHaveProperty("extra");
+    expect(events[0]!["fingerprint"]).toEqual(["fast-exit", "no-stderr"]);
   });
 });
 

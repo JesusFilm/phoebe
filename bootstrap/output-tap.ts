@@ -4,6 +4,12 @@ import { MAX_LOG_LINES } from "../src/contracts/container-logs.ts";
 /** A partial line past this is taken as a line: a runaway writer must not grow memory. */
 export const MAX_PARTIAL_BYTES = 64 * 1024;
 
+/** Hears one child's lines as they are cut, and the moment its streams close. */
+export type OutputObserver = {
+  line?: (stream: "stdout" | "stderr", line: string, continues?: boolean) => void;
+  end?: () => void;
+};
+
 /** One child's two streams, as the spawner feeds them. */
 export type OutputSource = {
   write: (stream: "stdout" | "stderr", chunk: string | Uint8Array) => void;
@@ -16,8 +22,11 @@ export type OutputTap = {
   lines: () => string[];
   /** Every line as it is kept. Returns the unsubscribe. */
   onLine: (listener: (line: string) => void) => () => void;
-  /** A source for one child: lines go to the real descriptor and into the ring. */
-  source: () => OutputSource;
+  /**
+   * A source for one child: lines go to the real descriptor and into the ring,
+   * and to `observer` when one is given.
+   */
+  source: (observer?: OutputObserver) => OutputSource;
   /**
    * Wrap the process's own stdout and stderr so what the bootstrapper prints
    * is kept too. Returns the undo. The real write is captured here, and it is
@@ -54,7 +63,7 @@ export function createOutputTap(
   };
 
   const cutter = (
-    onLine: (line: string) => void,
+    onLine: (line: string, continues?: boolean) => void,
   ): { feed: (chunk: string | Uint8Array) => void; flush: () => void } => {
     const decoder = new StringDecoder("utf8");
     let rest = "";
@@ -68,7 +77,7 @@ export function createOutputTap(
           newline = rest.indexOf("\n");
         }
         if (rest.length > maxPartial) {
-          onLine(rest);
+          onLine(rest, true);
           rest = "";
         }
       },
@@ -86,20 +95,23 @@ export function createOutputTap(
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    source() {
-      const out = cutter((line) => {
+    source(observer) {
+      const out = cutter((line, continues) => {
         real.stdout(`${line}\n`);
         keep(line);
+        observer?.line?.("stdout", line, continues === true);
       });
-      const err = cutter((line) => {
+      const err = cutter((line, continues) => {
         real.stderr(`${line}\n`);
         keep(line);
+        observer?.line?.("stderr", line, continues === true);
       });
       return {
         write: (stream, chunk) => (stream === "stdout" ? out : err).feed(chunk),
         end: () => {
           out.flush();
           err.flush();
+          observer?.end?.();
         },
       };
     },
