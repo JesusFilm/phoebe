@@ -75,6 +75,10 @@ describe("markers", () => {
     expect(parseUnitTimeoutMarker(timeout)).toEqual({ n: 2 });
     expect(timeout).toContain("timed out");
     expect(timeout).toContain("2 of 3");
+
+    const failed = buildUnitTimeoutComment({ count: 1, k: 3, cause: "failed" });
+    expect(parseUnitTimeoutMarker(failed)).toEqual({ n: 1 });
+    expect(failed).toContain("Phoebe's run on this PR failed, 1 of 3");
   });
 
   test("timeout escalation comment embeds the baseline marker and names the label", () => {
@@ -97,6 +101,20 @@ describe("markers", () => {
     expect(comment).toContain("produced no PR");
     expect(comment).not.toContain("timed out");
     expect(parseQuarantineBaseline(comment)).toBe("body:aabbcc");
+  });
+
+  test("failed escalation comment says the work failed K times", () => {
+    const comment = buildQuarantineComment({
+      kind: "checks",
+      id: 10662,
+      k: 3,
+      baseline: "b7d6b34",
+      cause: "failed",
+    });
+    expect(comment).toContain(PHOEBE_QUARANTINE_LABEL);
+    expect(comment).toContain("the `checks` work on #10662 failed 3 times in a row");
+    expect(comment).not.toContain("timed out");
+    expect(parseQuarantineBaseline(comment)).toBe("b7d6b34");
   });
 });
 
