@@ -302,6 +302,22 @@ describe("linkAcrossManagers", () => {
     expect(shape(bundles)).toEqual(["dockerfile package:pnpm: pnpm", "npm package:pnpm: pnpm"]);
   });
 
+  test("a target spelled with a leading v under one manager links to the bare one", () => {
+    const node = (manager: string, workspace: string, target: string) =>
+      candidate("node", { manager, workspace, current: "26.13.1", target });
+    const bundles = linkAcrossManagers(
+      groupCandidates(
+        [node("npm", "package.json", "26.14.0"), node("nodenv", ".node-version", "v26.14.0")],
+        "individual",
+      ),
+    );
+    expect(shape(bundles)).toEqual(["nodenv package:node: node, node"]);
+    expect(bundles[0]!.candidates.map((c) => [c.manager, c.target])).toEqual([
+      ["nodenv", "v26.14.0"],
+      ["npm", "26.14.0"],
+    ]);
+  });
+
   test("copies under one manager stay where the strategy put them", () => {
     const bundles = linkAcrossManagers(
       groupCandidates(
