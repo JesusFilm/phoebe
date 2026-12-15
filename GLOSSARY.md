@@ -235,8 +235,9 @@ and one unified issue-body map. Nothing in it needs merging after the fact.
 _Avoid_: cycle data, fetch result
 
 **Quarantined unit**:
-A work unit the engine skips because working it timed out — labelled, or, for a unit with
-no GitHub target, remembered by the pipeline process. The label lapses once the unit's
+A work unit the engine skips because working it kept timing out, ending with no PR, or
+failing after its agent ran — labelled, or, for a unit with no GitHub target, remembered
+by the pipeline process. The label lapses once the unit's
 content advances; the memory lapses when the unit's revision changes or the process ends.
 _Avoid_: blocked, stuck, skipped
 
