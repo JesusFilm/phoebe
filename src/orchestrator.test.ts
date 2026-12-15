@@ -60,6 +60,7 @@ import {
   type StatusCheckItem,
   type FeatureLookup,
 } from "./orchestrator.ts";
+import { PHOEBE_QUARANTINE_LABEL } from "./quarantine.ts";
 import type { WorkKindCtx } from "./work-kinds/definition.ts";
 import type { IssueProducerUnit } from "./work-kinds/issue-producer.ts";
 import { buildRegistry } from "./work-kinds/registry.ts";
@@ -690,6 +691,15 @@ describe("isPrInScope", () => {
     expect(
       isPrInScope(
         prScanFields({ headRefName: "phoebe/issue-1", labels: ["ready-for-human"] }),
+        defaultPrScopeConfig,
+      ),
+    ).toBe(false);
+  });
+
+  test("a quarantined PR is out of scope for conflicts, checks and reviews", () => {
+    expect(
+      isPrInScope(
+        prScanFields({ headRefName: "phoebe/issue-1", labels: [PHOEBE_QUARANTINE_LABEL] }),
         defaultPrScopeConfig,
       ),
     ).toBe(false);
