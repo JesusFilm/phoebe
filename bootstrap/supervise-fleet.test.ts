@@ -571,9 +571,10 @@ const SOLO_TENANT: DiscoveredTenant = {
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
 
-function scriptedChild(): {
+function scriptedChild(now: () => number = () => 0): {
   child: FleetChild;
   kills: string[];
+  end: () => void;
   exit: (exit?: EngineExit) => void;
 } {
   const kills: string[] = [];
@@ -581,6 +582,7 @@ function scriptedChild(): {
   const exited = new Promise<EngineExit>((resolve) => {
     settle = resolve;
   });
+  let exitedAt: number | null = null;
   return {
     kills,
     child: {
@@ -588,6 +590,10 @@ function scriptedChild(): {
         kills.push(signal);
       },
       exited,
+      exitedAt: () => exitedAt,
+    },
+    end: () => {
+      exitedAt = now();
     },
     exit: (exit = { code: 0, signal: null }) => settle(exit),
   };
@@ -643,7 +649,7 @@ function soloHarness(
     },
     spawn: (_tenant, engine) => {
       entries.push(engine.entry);
-      const next = scriptedChild();
+      const next = scriptedChild(() => clockMs);
       children.push(next);
       const stderr = options.stderr;
       return stderr === undefined ? next.child : { ...next.child, stderr: () => stderr };
@@ -926,6 +932,38 @@ describe("superviseFleet — solo's one pipeline", () => {
     h.children[1]?.exit();
     await h.result;
     expect(h.runs[1]?.requestedStop).toBe(true);
+  });
+
+  test("a run's uptime stops when the process exits, not when its stderr settles", async () => {
+    const h = soloHarness();
+    await settle();
+
+    h.advance(59_000);
+    h.children[0]?.end();
+    h.advance(2_000);
+    h.children[0]?.exit({ code: 1, signal: null });
+    await h.result;
+
+    expect(h.runs[0]?.elapsedMs).toBe(59_000);
+  });
+
+  test("an exited process gets no uptime tick while its stderr settles", async () => {
+    const h = soloHarness();
+    await settle();
+
+    h.advance(30_000);
+    h.tick();
+    await settle();
+    h.advance(29_000);
+    h.children[0]?.end();
+    h.advance(2_000);
+    h.tick();
+    await settle();
+
+    expect(h.ticks).toEqual([30_000]);
+
+    h.children[0]?.exit({ code: 1, signal: null });
+    await h.result;
   });
 
   test("each poll reports how long the engine has been up", async () => {

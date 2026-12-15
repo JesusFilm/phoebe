@@ -950,7 +950,9 @@ issue. Before the tail leaves the box, the bootstrapper replaces every secret
 value it holds with `[redacted]`. That covers its own environment, each tenant's
 `.env` and secret store, and known token shapes. Tenant paths and the
 tenant's own `repoSlug` become `<tenant>`, and the mounted config directory
-becomes `<config>`. The tail is sent whenever
+becomes `<config>`. A line longer than 8 KiB is replaced by a placeholder rather
+than clipped, since a clip could leave part of a secret the redactor no longer
+matches. The tail is sent whenever
 reporting is on, whatever `includeRef` says. Nothing from `stdout` is sent, and a
 child that ran past the healthy window sends no tail.
 

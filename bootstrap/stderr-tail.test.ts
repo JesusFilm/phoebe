@@ -60,6 +60,20 @@ describe("the stderr tail", () => {
     expect(tail.lines()).toEqual(["before", OVERSIZED_LINE, "after"]);
   });
 
+  test("keeps no text of a line the tap cut at its partial cap", () => {
+    const sink = () => new PassThrough() as unknown as NodeJS.WriteStream;
+    const tap = createOutputTap({
+      streams: { stdout: sink(), stderr: sink() },
+      maxPartialBytes: 16,
+    });
+    const tail = createStderrTail();
+    const source = tap.source(tail.observer);
+    source.write("stderr", "before\n");
+    source.write("stderr", `${"x".repeat(10)}abcdefghijkl`);
+    source.write("stderr", "mnopqrstuvwxyz012345\nafter\n");
+    expect(tail.lines()).toEqual(["before", OVERSIZED_LINE, "after"]);
+  });
+
   test("drops its buffer and keeps nothing more once the child is past the healthy window", async () => {
     vi.useFakeTimers();
     const tail = createStderrTail({ keepMs: 60_000 });

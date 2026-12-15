@@ -182,6 +182,8 @@ describe("redactConfigDir", () => {
     expect(redactConfigDir("/srv/fleet.json /srv/fleet-old", "/srv/fleet")).toBe(
       "/srv/fleet.json /srv/fleet-old",
     );
+    expect(redactConfigDir("not in /srv/fleet...", "/srv/fleet")).toBe("not in <config>...");
+    expect(redactConfigDir("(/srv/fleet), then", "/srv/fleet")).toBe("(<config>), then");
   });
 
   test("a root or missing directory rewrites nothing", () => {
@@ -392,5 +394,21 @@ describe("secrets never leave in a report", () => {
     expect(posts[0]).not.toContain("tenant-only-secret-42");
     expect(posts[0]).not.toContain("store-held-secret-99");
     expect(posts[0]).not.toContain("/srv/fleet");
+  });
+
+  test("a host secret inside a longer tenant secret cannot split it before it is matched", () => {
+    const shared = createRedactor();
+    shared.learn(["prefix-abcdefghij-suffix"]);
+    const reporter = createCrashReporter({
+      reporting: { maintainers: true },
+      context,
+      now: () => NOW,
+      maintainersDsn: "https://k@o1.ingest.sentry.io/1",
+      env: { GH_TOKEN: "abcdefghij" },
+      redactor: shared,
+    });
+    expect(reporter.redact("saw prefix-abcdefghij-suffix and abcdefghij")).toBe(
+      "saw [redacted] and [redacted]",
+    );
   });
 });
