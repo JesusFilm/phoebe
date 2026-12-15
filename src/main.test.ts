@@ -5453,3 +5453,153 @@ describe("PR titles under the repository's title rule", () => {
     });
   });
 });
+
+describe("a PR unit whose push throws after its agent ran (#1025)", () => {
+  const PR = 10662;
+  const HEAD = "b7d6b34";
+  const PUSH_ERROR = "Command failed: git push origin phoebe/issue-10649 (exit 1)";
+
+  function pushFailingEngine(opts: { agentRuns: boolean; github?: boolean }) {
+    const dataBase = tenantRoot();
+    const promptFile = join(dataBase, "fixer-prompt.md");
+    writeFileSync(promptFile, "Fix the PR.");
+    const writes: string[] = [];
+    const comments: { body: string; createdAt: string; authorLogin: string | null }[] = [];
+    const records: UnitRecordInput[] = [];
+    const labels = new Set<string>();
+    let runs = 0;
+    const kind: LoadedCustomKind = {
+      name: "fixer",
+      options: undefined,
+      definition: {
+        name: "fixer",
+        oneShotEligible: true,
+        promptFile,
+        workspace: "scratch",
+        report: { noun: "PR(s)", describe: (unit: { ref: string }) => `fixer ${unit.ref}` },
+        fetch: () => Promise.resolve({}),
+        select: (_gathered: unknown, ctx) => {
+          const held = labels.has(PHOEBE_QUARANTINE_LABEL) || ctx.quarantined.has(`pr:${PR}`);
+          return {
+            unit:
+              held || runs >= 3 || ctx.inFlight.has(`pr:${PR}`)
+                ? null
+                : {
+                    ref: `pr:${PR}`,
+                    ...(opts.github === false ? {} : { github: { objectType: "pr", id: PR } }),
+                  },
+            skipped: held ? [{ reason: "quarantined", count: 1 }] : [],
+            total: 1,
+          };
+        },
+        run: async (_unit: unknown, ctx: WorkKindRunCtx) => {
+          runs += 1;
+          if (opts.agentRuns) await ctx.agent.run();
+          throw new Error(PUSH_ERROR);
+        },
+      } as AnyWorkKindDefinition,
+    };
+    const engine = concurrentEngine({
+      kinds: [{ kind }],
+      concurrency: 1,
+      dataBase,
+      spawnAgent: silentAgent(),
+      env: { PHOEBE_MAX_UNPRODUCTIVE_RUNS: "2" },
+      recordUnit: (record) => records.push(record),
+      github: {
+        prTimeoutInputs: () => ({
+          comments: [...comments],
+          extraActivityAt: "2026-12-01T00:00:00Z",
+          baseline: HEAD,
+        }),
+        addUnitLabel: (target, label) => {
+          labels.add(label);
+          writes.push(`add-label ${target.objectType} #${target.id} ${label}`);
+        },
+        postUnitComment: (target, body) => {
+          comments.push({
+            body,
+            createdAt: `2026-12-01T01:1${comments.length}:00Z`,
+            authorLogin: PHOEBE_LOGIN,
+          });
+          writes.push(`comment ${target.objectType} #${target.id} ${body}`);
+        },
+      },
+    });
+    return { engine, writes, records, runs: () => runs };
+  }
+
+  const failedComment = (count: number) =>
+    buildUnitTimeoutComment({ count, k: 2, cause: "failed" });
+
+  test("counts each failure, quarantines at K, and is not picked again", async () => {
+    const { engine, writes, records, runs } = pushFailingEngine({ agentRuns: true });
+    const loop = engine.loop();
+    await waitUntil(() => records.length === 2, "two failed runs");
+    engine.drain.tick();
+    await settle();
+    engine.drain.tick();
+    await settle();
+
+    expect(runs()).toBe(2);
+    expect(records.map((record) => [record.outcome, record.quarantined, record.detail])).toEqual([
+      ["failed", false, PUSH_ERROR],
+      ["failed", true, PUSH_ERROR],
+    ]);
+    expect(writes).toEqual([
+      `comment pr #${PR} ${failedComment(1)}`,
+      `comment pr #${PR} ${failedComment(2)}`,
+      `add-label pr #${PR} ${PHOEBE_QUARANTINE_LABEL}`,
+      `comment pr #${PR} ` +
+        buildQuarantineComment({ kind: "fixer", id: PR, k: 2, baseline: HEAD, cause: "failed" }),
+    ]);
+    expect(engine.lines.some((line) => line.includes("fixer pr:10662 failed — 1 of 2"))).toBe(true);
+    expect(
+      engine.lines.some((line) =>
+        line.includes(
+          `fixer pr:${PR} failed 2× in a row, so PR #${PR} is labelled ` +
+            `${PHOEBE_QUARANTINE_LABEL} and will not be retried. It is eligible again once a ` +
+            `new commit moves its head past ${HEAD}, or once someone removes the label.`,
+        ),
+      ),
+    ).toBe(true);
+
+    engine.drain.request();
+    await loop;
+  });
+
+  test("a failure before any agent ran is not counted", async () => {
+    const { engine, writes, records } = pushFailingEngine({ agentRuns: false });
+    const loop = engine.loop();
+    await waitUntil(() => records.length === 3, "three failed runs");
+
+    expect(records.every((record) => !record.quarantined)).toBe(true);
+    expect(writes).toEqual([]);
+
+    engine.drain.request();
+    await loop;
+  });
+
+  test("with no GitHub target, K failures quarantine it in memory", async () => {
+    const { engine, writes, records, runs } = pushFailingEngine({
+      agentRuns: true,
+      github: false,
+    });
+    const loop = engine.loop();
+    await waitUntil(() => records.length === 2, "two failed runs");
+    engine.drain.tick();
+    await settle();
+
+    expect(runs()).toBe(2);
+    expect(records.map((record) => record.quarantined)).toEqual([false, true]);
+    expect(writes).toEqual([]);
+    expect(
+      engine.lines.some((line) =>
+        line.includes(`fixer pr:${PR} failed 2× — the unit carries no GitHub target`),
+      ),
+    ).toBe(true);
+
+    engine.drain.request();
+    await loop;
+  });
+});
