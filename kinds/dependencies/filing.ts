@@ -3,7 +3,7 @@ import type { MentioningIssue, MentioningPr } from "../../src/github-client.ts";
 import { addLabelCreatingIfMissing, type PhoebeLabel } from "../../src/labels.ts";
 import type { WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
 import { bundleKey, fingerprint, MARKER_TEXT, parseMarker } from "./fingerprint.ts";
-import type { Candidate } from "./candidate.ts";
+import { normalizeVersionForKey, type Candidate } from "./candidate.ts";
 import type { Bundle } from "./grouping.ts";
 import { readIssueRows } from "./issue-body.ts";
 
@@ -108,7 +108,7 @@ export function closedIssues(body: string): number[] {
 const pairKey = (key: string, print: string) => JSON.stringify([key, print]);
 
 const rowKey = (pkg: string, workspace: string, target: string) =>
-  JSON.stringify([pkg, workspace, target]);
+  JSON.stringify([pkg, workspace, normalizeVersionForKey(target)]);
 
 type RowVeto = { issue: number; advisories: ReadonlySet<string> };
 

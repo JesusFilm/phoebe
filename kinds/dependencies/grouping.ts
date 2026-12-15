@@ -1,4 +1,10 @@
-import { byText, compareCandidates, repositoryWebUrl, type Candidate } from "./candidate.ts";
+import {
+  byText,
+  compareCandidates,
+  normalizeVersionForKey,
+  repositoryWebUrl,
+  type Candidate,
+} from "./candidate.ts";
 
 export const STRATEGIES = [
   "individual",
@@ -165,7 +171,7 @@ export function groupCandidates(
  * into one bundle, so one change lands in one PR. A pin repeated in another
  * file, such as `packageManager` in `package.json` and `ARG PNPM_VERSION` in a
  * Dockerfile, otherwise files once per manager, and each PR alone breaks
- * whatever keeps the two equal.
+ * whatever keeps the two equal. A target matches with or without a leading `v`.
  *
  * The lead copy is the one under the manager with the most candidates in
  * `scan`, which defaults to every candidate in `bundles`. A tie goes to the
@@ -187,7 +193,7 @@ export function linkAcrossManagers(
   bundles.forEach((bundle, at) => {
     for (const c of bundle.candidates) {
       home.set(c, at);
-      const key = JSON.stringify([c.package, c.target]);
+      const key = JSON.stringify([c.package, normalizeVersionForKey(c.target)]);
       copies.set(key, [...(copies.get(key) ?? []), c]);
     }
   });

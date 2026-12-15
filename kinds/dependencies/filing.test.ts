@@ -250,6 +250,23 @@ describe("decideFiling", () => {
       expect(action!.planned.bundle.candidates).toEqual([elsewhere]);
     });
 
+    test("matches a target with or without a leading v", () => {
+      const bare = dev("node", "26.14.0", { current: "26.13.1", workspace: ".node-version" });
+      const prefixed = { ...bare, current: "v26.13.1", target: "v26.14.0" };
+      for (const [closed, proposed] of [
+        [bare, prefixed],
+        [prefixed, bare],
+      ] as const) {
+        const actions = decideFiling(
+          [rendered("dev:all", proposed)],
+          [closed855(closed)],
+          [],
+          options,
+        );
+        expect(actionsOf(actions)).toEqual(["vetoed #855"]);
+      }
+    });
+
     test("a closed issue a merged PR closed vetoes none of its rows", () => {
       const actions = decideFiling(
         [rendered("dev:all", electron, jsdom)],
@@ -333,6 +350,29 @@ describe("decideFiling", () => {
           held: [{ package: "renovate", target: "44.239.1", issue: 850, by: "proposed" }],
         },
       ]);
+    });
+
+    test("is held whether its target carries a leading v or not", () => {
+      const bare = pin("node", "26.14.0", ".node-version");
+      const prefixed = { ...bare, current: "v1.0.0", target: "v26.14.0" };
+      for (const [open, proposed] of [
+        [bare, prefixed],
+        [prefixed, bare],
+      ] as const) {
+        const actions = decideFiling(
+          [docker("prod:relation:node", proposed)],
+          [openIssue(1081, docker("dev:all", open))],
+          [],
+          options,
+        );
+        expect(actions).toMatchObject([
+          {
+            action: "proposed",
+            issue: 1081,
+            held: [{ package: "node", target: proposed.target, issue: 1081, by: "proposed" }],
+          },
+        ]);
+      }
     });
 
     test("is held out of a refresh, while the rest of the bundle files", () => {
