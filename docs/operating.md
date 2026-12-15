@@ -941,6 +941,21 @@ exit, the code and the pipeline name; a failed migration names its id. Stacks ar
 tenant `repoSlug`, and a unit ref where a fault names one, are sent only under
 `includeRef: true`; otherwise the tenant tag reads `redacted`.
 
+A `fast-exit` event also carries the last 40 lines of the engine child's
+`stderr`, up to 8 KiB, under `extra.stderr`. Its exception message ends with the
+line that names the cause, such as the last `[phoebe]` line or the error above a
+stack trace. Sentry groups `fast-exit` events by that line with commit SHAs,
+timestamps, durations and other numbers removed, so each cause opens its own
+issue. Before the tail leaves the box, the bootstrapper replaces every secret
+value it holds with `[redacted]`. That covers its own environment, each tenant's
+`.env` and secret store, and known token shapes. Tenant paths and the
+tenant's own `repoSlug` become `<tenant>`, and the mounted config directory
+becomes `<config>`. A line longer than 8 KiB is replaced by a placeholder rather
+than clipped, since a clip could leave part of a secret the redactor no longer
+matches. The tail is sent whenever
+reporting is on, whatever `includeRef` says. Nothing from `stdout` is sent, and a
+child that ran past the healthy window sends no tail.
+
 Transport is one HTTPS POST to the project's envelope endpoint, with no SDK and
 no dependency: one attempt, a three-second timeout, and a failed send logged at
 debug level. A report never changes a command's exit code or delays a boot; the

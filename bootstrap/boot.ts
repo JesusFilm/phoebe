@@ -98,6 +98,7 @@ import { createObserveDispatcher, watchObserveDrop, type ObserveDispatcher } fro
 import { createSpendHoldRelay, type SpendHoldRelay } from "./spend-hold.ts";
 import { createOutputTap, type OutputTap } from "./output-tap.ts";
 import { createRedactor, redactSecretShapes, type Redactor } from "./redact-output.ts";
+import { createStderrTail, fastExitCause } from "./stderr-tail.ts";
 import { deliverSecret } from "./secret-delivery.ts";
 import { resolveDataBase } from "../src/paths.ts";
 import { tenantSecrets, tenantStateDir, type SecretValues } from "../src/secret-store.ts";
@@ -472,6 +473,7 @@ function createBootCrashGuard(reporter: CrashReporter): CrashGuard {
 function createBootReporter(
   rootConfig: Record<string, unknown>,
   deploymentArm: "solo" | "workspace",
+  scrub: { redactor: Redactor; configDir: string },
 ): CrashReporter {
   let reporting;
   try {
@@ -496,6 +498,8 @@ function createBootReporter(
       credentialArm: resolveCredentialArm(process.env as Record<string, string | undefined>),
     },
     debug: (line) => console.log(`[phoebe] boot: ${line}`),
+    redactor: scrub.redactor,
+    configDir: scrub.configDir,
   });
 }
 
@@ -857,16 +861,19 @@ function runFleet(opts: {
     });
     const assetsDir = dirname(tenant.envPath);
     const relocated = assetsDir !== tenant.dir;
+    const stderr = createStderrTail();
+    let exitedAt: number | null = null;
     const child = spawnEngineChild(
       engine.entry,
       pipelineArgv(pipeline, tenant.configPath, relocated, opts.argv),
       {
         env,
         cwd: assetsDir,
-        output: opts.output.source(),
+        output: opts.output.source(stderr.observer),
         onExit: (code: number | null, signal: NodeJS.Signals | null) => {
+          exitedAt = Date.now();
           deployment.noteExit(pipeline.id, { code, signal });
-          settle({ code, signal });
+          void stderr.settled().then(() => settle({ code, signal }));
         },
         onSpawnError: (error: Error) => {
           reportSpawnFailure(pipeline, error);
@@ -900,6 +907,8 @@ function runFleet(opts: {
         child.kill(signal);
       },
       exited,
+      stderr: stderr.lines,
+      exitedAt: () => exitedAt,
     };
   };
 
@@ -1060,12 +1069,18 @@ export function recordRunEnd(guard: CrashGuard, reporter: CrashReporter): (run: 
     if (outcome === null) return;
     const verdict = judgeRun(outcome);
     if (verdict === "crash") {
+      const slug = run.pipeline.tenant.slug;
+      const cause = fastExitCause(run.stderr ?? [], (line) => {
+        const redacted = reporter.redact(line);
+        return slug === null || slug === "" ? redacted : redacted.replaceAll(slug, "<tenant>");
+      });
+      const exited = `engine ${outcome.sha} exited ${outcome.exitCode} after ${Math.round(outcome.elapsedMs / 1000)}s`;
       void reporter.report({
         phase: "boot",
         level: "error",
-        error: new Error(
-          `engine ${outcome.sha} exited ${outcome.exitCode} after ${Math.round(outcome.elapsedMs / 1000)}s`,
-        ),
+        error: new Error(cause.summary === null ? exited : `${exited}: ${cause.summary}`),
+        ...(cause.stderr !== null ? { extra: { stderr: cause.stderr } } : {}),
+        fingerprint: cause.fingerprint,
         ...(run.pipeline.tenant.slug !== null ? { tenant: run.pipeline.tenant.slug } : {}),
         tags: {
           stage: "fast-exit",
@@ -1495,7 +1510,10 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
   const rootConfig = await loadMountedConfig(configPath, rootFingerprint);
   const workspace = resolveWorkspace(rootConfig, { root: configDir });
 
-  const reporter = createBootReporter(rootConfig, workspace !== null ? "workspace" : "solo");
+  const reporter = createBootReporter(rootConfig, workspace !== null ? "workspace" : "solo", {
+    redactor,
+    configDir,
+  });
   const guard = createBootCrashGuard(reporter);
 
   const deploymentArm: DeploymentArm = workspace !== null ? "workspace" : "solo";
@@ -1746,12 +1764,15 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
           `(in solo it is this tenant's own env-file). Unset those vars to use the declaration.`,
       );
     }
+    const stderr = createStderrTail();
+    let exitedAt: number | null = null;
     const child = spawnSoloChild(engine.entry, pipelineArgv(pipeline, configPath, false, argv), {
       ...(childEnv === null ? {} : { env: childEnv }),
-      output: output.source(),
+      output: output.source(stderr.observer),
       onExit: (code: number | null, signal: NodeJS.Signals | null) => {
+        exitedAt = Date.now();
         deployment.noteExit(pipeline.id, { code, signal });
-        settle({ code, signal });
+        void stderr.settled().then(() => settle({ code, signal }));
       },
       onSpawnError: (error: Error) => {
         reportSpawnFailure(pipeline, error);
@@ -1784,6 +1805,8 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
         child.kill(signal);
       },
       exited,
+      stderr: stderr.lines,
+      exitedAt: () => exitedAt,
     };
   };
 

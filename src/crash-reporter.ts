@@ -1,6 +1,6 @@
 import { readEngineSource } from "../bootstrap/engine-source.ts";
 import { resolveCredentialArm, type CredentialArm } from "../bootstrap/credential-arm.ts";
-import { createRedactor, redactSecretShapes } from "../bootstrap/redact-output.ts";
+import { createRedactor, redactSecretShapes, type Redactor } from "../bootstrap/redact-output.ts";
 import { readReportingField, type ReportingField } from "./config-schema.ts";
 import { loadUserConfig } from "./load-config.ts";
 import { DEFAULT_DATA_BASE, resolveDataBase } from "./paths.ts";
@@ -41,6 +41,10 @@ export type CrashEvent = {
   ref?: string;
   /** Free tags — the upgrade stage, the migration id, the exit code. */
   tags?: Record<string, string | number | boolean | null | undefined>;
+  /** Free text too long for a tag — a dead child's `stderr` tail. Redacted like the rest. */
+  extra?: Record<string, string>;
+  /** Overrides Sentry's stack-based grouping, so distinct causes open distinct issues. */
+  fingerprint?: readonly string[];
 };
 
 export type CrashReporter = {
@@ -50,6 +54,11 @@ export type CrashReporter = {
   report(event: CrashEvent): Promise<void>;
   /** Wait for every in-flight send, bounded by the timeout. */
   flush(): Promise<void>;
+  /**
+   * Text as `report` would send it: secrets, tenant paths and the config
+   * directory scrubbed. For a caller that reshapes text before reporting it.
+   */
+  redact(text: string): string;
 };
 
 export const CRASH_REPORT_TIMEOUT_MS = 3_000;
@@ -67,6 +76,27 @@ export function redactTenantPaths(text: string, dataBase: string = DEFAULT_DATA_
   const root = dataBase.replace(/\/+$/, "");
   const escaped = root.replaceAll(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   return text.replaceAll(new RegExp(`${escaped}\\/[^/\\s]+\\/[^/\\s]+`, "g"), "<tenant>");
+}
+
+/**
+ * Rewrite the mounted config directory to `<config>` wherever it appears as a
+ * path, so a report names no host layout. A root or blank directory is left
+ * alone: rewriting `/` would blank every path.
+ */
+export function redactConfigDir(text: string, configDir: string | undefined): string {
+  const root = configDir?.replace(/\/+$/, "") ?? "";
+  if (root.length === 0) return text;
+  const escaped = root.replaceAll(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  return text.replaceAll(new RegExp(`${escaped}(?![\\w-]|\\.[\\w-])`, "g"), "<config>");
+}
+
+/** Every rewrite a string gets before it leaves the box. */
+export function redactForReport(
+  text: string,
+  opts: { dataBase?: string; configDir?: string; secrets?: (text: string) => string },
+): string {
+  const scrub = opts.secrets ?? redactSecretShapes;
+  return scrub(redactConfigDir(redactTenantPaths(text, opts.dataBase), opts.configDir));
 }
 
 type Frame = { filename: string; function: string; lineno?: number; colno?: number };
@@ -134,11 +164,11 @@ export function buildCrashPayload(
     now: Date;
     eventId: string;
     dataBase?: string;
+    configDir?: string;
     secrets?: (text: string) => string;
   },
 ): Record<string, unknown> {
-  const scrub = opts.secrets ?? redactSecretShapes;
-  const redact = (text: string): string => scrub(redactTenantPaths(text, opts.dataBase));
+  const redact = (text: string): string => redactForReport(text, opts);
   const { type, value, stack } = errorParts(event.error, event.message);
   const tags: Record<string, string> = {
     phase: event.phase,
@@ -160,6 +190,8 @@ export function buildCrashPayload(
   if (stack !== null) {
     exception["stacktrace"] = { frames: parseStackFrames(redact(stack)) };
   }
+  const extra = Object.entries(event.extra ?? {});
+  const fingerprint = event.fingerprint ?? [];
   return {
     event_id: opts.eventId,
     timestamp: opts.now.toISOString(),
@@ -169,6 +201,10 @@ export function buildCrashPayload(
     ...(context.engineSha !== null ? { release: redact(context.engineSha) } : {}),
     tags,
     exception: { values: [exception] },
+    ...(extra.length > 0
+      ? { extra: Object.fromEntries(extra.map(([key, value]) => [key, redact(value)])) }
+      : {}),
+    ...(fingerprint.length > 0 ? { fingerprint: fingerprint.map(redact) } : {}),
   };
 }
 
@@ -206,7 +242,9 @@ export function createCrashReporter(deps: {
   timeoutMs?: number;
   maintainersDsn?: string | null;
   dataBase?: string;
+  configDir?: string;
   env?: Readonly<Record<string, string | undefined>>;
+  redactor?: Redactor;
 }): CrashReporter {
   const debug = deps.debug ?? (() => {});
   const now = deps.now ?? (() => new Date());
@@ -215,8 +253,14 @@ export function createCrashReporter(deps: {
   const maintainersDsn = deps.maintainersDsn === undefined ? MAINTAINERS_DSN : deps.maintainersDsn;
   const includeRef = deps.reporting?.includeRef ?? false;
   const dataBase = deps.dataBase ?? resolveDataBase();
-  const secrets = createRedactor();
-  secrets.learnEnv(deps.env ?? process.env);
+  const learned = deps.redactor ?? createRedactor();
+  learned.learnEnv(deps.env ?? process.env);
+  const secrets = (text: string): string => learned.redact(text);
+  const redactOpts = {
+    dataBase,
+    secrets,
+    ...(deps.configDir !== undefined ? { configDir: deps.configDir } : {}),
+  };
 
   const targets: ParsedDsn[] = [];
   const add = (label: string, dsn: string | null | undefined): void => {
@@ -270,8 +314,7 @@ export function createCrashReporter(deps: {
         includeRef,
         now: at,
         eventId: crypto.randomUUID().replaceAll("-", ""),
-        dataBase,
-        secrets: secrets.redact,
+        ...redactOpts,
       });
       const sends = targets.map((dsn) => send(dsn, buildEnvelope(dsn, payload, at)));
       const settled = Promise.allSettled(sends).then(() => undefined);
@@ -282,6 +325,7 @@ export function createCrashReporter(deps: {
     async flush() {
       await Promise.allSettled(pending);
     },
+    redact: (text) => redactForReport(text, redactOpts),
   };
 }
 
@@ -290,6 +334,7 @@ export const NO_CRASH_REPORTER: CrashReporter = {
   enabled: false,
   report: () => Promise.resolve(),
   flush: () => Promise.resolve(),
+  redact: (text) => redactForReport(text, {}),
 };
 
 /**
