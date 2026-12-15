@@ -1477,10 +1477,11 @@ Units are kind-defined payloads with one structural obligation: a `ref` string
 unique within the kind. Every engine consumer (quarantine, logs, status
 snapshots, idle reports) keys `(kind, ref)`; nothing ever parses a ref.
 Built-ins use `pr:123` / `issue:88` as convention. The optional `github` field
-is the timeout-escalation target: with it set, a unit that repeatedly times out
-gets the timeout marker, the `phoebe:quarantined` label and the escalation
-comment exactly like a built-in unit; without it, timeouts are counted in
-memory only and the engine logs that the unit has no escalation surface. It is
+is the timeout-escalation target: with it set, a unit that repeatedly times out,
+or throws after its agent ran, gets the timeout marker, the `phoebe:quarantined`
+label and the escalation comment exactly like a built-in unit; without it, those
+runs are counted in memory only and the engine logs that the unit has no
+escalation surface. It is
 also the admission exclusion: the engine refuses to start a unit whose `github`
 object another running unit already holds, and a unit that declares none gets no
 exclusion and a log line saying so.

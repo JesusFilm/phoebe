@@ -61,8 +61,23 @@ export function byText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/**
+ * A version as it compares across sources: a leading `v` or `V` before a digit
+ * is dropped, so Renovate's `v26.14.0` and the agent's `26.14.0` name one
+ * version. Anything else, such as `vnext` or a digest, comes back unchanged.
+ */
+export function normalizeVersionForKey(version: string): string {
+  return version.replace(/^v(?=\d)/i, "");
+}
+
 function occurrenceKey(c: Candidate): string {
-  return JSON.stringify([c.package, c.current, c.target, c.depType, c.workspace]);
+  return JSON.stringify([
+    c.package,
+    normalizeVersionForKey(c.current),
+    normalizeVersionForKey(c.target),
+    c.depType,
+    c.workspace,
+  ]);
 }
 
 function uniqueSorted(values: Iterable<string>): string[] {
@@ -96,7 +111,8 @@ function merge(a: Candidate, b: Candidate): Candidate {
  * caller passes sources in order of trust. The manager is not part of an
  * occurrence: two sources can name one line differently (Renovate's `regex`
  * custom manager and the agent's `dockerfile` for one Dockerfile `ARG`), and
- * the merged candidate keeps the first source's name.
+ * the merged candidate keeps the first source's name. Nor is a leading `v` on
+ * a version: the merged candidate keeps the first source's spelling.
  */
 export function unionCandidates(lists: readonly (readonly Candidate[])[]): Candidate[] {
   const byKey = new Map<string, Candidate>();

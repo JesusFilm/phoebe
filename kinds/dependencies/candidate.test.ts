@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vite-plus/test";
-import { repositoryWebUrl, unionCandidates, type Candidate } from "./candidate.ts";
+import {
+  normalizeVersionForKey,
+  repositoryWebUrl,
+  unionCandidates,
+  type Candidate,
+} from "./candidate.ts";
 
 function candidate(overrides: Partial<Candidate> = {}): Candidate {
   return {
@@ -64,6 +69,28 @@ describe("unionCandidates", () => {
     ]);
   });
 
+  test("a leading v on one source's versions is the same occurrence, in the first source's spelling", () => {
+    const line = {
+      package: "node",
+      depType: "prod" as const,
+      workspace: ".node-version",
+    };
+    const agent = candidate({
+      ...line,
+      manager: "node-version",
+      current: "26.13.1",
+      target: "26.14.0",
+    });
+    const renovate = candidate({
+      ...line,
+      manager: "nodenv",
+      current: "v26.13.1",
+      target: "v26.14.0",
+    });
+    expect(unionCandidates([[agent], [renovate]])).toEqual([agent]);
+    expect(unionCandidates([[renovate], [agent]])).toEqual([renovate]);
+  });
+
   test("advisories union by id and peers union by name", () => {
     const osv = candidate({
       advisories: [{ id: "GHSA-b", severity: "high", fixedIn: "5.9.3" }],
@@ -113,6 +140,21 @@ describe("unionCandidates", () => {
 
   test("no sources, no candidates", () => {
     expect(unionCandidates([])).toEqual([]);
+  });
+});
+
+describe("normalizeVersionForKey", () => {
+  test.each([
+    ["v26.14.0", "26.14.0"],
+    ["V1.2.3", "1.2.3"],
+    ["26.14.0", "26.14.0"],
+    ["vnext", "vnext"],
+    ["v", "v"],
+    ["vabc123def", "vabc123def"],
+    ["sha256:0123abcd", "sha256:0123abcd"],
+    ["1.0.0-v2", "1.0.0-v2"],
+  ])("%s compares as %s", (version, key) => {
+    expect(normalizeVersionForKey(version)).toBe(key);
   });
 });
 

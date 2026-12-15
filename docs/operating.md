@@ -1236,6 +1236,17 @@ a human. An issue unit can arrive at the same quarantine without ever hanging,
 by [accruing unproductive runs](#processinglabel-means-in-flight), and the two
 ways out below cover that case too.
 
+A PR unit gets the same count when its run fails after the agent ran. If a
+`checks`, `conflicts` or `reviews` push is rejected, or a step after the agent
+throws, the engine posts a counter comment on the PR and logs the count toward
+quarantine. The run writes no watermark, so without the count the PR would be
+picked again on every pass. After `PHOEBE_MAX_UNPRODUCTIVE_RUNS` failures in a
+row the PR is labelled `phoebe:quarantined`, and the log line says it will not
+be retried until a new commit moves its head or someone removes the label. A
+claimed issue that fails this way is counted once, as an unproductive run. A
+unit with no GitHub target is counted in memory, as its timeouts are. A failure
+before any agent ran is not counted.
+
 There are two ways out, and both give the unit a **fresh** allowance of
 `PHOEBE_MAX_UNPRODUCTIVE_RUNS` runs, not a single retry:
 
