@@ -112,7 +112,13 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
 }
 
-function harness(initial: TenantSample[]) {
+function harness(
+  initial: TenantSample[],
+  hooks: {
+    onLaunchError?: (error: unknown) => void;
+    onSampleError?: (error: unknown) => void;
+  } = {},
+) {
   const clock = gatedClock();
   const engineState = {
     config: "1:1",
@@ -124,6 +130,9 @@ function harness(initial: TenantSample[]) {
   let stopRequested = false;
   let launches = 0;
   let throwOnDiscover = false;
+  let sampleFailure: Error | null = null;
+  let confirmFailure: Error | null = null;
+  let launchFailure: Error | null = null;
   let engineChanges = 0;
   let nudge: () => void = () => {};
   const discoverErrors: unknown[] = [];
@@ -135,18 +144,26 @@ function harness(initial: TenantSample[]) {
     source: { ...engineState.source },
     quarantinedSha: null,
     guarded: true,
-    confirmEngineSource: async () => ({ ...engineState.source }),
-    sample: () => ({ config: engineState.config, remoteSha: engineState.remoteSha }),
+    confirmEngineSource: async () => {
+      if (confirmFailure) throw confirmFailure;
+      return { ...engineState.source };
+    },
+    sample: () => {
+      if (sampleFailure) throw sampleFailure;
+      return { config: engineState.config, remoteSha: engineState.remoteSha };
+    },
   });
 
   const result = superviseFleet({
     intervalMs: 1000,
     crashBackoffMs: 500,
+    ...hooks,
     onNudge: (fn) => {
       nudge = fn;
     },
     launch: () => {
       launches += 1;
+      if (launchFailure) throw launchFailure;
       return engine();
     },
     discover: () => {
@@ -190,6 +207,15 @@ function harness(initial: TenantSample[]) {
     },
     setThrowOnDiscover: (v: boolean) => {
       throwOnDiscover = v;
+    },
+    failSample: (error: Error | null) => {
+      sampleFailure = error;
+    },
+    failConfirm: (error: Error | null) => {
+      confirmFailure = error;
+    },
+    failLaunch: (error: Error | null) => {
+      launchFailure = error;
     },
     get discoverErrors() {
       return discoverErrors;
@@ -277,6 +303,88 @@ describe("superviseFleet", () => {
     for (const s of initial) expect(s.fake.kills).toContain("SIGTERM");
     expect(h.launches).toBe(2);
     expect(h.spawned).toHaveLength(4);
+  });
+
+  test("a failed reconcile poll skips the poll without reporting a launch error (#1019)", async () => {
+    const launchErrors: unknown[] = [];
+    const h = harness([sample("acme/widget", "fp1"), sample("acme/gadget", "fp1")], {
+      onLaunchError: (e) => launchErrors.push(e),
+    });
+    await settle();
+    const initial = [...h.spawned];
+
+    h.failSample(new Error("Could not resolve host: github.com"));
+    h.tick();
+    await settle();
+    expect(launchErrors).toEqual([]);
+    expect(h.launches).toBe(1);
+    for (const s of initial) expect(s.fake.kills).toEqual([]);
+
+    h.failSample(null);
+    h.tick();
+    await settle();
+    expect(launchErrors).toEqual([]);
+    expect(h.launches).toBe(1);
+    expect(h.spawned).toHaveLength(2);
+    for (const s of initial) expect(s.fake.kills).toEqual([]);
+  });
+
+  test("a failed reconcile poll goes to onSampleError, not onLaunchError (#1019)", async () => {
+    const launchErrors: unknown[] = [];
+    const sampleErrors: unknown[] = [];
+    const h = harness([sample("acme/widget", "fp1")], {
+      onLaunchError: (e) => launchErrors.push(e),
+      onSampleError: (e) => sampleErrors.push(e),
+    });
+    await settle();
+
+    const failure = new Error("Could not resolve host: github.com");
+    h.failSample(failure);
+    h.tick();
+    await settle();
+    expect(sampleErrors).toEqual([failure]);
+    expect(launchErrors).toEqual([]);
+    expect(h.launches).toBe(1);
+  });
+
+  test("a failed engine relaunch still reports through onLaunchError (#1019)", async () => {
+    const launchErrors: unknown[] = [];
+    const sampleErrors: unknown[] = [];
+    const h = harness([sample("acme/widget", "fp1")], {
+      onLaunchError: (e) => launchErrors.push(e),
+      onSampleError: (e) => sampleErrors.push(e),
+    });
+    await settle();
+
+    const failure = new Error("engine checkout failed");
+    h.failLaunch(failure);
+    h.moveEngineRef("b".repeat(40));
+    h.tick();
+    await settle();
+    expect(launchErrors.length).toBeGreaterThan(0);
+    for (const error of launchErrors) expect(error).toBe(failure);
+    expect(sampleErrors).toEqual([]);
+  });
+
+  test("a failed engine-source confirmation goes to onSampleError, not onLaunchError (#1019)", async () => {
+    const launchErrors: unknown[] = [];
+    const sampleErrors: unknown[] = [];
+    const h = harness([sample("acme/widget", "fp1")], {
+      onLaunchError: (e) => launchErrors.push(e),
+      onSampleError: (e) => sampleErrors.push(e),
+    });
+    await settle();
+    const initial = [...h.spawned];
+
+    const failure = new Error("Could not resolve host: github.com");
+    h.failConfirm(failure);
+    h.moveEngineConfig("2:2");
+    h.tick();
+    await settle();
+    expect(sampleErrors).toEqual([failure]);
+    expect(launchErrors).toEqual([]);
+    expect(h.launches).toBe(1);
+    for (const s of initial) expect(s.fake.kills).toEqual([]);
   });
 
   test("a root config edit that does not move the engine source does not drain the fleet", async () => {
