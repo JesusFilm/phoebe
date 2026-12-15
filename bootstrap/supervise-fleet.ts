@@ -184,8 +184,8 @@ export type SuperviseFleetDeps = {
   onLaunchError?: (error: unknown) => void;
   /**
    * The engine axis could not be sampled (an `ls-remote` blip, an unreadable
-   * mount) — nothing changed, look again next poll. Falls back to
-   * {@link onLaunchError} when unset, which is what the workspace arm relies on.
+   * mount) — the supervisor skips this poll and looks again next poll. Nothing
+   * launched, so this never reaches {@link onLaunchError}.
    */
   onSampleError?: (error: unknown) => void;
   /** A tenant-discovery poll threw (unknown state) — the axis was skipped, not drained. */
@@ -279,7 +279,7 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
   const drainTimer = deps.drainTimer ?? defaultDrainTimer;
   const now = deps.now ?? Date.now;
   const healthyRunMs = deps.healthyRunMs ?? HEALTHY_RUN_MS;
-  const onSampleError = deps.onSampleError ?? deps.onLaunchError;
+  const onSampleError = deps.onSampleError;
   const children = new Map<string, ChildRecord>();
   const clean: EngineExit = { code: 0, signal: null };
   let pendingExit: EngineExit | null = null;

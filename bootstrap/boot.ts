@@ -948,6 +948,8 @@ function runFleet(opts: {
       console.error(`[phoebe] boot: fleet (re)launch failed — ${describe(error)}. Retrying.`);
       reportLaunchError(opts.reporter, error);
     },
+    onSampleError: (error) =>
+      console.warn(`[phoebe] boot: reconcile poll failed — ${describe(error)}. Ignoring.`),
     onDiscoverError: (error) =>
       console.warn(
         `[phoebe] boot: tenant discovery failed — ${describe(error)}. ` +
