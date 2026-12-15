@@ -19,7 +19,7 @@
     "phoebe-agent": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "electron": "45.5.0",
     "electron-builder": "^26.18.1",
     "typescript": "^7.0.0",
