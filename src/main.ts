@@ -560,8 +560,13 @@ export function createEngine(options: EngineOptions): Engine {
     return entry.count >= maxUnproductiveRuns();
   }
 
-  function recordUnitTimeout(picked: PickedWorkUnit, emit: EmitUnitEvent): boolean {
+  function recordQuarantineStrike(
+    picked: PickedWorkUnit,
+    emit: EmitUnitEvent,
+    cause: "timeout" | "failed",
+  ): boolean {
     const ref = unitRefOf(picked);
+    const what = cause === "timeout" ? "timed out" : "failed";
     const ghTarget: WorkUnitGitHubTarget | undefined = picked.unit.github;
     if (!ghTarget) {
       const counts = memoryTimeoutsFor(ref.kind);
@@ -572,7 +577,7 @@ export function createEngine(options: EngineOptions): Engine {
       counts.set(ref.id, { count, revision });
       const quarantined = count >= maxUnproductiveRuns();
       log.warn(
-        `${ref.kind} ${ref.id} timed out ${count}× — the unit carries no GitHub ` +
+        `${ref.kind} ${ref.id} ${what} ${count}× — the unit carries no GitHub ` +
           `target, so there is no escalation surface; counting in memory only.` +
           (quarantined
             ? ` It is quarantined in memory from now on, ` +
@@ -596,7 +601,7 @@ export function createEngine(options: EngineOptions): Engine {
         extraActivityAt: inputs.extraActivityAt,
         k,
       });
-      github.postUnitComment(target, buildUnitTimeoutComment({ count, k, cause: "timeout" }));
+      github.postUnitComment(target, buildUnitTimeoutComment({ count, k, cause }));
       if (quarantine) {
         addUnitLabelCreatingIfMissing(github, target, quarantineLabelOf(), (line) => log.say(line));
         quarantineLabelled = true;
@@ -607,18 +612,29 @@ export function createEngine(options: EngineOptions): Engine {
             id: target.id,
             k: count,
             baseline: inputs.baseline,
+            cause,
           }),
         );
         emit({
           unit: ref,
           event: "quarantined",
-          detail: `timed out ${count}× — labelled ${PHOEBE_QUARANTINE_LABEL}`,
+          detail: `${what} ${count}× — labelled ${PHOEBE_QUARANTINE_LABEL}`,
         });
       }
+      log.warn(
+        quarantine
+          ? `${describeUnit(picked)} ${what} ${count}× in a row, so PR #${target.id} is ` +
+              `labelled ${PHOEBE_QUARANTINE_LABEL} and will not be retried. It is eligible ` +
+              `again once a new commit moves its head past ${inputs.baseline}, or once ` +
+              `someone removes the label.`
+          : `${describeUnit(picked)} ${what} — ${count} of ${k} in a row before PR ` +
+              `#${target.id} is quarantined.`,
+      );
       return quarantine;
     } catch (error) {
       log.fail(
-        `Could not record timeout toward quarantine for ${ref.kind} ${ref.id} — ` +
+        `Could not record ${cause === "timeout" ? "timeout" : "failure"} toward quarantine ` +
+          `for ${ref.kind} ${ref.id} — ` +
           `${error instanceof Error ? error.message : String(error)}`,
       );
       return quarantineLabelled;
@@ -1836,7 +1852,7 @@ export function createEngine(options: EngineOptions): Engine {
           if (releaseUntriedClaim(picked)) outcome = "released";
           record("failed", detail, false);
         } else {
-          const quarantined = recordUnitTimeout(picked, emitUnitEvent);
+          const quarantined = recordQuarantineStrike(picked, emitUnitEvent, "timeout");
           const claim = settleUnitClaim(picked);
           record("timed-out", detail, quarantined || (claim?.quarantined ?? false));
         }
@@ -1848,7 +1864,9 @@ export function createEngine(options: EngineOptions): Engine {
           record("failed", detail, false);
         } else {
           const claim = settleUnitClaim(picked);
-          record("failed", detail, claim?.quarantined ?? false);
+          const quarantined =
+            claim?.quarantined ?? recordQuarantineStrike(picked, emitUnitEvent, "failed");
+          record("failed", detail, quarantined);
         }
       }
       if (runOnce) throw error;

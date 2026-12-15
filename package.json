@@ -62,9 +62,9 @@
     "release": "changeset publish"
   },
   "devDependencies": {
-    "@babel/types": "8.1.5",
+    "@babel/types": "8.1.6",
     "@changesets/cli": "^3.1.0",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "typescript": "^7.0.0",
     "vite-plus": "^1.8.0"
   },
