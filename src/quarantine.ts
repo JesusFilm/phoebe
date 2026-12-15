@@ -48,20 +48,26 @@ export function buildUnitTimeoutMarker(n: number): string {
   return `<!-- phoebe-unit-timeout: n=${n} -->`;
 }
 
+/** Why a run counts toward quarantine: it timed out, ended with no PR, or failed after its agent ran. */
+export type QuarantineCause = "timeout" | "unproductive" | "failed";
+
+const STRIKE_WORDING: Record<QuarantineCause, string> = {
+  timeout: "Phoebe's run on this PR timed out",
+  unproductive: "Phoebe's run on this ticket ended without a PR",
+  failed: "Phoebe's run on this PR failed",
+};
+
 /**
- * The comment that records one more unproductive or timed-out run. The marker
- * alone renders as an empty comment on GitHub, so a line a person can read
- * goes before it.
+ * The comment that records one more unproductive, failed, or timed-out run. The
+ * marker alone renders as an empty comment on GitHub, so a line a person can
+ * read goes before it.
  */
 export function buildUnitTimeoutComment(opts: {
   count: number;
   k: number;
-  cause: "timeout" | "unproductive";
+  cause: QuarantineCause;
 }): string {
-  const what =
-    opts.cause === "unproductive"
-      ? "Phoebe's run on this ticket ended without a PR"
-      : "Phoebe's run on this PR timed out";
+  const what = STRIKE_WORDING[opts.cause];
   return [
     `${what}, ${opts.count} of ${opts.k} in a row before quarantine.`,
     "",
@@ -126,21 +132,25 @@ export function latestQuarantineBaseline(comments: readonly { body: string }[]):
 /**
  * The one escalation comment posted at threshold. `cause` selects the
  * description: `"timeout"` (default, for PR-shaped units) says the work timed
- * out K times; `"unproductive"` (for issue-shaped units counted by the
- * stranded-unit sweep) says K runs produced no PR. Both record the baseline so
- * the auto-un-stick sweep can tell when someone has actually changed the thing.
+ * out K times; `"failed"` says it failed K times after its agent ran;
+ * `"unproductive"` (for issue-shaped units counted by the stranded-unit sweep)
+ * says K runs produced no PR. All record the baseline so the auto-un-stick
+ * sweep can tell when someone has actually changed the thing.
  */
 export function buildQuarantineComment(opts: {
   kind: string;
   id: number;
   k: number;
   baseline: string;
-  cause?: "timeout" | "unproductive";
+  cause?: QuarantineCause;
 }): string {
+  const work = `the \`${opts.kind}\` work on #${opts.id}`;
   const detail =
     opts.cause === "unproductive"
-      ? `${opts.k} consecutive runs of the \`${opts.kind}\` work on #${opts.id} produced no PR`
-      : `the \`${opts.kind}\` work on #${opts.id} timed out ${opts.k} times in a row without completing`;
+      ? `${opts.k} consecutive runs of ${work} produced no PR`
+      : opts.cause === "failed"
+        ? `${work} failed ${opts.k} times in a row without completing`
+        : `${work} timed out ${opts.k} times in a row without completing`;
   return [
     `⚠️ Phoebe quarantined this unit: ${detail}. It has been labelled ` +
       `\`${PHOEBE_QUARANTINE_LABEL}\` and skipped so it stops burning the run budget. ` +
