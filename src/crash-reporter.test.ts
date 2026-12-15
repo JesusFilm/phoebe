@@ -5,9 +5,11 @@ import {
   buildEnvelope,
   createCrashReporter,
   parseStackFrames,
+  redactConfigDir,
   redactTenantPaths,
   type CrashContext,
 } from "./crash-reporter.ts";
+import { createRedactor } from "../bootstrap/redact-output.ts";
 import { parseDsn, type FetchLike } from "./sentry-protocol.ts";
 
 const context: CrashContext = {
@@ -124,6 +126,60 @@ describe("buildCrashPayload", () => {
     expect(tags["deploymentArm"]).toBe("unknown");
     expect(payload["release"]).toBeUndefined();
     expect(payload["exception"]).toEqual({ values: [{ type: "Error", value: "plain string" }] });
+  });
+});
+
+describe("buildCrashPayload extra and fingerprint", () => {
+  test("both are sent redacted when given", () => {
+    const pat = `ghp_${"z".repeat(36)}`;
+    const payload = buildCrashPayload(
+      {
+        phase: "boot",
+        level: "error",
+        error: new Error("x"),
+        extra: { stderr: `boom at /data/repos/acme/widget/x.ts\ntoken ${pat}` },
+        fingerprint: ["fast-exit", `cannot read /data/repos/acme/widget with ${pat}`],
+      },
+      context,
+      { includeRef: false, now: NOW, eventId: "e1" },
+    );
+    expect(payload["extra"]).toEqual({ stderr: "boom at <tenant>/x.ts\ntoken [redacted]" });
+    expect(payload["fingerprint"]).toEqual(["fast-exit", "cannot read <tenant> with [redacted]"]);
+  });
+
+  test("both are left off when absent or empty", () => {
+    for (const extra of [undefined, {}]) {
+      for (const fingerprint of [undefined, []]) {
+        const payload = buildCrashPayload(
+          {
+            phase: "boot",
+            level: "error",
+            error: new Error("x"),
+            ...(extra !== undefined ? { extra } : {}),
+            ...(fingerprint !== undefined ? { fingerprint } : {}),
+          },
+          context,
+          { includeRef: false, now: NOW, eventId: "e1" },
+        );
+        expect(payload).not.toHaveProperty("extra");
+        expect(payload).not.toHaveProperty("fingerprint");
+      }
+    }
+  });
+});
+
+describe("redactConfigDir", () => {
+  test("rewrites the directory as a path, not as a prefix of a longer name", () => {
+    expect(redactConfigDir("read /etc/phoebe/phoebe.config.ts", "/etc/phoebe/")).toBe(
+      "read <config>/phoebe.config.ts",
+    );
+    expect(redactConfigDir("cwd /etc/phoebe: gone", "/etc/phoebe")).toBe("cwd <config>: gone");
+    expect(redactConfigDir("/etc/phoebe-old/x", "/etc/phoebe")).toBe("/etc/phoebe-old/x");
+  });
+
+  test("a root or missing directory rewrites nothing", () => {
+    expect(redactConfigDir("/etc/x", "/")).toBe("/etc/x");
+    expect(redactConfigDir("/etc/x", undefined)).toBe("/etc/x");
   });
 });
 
@@ -296,5 +352,38 @@ describe("secrets never leave in a report", () => {
     expect(posts).toHaveLength(1);
     expect(posts[0]).not.toContain(opaque);
     expect(posts[0]).toContain("saw [redacted] raw");
+  });
+
+  test("a shared redactor's later lessons and the config directory reach every sent string", async () => {
+    const posts: string[] = [];
+    const fetchFn: FetchLike = async (_url, init) => {
+      posts.push(typeof init?.body === "string" ? init.body : "");
+      return new Response("", { status: 200 });
+    };
+    const shared = createRedactor();
+    const reporter = createCrashReporter({
+      reporting: { maintainers: true },
+      context,
+      fetchFn,
+      now: () => NOW,
+      maintainersDsn: "https://k@o1.ingest.sentry.io/1",
+      env: {},
+      redactor: shared,
+      configDir: "/srv/fleet",
+    });
+    shared.learnEnv({ OPENAI_API_KEY: "tenant-only-secret-42" });
+    shared.learn(["store-held-secret-99"]);
+    const leak = "tenant-only-secret-42 store-held-secret-99 /srv/fleet/acme/.env";
+    expect(reporter.redact(leak)).toBe("[redacted] [redacted] <config>/acme/.env");
+    await reporter.report({
+      phase: "boot",
+      level: "error",
+      error: new Error(leak),
+      extra: { stderr: leak },
+      fingerprint: ["fast-exit", leak],
+    });
+    expect(posts[0]).not.toContain("tenant-only-secret-42");
+    expect(posts[0]).not.toContain("store-held-secret-99");
+    expect(posts[0]).not.toContain("/srv/fleet");
   });
 });

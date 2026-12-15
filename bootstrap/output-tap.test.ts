@@ -37,6 +37,20 @@ describe("a child's source", () => {
     expect(written.stderr).toBe("boom\n");
   });
 
+  test("an observer hears each cut line with its stream, then the end", () => {
+    const { streams } = fakeStreams();
+    const tap = createOutputTap({ streams });
+    const heard: string[] = [];
+    const child = tap.source({
+      line: (stream, line) => heard.push(`${stream}:${line}`),
+      end: () => heard.push("end"),
+    });
+    child.write("stdout", "out\n");
+    child.write("stderr", "err\npartial");
+    child.end();
+    expect(heard).toEqual(["stdout:out", "stderr:err", "stderr:partial", "end"]);
+  });
+
   test("a multi-byte character split across chunks is one character", () => {
     const { streams } = fakeStreams();
     const tap = createOutputTap({ streams });

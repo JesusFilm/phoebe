@@ -56,6 +56,8 @@ function hotKnobs(pipeline: Pipeline): string {
 export type FleetChild = {
   kill: (signal: NodeJS.Signals) => void;
   exited: Promise<EngineExit>;
+  /** The child's `stderr` tail, read once `exited` resolves. */
+  stderr?: () => readonly string[];
 };
 
 /**
@@ -101,6 +103,8 @@ export type FleetRun = EngineRun & {
    * engine crash-loop guard's count.
    */
   everyPipelineCrashLooping: boolean;
+  /** The child's `stderr` tail as it stood when the run ended; empty past the healthy window. */
+  stderr?: readonly string[];
 };
 
 /** What the supervisor does with a pipeline that ended a run of its own accord. */
@@ -303,6 +307,7 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
     elapsedMs: now() - record.startedAt,
     requestedStop,
     everyPipelineCrashLooping: false,
+    stderr: record.child.stderr?.() ?? [],
   });
 
   const expand = (

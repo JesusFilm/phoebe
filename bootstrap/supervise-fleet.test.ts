@@ -602,6 +602,7 @@ function soloHarness(
   options: {
     launch?: (attempt: number) => Promise<LaunchedEngine> | LaunchedEngine;
     decide?: (run: FleetRun, backoffMs: number) => PipelineExitAction;
+    stderr?: readonly string[];
   } = {},
 ) {
   const clock = gatedClock();
@@ -644,7 +645,8 @@ function soloHarness(
       entries.push(engine.entry);
       const next = scriptedChild();
       children.push(next);
-      return next.child;
+      const stderr = options.stderr;
+      return stderr === undefined ? next.child : { ...next.child, stderr: () => stderr };
     },
     stop: {
       get requested() {
@@ -894,6 +896,17 @@ describe("superviseFleet — solo's one pipeline", () => {
     expect(h.runs[0]?.elapsedMs).toBe(1_500);
     expect(h.runs[0]?.engine.sha).toBe(SHA_A);
     expect(h.runs[0]?.requestedStop).toBe(false);
+    expect(h.runs[0]?.stderr).toEqual([]);
+  });
+
+  test("a finished run carries the child's stderr tail", async () => {
+    const h = soloHarness({ stderr: ["Error: no config"] });
+    await settle();
+
+    h.children[0]?.exit({ code: 1, signal: null });
+    await h.result;
+
+    expect(h.runs[0]?.stderr).toEqual(["Error: no config"]);
   });
 
   test("a run boot ended is flagged as such, however it ended", async () => {
