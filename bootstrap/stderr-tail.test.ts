@@ -9,6 +9,7 @@ import {
   createStderrTail,
   fastExitCause,
   normalizeSummary,
+  OVERSIZED_LINE,
   STDERR_SUMMARY_MAX,
   stderrSummary,
 } from "./stderr-tail.ts";
@@ -40,16 +41,23 @@ describe("the stderr tail", () => {
     expect(tail.lines()).not.toContain("not this");
   });
 
-  test("holds at most 8 KiB, clipping a line that alone is longer", () => {
+  test("holds at most 8 KiB, replacing a line that alone is longer", () => {
     const tail = createStderrTail();
     tail.observer.line?.("stderr", "first");
     tail.observer.line?.("stderr", "é".repeat(5_000));
-    const bytes = tail.lines().reduce((sum, line) => sum + Buffer.byteLength(line, "utf8"), 0);
-    expect(bytes).toBeLessThanOrEqual(8 * 1024);
-    expect(tail.lines()).toHaveLength(1);
+    expect(tail.lines()).toEqual(["first", OVERSIZED_LINE]);
     for (let i = 0; i < 100; i += 1) tail.observer.line?.("stderr", "x".repeat(200));
     const total = tail.lines().reduce((sum, line) => sum + Buffer.byteLength(line, "utf8"), 0);
     expect(total).toBeLessThanOrEqual(8 * 1024);
+  });
+
+  test("drops a line cut by the tap and its continuation, so no secret fragment is kept", () => {
+    const tail = createStderrTail();
+    tail.observer.line?.("stderr", "before");
+    tail.observer.line?.("stderr", "abc", true);
+    tail.observer.line?.("stderr", "def-secret-tail", false);
+    tail.observer.line?.("stderr", "after");
+    expect(tail.lines()).toEqual(["before", OVERSIZED_LINE, "after"]);
   });
 
   test("drops its buffer and keeps nothing more once the child is past the healthy window", async () => {

@@ -14,6 +14,9 @@ export const STDERR_TAIL_BYTES = 8 * 1024;
  */
 export const STDERR_CLOSE_GRACE_MS = 2_000;
 
+/** Stands in for a line too long to hold whole: cutting it could leave a secret's fragment the redactor cannot match. */
+export const OVERSIZED_LINE = "[line over the stderr tail limit dropped]";
+
 /** The longest summary line a fast-exit report carries. */
 export const STDERR_SUMMARY_MAX = 240;
 
@@ -58,18 +61,26 @@ export function createStderrTail(
   keepTimer.unref?.();
 
   const keep = (line: string): void => {
-    const clipped = clipBytes(line, maxBytes);
-    held.push(clipped);
-    bytes += Buffer.byteLength(clipped, "utf8");
+    held.push(line);
+    bytes += Buffer.byteLength(line, "utf8");
     while (held.length > maxLines || bytes > maxBytes) {
       bytes -= Buffer.byteLength(held.shift()!, "utf8");
     }
   };
 
+  let skipping = false;
+  const take = (line: string, continues: boolean): void => {
+    const continuation = skipping;
+    skipping = continues;
+    if (continuation) return;
+    if (continues || Buffer.byteLength(line, "utf8") > maxBytes) keep(OVERSIZED_LINE);
+    else keep(line);
+  };
+
   return {
     observer: {
-      line(stream, line) {
-        if (stream === "stderr" && !released) keep(line);
+      line(stream, line, continues) {
+        if (stream === "stderr" && !released) take(line, continues === true);
       },
       end() {
         closed = true;
@@ -89,13 +100,6 @@ export function createStderrTail(
     },
     lines: () => [...held],
   };
-}
-
-function clipBytes(line: string, maxBytes: number): string {
-  if (Buffer.byteLength(line, "utf8") <= maxBytes) return line;
-  let clipped = line.slice(0, maxBytes);
-  while (Buffer.byteLength(clipped, "utf8") > maxBytes) clipped = clipped.slice(0, -1);
-  return clipped;
 }
 
 const PHOEBE_LINE = /\[phoebe\]/;

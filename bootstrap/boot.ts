@@ -862,6 +862,7 @@ function runFleet(opts: {
     const assetsDir = dirname(tenant.envPath);
     const relocated = assetsDir !== tenant.dir;
     const stderr = createStderrTail();
+    let exitedAt: number | null = null;
     const child = spawnEngineChild(
       engine.entry,
       pipelineArgv(pipeline, tenant.configPath, relocated, opts.argv),
@@ -870,6 +871,7 @@ function runFleet(opts: {
         cwd: assetsDir,
         output: opts.output.source(stderr.observer),
         onExit: (code: number | null, signal: NodeJS.Signals | null) => {
+          exitedAt = Date.now();
           deployment.noteExit(pipeline.id, { code, signal });
           void stderr.settled().then(() => settle({ code, signal }));
         },
@@ -906,6 +908,7 @@ function runFleet(opts: {
       },
       exited,
       stderr: stderr.lines,
+      exitedAt: () => exitedAt,
     };
   };
 
@@ -1760,10 +1763,12 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
       );
     }
     const stderr = createStderrTail();
+    let exitedAt: number | null = null;
     const child = spawnSoloChild(engine.entry, pipelineArgv(pipeline, configPath, false, argv), {
       ...(childEnv === null ? {} : { env: childEnv }),
       output: output.source(stderr.observer),
       onExit: (code: number | null, signal: NodeJS.Signals | null) => {
+        exitedAt = Date.now();
         deployment.noteExit(pipeline.id, { code, signal });
         void stderr.settled().then(() => settle({ code, signal }));
       },
@@ -1799,6 +1804,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
       },
       exited,
       stderr: stderr.lines,
+      exitedAt: () => exitedAt,
     };
   };
 

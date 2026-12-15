@@ -177,6 +177,13 @@ describe("redactConfigDir", () => {
     expect(redactConfigDir("/etc/phoebe-old/x", "/etc/phoebe")).toBe("/etc/phoebe-old/x");
   });
 
+  test("redacts the directory before sentence punctuation but not before a file extension", () => {
+    expect(redactConfigDir("config at /srv/fleet.", "/srv/fleet")).toBe("config at <config>.");
+    expect(redactConfigDir("/srv/fleet.json /srv/fleet-old", "/srv/fleet")).toBe(
+      "/srv/fleet.json /srv/fleet-old",
+    );
+  });
+
   test("a root or missing directory rewrites nothing", () => {
     expect(redactConfigDir("/etc/x", "/")).toBe("/etc/x");
     expect(redactConfigDir("/etc/x", undefined)).toBe("/etc/x");

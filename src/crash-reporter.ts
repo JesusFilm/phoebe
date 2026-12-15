@@ -87,7 +87,7 @@ export function redactConfigDir(text: string, configDir: string | undefined): st
   const root = configDir?.replace(/\/+$/, "") ?? "";
   if (root.length === 0) return text;
   const escaped = root.replaceAll(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  return text.replaceAll(new RegExp(`${escaped}(?![\\w.-])`, "g"), "<config>");
+  return text.replaceAll(new RegExp(`${escaped}(?![\\w-]|\\.[\\w-])`, "g"), "<config>");
 }
 
 /** Every rewrite a string gets before it leaves the box. */
@@ -253,11 +253,9 @@ export function createCrashReporter(deps: {
   const maintainersDsn = deps.maintainersDsn === undefined ? MAINTAINERS_DSN : deps.maintainersDsn;
   const includeRef = deps.reporting?.includeRef ?? false;
   const dataBase = deps.dataBase ?? resolveDataBase();
-  const own = createRedactor();
-  own.learnEnv(deps.env ?? process.env);
-  const shared = deps.redactor;
-  const secrets = (text: string): string =>
-    shared === undefined ? own.redact(text) : shared.redact(own.redact(text));
+  const learned = deps.redactor ?? createRedactor();
+  learned.learnEnv(deps.env ?? process.env);
+  const secrets = (text: string): string => learned.redact(text);
   const redactOpts = {
     dataBase,
     secrets,

@@ -58,6 +58,8 @@ export type FleetChild = {
   exited: Promise<EngineExit>;
   /** The child's `stderr` tail, read once `exited` resolves. */
   stderr?: () => readonly string[];
+  /** When the process physically exited, on the supervisor's clock; null while it runs. */
+  exitedAt?: () => number | null;
 };
 
 /**
@@ -304,7 +306,7 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
     pipeline: record.pipeline,
     engine: record.engine,
     exit,
-    elapsedMs: now() - record.startedAt,
+    elapsedMs: (record.child.exitedAt?.() ?? now()) - record.startedAt,
     requestedStop,
     everyPipelineCrashLooping: false,
     stderr: record.child.stderr?.() ?? [],
@@ -482,6 +484,7 @@ export async function superviseFleet(deps: SuperviseFleetDeps): Promise<EngineEx
 
     for (const record of children.values()) {
       if (record.exited !== null || record.draining) continue;
+      if (record.child.exitedAt?.() != null) continue;
       const elapsedMs = now() - record.startedAt;
       if (elapsedMs >= healthyRunMs) crashLooping.set(record.pipeline.id, false);
       deps.onRunTick?.({
