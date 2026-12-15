@@ -595,91 +595,94 @@ function applyBox() {
   };
 }
 
-describe("the apply scripts, run against stand-in directories", () => {
-  const CLAUDE = ["claude", "@anthropic-ai/claude-code", "2.1.336"];
-  const CURSOR = ["2026.10.01-e373342", "", ""];
+describe.runIf(process.platform === "linux")(
+  "the apply scripts, run against stand-in directories",
+  () => {
+    const CLAUDE = ["claude", "@anthropic-ai/claude-code", "2.1.336"];
+    const CURSOR = ["2026.10.01-e373342", "", ""];
 
-  test("a wrapper the image put over claude is left alone, and nothing is installed", () => {
-    const box = applyBox();
-    const wrapper = path.join(box.bin, "claude");
-    writeFileSync(wrapper, WRAPPER, { mode: 0o755 });
-
-    const result = box.run(applyNpmScript(box.npmPaths), CLAUDE);
-
-    expect(result.code).not.toBe(0);
-    expect(result.stderr).toBe(
-      `${wrapper} is a file, not a symlink: the image wraps claude, so change its version in the image\n`,
-    );
-    expect(readFileSync(wrapper, "utf8")).toBe(WRAPPER);
-    expect(lstatSync(wrapper).isSymbolicLink()).toBe(false);
-    expect(existsSync(box.root)).toBe(false);
-    expect(box.called()).toEqual([]);
-    box.remove();
-  });
-
-  test("a symlinked claude, as in the stock image, is pointed at the new version", () => {
-    const box = applyBox();
-    const link = path.join(box.bin, "claude");
-    symlinkSync("/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js", link);
-
-    const result = box.run(applyNpmScript(box.npmPaths), CLAUDE);
-
-    expect(result).toMatchObject({ code: 0, stdout: "2.1.336 (fake)\n" });
-    expect(readlinkSync(link)).toBe(path.join(box.root, "claude-2.1.336", "bin", "claude"));
-    expect(existsSync(`${link}.new`)).toBe(false);
-    box.remove();
-  });
-
-  test("a claude that is not there yet is linked in", () => {
-    const box = applyBox();
-
-    const result = box.run(applyNpmScript(box.npmPaths), CLAUDE);
-
-    expect(result).toMatchObject({ code: 0, stdout: "2.1.336 (fake)\n" });
-    expect(readlinkSync(path.join(box.bin, "claude"))).toBe(
-      path.join(box.root, "claude-2.1.336", "bin", "claude"),
-    );
-    box.remove();
-  });
-
-  test.each(["agent", "cursor-agent"])(
-    "a wrapper over %s stops Cursor before anything is downloaded",
-    (name) => {
+    test("a wrapper the image put over claude is left alone, and nothing is installed", () => {
       const box = applyBox();
-      const wrapper = path.join(box.bin, name);
+      const wrapper = path.join(box.bin, "claude");
       writeFileSync(wrapper, WRAPPER, { mode: 0o755 });
-      const other = path.join(box.bin, name === "agent" ? "cursor-agent" : "agent");
-      symlinkSync("/opt/cursor-agent/cursor-agent", other);
 
-      const result = box.run(applyCursorScript(box.cursorPaths), CURSOR);
+      const result = box.run(applyNpmScript(box.npmPaths), CLAUDE);
 
       expect(result.code).not.toBe(0);
       expect(result.stderr).toBe(
-        `${wrapper} is a file, not a symlink: the image wraps ${name}, so change its version in the image\n`,
+        `${wrapper} is a file, not a symlink: the image wraps claude, so change its version in the image\n`,
       );
       expect(readFileSync(wrapper, "utf8")).toBe(WRAPPER);
-      expect(readlinkSync(other)).toBe("/opt/cursor-agent/cursor-agent");
+      expect(lstatSync(wrapper).isSymbolicLink()).toBe(false);
       expect(existsSync(box.root)).toBe(false);
       expect(box.called()).toEqual([]);
       box.remove();
-    },
-  );
+    });
 
-  test("symlinked or missing Cursor commands are both pointed at the new version", () => {
-    const box = applyBox();
-    mkdirSync(box.root);
-    symlinkSync("/opt/cursor-agent/cursor-agent", path.join(box.bin, "agent"));
+    test("a symlinked claude, as in the stock image, is pointed at the new version", () => {
+      const box = applyBox();
+      const link = path.join(box.bin, "claude");
+      symlinkSync("/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js", link);
 
-    const result = box.run(applyCursorScript(box.cursorPaths), CURSOR);
+      const result = box.run(applyNpmScript(box.npmPaths), CLAUDE);
 
-    expect(result).toMatchObject({ code: 0, stdout: "2026.10.01-e373342\n" });
-    const target = path.join(box.root, "cursor-agent-2026.10.01-e373342", "cursor-agent");
-    expect(readlinkSync(path.join(box.bin, "agent"))).toBe(target);
-    expect(readlinkSync(path.join(box.bin, "cursor-agent"))).toBe(target);
-    expect(box.called()).toEqual(["curl"]);
-    box.remove();
-  });
-});
+      expect(result).toMatchObject({ code: 0, stdout: "2.1.336 (fake)\n" });
+      expect(readlinkSync(link)).toBe(path.join(box.root, "claude-2.1.336", "bin", "claude"));
+      expect(existsSync(`${link}.new`)).toBe(false);
+      box.remove();
+    });
+
+    test("a claude that is not there yet is linked in", () => {
+      const box = applyBox();
+
+      const result = box.run(applyNpmScript(box.npmPaths), CLAUDE);
+
+      expect(result).toMatchObject({ code: 0, stdout: "2.1.336 (fake)\n" });
+      expect(readlinkSync(path.join(box.bin, "claude"))).toBe(
+        path.join(box.root, "claude-2.1.336", "bin", "claude"),
+      );
+      box.remove();
+    });
+
+    test.each(["agent", "cursor-agent"])(
+      "a wrapper over %s stops Cursor before anything is downloaded",
+      (name) => {
+        const box = applyBox();
+        const wrapper = path.join(box.bin, name);
+        writeFileSync(wrapper, WRAPPER, { mode: 0o755 });
+        const other = path.join(box.bin, name === "agent" ? "cursor-agent" : "agent");
+        symlinkSync("/opt/cursor-agent/cursor-agent", other);
+
+        const result = box.run(applyCursorScript(box.cursorPaths), CURSOR);
+
+        expect(result.code).not.toBe(0);
+        expect(result.stderr).toBe(
+          `${wrapper} is a file, not a symlink: the image wraps ${name}, so change its version in the image\n`,
+        );
+        expect(readFileSync(wrapper, "utf8")).toBe(WRAPPER);
+        expect(readlinkSync(other)).toBe("/opt/cursor-agent/cursor-agent");
+        expect(existsSync(box.root)).toBe(false);
+        expect(box.called()).toEqual([]);
+        box.remove();
+      },
+    );
+
+    test("symlinked or missing Cursor commands are both pointed at the new version", () => {
+      const box = applyBox();
+      mkdirSync(box.root);
+      symlinkSync("/opt/cursor-agent/cursor-agent", path.join(box.bin, "agent"));
+
+      const result = box.run(applyCursorScript(box.cursorPaths), CURSOR);
+
+      expect(result).toMatchObject({ code: 0, stdout: "2026.10.01-e373342\n" });
+      const target = path.join(box.root, "cursor-agent-2026.10.01-e373342", "cursor-agent");
+      expect(readlinkSync(path.join(box.bin, "agent"))).toBe(target);
+      expect(readlinkSync(path.join(box.bin, "cursor-agent"))).toBe(target);
+      expect(box.called()).toEqual(["curl"]);
+      box.remove();
+    });
+  },
+);
 
 const TEMPLATE_WITHOUT_CURSOR = (() => {
   const removed = removeHarness(TEMPLATE, "cursor");
@@ -978,30 +981,33 @@ describe("the check and the update", () => {
     if (outcome.kind === "refused") expect(outcome.why).toContain("answers 2.1.228");
   });
 
-  test("a container that wraps the command says so, and nothing is called applied", async () => {
-    const box = applyBox();
-    writeFileSync(path.join(box.bin, "claude"), WRAPPER);
-    const { harness } = setup(
-      WITH_CLAUDE,
-      10001,
-      "phoebe",
-      [],
-      true,
-      ["[phoebe] boot: ok"],
-      (spec) => Promise.resolve(box.run(applyNpmScript(box.npmPaths), spec.args.slice(-3))),
-    );
+  test.runIf(process.platform === "linux")(
+    "a container that wraps the command says so, and nothing is called applied",
+    async () => {
+      const box = applyBox();
+      writeFileSync(path.join(box.bin, "claude"), WRAPPER);
+      const { harness } = setup(
+        WITH_CLAUDE,
+        10001,
+        "phoebe",
+        [],
+        true,
+        ["[phoebe] boot: ok"],
+        (spec) => Promise.resolve(box.run(applyNpmScript(box.npmPaths), spec.args.slice(-3))),
+      );
 
-    const outcome = await harness.apply(DIR, "claude");
+      const outcome = await harness.apply(DIR, "claude");
 
-    expect(outcome).toEqual({
-      kind: "refused",
-      harness: "claude",
-      why: `${path.join(box.bin, "claude")} is a file, not a symlink: the image wraps claude, so change its version in the image`,
-    });
-    expect(readFileSync(path.join(box.bin, "claude"), "utf8")).toBe(WRAPPER);
-    expect(existsSync(box.root)).toBe(false);
-    box.remove();
-  });
+      expect(outcome).toEqual({
+        kind: "refused",
+        harness: "claude",
+        why: `${path.join(box.bin, "claude")} is a file, not a symlink: the image wraps claude, so change its version in the image`,
+      });
+      expect(readFileSync(path.join(box.bin, "claude"), "utf8")).toBe(WRAPPER);
+      expect(existsSync(box.root)).toBe(false);
+      box.remove();
+    },
+  );
 
   test("nothing is applied that the Dockerfile does not pin", async () => {
     const { harness, ran } = setup(`${TEMPLATE}RUN npm install -g @anthropic-ai/claude-code\n`);
