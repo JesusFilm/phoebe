@@ -622,46 +622,94 @@ export function parseLauncherVersion(stdout: string): string | null {
 
 const LOG_TAIL_FOR_AUTH = 400;
 
-const SWAP_ROOT = "/opt/phoebe-harness";
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
 
-const APPLY_NPM = [
-  "set -eu",
-  'h="$1"; pkg="$2"; v="$3"',
-  `d="${SWAP_ROOT}/$h-$v"`,
-  'if [ ! -e "$d/bin/$h" ]; then',
-  '  rm -rf "$d.tmp"',
-  '  npm install -g --prefix "$d.tmp" "$pkg@$v" >/tmp/phoebe-harness.log 2>&1 ' +
-    "|| { tail -n 3 /tmp/phoebe-harness.log >&2; exit 1; }",
-  `  mkdir -p ${SWAP_ROOT}; mv "$d.tmp" "$d"`,
-  "fi",
-  'ln -sfn "$d/bin/$h" "/usr/local/bin/$h.new"',
-  'mv -Tf "/usr/local/bin/$h.new" "/usr/local/bin/$h"',
-  '"$h" --version 2>/dev/null | head -n 1',
-].join("\n");
+/** Where an apply script puts a harness and the commands that start it. */
+export interface ApplyPaths {
+  /** The directory on PATH that holds the harness command, `/usr/local/bin` in the image. */
+  binDir: string;
+  /** The directory each version is installed under. */
+  installRoot: string;
+}
 
-const APPLY_CURSOR = [
-  "set -eu",
-  'v="$1"',
-  'case "$(dpkg --print-architecture 2>/dev/null || uname -m)" in',
-  '  amd64|x86_64) a=x64; s="$2" ;;',
-  '  arm64|aarch64) a=arm64; s="$3" ;;',
-  '  *) echo "cursor-agent publishes no build for this architecture" >&2; exit 1 ;;',
-  "esac",
-  'd="/opt/cursor-agent-$v"',
-  'if [ ! -x "$d/cursor-agent" ]; then',
-  "  t=$(mktemp)",
-  `  curl -fsSL -o "$t" "https://${CURSOR_DOWNLOADS}/lab/$v/linux/$a/agent-cli-package.tar.gz"`,
-  '  if [ -n "$s" ]; then echo "$s  $t" | sha256sum -c - >/dev/null; fi',
-  '  rm -rf "$d.tmp"; mkdir -p "$d.tmp"',
-  '  tar --strip-components=1 -xzf "$t" -C "$d.tmp"',
-  '  chmod 0711 "$d.tmp/node"; rm -f "$t"; mv "$d.tmp" "$d"',
-  "fi",
-  "for n in agent cursor-agent; do",
-  '  ln -sfn "$d/cursor-agent" "/usr/local/bin/$n.new"',
-  '  mv -Tf "/usr/local/bin/$n.new" "/usr/local/bin/$n"',
-  "done",
-  "agent --version 2>/dev/null | head -n 1",
-].join("\n");
+/** The paths the shipped image uses for the npm-installed harnesses. */
+export const NPM_APPLY_PATHS: ApplyPaths = {
+  binDir: "/usr/local/bin",
+  installRoot: "/opt/phoebe-harness",
+};
+
+/** The paths the shipped image uses for Cursor. */
+export const CURSOR_APPLY_PATHS: ApplyPaths = { binDir: "/usr/local/bin", installRoot: "/opt" };
+
+function refuseWrapped(names: string): readonly string[] {
+  return [
+    `for n in ${names}; do`,
+    '  if [ -e "$b/$n" ] && [ ! -L "$b/$n" ]; then',
+    '    echo "$b/$n is a file, not a symlink: the image wraps $n, so change its version in the image" >&2',
+    "    exit 1",
+    "  fi",
+    "done",
+  ];
+}
+
+/**
+ * The script that installs `$3` of npm package `$2` and points `$1` at it.
+ * It refuses, before installing anything, when the command is a file the image
+ * put there rather than a symlink.
+ */
+export function applyNpmScript(paths: ApplyPaths = NPM_APPLY_PATHS): string {
+  return [
+    "set -eu",
+    'h="$1"; pkg="$2"; v="$3"',
+    `b=${shellQuote(paths.binDir)}; r=${shellQuote(paths.installRoot)}`,
+    ...refuseWrapped('"$h"'),
+    'd="$r/$h-$v"',
+    'if [ ! -e "$d/bin/$h" ]; then',
+    '  rm -rf "$d.tmp"',
+    '  npm install -g --prefix "$d.tmp" "$pkg@$v" >/tmp/phoebe-harness.log 2>&1 ' +
+      "|| { tail -n 3 /tmp/phoebe-harness.log >&2; exit 1; }",
+    '  mkdir -p "$r"; mv "$d.tmp" "$d"',
+    "fi",
+    'ln -sfn "$d/bin/$h" "$b/$h.new"',
+    'mv -Tf "$b/$h.new" "$b/$h"',
+    '"$b/$h" --version 2>/dev/null | head -n 1',
+  ].join("\n");
+}
+
+/**
+ * The script that installs Cursor `$1`, checked against `$2` (x64) or `$3`
+ * (arm64), and points `agent` and `cursor-agent` at it. It refuses, before
+ * downloading anything, when either command is a file the image put there.
+ */
+export function applyCursorScript(paths: ApplyPaths = CURSOR_APPLY_PATHS): string {
+  return [
+    "set -eu",
+    'v="$1"',
+    `b=${shellQuote(paths.binDir)}; r=${shellQuote(paths.installRoot)}`,
+    ...refuseWrapped("agent cursor-agent"),
+    'case "$(dpkg --print-architecture 2>/dev/null || uname -m)" in',
+    '  amd64|x86_64) a=x64; s="$2" ;;',
+    '  arm64|aarch64) a=arm64; s="$3" ;;',
+    '  *) echo "cursor-agent publishes no build for this architecture" >&2; exit 1 ;;',
+    "esac",
+    'd="$r/cursor-agent-$v"',
+    'if [ ! -x "$d/cursor-agent" ]; then',
+    "  t=$(mktemp)",
+    `  curl -fsSL -o "$t" "https://${CURSOR_DOWNLOADS}/lab/$v/linux/$a/agent-cli-package.tar.gz"`,
+    '  if [ -n "$s" ]; then echo "$s  $t" | sha256sum -c - >/dev/null; fi',
+    '  rm -rf "$d.tmp"; mkdir -p "$d.tmp"',
+    '  tar --strip-components=1 -xzf "$t" -C "$d.tmp"',
+    '  chmod 0711 "$d.tmp/node"; rm -f "$t"; mv "$d.tmp" "$d"',
+    "fi",
+    "for n in agent cursor-agent; do",
+    '  ln -sfn "$d/cursor-agent" "$b/$n.new"',
+    '  mv -Tf "$b/$n.new" "$b/$n"',
+    "done",
+    '"$b/agent" --version 2>/dev/null | head -n 1',
+  ].join("\n");
+}
 
 /**
  * The exec that puts `version` of one harness into the running container. As
@@ -676,8 +724,8 @@ export function applyArgv(
   const { command, package: pkg } = HARNESSES[harness];
   const exec = ["exec", "-T", "-u", "root", PHOEBE_SERVICE, "sh", "-c"];
   return pkg === null
-    ? [...exec, APPLY_CURSOR, "sh", version, digests.x64, digests.arm64]
-    : [...exec, APPLY_NPM, "sh", command, pkg, version];
+    ? [...exec, applyCursorScript(), "sh", version, digests.x64, digests.arm64]
+    : [...exec, applyNpmScript(), "sh", command, pkg, version];
 }
 
 /** The two digests a Dockerfile pins for Cursor, empty where it pins none. */
