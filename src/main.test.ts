@@ -1,6 +1,14 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -2878,10 +2886,11 @@ describe("the unit history", () => {
     config?: Partial<PhoebeUserConfig>;
     after?: () => void | WorkKindRunResult;
     github?: GitHubStubOverrides;
+    prompt?: string;
   }): Promise<{ records: UnitRecordInput[]; error: unknown }> {
     const dataBase = tenantRoot();
     const promptFile = join(dataBase, "nudge-prompt.md");
-    writeFileSync(promptFile, PROMPT);
+    writeFileSync(promptFile, opts.prompt ?? PROMPT);
     const records: UnitRecordInput[] = [];
     let error: unknown;
     try {
@@ -2972,6 +2981,48 @@ describe("the unit history", () => {
     expect(records[0]?.agentRuns[0]?.costBasis).toBe("subscription-estimate");
     expect(records[0]?.agentRuns[0]?.costUsd).toBe(0.0024);
   });
+
+  function groupAlive(pid: number): boolean {
+    try {
+      process.kill(-pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  test("a unit's budget stops a prompt command that ignores SIGTERM and runs no later block", async () => {
+    const markers = mkdtempSync(join(tmpdir(), "phoebe-prompt-markers-"));
+    const first = join(markers, "first");
+    const second = join(markers, "second");
+    const spawned: string[] = [];
+    const begun = Date.now();
+    try {
+      const { records, error } = await unitRecords({
+        agent: (file, args, opts) => {
+          spawned.push(file);
+          return scriptedAgent([resultLine], 0)(file, args, opts);
+        },
+        env: { ANTHROPIC_API_KEY: "sk-test", PHOEBE_RUN_TIMEOUT_MS: "300" },
+        prompt: `Nudge.\n!\`echo $$ > ${first}; trap '' TERM; sleep 60\`\n!\`touch ${second}\`\n`,
+        github: {
+          prTimeoutInputs: () => ({ comments: [], extraActivityAt: null, baseline: "sha:abc" }),
+          postUnitComment: () => {},
+        },
+      });
+
+      expect(error).toBeInstanceOf(RunTimeoutError);
+      expect(records[0]).toMatchObject({ outcome: "timed-out", agentRuns: [] });
+      expect(Date.now() - begun).toBeLessThan(15_000);
+      expect(existsSync(first)).toBe(true);
+      expect(existsSync(second)).toBe(false);
+      expect(spawned).toEqual([]);
+      const shell = Number(readFileSync(first, "utf8"));
+      await expect.poll(() => groupAlive(shell), { timeout: 10_000 }).toBe(false);
+    } finally {
+      rmSync(markers, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   test("a unit its budget kills keeps the usage that survived, marked incomplete", async () => {
     const { records, error } = await unitRecords({

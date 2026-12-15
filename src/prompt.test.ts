@@ -58,24 +58,66 @@ describe("substitutePromptArgs", () => {
 });
 
 describe("renderPrompt", () => {
-  test("executes template shell blocks and splices trimmed stdout", () => {
+  test("executes template shell blocks and splices trimmed stdout", async () => {
     const executed: string[] = [];
-    const out = renderPrompt("Context:\n\n!`gh issue view {{N}}`\n\nDone.", { N: "12" }, (cmd) => {
-      executed.push(cmd);
-      return "issue body\n";
-    });
+    const out = await renderPrompt(
+      "Context:\n\n!`gh issue view {{N}}`\n\nDone.",
+      { N: "12" },
+      (cmd) => {
+        executed.push(cmd);
+        return "issue body\n";
+      },
+    );
     expect(executed).toEqual(["gh issue view 12"]);
     expect(out).toBe("Context:\n\nissue body\n\nDone.");
   });
 
-  test("shell patterns arriving via substituted values are data, not commands", () => {
+  test("shell patterns arriving via substituted values are data, not commands", async () => {
     const executed: string[] = [];
-    const out = renderPrompt("Body: {{BODY}}", { BODY: "try !`rm -rf /` ok" }, (cmd) => {
+    const out = await renderPrompt("Body: {{BODY}}", { BODY: "try !`rm -rf /` ok" }, (cmd) => {
       executed.push(cmd);
       return "ran";
     });
     expect(executed).toEqual([]);
     expect(out).toBe("Body: try !`rm -rf /` ok");
+  });
+
+  test("runs blocks in template order, awaiting each before the next", async () => {
+    const executed: string[] = [];
+    const out = await renderPrompt("!`a`, !`b` and !`c`.", {}, async (cmd) => {
+      executed.push(`start ${cmd}`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      executed.push(`end ${cmd}`);
+      return `${cmd.toUpperCase()}\n`;
+    });
+    expect(executed).toEqual(["start a", "end a", "start b", "end b", "start c", "end c"]);
+    expect(out).toBe("A, B and C.");
+  });
+
+  test("hands each block the signal and starts no block after it aborts", async () => {
+    const controller = new AbortController();
+    const executed: string[] = [];
+    const rendering = renderPrompt(
+      "!`first` !`second`",
+      {},
+      (cmd, signal) => {
+        executed.push(cmd);
+        expect(signal).toBe(controller.signal);
+        controller.abort();
+        return "out";
+      },
+      controller.signal,
+    );
+    await expect(rendering).rejects.toThrow(/abort/i);
+    expect(executed).toEqual(["first"]);
+  });
+
+  test("a failing block rejects the render", async () => {
+    await expect(
+      renderPrompt("!`boom`", {}, () => {
+        throw new Error("Prompt command failed with exit 1: boom");
+      }),
+    ).rejects.toThrow(/exit 1: boom/);
   });
 });
 
@@ -117,10 +159,10 @@ describe("shipped default prompts", () => {
 
   test.each(cases)(
     "$file renders end-to-end with default args + per-callsite args",
-    ({ file, extra }) => {
+    async ({ file, extra }) => {
       const template = readFileSync(join(promptsDir, file), "utf8");
       const args = { ...buildDefaultPromptArgs(fixtureConfig()), ...extra };
-      const out = renderPrompt(template, args, () => "");
+      const out = await renderPrompt(template, args, () => "");
       expect(out, `${file} left an unsubstituted placeholder`).not.toMatch(/\{\{[A-Za-z_]/);
     },
   );
