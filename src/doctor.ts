@@ -1269,9 +1269,11 @@ export function providerKeyCheck(scan: ProviderKeyScan | null, envLabel: string)
     state: "ok",
     detail: scan
       .map((use) =>
-        use.state === "set"
-          ? `${use.provider}: ${use.key} set`
-          : `${use.provider}: signs in from ${loginFileLabel(use.provider)}`,
+        use.state !== "set"
+          ? `${use.provider}: signs in from ${loginFileLabel(use.provider)}`
+          : use.legacyKey === undefined
+            ? `${use.provider}: ${use.key} set`
+            : `${use.provider}: ${use.key} unset, read from ${use.legacyKey} (rename it to ${use.key})`,
       )
       .join("; "),
   };

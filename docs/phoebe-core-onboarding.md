@@ -264,7 +264,7 @@ Set:
   | -------- | -------------- | --------------------------- | ---------------------------------------- |
   | Claude   | `claude`       | `ANTHROPIC_API_KEY`         | `claude-sonnet-5-5`                      |
   | Cursor   | `cursor`       | `CURSOR_API_KEY`            | `composer-2.5`                           |
-  | Codex    | `codex`        | `OPENAI_KEY`                | `gpt-5.4-mini`                           |
+  | Codex    | `codex`        | `CODEX_API_KEY`             | `gpt-5.4-mini`                           |
 
   Leaving `PHOEBE_AGENT` unset falls back to `defaultProvider`, which `phoebe
   init` writes into the config (`claude` unless you chose otherwise). Setting

@@ -141,7 +141,14 @@ describe("what may be set", () => {
         declaredEnv: ["LINEAR_API_KEY", "SENTRY_DSN"],
         providerEnv: { claude: "ANTHROPIC_API_KEY", codex: "OPENAI_API_KEY" },
       }),
-    ).toEqual(["ANTHROPIC_API_KEY", "GH_TOKEN", "LINEAR_API_KEY", "OPENAI_API_KEY", "SENTRY_DSN"]);
+    ).toEqual([
+      "ANTHROPIC_API_KEY",
+      "CODEX_API_KEY",
+      "GH_TOKEN",
+      "LINEAR_API_KEY",
+      "OPENAI_API_KEY",
+      "SENTRY_DSN",
+    ]);
   });
 
   test("a custom kind's key is settable the day the kind declares it", () => {

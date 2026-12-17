@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
-import { buildAgentEnv } from "../../src/agent-env.ts";
+import { buildAgentEnv, providerKeyNames } from "../../src/agent-env.ts";
 import { isGitHubCredentialKey } from "../../src/bench-run.ts";
 import type { PhoebeConfig, ProviderName } from "../../src/config-schema.ts";
 import type { GitRunner } from "../../src/git-model.ts";
@@ -58,7 +58,7 @@ export function settingsChildEnv(opts: {
     provider: providers[0]!,
     providerEnv: opts.providerEnv,
   });
-  for (const key of Object.values(opts.providerEnv)) delete env[key];
+  for (const key of providerKeyNames(opts.providerEnv)) delete env[key];
   for (const key of Object.keys(env)) if (isGitHubCredentialKey(key)) delete env[key];
   return {
     ...env,

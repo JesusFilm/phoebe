@@ -63,6 +63,8 @@ services:
       ANTHROPIC_AUTH_TOKEN: "${ANTHROPIC_AUTH_TOKEN:-}"
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
       CLAUDE_CODE_OAUTH_TOKEN: "${CLAUDE_CODE_OAUTH_TOKEN:-}"
+      CODEX_API_KEY: "${CODEX_API_KEY:-}"
+      # The Codex key's name before CODEX_API_KEY. Still read when CODEX_API_KEY is unset.
       OPENAI_KEY: "${OPENAI_KEY:-}"
       # The `intake` pipeline's Sentry token (the config's `sentry` kind declares
       # it). A solo child inherits this container's env and the `.env` below is

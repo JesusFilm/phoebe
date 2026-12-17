@@ -99,7 +99,7 @@ describe("the readings", () => {
 describe("providerKeyOf", () => {
   test("reads the config's providerEnv override, else the default", () => {
     expect(providerKeyOf([], "claude")).toBe("ANTHROPIC_API_KEY");
-    expect(providerKeyOf(undefined, "codex")).toBe("OPENAI_KEY");
+    expect(providerKeyOf(undefined, "codex")).toBe("CODEX_API_KEY");
     expect(
       providerKeyOf(
         [field("providerEnv.claude", { state: "set", value: "CLAUDE_CODE_OAUTH_TOKEN" })],

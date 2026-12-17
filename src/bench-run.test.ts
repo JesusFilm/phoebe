@@ -923,6 +923,31 @@ describe("pieces", () => {
     ).not.toThrow();
   });
 
+  test("assertContenderKeys takes a codex key set only as OPENAI_KEY (#1130)", () => {
+    const config = {
+      repoSlug: "acme/widget",
+      providerEnv: {
+        claude: "ANTHROPIC_API_KEY",
+        codex: "CODEX_API_KEY",
+        cursor: "CURSOR_API_KEY",
+      },
+    };
+    const codex = {
+      name: "b",
+      provider: "codex",
+      model: "m",
+      effort: null,
+      promptFile: "p",
+      promptSha: "s",
+    };
+    expect(() =>
+      assertContenderKeys({ contenders: [codex], config, env: { OPENAI_KEY: "k" } }),
+    ).not.toThrow();
+    expect(() => assertContenderKeys({ contenders: [codex], config, env: {} })).toThrow(
+      /b: codex needs CODEX_API_KEY/,
+    );
+  });
+
   test("parseSuite refuses a suite for another repo, or none at all", () => {
     const fixture = {
       issue: { number: 7, title: "t", body: "b", comments: [] },
