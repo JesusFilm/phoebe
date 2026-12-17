@@ -69,8 +69,34 @@ describe("providerKeyUses", () => {
     });
     expect(uses).toEqual([
       { provider: "claude", key: "ANTHROPIC_API_KEY", kinds: ["issues", "checks"], state: "set" },
-      { provider: "codex", key: "OPENAI_KEY", kinds: ["reviews"], state: "missing" },
+      { provider: "codex", key: "CODEX_API_KEY", kinds: ["reviews"], state: "missing" },
     ]);
+  });
+
+  test("a codex key set only under OPENAI_KEY counts, and says so (#1130)", () => {
+    const config = { ...base, defaultProvider: "codex" as const };
+    expect(
+      providerKeyUses({
+        kinds: [{ kind: "issues", config }],
+        env: { OPENAI_KEY: "sk-legacy" },
+        loginFile: noLogin,
+      }),
+    ).toEqual([
+      {
+        provider: "codex",
+        key: "CODEX_API_KEY",
+        kinds: ["issues"],
+        state: "set",
+        legacyKey: "OPENAI_KEY",
+      },
+    ]);
+    expect(
+      providerKeyUses({
+        kinds: [{ kind: "issues", config }],
+        env: { CODEX_API_KEY: "sk-new", OPENAI_KEY: "sk-legacy" },
+        loginFile: noLogin,
+      }),
+    ).toEqual([{ provider: "codex", key: "CODEX_API_KEY", kinds: ["issues"], state: "set" }]);
   });
 
   test("an env flip moves the kind to the provider it will really run", () => {

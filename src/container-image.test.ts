@@ -80,6 +80,13 @@ describe.each(Object.entries(DOCKERFILES))("%s", (_label, relPath) => {
     );
   });
 
+  test("ships Claude Code's native binary 0711, and the build fails if it is not found (#1129)", () => {
+    const block = providerInstructions(read(relPath), "claude");
+    expect(block).toContain('claude_bin="$(npm root -g)/@anthropic-ai/claude-code/bin/claude.exe"');
+    expect(block).toContain('test -f "$claude_bin"');
+    expect(block).toContain('chmod 0711 "$claude_bin"');
+  });
+
   test("makes the system node non-dumpable (supervisor + engine children, #196)", () => {
     const instructions = instructionsOnly(read(relPath));
     expect(instructions).toMatch(/RUN chmod 0711 "\$\(command -v node\)"/);

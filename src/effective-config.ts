@@ -29,6 +29,7 @@ import {
 import { applyEnvOverlay } from "./load-config.ts";
 import { pipelineOwnedKinds } from "./pipeline.ts";
 import { PR_SCOPED_KINDS } from "./pr-scope.ts";
+import { providerKeyNames } from "./agent-env.ts";
 import { ENGINE_CREDENTIAL_KEYS } from "./shell-env.ts";
 import { envNames, kindEnvNames, SETTINGS, settingAt, type Setting } from "./settings-catalogue.ts";
 import { SPEND_LEVELS, SPEND_LIMIT_KEYS } from "./spend.ts";
@@ -621,7 +622,7 @@ function envSection(opts: {
 }): Record<string, EnvPresence> {
   const names = [
     ...ENGINE_CREDENTIAL_KEYS,
-    ...Object.values(opts.config.providerEnv),
+    ...providerKeyNames(opts.config.providerEnv),
     ...opts.declaredEnv,
     ...Object.keys(opts.layers.store ?? {}),
   ];

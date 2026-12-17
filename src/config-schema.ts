@@ -1206,7 +1206,7 @@ export const CONFIG_DEFAULTS = {
   providerEnv: {
     cursor: "CURSOR_API_KEY",
     claude: "ANTHROPIC_API_KEY",
-    codex: "OPENAI_KEY",
+    codex: "CODEX_API_KEY",
   } satisfies Record<ProviderName, string>,
   runTimeoutMs: 2_700_000,
   maxUnproductiveRuns: 3,

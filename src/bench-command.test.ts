@@ -659,7 +659,7 @@ describe("the container arm of run", () => {
         parseBenchArgs(["run", "bench/suite.json", "--bench-config", "bench/bench.json"]),
         deps,
       ),
-    ).rejects.toThrow(/b: codex needs OPENAI_KEY, which is unset/);
+    ).rejects.toThrow(/b: codex needs CODEX_API_KEY, which is unset/);
     expect(existsSync(join(dataBase, "acme", "widget", "bench"))).toBe(false);
   });
 

@@ -10,7 +10,8 @@ import {
 } from "./contracts/bench.ts";
 import type { GitRunner } from "./git-model.ts";
 import { PROVIDERS } from "./providers/providers.ts";
-import { runAgent, type SpawnAgent } from "./providers/run-agent.ts";
+import { runAgent } from "./providers/run-agent.ts";
+import type { SpawnAgent } from "./providers/types.ts";
 import { costBasisFor } from "./providers/usage.ts";
 import { RunTimeoutError, runWithDeadline } from "./run-timeout.ts";
 import { agentRunRecord, capDetail, promptShaOf, type AgentRunTrack } from "./unit-record.ts";

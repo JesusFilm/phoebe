@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { providerKeySource } from "./agent-env.ts";
 import type { PhoebeConfig, ProviderName } from "./config-schema.ts";
 import { selectProviderForKind } from "./provider-selection.ts";
 
@@ -83,6 +84,11 @@ export type ProviderKeyUse = {
   /** The kinds that run on it, in the order they were given. */
   kinds: string[];
   state: ProviderKeyState;
+  /**
+   * The legacy name the key was read from, when `key` is unset and that name
+   * holds it (`OPENAI_KEY` for `CODEX_API_KEY`). Absent otherwise.
+   */
+  legacyKey?: string;
 };
 
 /**
@@ -109,11 +115,13 @@ export function providerKeyUses(opts: {
       existing.kinds.push(label ?? kind);
       continue;
     }
+    const source = providerKeySource(key, opts.env);
     uses.set(id, {
       provider,
       key,
       kinds: [label ?? kind],
-      state: keyState(provider, opts.env[key], opts.loginFile),
+      state: keyState(provider, opts.env[source], opts.loginFile),
+      ...(source === key ? {} : { legacyKey: source }),
     });
   }
   return [...uses.values()];

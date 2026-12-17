@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { providerKeyNames } from "./agent-env.ts";
 import { derivePaths } from "./paths.ts";
 import { ENGINE_CREDENTIAL_KEYS } from "./shell-env.ts";
 
@@ -285,7 +286,7 @@ export function settableSecretKeys(opts: {
   const names = new Set<string>([
     "GH_TOKEN",
     ...opts.declaredEnv,
-    ...Object.values(opts.providerEnv),
+    ...providerKeyNames(opts.providerEnv),
   ]);
   return [...names].filter((key) => key.trim().length > 0 && unsettableReason(key) === null).sort();
 }

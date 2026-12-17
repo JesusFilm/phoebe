@@ -135,7 +135,7 @@ GH_TOKEN=
 # --- Provider key (set the one this repo's defaultProvider uses) ---
 CURSOR_API_KEY=
 ANTHROPIC_API_KEY=
-OPENAI_KEY=
+CODEX_API_KEY=
 
 # --- Sentry work kind (optional) ---
 # Only for a tenant that declares the \`sentry\` catalog kind (docs/work-kinds.md).

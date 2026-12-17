@@ -14,7 +14,7 @@ import {
   type StackedPhoebePr,
   type UnitTarget,
 } from "./github-client.ts";
-import { buildAgentEnv } from "./agent-env.ts";
+import { buildAgentEnv, providerKeyNames } from "./agent-env.ts";
 import { buildInstallCommandEnv, buildPromptShellEnv } from "./shell-env.ts";
 import { installDrainSignal, type DrainSignal } from "./drain.ts";
 import {
@@ -83,7 +83,7 @@ import { READONLY_WORKTREES_SEGMENT } from "./paths.ts";
 import { sweepScope, type SweepScope } from "./sweep-scope.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 import { resolveIssueCoAuthorTrailer } from "./co-author.ts";
-import { runAgent, type SpawnAgent } from "./providers/run-agent.ts";
+import { runAgent } from "./providers/run-agent.ts";
 import { costBasisFor } from "./providers/usage.ts";
 import {
   abandonedRecord,
@@ -98,7 +98,7 @@ import {
 } from "./unit-record.ts";
 import type { UnitRecord, UnitRecordOutcome } from "./contracts/unit-record.ts";
 import { moduleDirOf } from "./package-resource.ts";
-import type { Provider } from "./providers/types.ts";
+import type { Provider, SpawnAgent } from "./providers/types.ts";
 import {
   assertPromptFilesExist,
   buildDefaultPromptArgs,
@@ -836,7 +836,7 @@ export function createEngine(options: EngineOptions): Engine {
       convention,
       worktreeDir,
       title,
-      buildInstallCommandEnv(env, Object.values(config.providerEnv), pipelineDeclaredEnv),
+      buildInstallCommandEnv(env, providerKeyNames(config.providerEnv), pipelineDeclaredEnv),
     );
     return verdict === null ? titleProblems(convention, title).length === 0 : verdict.ok;
   }
@@ -1192,7 +1192,7 @@ export function createEngine(options: EngineOptions): Engine {
         ...buildDefaultPromptArgs(config, titleConvention()),
         ...opts.promptArgs,
       },
-      promptShell(opts.worktreeDir, env, Object.values(config.providerEnv), pipelineDeclaredEnv),
+      promptShell(opts.worktreeDir, env, providerKeyNames(config.providerEnv), pipelineDeclaredEnv),
       opts.signal,
     );
     const agentEnv = buildAgentEnv({
@@ -1342,7 +1342,7 @@ export function createEngine(options: EngineOptions): Engine {
         config.installCommand,
         worktreeDir,
         env,
-        Object.values(config.providerEnv),
+        providerKeyNames(config.providerEnv),
         pipelineDeclaredEnv,
         scope.echo,
       );
@@ -1461,7 +1461,7 @@ export function createEngine(options: EngineOptions): Engine {
         config.installCommand,
         worktreeDir,
         env,
-        Object.values(config.providerEnv),
+        providerKeyNames(config.providerEnv),
         pipelineDeclaredEnv,
         scope.echo,
       );

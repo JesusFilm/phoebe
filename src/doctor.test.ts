@@ -870,6 +870,25 @@ describe("providerKeyCheck", () => {
     expect(check.detail).toContain("ANTHROPIC_API_KEY");
   });
 
+  test("a codex key read from OPENAI_KEY passes and asks for the rename (#1130)", () => {
+    const check = providerKeyCheck(
+      [
+        {
+          provider: "codex",
+          key: "CODEX_API_KEY",
+          kinds: ["default/issues"],
+          state: "set",
+          legacyKey: "OPENAI_KEY",
+        },
+      ],
+      envLabel,
+    );
+    expect(check.state).toBe("ok");
+    expect(check.detail).toBe(
+      "codex: CODEX_API_KEY unset, read from OPENAI_KEY (rename it to CODEX_API_KEY)",
+    );
+  });
+
   test("a login file passes", () => {
     const check = providerKeyCheck(
       [
