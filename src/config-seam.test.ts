@@ -78,6 +78,7 @@ describe("config seam", () => {
   const PATH_LITERALS = [
     "/.well-known/phoebe/deployment",
     "/var/run/phoebe/api.sock",
+    "refs/phoebe/paused",
     "refs/phoebe/blockers",
   ];
 

@@ -72,6 +72,7 @@ describe("summarizeWindow", () => {
       failed: 1,
       "timed-out": 1,
       abandoned: 1,
+      paused: 0,
     });
     expect(window.quarantined).toBe(2);
   });

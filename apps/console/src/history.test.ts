@@ -208,7 +208,14 @@ describe("a summed cost (#932)", () => {
 
   test("did not complete counts unproductive, failed, timed out and abandoned", () => {
     expect(
-      unfinishedOf({ completed: 9, unproductive: 4, failed: 1, "timed-out": 2, abandoned: 3 }),
+      unfinishedOf({
+        completed: 9,
+        unproductive: 4,
+        failed: 1,
+        "timed-out": 2,
+        abandoned: 3,
+        paused: 0,
+      }),
     ).toBe(10);
   });
 });

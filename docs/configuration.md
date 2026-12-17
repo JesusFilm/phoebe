@@ -261,6 +261,46 @@ child gets only the deployment-wide settings from the supervisor's environment,
 and `clearErrorsOnStart` is not one of them. Set it in each tenant that wants
 it.
 
+## Questions for a person (paused units)
+
+| Field                 | Default | Meaning                                                                                                                                              |
+| --------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxQuestionsPerUnit` | `3`     | How many questions one unit may ask through `ask_human`. The next call posts the question on the issue or PR and parks the unit as `phoebe:blocked`. |
+| `maxPauseAge`         | `"7d"`  | How long a question waits for its answer, as `"7d"`, `"36h"`, `"90m"` or `"30s"`. Past it the unit is parked as `phoebe:blocked`.                    |
+
+An agent run of a pausable kind gets the `ask_human` tool on its MCP server
+when its provider can resume a session (`claude` and `codex`; not `cursor`).
+The `issues`, `research`, `reviews` and `dependencies` kinds are pausable.
+Any other kind pauses only when its definition or its config block sets
+`pausable: true`, and `pausable: false` in a kind block turns it off.
+`--run-once` never pauses.
+
+When the agent calls `ask_human`, the engine refuses its further tool calls
+and stops the CLI if it has not exited 5 seconds later. It commits the
+worktree, untracked files included, to the private ref
+`refs/phoebe/paused/<pipeline>/<kind>/<ref>` in the tenant's clone. Then it
+removes the worktree, saves the question and the provider session id to
+`state/<pipeline>/paused/<kind>/<ref>.json`, takes `processingLabel` off the
+issue and frees the slot. The record in `units.jsonl` has the outcome
+`paused`. It does not count toward quarantine, a failure hold or the observer.
+
+Claude Code and Codex keep their sessions under
+`state/<pipeline>/sessions/claude` and `state/<pipeline>/sessions/codex`
+(`CLAUDE_CONFIG_DIR` and `CODEX_HOME`), so a paused session survives a
+container restart. A login file in `~/.claude` or `~/.codex` is linked
+in.
+
+Once an answer is recorded on the paused state, the next pass resumes the
+unit before it takes new work. The worktree comes back from the ref, the
+saved session continues with the answer, and the segment gets a fresh
+`runTimeoutMs`. If the base branch moved while the unit waited, the resume
+prompt says so; the engine does not merge it. If the CLI cannot resume the
+session, a fresh run gets the original prompt, the question, the answer and a
+summary of the work in the worktree. The ref and the state file go once the
+unit ends any way but another pause. This release records the answer on the
+state file only; answering over GitHub comments (#1141) and the deployment API
+(#1142) comes next.
+
 ## Agent GitHub access (`legacyAgentGitHubToken`)
 
 | Field                    | Default | Meaning                                                                                                                                                       |
@@ -617,7 +657,7 @@ per-kind `PHOEBE_<KIND>_AGENT`, which outranks even an explicit `provider`. An
 explicitly-bound block is _not_ flipped by the global `PHOEBE_AGENT` — per-kind
 config outranks global env, per the ladder above.
 
-A kind block holds four more knobs. They resolve on their own ladders rather
+A kind block holds five more knobs. They resolve on their own ladders rather
 than the provider one.
 
 | Knob           | Default               | Hot? | Meaning                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -625,6 +665,7 @@ than the provider one.
 | `promptFile`   | the kind's own        | cold | Where this kind's prompt template lives, relative to the runtime root. Replaces the [`promptFiles`](#prompt-files) block.                                                                                                                                                                                                                                                                                     |
 | `runTimeoutMs` | tenant `runTimeoutMs` | cold | This kind's whole-unit wall-clock budget. Ladder: `PHOEBE_<KIND>_RUN_TIMEOUT_MS`, then this field, then `PHOEBE_RUN_TIMEOUT_MS`, then the tenant field.                                                                                                                                                                                                                                                       |
 | `prScope`      | tenant `prScope`      | cold | Which open PRs _this_ janitor scans ([PR-scan scope](#the-array-form-and-per-kind-scope)). Read only by `conflicts`, `checks` and `reviews`. Ladder: `PHOEBE_<KIND>_PR_SCOPE` (enum only), then this field, then the tenant's.                                                                                                                                                                                |
+| `pausable`     | the kind's own        | cold | Whether this kind's runs may stop to ask a person a question and resume once answered ([paused units](#questions-for-a-person-paused-units)). On for `issues`, `research`, `reviews` and `dependencies`.                                                                                                                                                                                                      |
 | `disabled`     | `false`               | hot  | The only off-switch for a kind. Since `order` is priority rather than membership, leaving a kind out of it no longer stops it running.                                                                                                                                                                                                                                                                        |
 | `path`         | the shipped built-in  | cold | **Replace this built-in's definition** with a tenant module (#465), loaded exactly like a [custom kind](#custom-work-kinds)'s. The tuning knobs keep applying to whatever definition lands under the name. `issues: "./kinds/my-issues.ts"` is string sugar for `{ path: … }`. The module's definition must name itself after the key. Same trust posture as any kind module: registering it is executing it. |
 | _(any other)_  | —                     | cold | With `path`, the block's remaining root fields are the replacement's `ctx.options` payload. Without `path` they are boot errors — the shipped built-ins never read `ctx.options`.                                                                                                                                                                                                                             |

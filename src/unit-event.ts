@@ -34,7 +34,8 @@ export type UnitEventName =
   | "failed"
   | "timed-out"
   | "quarantined"
-  | "skipped";
+  | "skipped"
+  | "paused";
 
 /** One structured unit event (#73 Decision 5). */
 export type UnitEvent = {
@@ -178,6 +179,7 @@ export function applyUnitEvent(prev: StatusSnapshot, event: UnitEvent): StatusSn
       next.lastErrorAt = null;
       break;
     case "skipped":
+    case "paused":
       next.currentUnits = without();
       break;
     case "failed":

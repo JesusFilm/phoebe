@@ -82,8 +82,15 @@ export class UnitToolRefusal extends Error {
   override readonly name = "UnitToolRefusal";
 }
 
-/** A built-in tool may also cut its text from the head, keeping the tail, as a log wants. */
-export type ServedUnitTool = UnitToolDefinition & { readonly truncate?: "head" | "tail" };
+/**
+ * A built-in tool may also cut its text from the head, keeping the tail, as a
+ * log wants. One that `endsRun` locks the run's token once it succeeds, so the
+ * agent can make no further call, and tells the session's owner to stop the run.
+ */
+export type ServedUnitTool = UnitToolDefinition & {
+  readonly truncate?: "head" | "tail";
+  readonly endsRun?: true;
+};
 
 const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 

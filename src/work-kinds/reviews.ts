@@ -58,6 +58,7 @@ export function reviewsKind(config: PhoebeConfig): AnyWorkKindDefinition {
   return defineWorkKind<ReviewsGathered, ReviewsUnit>({
     name: "reviews",
     oneShotEligible: false,
+    pausable: true,
     promptFile: config.promptFiles.reviews,
     workspace: "worktree",
     unitKey: "pr",
@@ -94,7 +95,11 @@ export function reviewsKind(config: PhoebeConfig): AnyWorkKindDefinition {
         return { unit: null, skipped: [], total: 0 };
       }
       const stack = stackContextFor(gathered, ctx);
-      const candidates = selectReviewsCandidates(gathered.candidates, stack, gathered.phoebeLogin);
+      const candidates = selectReviewsCandidates(
+        gathered.candidates,
+        stack,
+        gathered.phoebeLogin,
+      ).filter((candidate) => !ctx.paused?.has(`pr:${candidate.prNumber}`));
       const pick = pickOldestPr(candidates);
       const turnedAway = gathered.candidates.length - candidates.length;
       return {

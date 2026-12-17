@@ -1,0 +1,440 @@
+import { randomBytes } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import type { ProviderName } from "./config-schema.ts";
+import type { AgentRunUsage } from "./contracts/unit-record.ts";
+import type { UnitRef } from "./contracts/status-snapshot.ts";
+import type { GitRunner } from "./git-model.ts";
+import { encodeUnitRef } from "./unit-scope.ts";
+import type { WorkUnitGitHubTarget, WorkUnitShape } from "./work-kinds/definition.ts";
+
+/** The version every paused-unit file written today carries. */
+export const PAUSED_STATE_VERSION = 1;
+
+/** The most choices one `ask_human` question offers. */
+export const ASK_HUMAN_MAX_CHOICES = 5;
+
+/** How long the agent gets to end its turn after `ask_human` before the engine stops it. */
+export const ASK_HUMAN_STOP_GRACE_MS = 5_000;
+
+const PAUSED_DIR = "paused";
+const SESSIONS_DIR = "sessions";
+const CHECKPOINT_REF_ROOT = "refs/phoebe/paused";
+const DIFF_SUMMARY_MAX_CHARS = 8_000;
+
+/** The question an agent asked through `ask_human`. */
+export type PausedQuestion = {
+  /** Random and stable for this question: what an answer channel names it by. */
+  id: string;
+  question: string;
+  context: string | null;
+  choices: string[];
+  allowFreeform: boolean;
+};
+
+/** A person's answer to a {@link PausedQuestion}. */
+export type PausedAnswer = {
+  text: string;
+  answeredAt: string;
+  /** Who answered, when the channel knows. */
+  by: string | null;
+};
+
+/**
+ * The work a paused unit left behind: a commit on a private ref holding its
+ * worktree as it stood. `wip` says the commit is a checkpoint of uncommitted
+ * files on top of `head`; without it the ref is `head` itself.
+ */
+export type PausedCheckpoint = {
+  ref: string;
+  sha: string;
+  head: string;
+  wip: boolean;
+  /** The branch the worktree had checked out, or `null` when it was detached. */
+  branch: string | null;
+};
+
+/** One paused unit on disk: `state/<pipeline>/paused/<kind>/<encoded ref>.json`. */
+export type PausedUnitState = {
+  v: typeof PAUSED_STATE_VERSION;
+  pipeline: string;
+  unit: UnitRef;
+  /** The unit as its kind selected it, handed back to the kind's `run` on resume. */
+  payload: WorkUnitShape;
+  target: WorkUnitGitHubTarget | null;
+  baseBranch: string;
+  /** `origin/<baseBranch>` when the unit paused, for the drift note on resume. */
+  baseSha: string | null;
+  checkpoint: PausedCheckpoint | null;
+  question: PausedQuestion;
+  askedAt: string;
+  /** Questions this unit has asked, this one included. */
+  questionCount: number;
+  provider: ProviderName;
+  model: string;
+  sessionId: string | null;
+  /**
+   * The conversation totals the session had reported when it paused. A
+   * resumed run reports totals for the whole conversation, so its record
+   * subtracts these.
+   */
+  priorUsageTotals: AgentRunUsage | null;
+  /** Free for an answer channel's own bookkeeping. */
+  channel: Record<string, unknown>;
+  answer: PausedAnswer | null;
+};
+
+/** What `ask_human` reported, before the engine has checkpointed anything. */
+export type AskedQuestion = Omit<PausedQuestion, "id">;
+
+/** A fresh question id. */
+export function newQuestionId(): string {
+  return randomBytes(8).toString("hex");
+}
+
+/** Where one pipeline keeps its paused units. */
+export function pausedDirFor(stateDir: string, pipeline: string): string {
+  return join(stateDir, pipeline, PAUSED_DIR);
+}
+
+/** Where one pipeline's provider CLIs keep their sessions, so a paused one survives a restart. */
+export function sessionsDirFor(stateDir: string, pipeline: string, provider: ProviderName): string {
+  return join(stateDir, pipeline, SESSIONS_DIR, provider);
+}
+
+/** The file one paused unit lives in. */
+export function pausedStatePath(stateDir: string, pipeline: string, unit: UnitRef): string {
+  return join(pausedDirFor(stateDir, pipeline), unit.kind, `${encodeUnitRef(unit.id)}.json`);
+}
+
+function refSegment(value: string): string {
+  return encodeUnitRef(value).replaceAll(".", "%2E");
+}
+
+/** The private ref a paused unit's checkpoint commit sits on. */
+export function checkpointRefFor(pipeline: string, unit: UnitRef): string {
+  return [CHECKPOINT_REF_ROOT, pipeline, refSegment(unit.kind), refSegment(unit.id)].join("/");
+}
+
+/** Write a paused unit's file, whole or not at all. */
+export function writePausedState(stateDir: string, state: PausedUnitState): void {
+  const path = pausedStatePath(stateDir, state.pipeline, state.unit);
+  mkdirSync(dirname(path), { recursive: true });
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+  renameSync(temp, path);
+}
+
+/** Drop a paused unit's file; a no-op when there is none. */
+export function deletePausedState(stateDir: string, pipeline: string, unit: UnitRef): void {
+  rmSync(pausedStatePath(stateDir, pipeline, unit), { force: true });
+}
+
+function isPausedState(value: unknown): value is PausedUnitState {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Partial<PausedUnitState>;
+  return (
+    v.v === PAUSED_STATE_VERSION &&
+    typeof v.pipeline === "string" &&
+    typeof v.unit?.kind === "string" &&
+    typeof v.unit.id === "string" &&
+    typeof v.payload?.ref === "string" &&
+    typeof v.question?.id === "string" &&
+    typeof v.question.question === "string" &&
+    typeof v.askedAt === "string" &&
+    typeof v.questionCount === "number"
+  );
+}
+
+/** Read one paused unit's file, or `null` when there is none. Throws on one it cannot read. */
+export function readPausedState(
+  stateDir: string,
+  pipeline: string,
+  unit: UnitRef,
+): PausedUnitState | null {
+  const path = pausedStatePath(stateDir, pipeline, unit);
+  if (!existsSync(path)) return null;
+  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (!isPausedState(parsed)) throw new Error(`${path} is not a paused-unit file.`);
+  return parsed;
+}
+
+/**
+ * Every paused unit of one pipeline, oldest question first. A file that will
+ * not parse is reported through `onUnreadable` and left where it is.
+ */
+export function listPausedStates(
+  stateDir: string,
+  pipeline: string,
+  onUnreadable: (path: string, error: unknown) => void = () => {},
+): PausedUnitState[] {
+  const root = pausedDirFor(stateDir, pipeline);
+  if (!existsSync(root)) return [];
+  const states: PausedUnitState[] = [];
+  for (const kind of readdirSync(root, { withFileTypes: true })) {
+    if (!kind.isDirectory()) continue;
+    for (const file of readdirSync(join(root, kind.name))) {
+      if (!file.endsWith(".json")) continue;
+      const path = join(root, kind.name, file);
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+        if (!isPausedState(parsed)) throw new Error("not a paused-unit file");
+        states.push(parsed);
+      } catch (error) {
+        onUnreadable(path, error);
+      }
+    }
+  }
+  return states.sort((a, b) => a.askedAt.localeCompare(b.askedAt));
+}
+
+/**
+ * Record a person's answer on a paused unit, which makes it eligible to
+ * resume on the pipeline's next pass. Returns `false` when the unit is not
+ * paused, or already answered: the first answer wins.
+ */
+export function recordPausedAnswer(
+  stateDir: string,
+  pipeline: string,
+  unit: UnitRef,
+  answer: PausedAnswer,
+): boolean {
+  const state = readPausedState(stateDir, pipeline, unit);
+  if (state === null || state.answer !== null) return false;
+  writePausedState(stateDir, { ...state, answer });
+  return true;
+}
+
+/** Whether an unanswered question has waited longer than `maxAgeMs`. */
+export function pauseExpired(state: PausedUnitState, now: Date, maxAgeMs: number): boolean {
+  if (state.answer !== null) return false;
+  return now.getTime() - Date.parse(state.askedAt) > maxAgeMs;
+}
+
+function minus(total: number | null, prior: number | null): number | null {
+  if (total === null) return null;
+  if (prior === null) return total;
+  return Math.max(0, total - prior);
+}
+
+/**
+ * The usage of one resumed run alone. The CLI reports totals for the whole
+ * conversation, so the totals it had reached when the unit paused come off.
+ */
+export function subtractPriorUsage(total: AgentRunUsage, prior: AgentRunUsage): AgentRunUsage {
+  return {
+    ...total,
+    inputTokens: minus(total.inputTokens, prior.inputTokens),
+    outputTokens: minus(total.outputTokens, prior.outputTokens),
+    cacheReadTokens: minus(total.cacheReadTokens, prior.cacheReadTokens),
+    cacheWriteTokens: minus(total.cacheWriteTokens, prior.cacheWriteTokens),
+    reasoningTokens: minus(total.reasoningTokens, prior.reasoningTokens),
+    costUsd: minus(total.costUsd, prior.costUsd),
+    turns: minus(total.turns, prior.turns),
+  };
+}
+
+function inWorktree(git: GitRunner, worktreeDir: string, args: string[]): string {
+  return git(["-C", worktreeDir, ...args], { stdio: "pipe" });
+}
+
+/** Whether `dir` is inside a git work tree. */
+export function isGitWorktree(git: GitRunner, dir: string): boolean {
+  try {
+    return inWorktree(git, dir, ["rev-parse", "--is-inside-work-tree"]).trim() === "true";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Commit everything in the worktree, untracked files included, onto `ref`
+ * without moving its branch. A clean tree puts `ref` on `HEAD` and records no
+ * WIP commit. Ignored files stay out, as they would from any commit.
+ */
+export function checkpointWorktree(
+  git: GitRunner,
+  worktreeDir: string,
+  ref: string,
+): PausedCheckpoint {
+  const head = inWorktree(git, worktreeDir, ["rev-parse", "HEAD"]).trim();
+  const branchName = inWorktree(git, worktreeDir, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
+  inWorktree(git, worktreeDir, ["add", "-A"]);
+  const wip = inWorktree(git, worktreeDir, ["status", "--porcelain"]).trim() !== "";
+  let sha = head;
+  if (wip) {
+    inWorktree(git, worktreeDir, [
+      "-c",
+      "user.name=Phoebe",
+      "-c",
+      "user.email=phoebe@localhost",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--no-verify",
+      "--quiet",
+      "-m",
+      "Phoebe paused-unit checkpoint",
+    ]);
+    sha = inWorktree(git, worktreeDir, ["rev-parse", "HEAD"]).trim();
+    inWorktree(git, worktreeDir, ["reset", "--soft", head]);
+  }
+  inWorktree(git, worktreeDir, ["update-ref", ref, sha]);
+  return { ref, sha, head, wip, branch: branchName === "HEAD" ? null : branchName };
+}
+
+/**
+ * Put a fresh worktree back where a checkpoint left it: the branch on the
+ * commit it was on, and the uncommitted files back as uncommitted changes.
+ */
+export function restoreCheckpoint(
+  git: GitRunner,
+  worktreeDir: string,
+  checkpoint: PausedCheckpoint,
+): void {
+  inWorktree(git, worktreeDir, ["reset", "--hard", "--quiet", checkpoint.sha]);
+  if (checkpoint.wip) {
+    inWorktree(git, worktreeDir, ["reset", "--mixed", "--quiet", checkpoint.head]);
+  }
+}
+
+/** Delete a checkpoint ref; a no-op when it is already gone. */
+export function deleteCheckpointRef(git: GitRunner, repoDir: string, ref: string): void {
+  try {
+    git(["update-ref", "-d", ref], { cwd: repoDir, stdio: "pipe" });
+  } catch {}
+}
+
+/**
+ * What a continuation run is told about the work already in its worktree:
+ * the uncommitted files and the size of the change, cut to fit a prompt.
+ */
+export function worktreeDiffSummary(git: GitRunner, worktreeDir: string): string {
+  try {
+    const status = inWorktree(git, worktreeDir, ["status", "--short"]).trim();
+    const stat = inWorktree(git, worktreeDir, ["diff", "HEAD", "--stat"]).trim();
+    const log = inWorktree(git, worktreeDir, ["log", "--oneline", "-10"]).trim();
+    const summary = [
+      "Uncommitted files (`git status --short`):",
+      status || "(none)",
+      "",
+      "Uncommitted change size (`git diff HEAD --stat`):",
+      stat || "(none)",
+      "",
+      "Latest commits on the branch:",
+      log || "(none)",
+    ].join("\n");
+    return summary.length > DIFF_SUMMARY_MAX_CHARS
+      ? `${summary.slice(0, DIFF_SUMMARY_MAX_CHARS)}\n[cut]`
+      : summary;
+  } catch {
+    return "(the worktree could not be read)";
+  }
+}
+
+/** The note a resumed run gets when its base branch moved while it waited. */
+export function baseDriftNote(baseBranch: string, from: string | null, to: string | null): string {
+  if (from === null || to === null || from === to) return "";
+  return (
+    `Note: \`origin/${baseBranch}\` moved from ${from.slice(0, 12)} to ${to.slice(0, 12)} ` +
+    `while this unit waited. Your branch was not rebased or merged; carry on from where you were.`
+  );
+}
+
+function answerLines(question: PausedQuestion, answer: PausedAnswer): string[] {
+  return [
+    `You asked: ${question.question}`,
+    "",
+    `The answer${answer.by !== null ? ` from ${answer.by}` : ""}:`,
+    "",
+    answer.text,
+  ];
+}
+
+/** What a resumed session is sent: the answer, and the drift note when there is one. */
+export function resumePrompt(opts: {
+  question: PausedQuestion;
+  answer: PausedAnswer;
+  driftNote: string;
+}): string {
+  return [
+    "A person has answered the question you asked with ask_human.",
+    "",
+    ...answerLines(opts.question, opts.answer),
+    "",
+    "Your worktree is as you left it. Carry on with the task.",
+    ...(opts.driftNote ? ["", opts.driftNote] : []),
+  ].join("\n");
+}
+
+/**
+ * What a fresh run is sent when the paused session could not be resumed: the
+ * original prompt, the question and its answer, and what the worktree holds.
+ */
+export function continuationPrompt(opts: {
+  prompt: string;
+  question: PausedQuestion;
+  answer: PausedAnswer;
+  diffSummary: string;
+  driftNote: string;
+}): string {
+  return [
+    opts.prompt,
+    "",
+    "## Continuing paused work",
+    "",
+    "An earlier run on this task stopped to ask a person a question. Its session could not " +
+      "be resumed, so you are picking the work up where it stopped. The worktree holds what " +
+      "it had done.",
+    "",
+    ...answerLines(opts.question, opts.answer),
+    "",
+    opts.diffSummary,
+    ...(opts.driftNote ? ["", opts.driftNote] : []),
+  ].join("\n");
+}
+
+/** The comment a unit gets when its question waited past `maxPauseAge`. */
+export function pauseExpiredComment(opts: {
+  question: PausedQuestion;
+  maxPauseAge: string;
+  marker: string;
+}): string {
+  return [
+    `Phoebe asked a question on this unit and nobody answered within ${opts.maxPauseAge}, so ` +
+      `it dropped the paused work and parked the unit.`,
+    "",
+    `> ${opts.question.question.replace(/\n/g, "\n> ")}`,
+    "",
+    opts.marker,
+  ].join("\n");
+}
+
+/** The comment `ask_human` posts when the unit has used up its questions. */
+export function questionLimitComment(opts: {
+  question: AskedQuestion;
+  maxQuestions: number;
+  marker: string;
+}): string {
+  return [
+    `Phoebe needs an answer to go on, but this unit has already asked ${opts.maxQuestions} ` +
+      `question${opts.maxQuestions === 1 ? "" : "s"}, the most one unit may ask. ` +
+      `It stopped and parked the unit instead.`,
+    "",
+    `> ${opts.question.question.replace(/\n/g, "\n> ")}`,
+    ...(opts.question.context !== null ? ["", `${opts.question.context.replace(/\n/g, " ")}`] : []),
+    ...(opts.question.choices.length > 0
+      ? ["", ...opts.question.choices.map((choice, i) => `${i + 1}. ${choice}`)]
+      : []),
+    "",
+    opts.marker,
+  ].join("\n");
+}

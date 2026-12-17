@@ -29,6 +29,7 @@ export const UNIT_RECORD_OUTCOMES: readonly UnitRecordOutcome[] = [
   "failed",
   "timed-out",
   "abandoned",
+  "paused",
 ];
 
 const CURSOR_SEPARATOR = "~";
@@ -109,7 +110,14 @@ export function readUnitHistory(dir: string, read: ReadText = readText): UnitRec
 export function emptyHistoryTotals(): HistoryTotals {
   return {
     units: 0,
-    byOutcome: { completed: 0, unproductive: 0, failed: 0, "timed-out": 0, abandoned: 0 },
+    byOutcome: {
+      completed: 0,
+      unproductive: 0,
+      failed: 0,
+      "timed-out": 0,
+      abandoned: 0,
+      paused: 0,
+    },
     quarantined: 0,
     costUsd: { api: 0, subscriptionEstimate: 0 },
     unitsWithoutCost: 0,

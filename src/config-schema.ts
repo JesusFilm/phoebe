@@ -4,6 +4,7 @@ import { configDirProblem, type ConfigDirProblem } from "../bootstrap/config-dir
 import { validateWorkspaceField } from "../bootstrap/workspace-source.ts";
 import { validateGitIdentityField, type GitIdentity } from "../bootstrap/git-identity.ts";
 import { derivePaths } from "./paths.ts";
+import { parseDurationMs } from "./duration.ts";
 import { normalizeSpendField, validateSpendField } from "./spend.ts";
 import type { SpendField } from "./contracts/spend.ts";
 import type { AnyWorkKindDefinition } from "./work-kinds/definition.ts";
@@ -119,6 +120,14 @@ export type WorkKindOverride = {
    */
   prScope?: PrScope;
   /**
+   * Whether this kind's runs may pause on a question for a person
+   * (`ask_human`) and resume once answered. Overrides the definition's own
+   * `pausable`: the built-in `issues`, `research` and `reviews` and the
+   * catalog `dependencies` kind are pausable unless this says `false`; any
+   * other kind pauses only when this or its definition says `true`.
+   */
+  pausable?: boolean;
+  /**
    * The sole off-switch for a kind (#415). `order` is priority, not
    * membership — every registered kind a pipeline owns runs, named there or
    * not — so taking a kind out of rotation means saying so here.
@@ -208,6 +217,7 @@ const WORK_KIND_KNOBS = [
   "promptFile",
   "runTimeoutMs",
   "prScope",
+  "pausable",
   "disabled",
 ] as const satisfies readonly (keyof WorkKindOverride)[];
 
@@ -964,6 +974,18 @@ export type PhoebeConfig = {
    */
   maxUnproductiveRuns: number;
   /**
+   * The questions one unit may ask a person through `ask_human` (#1139). The
+   * call past this posts the question, drops the paused work and parks the
+   * unit as `phoebe:blocked`. Default 3.
+   */
+  maxQuestionsPerUnit: number;
+  /**
+   * How long a paused unit waits for its answer (#1139): a duration such as
+   * `"7d"`, `"36h"` or `"90m"`. Past it the paused work is dropped and the
+   * unit parked as `phoebe:blocked`. Default `"7d"`.
+   */
+  maxPauseAge: string;
+  /**
    * Credit the issue author on issue-derived work (#198): when true, every
    * commit Phoebe pushes for an `issues` / `research` unit carries a
    * `Co-authored-by: <login> <id>+<login>@users.noreply.github.com` trailer
@@ -1172,6 +1194,10 @@ export type PhoebeUserConfig = {
   maxUnproductiveRuns?: number;
   /** @deprecated Use maxUnproductiveRuns. */
   maxUnitTimeouts?: number;
+  /** Questions one unit may ask through `ask_human` before it is parked (#1139); default 3. */
+  maxQuestionsPerUnit?: number;
+  /** How long a paused unit waits for an answer, e.g. `"7d"` (#1139); default `"7d"`. */
+  maxPauseAge?: string;
   /** Co-author trailer for the issue author on issue-derived commits (#198); default true. */
   creditIssueAuthor?: boolean;
   /** Keep live feature branches current with the default branch (#341); default true. */
@@ -1250,6 +1276,8 @@ export const CONFIG_DEFAULTS = {
   } satisfies Record<ProviderName, string>,
   runTimeoutMs: 2_700_000,
   maxUnproductiveRuns: 3,
+  maxQuestionsPerUnit: 3,
+  maxPauseAge: "7d",
   creditIssueAuthor: true,
   featureBranchCatchUp: true,
   clearErrorsOnStart: false,
@@ -1333,6 +1361,24 @@ export function validateUserConfig(user: PhoebeUserConfig): void {
   }
   if (user.prScope !== undefined) {
     assertPrScope(user.prScope, "prScope");
+  }
+  if (
+    user.maxQuestionsPerUnit !== undefined &&
+    (!Number.isInteger(user.maxQuestionsPerUnit) || user.maxQuestionsPerUnit < 0)
+  ) {
+    throw new Error(
+      `phoebe.config.ts \`maxQuestionsPerUnit\` must be a whole number of questions, 0 or ` +
+        `more — got ${JSON.stringify(user.maxQuestionsPerUnit)}.`,
+    );
+  }
+  if (
+    user.maxPauseAge !== undefined &&
+    (typeof user.maxPauseAge !== "string" || parseDurationMs(user.maxPauseAge) === null)
+  ) {
+    throw new Error(
+      `phoebe.config.ts \`maxPauseAge\` must be a duration such as "7d", "36h" or "90m" — ` +
+        `got ${JSON.stringify(user.maxPauseAge)}.`,
+    );
   }
   if (user.workKinds !== undefined) {
     validateWorkKindsField(user.workKinds);
@@ -1765,6 +1811,12 @@ function validateKnobValues(block: Record<string, unknown>, at: string): void {
         `milliseconds — got ${JSON.stringify(knobs.runTimeoutMs)}.`,
     );
   }
+  if (knobs.pausable !== undefined && typeof knobs.pausable !== "boolean") {
+    throw new Error(
+      `phoebe.config.ts \`${at}.pausable\` must be a boolean — ` +
+        `got ${JSON.stringify(knobs.pausable)}.`,
+    );
+  }
   if (knobs.disabled !== undefined && typeof knobs.disabled !== "boolean") {
     throw new Error(
       `phoebe.config.ts \`${at}.disabled\` must be a boolean — ` +
@@ -1946,6 +1998,8 @@ export function resolveConfig(
     runTimeoutMs: user.runTimeoutMs ?? CONFIG_DEFAULTS.runTimeoutMs,
     maxUnproductiveRuns:
       user.maxUnproductiveRuns ?? user.maxUnitTimeouts ?? CONFIG_DEFAULTS.maxUnproductiveRuns,
+    maxQuestionsPerUnit: user.maxQuestionsPerUnit ?? CONFIG_DEFAULTS.maxQuestionsPerUnit,
+    maxPauseAge: user.maxPauseAge ?? CONFIG_DEFAULTS.maxPauseAge,
     creditIssueAuthor: user.creditIssueAuthor ?? CONFIG_DEFAULTS.creditIssueAuthor,
     featureBranchCatchUp: user.featureBranchCatchUp ?? CONFIG_DEFAULTS.featureBranchCatchUp,
     clearErrorsOnStart: user.clearErrorsOnStart ?? CONFIG_DEFAULTS.clearErrorsOnStart,

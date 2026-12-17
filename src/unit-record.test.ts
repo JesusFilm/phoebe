@@ -198,6 +198,19 @@ describe("agentRunRecord", () => {
     );
     expect(record.costBasis).toBeNull();
   });
+
+  test("a resumed run is recorded less the conversation totals it had before it paused", () => {
+    const record = agentRunRecord(
+      track({
+        meter: { observe: () => {}, read: () => usage({ inputTokens: 25, costUsd: 0.5 }) },
+        priorUsage: usage({ inputTokens: 10, costUsd: 0.2 }),
+      }),
+      new Date(),
+    );
+    expect(record.inputTokens).toBe(15);
+    expect(record.costUsd).toBeCloseTo(0.3);
+    expect(record.costBasis).toBe("api");
+  });
 });
 
 describe("readEngineCommit", () => {

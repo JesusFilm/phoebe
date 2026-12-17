@@ -20,8 +20,19 @@ export const OTHER_TOOL_CALLS = "other";
  * `unproductive` is a run that returned without throwing but left its issue
  * claimed with no PR: the run the stranded-unit sweep counts toward quarantine
  * (#985). It is not a success, and no count of completed units includes it.
+ *
+ * `paused` is a segment that stopped to ask a person a question (#1139). The
+ * unit waits with its slot released and resumes once answered, so the same
+ * unit writes another record later. It is neither a success nor a failure:
+ * quarantine, failure holds and the observer pass over it.
  */
-export type UnitRecordOutcome = "completed" | "unproductive" | "failed" | "timed-out" | "abandoned";
+export type UnitRecordOutcome =
+  | "completed"
+  | "unproductive"
+  | "failed"
+  | "timed-out"
+  | "abandoned"
+  | "paused";
 
 /**
  * What a cost figure is. `api` is money a key was billed; `subscription-estimate`

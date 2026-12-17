@@ -4,6 +4,7 @@ import { cliProvider, type CliCommandRequest, type CliDriver } from "./cli-runne
 import { claudeCredentialProxy, codexCredentialProxy } from "./credential-proxy.ts";
 import { injectClaudeMcp, injectCodexMcp, injectCursorMcp } from "./mcp-injection.ts";
 import { meterClaudeUsage, meterCodexUsage, meterCursorUsage } from "./usage.ts";
+import { claudeSessionStore, codexSessionStore } from "./session-store.ts";
 
 const TOOL_ARG_FIELDS: Record<string, string> = {
   Bash: "command",
@@ -285,6 +286,7 @@ export const PROVIDERS: Record<ProviderName, Provider> = {
     driver: claudeDriver,
     meterUsage: meterClaudeUsage,
     credentialProxy: claudeCredentialProxy,
+    persistSessions: claudeSessionStore,
   }),
   codex: cliProvider({
     name: "codex",
@@ -297,5 +299,6 @@ export const PROVIDERS: Record<ProviderName, Provider> = {
     driver: codexDriver,
     meterUsage: meterCodexUsage,
     credentialProxy: codexCredentialProxy,
+    persistSessions: codexSessionStore,
   }),
 };

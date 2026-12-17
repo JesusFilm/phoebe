@@ -75,7 +75,14 @@ function withHistory(overrides: Partial<DeploymentReport["fleet"]> = {}): Deploy
       history: historySummary({
         last7d: {
           units: 21,
-          outcomes: { completed: 17, unproductive: 0, failed: 2, "timed-out": 1, abandoned: 1 },
+          outcomes: {
+            completed: 17,
+            unproductive: 0,
+            failed: 2,
+            "timed-out": 1,
+            abandoned: 1,
+            paused: 0,
+          },
           costUsd: { api: 4.2, subscriptionEstimate: 12.5 },
           unitsWithoutCost: 3,
         },
