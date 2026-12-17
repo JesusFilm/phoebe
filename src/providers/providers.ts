@@ -2,6 +2,7 @@ import type { AgentEvent, Provider } from "./types.ts";
 import type { ProviderName } from "../config-schema.ts";
 import { cliProvider, type CliCommandRequest, type CliDriver } from "./cli-runner.ts";
 import { claudeCredentialProxy, codexCredentialProxy } from "./credential-proxy.ts";
+import { injectClaudeMcp, injectCodexMcp, injectCursorMcp } from "./mcp-injection.ts";
 import { meterClaudeUsage, meterCodexUsage, meterCursorUsage } from "./usage.ts";
 
 const TOOL_ARG_FIELDS: Record<string, string> = {
@@ -11,7 +12,26 @@ const TOOL_ARG_FIELDS: Record<string, string> = {
   Agent: "description",
 };
 
-const parseClaudeStreamLine = (line: string): AgentEvent[] => {
+const mcpStatusOf = (obj: Record<string, unknown>): AgentEvent[] => {
+  const servers = obj["mcp_servers"];
+  if (!Array.isArray(servers)) return [];
+  return [
+    {
+      type: "mcp_status",
+      servers: servers
+        .filter(
+          (server): server is { name: string; status: string } =>
+            typeof server === "object" &&
+            server !== null &&
+            typeof (server as { name?: unknown }).name === "string" &&
+            typeof (server as { status?: unknown }).status === "string",
+        )
+        .map(({ name, status }) => ({ name, status })),
+    },
+  ];
+};
+
+const parseSharedStreamLine = (line: string): AgentEvent[] => {
   if (!line.startsWith("{")) return [];
   try {
     const obj = JSON.parse(line) as Record<string, unknown>;
@@ -62,6 +82,17 @@ const parseClaudeStreamLine = (line: string): AgentEvent[] => {
   return [];
 };
 
+const parseClaudeStreamLine = (line: string): AgentEvent[] => {
+  if (!line.startsWith("{")) return parseSharedStreamLine(line);
+  try {
+    const obj = JSON.parse(line) as Record<string, unknown>;
+    if (obj["type"] === "system" && obj["subtype"] === "init") {
+      return [...parseSharedStreamLine(line), ...mcpStatusOf(obj)];
+    }
+  } catch {}
+  return parseSharedStreamLine(line);
+};
+
 const parseCursorStreamLine = (line: string): AgentEvent[] => {
   if (!line.startsWith("{")) return [];
   let obj: Record<string, unknown>;
@@ -71,7 +102,7 @@ const parseCursorStreamLine = (line: string): AgentEvent[] => {
     return [];
   }
   if (obj["type"] !== "tool_call" || obj["subtype"] !== "started") {
-    return parseClaudeStreamLine(line);
+    return parseSharedStreamLine(line);
   }
   const toolCall = obj["tool_call"];
   if (!toolCall || typeof toolCall !== "object") return [];
@@ -171,9 +202,13 @@ const cursorDriver: CliDriver = {
     };
   },
   parseStreamLine: parseCursorStreamLine,
+  injectMcp: injectCursorMcp,
 };
 
-const claudeArgv = ({ model, effort }: CliCommandRequest, session: readonly string[]): string[] => [
+const claudeArgv = (
+  { model, effort, mcpArgs }: CliCommandRequest,
+  session: readonly string[],
+): string[] => [
   "claude",
   "--print",
   "--verbose",
@@ -183,6 +218,7 @@ const claudeArgv = ({ model, effort }: CliCommandRequest, session: readonly stri
   "--model",
   model,
   ...(effort === undefined ? [] : ["--effort", effort]),
+  ...(mcpArgs ?? []),
   ...session,
   "-p",
   "-",
@@ -195,9 +231,10 @@ const claudeDriver: CliDriver = {
     stdin: request.prompt,
   }),
   parseStreamLine: parseClaudeStreamLine,
+  injectMcp: injectClaudeMcp,
 };
 
-const codexArgv = ({ model, proxyArgs = [] }: CliCommandRequest): string[] => [
+const codexArgv = ({ model, proxyArgs = [], mcpArgs }: CliCommandRequest): string[] => [
   "codex",
   "exec",
   ...proxyArgs,
@@ -205,6 +242,7 @@ const codexArgv = ({ model, proxyArgs = [] }: CliCommandRequest): string[] => [
   "--dangerously-bypass-approvals-and-sandbox",
   "-m",
   model,
+  ...(mcpArgs ?? []),
 ];
 
 const codexDriver: CliDriver = {
@@ -214,6 +252,7 @@ const codexDriver: CliDriver = {
     stdin: request.prompt,
   }),
   parseStreamLine: parseCodexStreamLine,
+  injectMcp: (servers) => injectCodexMcp(servers),
 };
 
 /** The CLI invocation and stream parsing behind each built-in provider. */

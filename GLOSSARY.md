@@ -365,6 +365,12 @@ One spawn of a provider CLI inside a work unit. A unit has zero or more: a clean
 spawns none, and a kind may spawn several.
 _Avoid_: invocation, session, turn (a provider's model round trip), agent call
 
+**Unit tool**:
+One MCP tool the engine serves to a single agent run, bound to that run's work unit: its
+repository, its issue or PR, and the engine's credentials, none of which the agent
+chooses.
+_Avoid_: MCP tool (the agent's other tools are MCP tools too), engine tool, GitHub tool
+
 **Drain**:
 Finishing every work unit in flight, admitting no new one, and exiting cleanly. How a
 pipeline answers a shutdown or a relaunch.

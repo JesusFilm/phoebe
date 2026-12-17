@@ -1,0 +1,250 @@
+import { afterEach, describe, expect, test } from "vite-plus/test";
+import { startMcpServer, type McpHost } from "./server.ts";
+import type { ServedUnitTool, UnitToolContext } from "./unit-tool.ts";
+
+const context = {
+  repo: "acme/widgets",
+  pipeline: "work",
+  kind: "issues",
+  ref: "issue:7",
+  target: { objectType: "issue", id: 7 },
+  env: {},
+} as const;
+
+let host: McpHost | null = null;
+
+afterEach(async () => {
+  await host?.close();
+  host = null;
+});
+
+async function post(
+  url: string,
+  token: string | null,
+  body: unknown,
+): Promise<{ status: number; json: unknown }> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...(token !== null ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  return { status: response.status, json: text === "" ? null : JSON.parse(text) };
+}
+
+function call(id: number, name: string, args: unknown = {}) {
+  return { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } };
+}
+
+async function open(tools: readonly ServedUnitTool[]) {
+  host = await startMcpServer();
+  const lines: string[] = [];
+  const session = host.openSession({ tools, context, log: (line) => lines.push(line) });
+  return { host, session, lines };
+}
+
+const echo: ServedUnitTool = {
+  name: "echo",
+  description: "Echo the text and the bound target.",
+  inputSchema: {
+    type: "object",
+    properties: { text: { type: "string" } },
+    required: ["text"],
+  },
+  handler: (args, ctx: UnitToolContext) =>
+    `${String(args["text"])} for ${ctx.repo} ${ctx.target?.objectType} #${ctx.target?.id}`,
+};
+
+describe("the engine MCP server", () => {
+  test("listens on 127.0.0.1 on an OS-chosen port", async () => {
+    const { host } = await open([]);
+    expect(host.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    expect(host.url).not.toMatch(/:0\//);
+  });
+
+  test("answers initialize, tools/list and tools/call for a live token", async () => {
+    const { session } = await open([echo]);
+    const init = await post(session.url, session.token, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t" } },
+    });
+    expect(init.status).toBe(200);
+    expect(init.json).toMatchObject({
+      id: 1,
+      result: {
+        protocolVersion: "2025-03-26",
+        capabilities: { tools: {} },
+        serverInfo: { name: "phoebe" },
+      },
+    });
+
+    const initialized = await post(session.url, session.token, {
+      jsonrpc: "2.0",
+      method: "notifications/initialized",
+    });
+    expect(initialized.status).toBe(202);
+
+    const list = await post(session.url, session.token, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/list",
+    });
+    expect(list.json).toEqual({
+      jsonrpc: "2.0",
+      id: 2,
+      result: {
+        tools: [{ name: "echo", description: echo.description, inputSchema: echo.inputSchema }],
+      },
+    });
+
+    const result = await post(session.url, session.token, call(3, "echo", { text: "hi" }));
+    expect(result.json).toEqual({
+      jsonrpc: "2.0",
+      id: 3,
+      result: { content: [{ type: "text", text: "hi for acme/widgets issue #7" }] },
+    });
+  });
+
+  test("an unknown protocol version gets the newest one this server speaks", async () => {
+    const { session } = await open([]);
+    const init = await post(session.url, session.token, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "1999-01-01" },
+    });
+    expect(init.json).toMatchObject({ result: { protocolVersion: "2025-06-18" } });
+  });
+
+  test("rejects a missing, unknown or revoked token with 401", async () => {
+    const { session } = await open([echo]);
+    const list = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+    expect((await post(session.url, null, list)).status).toBe(401);
+    expect((await post(session.url, "not-a-token", list)).status).toBe(401);
+    expect((await post(session.url, session.token, list)).status).toBe(200);
+    session.close();
+    expect((await post(session.url, session.token, list)).status).toBe(401);
+  });
+
+  test("each token sees only its own session's tools and target", async () => {
+    host = await startMcpServer();
+    const a = host.openSession({ tools: [echo], context, log: () => {} });
+    const b = host.openSession({
+      tools: [echo],
+      context: { ...context, target: { objectType: "pr", id: 99 } },
+      log: () => {},
+    });
+    const fromA = await post(a.url, a.token, call(1, "echo", { text: "x", target: 5 }));
+    const fromB = await post(b.url, b.token, call(1, "echo", { text: "x" }));
+    expect(JSON.stringify(fromA.json)).toContain("issue #7");
+    expect(JSON.stringify(fromB.json)).toContain("pr #99");
+  });
+
+  test("refuses other paths, methods and foreign origins", async () => {
+    const { session } = await open([]);
+    const base = session.url.replace(/\/mcp$/, "");
+    expect((await fetch(`${base}/other`, { method: "POST" })).status).toBe(404);
+    const get = await fetch(session.url, { headers: { authorization: `Bearer ${session.token}` } });
+    expect(get.status).toBe(405);
+    const foreign = await fetch(session.url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${session.token}`, origin: "https://evil.example" },
+      body: "{}",
+    });
+    expect(foreign.status).toBe(403);
+  });
+
+  test("an unknown tool or method is a JSON-RPC error", async () => {
+    const { session } = await open([]);
+    expect((await post(session.url, session.token, call(1, "nope"))).json).toMatchObject({
+      error: { code: -32602 },
+    });
+    expect(
+      (await post(session.url, session.token, { jsonrpc: "2.0", id: 2, method: "x/y" })).json,
+    ).toMatchObject({ error: { code: -32601 } });
+  });
+
+  test("invalid arguments come back as a tool error without running the handler", async () => {
+    let ran = false;
+    const { session, lines } = await open([
+      {
+        ...echo,
+        handler: () => {
+          ran = true;
+          return "";
+        },
+      },
+    ]);
+    const result = await post(session.url, session.token, call(1, "echo", { text: 3 }));
+    expect(result.json).toMatchObject({
+      result: {
+        isError: true,
+        content: [{ type: "text", text: expect.stringMatching(/arguments\.text must be string/) }],
+      },
+    });
+    expect(ran).toBe(false);
+    expect(lines.some((line) => line.includes("refused"))).toBe(true);
+  });
+
+  test("a handler error reaches the agent as text, with token-shaped values redacted", async () => {
+    const { session, lines } = await open([
+      {
+        ...echo,
+        handler: () => {
+          throw new Error("gh failed with ghp_abcdefghijklmnopqrstuvwxyz0123"); // gitleaks:allow
+        },
+      },
+    ]);
+    const result = await post(session.url, session.token, call(1, "echo", { text: "t" }));
+    const text = (result.json as { result: { content: Array<{ text: string }> } }).result
+      .content[0]!.text;
+    expect(text).toMatch(/^echo failed: gh failed with \[redacted\]$/);
+    expect(lines.join("\n")).not.toContain("ghp_");
+  });
+
+  test("a handler past its deadline fails the call and sees its signal abort", async () => {
+    let aborted = false;
+    const { session } = await open([
+      {
+        ...echo,
+        timeoutMs: 50,
+        handler: (_args, ctx) =>
+          new Promise<string>((resolve) => {
+            ctx.signal.addEventListener("abort", () => {
+              aborted = true;
+              resolve("late");
+            });
+          }),
+      },
+    ]);
+    const result = await post(session.url, session.token, call(1, "echo", { text: "t" }));
+    expect(result.json).toMatchObject({
+      result: { isError: true, content: [{ text: "echo failed: timed out after 0s" }] },
+    });
+    expect(aborted).toBe(true);
+  });
+
+  test("caps a large result at 32 KiB, from the tail when the tool asks", async () => {
+    const { session } = await open([
+      { ...echo, truncate: "tail", handler: () => `${"a".repeat(100_000)}TAIL` },
+    ]);
+    const result = await post(session.url, session.token, call(1, "echo", { text: "t" }));
+    const text = (result.json as { result: { content: Array<{ text: string }> } }).result
+      .content[0]!.text;
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(32 * 1024);
+    expect(text.endsWith("TAIL")).toBe(true);
+  });
+
+  test("logs each call with its arguments redacted", async () => {
+    const { session, lines } = await open([echo]);
+    await post(session.url, session.token, call(1, "echo", { text: "hi", token: "secret" }));
+    expect(lines[0]).toBe('[mcp] echo {"text":"hi","token":"[redacted]"}');
+    expect(lines[1]).toMatch(/^\[mcp\] echo ok \(\d+ bytes, \d+ms\)$/);
+  });
+});

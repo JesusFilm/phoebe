@@ -1,4 +1,19 @@
 import { mkdirSync, rmSync } from "node:fs";
+import {
+  MCP_SERVER_NAME,
+  MCP_TOKEN_ENV,
+  startMcpServer,
+  type McpHost,
+  type McpSession,
+} from "./mcp/server.ts";
+import {
+  emptyUnitToolOutcome,
+  SHARED_UNIT_TOOL_NAMES,
+  sharedUnitTools,
+  type UnitToolOutcome,
+} from "./mcp/shared-tools.ts";
+import { createAsyncGh, createUnitToolGitHub, type UnitToolGitHub } from "./mcp/unit-github.ts";
+import { validateUnitTools, type UnitToolDefinition } from "./mcp/unit-tool.ts";
 import { DEFAULT_PIPELINE_NAME, type PhoebeConfig } from "./config-schema.ts";
 import { selectProviderForKind } from "./provider-selection.ts";
 import { assertProviderKeysPresent, loginFileProbe } from "./provider-key.ts";
@@ -29,7 +44,7 @@ import type { ManualRunInbox } from "./manual-run.ts";
 import type { SpendHoldState } from "./spend-hold.ts";
 import type { WakeListener } from "./wake.ts";
 import { createEngineIpc, processChannel } from "./engine-ipc.ts";
-import { agentCredential } from "./agent-credential.ts";
+import { agentCredential, type AgentCredential } from "./agent-credential.ts";
 import type { ProxyClient } from "./credential-proxy-client.ts";
 import { createFailureStreak, type FailureHold } from "./failure-hold.ts";
 import { describeSpendHold } from "./spend.ts";
@@ -85,7 +100,7 @@ import { READONLY_WORKTREES_SEGMENT } from "./paths.ts";
 import { sweepScope, type SweepScope } from "./sweep-scope.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 import { resolveIssueCoAuthorTrailer } from "./co-author.ts";
-import { runAgent } from "./providers/run-agent.ts";
+import { McpSetupError, runAgent } from "./providers/run-agent.ts";
 import { costBasisFor } from "./providers/usage.ts";
 import {
   abandonedRecord,
@@ -361,6 +376,12 @@ export type EngineOptions = {
    * assertable without an agent CLI on the box.
    */
   spawnAgent?: SpawnAgent;
+  /**
+   * The GitHub reads and writes behind the shared unit tools. Defaults to
+   * async `gh` calls against this tenant's repository; a cycle test hands in
+   * a double.
+   */
+  unitToolGitHub?: UnitToolGitHub;
   /** Per-unit observability (#73): the tagged log line and the status snapshot. */
   emitUnitEvent: EmitUnitEvent;
   /**
@@ -463,6 +484,7 @@ export function createEngine(options: EngineOptions): Engine {
     hub: OriginHub;
     agentRuns: AgentRunTrack[];
     head: { branch: string | null; sha: string | null } | null;
+    toolOutcome: UnitToolOutcome;
   };
 
   function unitScope(ref: UnitRef): UnitScope {
@@ -476,6 +498,7 @@ export function createEngine(options: EngineOptions): Engine {
       hub: hub.withOutput(echo),
       agentRuns: [],
       head: null,
+      toolOutcome: emptyUnitToolOutcome(),
     };
   }
 
@@ -1011,7 +1034,12 @@ export function createEngine(options: EngineOptions): Engine {
 
   type ClaimSettlement = "left" | "blocked" | { rearmed: true; quarantined: boolean };
 
-  function settleStrandedClaim(issueNumber: number, kind: string, where: string): ClaimSettlement {
+  function settleStrandedClaim(
+    issueNumber: number,
+    kind: string,
+    where: string,
+    toolOutcome?: UnitToolOutcome,
+  ): ClaimSettlement {
     const label = `issue #${issueNumber}`;
     let hasPr: boolean;
     try {
@@ -1029,13 +1057,17 @@ export function createEngine(options: EngineOptions): Engine {
     try {
       const target: UnitTarget = { objectType: "issue", id: issueNumber };
       const login = github.resolveLogin(env["PHOEBE_GH_LOGIN"]);
+      const markedBlocked = toolOutcome?.blocked != null;
       const inputs = github.issueTimeoutInputs(issueNumber);
-      if (hasLiveBlockedMarker(inputs.comments, login)) {
+      if (markedBlocked || hasLiveBlockedMarker(inputs.comments, login)) {
         addLabelCreatingIfMissing(github, issueNumber, PHOEBE_BLOCKED, (line) => log.say(line));
         github.removeIssueLabel(issueNumber, config.processingLabel);
         settled = "blocked";
         github.postUnitComment(target, buildBlockedComment());
-        log.say(`Labelled ${label} ${PHOEBE_BLOCKED_LABEL} — its run says it needs a human.`);
+        log.say(
+          `Labelled ${label} ${PHOEBE_BLOCKED_LABEL} — ` +
+            `${markedBlocked ? "its run called mark_blocked" : "its run says it needs a human"}.`,
+        );
         return settled;
       }
       github.removeIssueLabel(issueNumber, config.processingLabel);
@@ -1093,10 +1125,18 @@ export function createEngine(options: EngineOptions): Engine {
     return target.id;
   }
 
-  function settleUnitClaim(picked: PickedWorkUnit): { quarantined: boolean } | null {
+  function settleUnitClaim(
+    picked: PickedWorkUnit,
+    scope: UnitScope,
+  ): { quarantined: boolean } | null {
     const issueNumber = claimedIssueNumber(picked);
     if (issueNumber === null) return null;
-    const settled = settleStrandedClaim(issueNumber, picked.kind, `settling its unit`);
+    const settled = settleStrandedClaim(
+      issueNumber,
+      picked.kind,
+      `settling its unit`,
+      scope.toolOutcome,
+    );
     return typeof settled === "object" ? { quarantined: settled.quarantined } : null;
   }
 
@@ -1185,6 +1225,50 @@ export function createEngine(options: EngineOptions): Engine {
     return worktreeDir;
   }
 
+  let mcpHost: Promise<McpHost> | null = null;
+  const unitToolGitHub =
+    options.unitToolGitHub ?? createUnitToolGitHub(config.repoSlug, createAsyncGh(env));
+
+  async function openUnitToolSession(
+    picked: PickedWorkUnit,
+    scope: UnitScope,
+    runTools: readonly UnitToolDefinition[],
+  ): Promise<McpSession> {
+    const kindTools = picked.definition.mcpTools ?? [];
+    const extraTools = validateUnitTools(runTools, `${picked.kind}: ctx.agent.run`, [
+      ...SHARED_UNIT_TOOL_NAMES,
+      ...kindTools.map((tool) => tool.name),
+    ]);
+    mcpHost ??= startMcpServer();
+    const host = await mcpHost;
+    const target = picked.unit.github ?? null;
+    return host.openSession({
+      tools: [
+        ...sharedUnitTools({ github: unitToolGitHub, target, outcome: scope.toolOutcome }),
+        ...kindTools,
+        ...extraTools,
+      ],
+      context: {
+        repo: config.repoSlug,
+        pipeline,
+        kind: picked.kind,
+        ref: picked.unit.ref,
+        target,
+        env,
+      },
+      log: scope.echo,
+    });
+  }
+
+  async function closeMcpHost(): Promise<void> {
+    if (mcpHost === null) return;
+    const host = mcpHost;
+    mcpHost = null;
+    try {
+      await (await host).close();
+    } catch {}
+  }
+
   async function runAgentInWorktree(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
@@ -1192,6 +1276,7 @@ export function createEngine(options: EngineOptions): Engine {
     promptFile: string;
     promptArgs: Record<string, string>;
     signal: AbortSignal;
+    mcpTools?: readonly UnitToolDefinition[];
   }): Promise<void> {
     const { provider, model, effort } = selectProvider(opts.picked);
     const template = loadPromptTemplate(opts.promptFile);
@@ -1212,17 +1297,32 @@ export function createEngine(options: EngineOptions): Engine {
         ? { agentEnv: opts.picked.definition.agentEnv }
         : {}),
     });
+    const session =
+      provider.capabilities.mcpInjection === "none"
+        ? null
+        : await openUnitToolSession(opts.picked, opts.scope, opts.mcpTools ?? []);
+    if (session === null) {
+      opts.scope.echo(
+        `Provider ${provider.name} cannot take MCP servers; this run has no unit tools.`,
+      );
+    }
     const unit = `${opts.scope.ref.kind} ${opts.scope.ref.id}`;
-    const credential = await agentCredential({
-      provider,
-      key: config.providerEnv[provider.name],
-      env,
-      agentEnv,
-      providerKeys: providerKeyNames(config.providerEnv),
-      client: proxyClient,
-      unit,
-      log: (line) => log.say(line),
-    });
+    let credential: AgentCredential;
+    try {
+      credential = await agentCredential({
+        provider,
+        key: config.providerEnv[provider.name],
+        env,
+        agentEnv,
+        providerKeys: providerKeyNames(config.providerEnv),
+        client: proxyClient,
+        unit,
+        log: (line) => log.say(line),
+      });
+    } catch (error) {
+      session?.close();
+      throw error;
+    }
     const meter = provider.meterUsage();
     const track: AgentRunTrack = {
       startedAt: clock.now(),
@@ -1241,10 +1341,23 @@ export function createEngine(options: EngineOptions): Engine {
         effort,
         prompt,
         cwd: opts.worktreeDir,
-        env: credential.env,
+        env:
+          session === null ? credential.env : { ...credential.env, [MCP_TOKEN_ENV]: session.token },
         ...(credential.credentialProxy !== undefined
           ? { credentialProxy: credential.credentialProxy }
           : {}),
+        ...(session === null
+          ? {}
+          : {
+              mcpServers: [
+                {
+                  name: MCP_SERVER_NAME,
+                  transport: "http",
+                  url: session.url,
+                  bearerTokenEnvVar: MCP_TOKEN_ENV,
+                },
+              ],
+            }),
         signal: opts.signal,
         deployment,
         tenant: config.repoSlug,
@@ -1254,9 +1367,15 @@ export function createEngine(options: EngineOptions): Engine {
         ...(options.spawnAgent !== undefined ? { spawn: options.spawnAgent } : {}),
       }));
       track.exitCode = exitCode;
+    } catch (error) {
+      if (error instanceof McpSetupError) {
+        opts.scope.agentRuns.splice(opts.scope.agentRuns.indexOf(track), 1);
+      }
+      throw error;
     } finally {
       credential.release();
       track.endedAt = clock.now();
+      session?.close();
     }
     opts.scope.head = readTreeHead(opts.worktreeDir);
     if (exitCode !== 0) {
@@ -1583,6 +1702,7 @@ export function createEngine(options: EngineOptions): Engine {
           promptFile: opts.promptFile ?? defaultPromptFile,
           promptArgs: opts.promptArgs ?? {},
           signal: opts.signal !== undefined ? AbortSignal.any([signal, opts.signal]) : signal,
+          ...(opts.mcpTools !== undefined ? { mcpTools: opts.mcpTools } : {}),
         }),
       prWorkflow: (opts) =>
         runAgentWorkflow({
@@ -1869,7 +1989,7 @@ export function createEngine(options: EngineOptions): Engine {
     try {
       const result = await runPickedUnit(picked, ctx, scope);
       emitUnitEvent({ unit: ref, event: "completed" });
-      const claim = settleUnitClaim(picked);
+      const claim = settleUnitClaim(picked, scope);
       if (claim === null) {
         record("completed", completedDetail(result));
       } else {
@@ -1889,7 +2009,7 @@ export function createEngine(options: EngineOptions): Engine {
           record("failed", detail, false);
         } else {
           const quarantined = recordQuarantineStrike(picked, emitUnitEvent, "timeout");
-          const claim = settleUnitClaim(picked);
+          const claim = settleUnitClaim(picked, scope);
           record("timed-out", detail, quarantined || (claim?.quarantined ?? false));
         }
       } else {
@@ -1899,7 +2019,7 @@ export function createEngine(options: EngineOptions): Engine {
           if (releaseUntriedClaim(picked)) outcome = "released";
           record("failed", detail, false);
         } else {
-          const claim = settleUnitClaim(picked);
+          const claim = settleUnitClaim(picked, scope);
           const quarantined =
             claim?.quarantined ?? recordQuarantineStrike(picked, emitUnitEvent, "failed");
           record("failed", detail, quarantined);
@@ -2080,6 +2200,14 @@ export function createEngine(options: EngineOptions): Engine {
   }
 
   async function runLoop(): Promise<void> {
+    try {
+      await runPasses();
+    } finally {
+      await closeMcpHost();
+    }
+  }
+
+  async function runPasses(): Promise<void> {
     if (inContainer && !dryRun && usesRepoWorkspace) {
       try {
         const { broken, heldByOthers } = breakOwnLeases(hub, pipeline);

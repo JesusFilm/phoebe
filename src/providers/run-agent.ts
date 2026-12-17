@@ -2,6 +2,7 @@ import { DEFAULT_PIPELINE_NAME } from "../config-schema.ts";
 import { unitTag } from "../unit-event.ts";
 import type {
   AgentEvent,
+  AgentRun,
   AgentRunRequest,
   AgentRunResult,
   CredentialProxyLaunch,
@@ -33,6 +34,31 @@ export type RunAgentOptions = {
   resumeSessionId?: string;
   onEvent?: (event: AgentEvent) => void;
 };
+
+/**
+ * The agent reported at startup that one of the run's MCP servers did not
+ * connect, so the engine stopped it before it could work without its tools.
+ * A setup failure: nothing the agent did, and nothing to count against the unit.
+ */
+export class McpSetupError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "McpSetupError";
+  }
+}
+
+function mcpStartupProblem(
+  required: readonly McpServer[],
+  reported: ReadonlyArray<{ name: string; status: string }>,
+): string | null {
+  for (const server of required) {
+    const status = reported.find((entry) => entry.name === server.name)?.status;
+    if (status !== "connected") {
+      return `MCP server "${server.name}" did not connect at agent startup (${status ?? "not listed"}).`;
+    }
+  }
+  return null;
+}
 
 /**
  * Runs one agent to completion through its provider's runner, logging what it
@@ -68,6 +94,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentRunResult> {
     }
   };
 
+  let setupProblem: string | null = null;
+  let run: AgentRun | undefined;
   const request: AgentRunRequest = {
     prompt: opts.prompt,
     model: opts.model,
@@ -82,14 +110,28 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentRunResult> {
     onEvent: (event) => {
       if (event.type === "text") logLines(out, event.text);
       else if (event.type === "tool_call") logLines(out, `${event.name}: ${event.args}`);
+      else if (event.type === "mcp_status" && opts.mcpServers?.length && setupProblem === null) {
+        setupProblem = mcpStartupProblem(opts.mcpServers, event.servers);
+        if (setupProblem !== null) {
+          logLines(err, setupProblem);
+          run?.stop();
+        }
+      }
       opts.onEvent?.(event);
     },
     onStderr: (text) => logLines(err, text),
   };
 
-  if (opts.resumeSessionId === undefined) return provider.startRun(request).done;
-  if (!capabilities.sessionResume || provider.resumeRun === undefined) {
-    throw new Error(`Provider "${provider.name}" cannot resume a session.`);
+  if (opts.resumeSessionId === undefined) {
+    run = provider.startRun(request);
+  } else {
+    if (!capabilities.sessionResume || provider.resumeRun === undefined) {
+      throw new Error(`Provider "${provider.name}" cannot resume a session.`);
+    }
+    run = provider.resumeRun({ ...request, sessionId: opts.resumeSessionId });
   }
-  return provider.resumeRun({ ...request, sessionId: opts.resumeSessionId }).done;
+  if (setupProblem !== null) run.stop();
+  const result = await run.done;
+  if (setupProblem !== null) throw new McpSetupError(setupProblem);
+  return result;
 }

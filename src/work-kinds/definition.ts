@@ -3,6 +3,7 @@ import type { PhoebeConfig } from "../config-schema.ts";
 import type { Feature } from "../feature-branch.ts";
 import type { CycleGitHubClient, GitHubClient } from "../github-client.ts";
 import type { ManualRun } from "../manual-run.ts";
+import type { UnitToolDefinition } from "../mcp/unit-tool.ts";
 import type { BlockerPrState, Issue } from "../orchestrator.ts";
 import type { TitleConvention } from "../pr-title.ts";
 
@@ -299,12 +300,15 @@ export type AgentHelpers = {
    * `promptArgs` merge over the standard config-derived set. `signal` kills
    * the child early as well as at the run deadline, for a kind that bounds one
    * agent call inside its `run` more tightly than the whole unit.
+   * `mcpTools` adds unit tools for this one call, beside the shared ones and
+   * the definition's own `mcpTools`.
    */
   run(opts?: {
     worktreeDir?: string;
     promptFile?: string;
     promptArgs?: Record<string, string>;
     signal?: AbortSignal;
+    mcpTools?: readonly UnitToolDefinition[];
   }): Promise<void>;
   /**
    * The PR-fix skeleton (the three janitors' shared shape): snapshot origin,
@@ -459,6 +463,15 @@ export type WorkKindDefinition<G = unknown, U extends WorkUnitShape = WorkUnitSh
    */
   model?: string;
   effort?: string;
+  /**
+   * Unit tools every agent run of this kind gets, served by the engine's MCP
+   * server beside the shared ones (`get_unit`, `get_thread`, `list_checks`,
+   * `get_check_log`, `mark_blocked`) and bound to the running unit. Plain
+   * JSON Schema in, text out: a handler runs in the engine, so it can use a
+   * `requiredEnv` token the agent never sees. A provider whose
+   * `mcpInjection` is `none` runs without them.
+   */
+  mcpTools?: readonly UnitToolDefinition[];
   report: WorkKindReport<G, U>;
   fetch(ctx: WorkKindCtx): Promise<G>;
   select(gathered: G, ctx: WorkKindCtx): WorkKindSelection<U>;

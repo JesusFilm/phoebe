@@ -1,4 +1,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ProviderName } from "../config-schema.ts";
 import type {
   AgentChild,
@@ -8,6 +11,7 @@ import type {
   AgentRunRequest,
   AgentRunResult,
   CredentialProxyWiring,
+  McpServer,
   Provider,
   ProviderCapabilities,
   SpawnAgent,
@@ -27,6 +31,25 @@ export type AgentCommand = {
 export type CliCommandRequest = Pick<AgentRunRequest, "prompt" | "model" | "effort" | "cwd"> & {
   /** CLI arguments that point the run at the credential proxy, when it goes through one. */
   readonly proxyArgs?: readonly string[];
+  /** The flags {@link CliDriver.injectMcp} returned, for the driver to place in its argv. */
+  readonly mcpArgs?: readonly string[];
+};
+
+/** Where a driver may write a run's MCP config: a private temp dir removed when the run ends. */
+export type McpStage = {
+  readonly dir: string;
+  /** The run's env, for reading the bearer token a server names. */
+  readonly env: Readonly<Record<string, string>>;
+  readonly cwd: string;
+};
+
+/** How a driver wires a run's MCP servers into its CLI. */
+export type McpInjection = {
+  readonly args: readonly string[];
+  /** Merged over the run's env. */
+  readonly env?: Readonly<Record<string, string>>;
+  /** Told to the run's stderr stream before the CLI starts. */
+  readonly warnings?: readonly string[];
 };
 
 /** How one agent CLI is invoked and how its JSONL stdout reads. */
@@ -36,35 +59,78 @@ export type CliDriver = {
     request: CliCommandRequest & { readonly sessionId: string },
   ) => AgentCommand;
   readonly parseStreamLine: (line: string) => AgentEvent[];
+  /** Present when the CLI can take per-run MCP servers. */
+  readonly injectMcp?: (servers: readonly McpServer[], stage: McpStage) => McpInjection;
 };
 
 const defaultSpawn: SpawnAgent = (file, args, opts) =>
   nodeSpawn(file, args, { ...opts, stdio: ["pipe", "pipe", "pipe"] });
 
-type Launch = { command: CliCommandRequest; env: Record<string, string> };
+type StagedRun = {
+  readonly request: CliCommandRequest;
+  readonly env: Record<string, string>;
+  readonly cleanup: () => void;
+};
 
-function launchOf(
-  name: ProviderName,
+function withProxy(
+  staged: StagedRun,
   request: AgentRunRequest,
   proxy: CredentialProxyWiring | undefined,
-): Launch {
-  if (request.mcpServers?.length) {
-    throw new Error(`The "${name}" CLI runner does not inject MCP servers yet.`);
-  }
-  const command: CliCommandRequest = {
+): StagedRun {
+  if (request.credentialProxy === undefined || proxy === undefined) return staged;
+  const proxied = proxy.launch(request.credentialProxy);
+  return {
+    request: { ...staged.request, proxyArgs: proxied.args },
+    env: { ...staged.env, ...proxied.env },
+    cleanup: staged.cleanup,
+  };
+}
+
+function stageRun(name: ProviderName, request: AgentRunRequest, driver: CliDriver): StagedRun {
+  const base = {
     prompt: request.prompt,
     model: request.model,
     cwd: request.cwd,
     ...(request.effort !== undefined ? { effort: request.effort } : {}),
   };
-  if (request.credentialProxy === undefined || proxy === undefined) {
-    return { command, env: request.env };
+  const servers = request.mcpServers ?? [];
+  if (servers.length === 0) {
+    return { request: { ...base, mcpArgs: [] }, env: request.env, cleanup: () => {} };
   }
-  const proxied = proxy.launch(request.credentialProxy);
-  return {
-    command: { ...command, proxyArgs: proxied.args },
-    env: { ...request.env, ...proxied.env },
-  };
+  if (driver.injectMcp === undefined) {
+    throw new Error(`The "${name}" CLI driver cannot inject MCP servers.`);
+  }
+  const dir = mkdtempSync(join(tmpdir(), `phoebe-mcp-${name}-`));
+  const cleanup = (): void => rmSync(dir, { recursive: true, force: true });
+  try {
+    const injection = driver.injectMcp(servers, { dir, env: request.env, cwd: request.cwd });
+    for (const warning of injection.warnings ?? []) request.onStderr?.(`${warning}\n`);
+    return {
+      request: { ...base, mcpArgs: injection.args },
+      env: { ...request.env, ...injection.env },
+      cleanup,
+    };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
+function buildStaged(
+  name: ProviderName,
+  request: AgentRunRequest,
+  driver: CliDriver,
+  proxy: CredentialProxyWiring | undefined,
+  build: (request: CliCommandRequest) => AgentCommand,
+): { command: AgentCommand; staged: StagedRun } {
+  const staged = stageRun(name, request, driver);
+  try {
+    const routed = withProxy(staged, request, proxy);
+    return { command: build(routed.request), staged: routed };
+  } catch (error) {
+    staged.cleanup();
+    throw error;
+  }
 }
 
 /** Wraps a {@link CliDriver} as a {@link Provider} that runs the CLI as a subprocess. */
@@ -92,22 +158,24 @@ export function cliProvider(opts: {
     capabilities,
     meterUsage,
     ...(credentialProxy !== undefined ? { credentialProxy } : {}),
-    startRun: (request) => {
-      const { command, env } = launchOf(name, request, credentialProxy);
-      return runCliCommand(name, driver.buildCommand(command), request, env, driver);
-    },
+    startRun: (request) =>
+      runCliCommand(
+        name,
+        buildStaged(name, request, driver, credentialProxy, driver.buildCommand),
+        request,
+        driver,
+      ),
     ...(resume !== undefined
       ? {
-          resumeRun: (request: AgentResumeRequest) => {
-            const { command, env } = launchOf(name, request, credentialProxy);
-            return runCliCommand(
+          resumeRun: (request: AgentResumeRequest) =>
+            runCliCommand(
               name,
-              resume({ ...command, sessionId: request.sessionId }),
+              buildStaged(name, request, driver, credentialProxy, (staged) =>
+                resume({ ...staged, sessionId: request.sessionId }),
+              ),
               request,
-              env,
               driver,
-            );
-          },
+            ),
         }
       : {}),
   };
@@ -115,13 +183,13 @@ export function cliProvider(opts: {
 
 function runCliCommand(
   name: ProviderName,
-  command: AgentCommand,
+  { command, staged }: { command: AgentCommand; staged: StagedRun },
   request: AgentRunRequest,
-  env: Record<string, string>,
   driver: CliDriver,
 ): AgentRun {
   const [file, ...args] = command.argv;
   if (!file) {
+    staged.cleanup();
     throw new Error(`Provider "${name}" built an empty command.`);
   }
   const spawn = request.spawn ?? defaultSpawn;
@@ -132,11 +200,12 @@ function runCliCommand(
     const release = (): void => {
       exited = true;
       request.signal?.removeEventListener("abort", stop);
+      staged.cleanup();
     };
 
     let child: AgentChild;
     try {
-      child = spawn(file, args, { cwd: request.cwd, env });
+      child = spawn(file, args, { cwd: request.cwd, env: staged.env });
     } catch (error) {
       release();
       reject(error);
