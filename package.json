@@ -71,7 +71,7 @@
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@12.18.0",
+  "packageManager": "pnpm@12.29.0",
   "phoebe": {
     "minBootstrap": "0.7.0"
   }
