@@ -1303,9 +1303,22 @@ wake: { debounceMs: 3_000, minIntervalMs: 5_000 },
 | `minIntervalMs` | `5000`  | The shortest gap between two GitHub-event wakes of one pipeline.                                 |
 
 Both are whole milliseconds, 0 or more. An operator's own wake (`phoebe wake`,
-`POST /api/wake`) is sent at once and ignores both. No GitHub-event receiver
-ships yet, so today the block shapes nothing; it is read now so the pacing is
-in place when one does. `pollIntervalMs` is
+`POST /api/wake`) is sent at once and ignores both. GitHub-event wakes come
+from the relay that `githubRelay` turns on:
+
+```ts
+wake: { githubRelay: { urlEnv: "PHOEBE_WEBHOOK_RELAY_URL", secretEnv: "PHOEBE_WEBHOOK_SECRET" } },
+```
+
+| Field                   | Default                    | Meaning                                                                   |
+| ----------------------- | -------------------------- | ------------------------------------------------------------------------- |
+| `githubRelay.urlEnv`    | `PHOEBE_WEBHOOK_RELAY_URL` | The root `.env` variable that holds the relay's `https://` stream URL.    |
+| `githubRelay.secretEnv` | `PHOEBE_WEBHOOK_SECRET`    | The root `.env` variable that holds the secret set on the GitHub webhook. |
+
+Both fields name variables. The values stay in the root `.env`, and no engine
+or agent child sees them. With no `githubRelay` the bootstrapper dials nothing.
+The relay, its security boundary and a reference relay are in
+[`remote.md`](remote.md#github-webhooks-through-an-outbound-relay). `pollIntervalMs` is
 unchanged either way and stays the fallback. The engine never reads the block,
 `resolveConfig` drops it, a tenant config's `wake` is never read, and a change
 takes effect at the next `phoebe stop` and `phoebe start`. A block that does

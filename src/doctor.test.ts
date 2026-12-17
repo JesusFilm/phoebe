@@ -23,12 +23,15 @@ import {
   tenantTokenCheck,
   remoteCheck,
   telemetryCheck,
+  wakeCheck,
+  gatherWakeFacts,
   scanDeclaredEnv,
   providerKeyCheck,
   scanProviderKeys,
   tenantKnobEnv,
 } from "./doctor.ts";
 import { createDeadline, DEADLINE_DETAIL } from "./doctor-deadline.ts";
+import { relayStatusPath, writeRelayStatus, type RelayStatus } from "../bootstrap/github-relay.ts";
 
 describe("describeRepoProbe", () => {
   test("200 is reachable", () => {
@@ -1592,6 +1595,108 @@ describe("telemetryCheck (#993)", () => {
       OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: "http/json",
     });
     expect(check.state).toBe("ok");
+  });
+});
+
+describe("wakeCheck (#1135)", () => {
+  const relay = { urlEnv: "PHOEBE_WEBHOOK_RELAY_URL", secretEnv: "PHOEBE_WEBHOOK_SECRET" };
+  const env = {
+    PHOEBE_WEBHOOK_RELAY_URL: "https://relay.example.com/stream/capability",
+    PHOEBE_WEBHOOK_SECRET: "webhook-secret-value",
+  };
+  const connected: RelayStatus = {
+    state: "connected",
+    since: "2026-12-17T12:00:00.000Z",
+    failures: 0,
+    retryAt: null,
+    lastError: null,
+    accepted: 4,
+    rejected: 0,
+    lastDeliveryAt: "2026-12-17T12:05:00.000Z",
+    lastRejectedAt: null,
+  };
+  const dataBase = (status: RelayStatus | null): string => {
+    const dir = mkdtempSync(join(tmpdir(), "phoebe-doctor-wake-"));
+    if (status !== null) writeRelayStatus(relayStatusPath(dir), status);
+    return dir;
+  };
+
+  test("stays silent without wake.githubRelay", () => {
+    const facts = gatherWakeFacts({ rootConfig: { wake: {} }, env, dataBase: dataBase(connected) });
+    expect(wakeCheck(facts)).toBeNull();
+    expect(wakeCheck(gatherWakeFacts({ rootConfig: null, env, dataBase: "/nowhere" }))).toBeNull();
+  });
+
+  test("a connected stream is ok, names the host only, and notes the poll fallback", () => {
+    const check = wakeCheck(
+      gatherWakeFacts({
+        rootConfig: { wake: { githubRelay: {} } },
+        env,
+        dataBase: dataBase(connected),
+      }),
+    )!;
+    expect(check.id).toBe("wake");
+    expect(check.state).toBe("ok");
+    expect(check.detail).toContain("relay.example.com");
+    expect(check.detail).toContain("stream connected since 2026-12-17T12:00:00.000Z");
+    expect(check.detail).toContain("4 verified deliveries");
+    expect(check.detail).toContain("pollIntervalMs stays active as the fallback");
+    expect(check.detail).not.toContain("capability");
+    expect(check.detail).not.toContain("webhook-secret-value");
+  });
+
+  test.each([
+    [{}, "PHOEBE_WEBHOOK_RELAY_URL is not set"],
+    [{ PHOEBE_WEBHOOK_RELAY_URL: "http://relay.example.com/s" }, "must be an https:// URL"],
+    [
+      { PHOEBE_WEBHOOK_RELAY_URL: "https://relay.example.com/s" },
+      "PHOEBE_WEBHOOK_SECRET is not set",
+    ],
+  ])("fails on settings the relay cannot start with (%j)", (partial, said) => {
+    const check = wakeCheck(
+      gatherWakeFacts({ rootConfig: { wake: { githubRelay: {} } }, env: partial, dataBase: "/x" }),
+    )!;
+    expect(check.state).toBe("fail");
+    expect(check.detail).toContain(said);
+    expect(check.detail).toContain("pollIntervalMs");
+  });
+
+  test("a stream that is down warns with its reason and next dial", () => {
+    const check = wakeCheck({
+      relay,
+      problem: null,
+      host: "relay.example.com",
+      status: {
+        ...connected,
+        state: "waiting",
+        failures: 3,
+        lastError: "the relay answered HTTP 502",
+        retryAt: "2026-12-17T12:00:04.000Z",
+      },
+    })!;
+    expect(check.state).toBe("warn");
+    expect(check.detail).toContain("the relay answered HTTP 502");
+    expect(check.detail).toContain("3 failed dial(s), next at 2026-12-17T12:00:04.000Z");
+  });
+
+  test("rejected deliveries warn and point at the secret", () => {
+    const check = wakeCheck({
+      relay,
+      problem: null,
+      host: "relay.example.com",
+      status: { ...connected, rejected: 2, lastRejectedAt: "2026-12-17T12:01:00.000Z" },
+    })!;
+    expect(check.state).toBe("warn");
+    expect(check.detail).toContain("2 rejected for a missing or wrong X-Hub-Signature-256");
+    expect(check.detail).toContain("PHOEBE_WEBHOOK_SECRET");
+  });
+
+  test("no recorded stream is unknown", () => {
+    const check = wakeCheck(
+      gatherWakeFacts({ rootConfig: { wake: { githubRelay: {} } }, env, dataBase: dataBase(null) }),
+    )!;
+    expect(check.state).toBe("unknown");
+    expect(check.detail).toContain("no stream state recorded");
   });
 });
 

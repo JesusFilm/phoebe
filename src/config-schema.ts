@@ -722,13 +722,43 @@ export type RemoteField =
  *   the same pipeline in that window joins it. Default 3 000.
  * - `minIntervalMs`: the shortest gap between two GitHub-event wakes of one
  *   pipeline. Default 5 000.
+ * - `githubRelay`: where GitHub events come from (see {@link GithubRelayField}).
+ *   Absent: no relay is dialled and only an operator's wake ends a wait early.
  *
  * An operator's own wake (`phoebe wake`, `POST /api/wake`, an answer to a
  * paused unit) is sent at once and is paced by neither. Root config only and
  * bootstrapper-only: `resolveConfig` drops it, a tenant config's block is never
  * read, and a change takes effect at the next `phoebe start`.
  */
-export type WakeField = { debounceMs?: number; minIntervalMs?: number };
+export type WakeField = {
+  debounceMs?: number;
+  minIntervalMs?: number;
+  githubRelay?: GithubRelayField;
+};
+
+/**
+ * The outbound GitHub webhook relay (#1135): the bootstrapper dials an
+ * HTTPS Server-Sent Events stream, verifies each delivery's
+ * `X-Hub-Signature-256`, and wakes the pipelines the event concerns. Both
+ * fields name environment variables, read from the root `.env` and never from
+ * config:
+ *
+ * - `urlEnv`: the relay's stream URL. Default `PHOEBE_WEBHOOK_RELAY_URL`.
+ * - `secretEnv`: the webhook secret GitHub signs with. Default
+ *   `PHOEBE_WEBHOOK_SECRET`.
+ *
+ * Neither value reaches an engine or agent child.
+ */
+export type GithubRelayField = { urlEnv?: string; secretEnv?: string };
+
+/** `wake.githubRelay` with its defaults filled. */
+export type ResolvedGithubRelay = { urlEnv: string; secretEnv: string };
+
+/** What an empty `wake.githubRelay` block names. */
+export const GITHUB_RELAY_DEFAULTS: ResolvedGithubRelay = Object.freeze({
+  urlEnv: "PHOEBE_WEBHOOK_RELAY_URL",
+  secretEnv: "PHOEBE_WEBHOOK_SECRET",
+});
 
 /** The `wake` block with its defaults filled. */
 export type ResolvedWake = { debounceMs: number; minIntervalMs: number };
@@ -1339,21 +1369,25 @@ export function validateUserConfig(user: PhoebeUserConfig): void {
   }
 }
 
-/** Reject a malformed `wake` block: two optional non-negative integers, and nothing else. */
+/**
+ * Reject a malformed `wake` block: two optional non-negative integers and an
+ * optional `githubRelay`, and nothing else.
+ */
 export function validateWakeField(wake: WakeField): void {
   if (typeof wake !== "object" || wake === null || Array.isArray(wake)) {
     throw new Error(
-      `phoebe.config.ts \`wake\` must be an object with optional \`debounceMs\` and ` +
-        `\`minIntervalMs\` (got ${JSON.stringify(wake)}).`,
+      `phoebe.config.ts \`wake\` must be an object with optional \`debounceMs\`, ` +
+        `\`minIntervalMs\` and \`githubRelay\` (got ${JSON.stringify(wake)}).`,
     );
   }
   for (const key of Object.keys(wake)) {
-    if (key === "debounceMs" || key === "minIntervalMs") continue;
+    if (key === "debounceMs" || key === "minIntervalMs" || key === "githubRelay") continue;
     throw new Error(
       `phoebe.config.ts \`wake\` names unknown field "${key}". The block holds only ` +
-        `\`debounceMs\` and \`minIntervalMs\`.`,
+        `\`debounceMs\`, \`minIntervalMs\` and \`githubRelay\`.`,
     );
   }
+  if (wake.githubRelay !== undefined) validateGithubRelayField(wake.githubRelay);
   for (const key of ["debounceMs", "minIntervalMs"] as const) {
     const value = wake[key];
     if (value === undefined) continue;
@@ -1383,6 +1417,58 @@ export function readWakeLeniently(user: unknown): ResolvedWake {
   return {
     debounceMs: field.debounceMs ?? WAKE_DEFAULTS.debounceMs,
     minIntervalMs: field.minIntervalMs ?? WAKE_DEFAULTS.minIntervalMs,
+  };
+}
+
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Reject a malformed `wake.githubRelay`: two optional environment variable names, and nothing else. */
+export function validateGithubRelayField(relay: GithubRelayField): void {
+  if (typeof relay !== "object" || relay === null || Array.isArray(relay)) {
+    throw new Error(
+      `phoebe.config.ts \`wake.githubRelay\` must be an object with optional \`urlEnv\` and ` +
+        `\`secretEnv\` (got ${JSON.stringify(relay)}).`,
+    );
+  }
+  for (const key of Object.keys(relay)) {
+    if (key === "urlEnv" || key === "secretEnv") continue;
+    throw new Error(
+      `phoebe.config.ts \`wake.githubRelay\` names unknown field "${key}". The block holds ` +
+        `only \`urlEnv\` and \`secretEnv\`, the names of the variables in the root \`.env\` ` +
+        `that carry the relay URL and the webhook secret.`,
+    );
+  }
+  for (const key of ["urlEnv", "secretEnv"] as const) {
+    const value = relay[key];
+    if (value === undefined) continue;
+    if (typeof value !== "string" || !ENV_NAME.test(value)) {
+      throw new Error(
+        `phoebe.config.ts \`wake.githubRelay.${key}\` must name an environment variable, ` +
+          `letters, digits and underscores (got ${JSON.stringify(value)}). The value itself ` +
+          `goes in the root \`.env\`, never in config.`,
+      );
+    }
+  }
+}
+
+/**
+ * The root config's `wake.githubRelay` with its defaults filled, or null when
+ * there is none. Lenient like {@link readWakeLeniently}: a `wake` block that
+ * will not validate configures no relay.
+ */
+export function readGithubRelayLeniently(user: unknown): ResolvedGithubRelay | null {
+  const block = (user as { wake?: unknown } | null | undefined)?.wake;
+  if (block === undefined) return null;
+  try {
+    validateWakeField(block as WakeField);
+  } catch {
+    return null;
+  }
+  const relay = (block as WakeField).githubRelay;
+  if (relay === undefined) return null;
+  return {
+    urlEnv: relay.urlEnv ?? GITHUB_RELAY_DEFAULTS.urlEnv,
+    secretEnv: relay.secretEnv ?? GITHUB_RELAY_DEFAULTS.secretEnv,
   };
 }
 

@@ -97,6 +97,7 @@ import { prepareRemote } from "./remote-boot.ts";
 import { createFleetHold, type FleetHold } from "./fleet-hold.ts";
 import { createObserveDispatcher, watchObserveDrop, type ObserveDispatcher } from "./observe.ts";
 import { createWakeRouter, watchWakeDrop, type WakeRouter } from "./wake.ts";
+import { relayEnvKeys, startConfiguredRelay } from "./github-relay.ts";
 import { createSpendHoldRelay, type SpendHoldRelay } from "./spend-hold.ts";
 import { createOutputTap, type OutputTap } from "./output-tap.ts";
 import { createRedactor, redactSecretShapes, type Redactor } from "./redact-output.ts";
@@ -1589,6 +1590,14 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
     settings: readWakeLeniently(rootConfig),
     log: (message) => console.log(message),
   });
+  redactor.learn(relayEnvKeys(rootConfig).map((key) => process.env[key]));
+  const relay = startConfiguredRelay({
+    rootConfig,
+    env: process.env,
+    dataBase,
+    router: waker,
+    log: (message) => console.log(message),
+  });
   const historyTick = setInterval(() => deployment.refreshHistory(), HISTORY_REFRESH_MS);
   historyTick.unref();
   const secrets = createSecretInventory({ state: deployment, dataBase, processEnv: process.env });
@@ -1720,6 +1729,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
       doctor.stop();
       observeDrop.stop();
       wakeDrop.stop();
+      relay?.stop();
       waker.stop();
       await remote.stop();
       await reporter.flush();
@@ -1763,17 +1773,20 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
     const scrubKeys = siblingOnlyEnvKeys(pipeline);
     const store = tenantSecretStore(soloTenant);
     const storeKeys = Object.keys(store);
-    const otelKeys = otelEnvKeys(process.env);
+    const supervisorKeys = [
+      ...otelEnvKeys(process.env),
+      ...relayEnvKeys(rootConfig).filter((key) => process.env[key] !== undefined),
+    ];
     const childEnv =
       env ??
-      (scrubKeys.length > 0 || storeKeys.length > 0 || otelKeys.length > 0
+      (scrubKeys.length > 0 || storeKeys.length > 0 || supervisorKeys.length > 0
         ? { ...process.env }
         : null);
     if (childEnv !== null) {
       for (const key of storeKeys) {
         if (store[key] !== "") childEnv[key] = store[key];
       }
-      for (const key of [...scrubKeys, ...otelKeys]) delete childEnv[key];
+      for (const key of [...scrubKeys, ...supervisorKeys]) delete childEnv[key];
     }
     redactor.learnEnv(childEnv ?? process.env);
     redactor.learn(Object.values(store));
@@ -1888,6 +1901,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
     doctor.stop();
     observeDrop.stop();
     wakeDrop.stop();
+    relay?.stop();
     waker.stop();
     await remote.stop();
     await reporter.flush();
