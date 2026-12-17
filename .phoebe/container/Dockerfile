@@ -125,19 +125,25 @@ RUN ln -s ../lib/node_modules/renovate/dist/renovate.js /usr/local/bin/renovate
 # Claude Code, which the "claude" provider spawns as `claude`. npm resolves the
 # tarball through the registry with an integrity hash from the lock metadata,
 # so there is no separate digest to carry here: the version pin is the whole
-# control. It runs on the image's own node, which the `chmod` below makes
-# execute-only.
+# control. The package installs a native binary at bin/claude.exe, and that
+# binary is the long-lived process holding GH_TOKEN and the provider key, so
+# it is made execute-only for the same reason as Cursor's `node` (#61): a
+# same-uid sibling tenant cannot read its /proc/<pid>/environ. The `test`
+# fails the build if a release moves the binary.
 ARG CLAUDE_CODE_VERSION=2.1.337
-RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+ && claude_bin="$(npm root -g)/@anthropic-ai/claude-code/bin/claude.exe" \
+ && test -f "$claude_bin" \
+ && chmod 0711 "$claude_bin"
 # phoebe:end-provider claude
 
-# The image's own `node` made execute-only, as in the template. Claude Code
-# runs on it, so without this the long-lived process holding GH_TOKEN and
-# CLAUDE_CODE_OAUTH_TOKEN is an ordinary exec and stays dumpable — a same-uid
-# sibling tenant could read its /proc/<pid>/environ (#61). Non-readable is
-# enough: the exec still maps the image, the kernel marks it non-dumpable
+# The image's own `node` made execute-only, as in the template. The supervisor
+# and every engine child run on it, so without this the long-lived processes
+# holding GH_TOKEN are ordinary execs and stay dumpable — a same-uid sibling
+# tenant could read their /proc/<pid>/environ (#61). Non-readable is enough:
+# the exec still maps the image, the kernel marks it non-dumpable
 # (would_dump() in fs/exec.c — not AT_SECURE), and the shebang shims
-# (`npm`, `corepack`, `claude`) are read by the *kernel*, not by node.
+# (`npm`, `corepack`) are read by the *kernel*, not by node.
 RUN chmod 0711 "$(command -v node)"
 
 # DOGFOOD DEVIATION: no `npm install -g phoebe-agent`.
