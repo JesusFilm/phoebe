@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
 import { buildAgentEnv, providerKeyNames } from "../../src/agent-env.ts";
-import { isGitHubCredentialKey } from "../../src/bench-run.ts";
+import { isGitHubCredentialKey } from "../../src/agent-env.ts";
 import type { PhoebeConfig, ProviderName } from "../../src/config-schema.ts";
 import type { GitRunner } from "../../src/git-model.ts";
 import { loadPromptTemplate } from "../../src/prompt.ts";

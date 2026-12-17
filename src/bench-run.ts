@@ -9,7 +9,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { buildAgentEnv, providerKeyNames, providerKeySource } from "./agent-env.ts";
+import {
+  buildAgentEnv,
+  isGitHubCredentialKey,
+  providerKeyNames,
+  providerKeySource,
+} from "./agent-env.ts";
 import {
   GH_SHIM_SNAPSHOT_FILE,
   GH_SHIM_WOULD_HAVE_FILE,
@@ -96,17 +101,6 @@ export const DEFAULT_GH_SHIM_PATH = join(import.meta.dirname, "bench-gh-shim.ts"
 export const GATE_TIMEOUT_MS = 600_000;
 
 const PROMPT_SHELL_TIMEOUT_MS = 600_000;
-
-/** Env names that carry a GitHub credential. None reaches a trial. */
-export function isGitHubCredentialKey(key: string): boolean {
-  return (
-    key === "GH_TOKEN" ||
-    key === "GITHUB_TOKEN" ||
-    key === "GH_ENTERPRISE_TOKEN" ||
-    key === "GITHUB_ENTERPRISE_TOKEN" ||
-    key.startsWith("GH_APP_")
-  );
-}
 
 function isGitConfigInjection(key: string): boolean {
   return (

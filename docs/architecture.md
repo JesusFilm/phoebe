@@ -135,11 +135,15 @@ run from `config.defaultProvider` / `config.defaultModels`, overridable with
 `PHOEBE_AGENT` / `PHOEBE_MODEL`.
 
 The child sees a **deliberately narrow env allowlist** (`src/agent-env.ts`):
-`PATH`, `HOME`, `GH_TOKEN`, the git identity vars, `CI=true`, and **only the
-active provider's API key**. The other providers' keys are never passed, so a
-prompt-injected agent cannot exfiltrate the whole keyring. The allowlist is
-arm-independent: `GH_TOKEN` is always forwarded, but under the App arm its value
-is a synthesized installation token rather than a stored PAT.
+`PATH`, `HOME`, the git identity vars, `CI=true`, and **only the active
+provider's API key**. The other providers' keys are never passed, so a
+prompt-injected agent cannot exfiltrate the whole keyring. No GitHub credential
+is passed either. The agent reaches GitHub through the unit tools on the
+engine's MCP server, and the engine pushes for it. The hub clone's remote URL
+holds no token, and the engine authenticates its own `fetch` and `push` per
+command with an `http.extraheader` (`src/git-auth.ts`). A tenant whose prompt
+overrides still run `gh` can hand `GH_TOKEN` back with `legacyAgentGitHubToken`
+([`configuration.md`](configuration.md#agent-github-access-legacyagentgithubtoken)).
 
 Prompts are rendered from templates (`src/prompt.ts`): `{{KEY}}` placeholders
 are substituted from config-derived args plus per-callsite args, and `` !`cmd` ``

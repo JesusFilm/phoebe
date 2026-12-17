@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { withBackoffSync, type SleepSync } from "./backoff.ts";
 import { asSha, type BranchRef, type Sha } from "./branded.ts";
+import { scrubRemoteCredentials, stripUrlCredentials } from "./git-auth.ts";
 import { outputLines } from "./prefixed-output.ts";
 import {
   leaseHolder,
@@ -26,6 +27,8 @@ export type GitRunner = (
      * stderr.
      */
     echo?: (line: string) => void;
+    /** Env vars set on this one git process, over the engine's own environment. */
+    env?: Readonly<Record<string, string>>;
   },
 ) => string;
 
@@ -36,12 +39,13 @@ export const defaultGit: GitRunner = (args, opts) => {
     ...(opts?.cwd ? { cwd: opts.cwd } : {}),
     ...(opts?.stdio ? { stdio: opts.stdio } : {}),
     ...(opts?.timeout ? { timeout: opts.timeout } : {}),
+    ...(opts?.env ? { env: { ...process.env, ...opts.env } } : {}),
   }) as unknown as string;
 };
 
 function gitCapturing(
   args: string[],
-  opts: { cwd?: string; timeout?: number },
+  opts: { cwd?: string; timeout?: number; env?: Readonly<Record<string, string>> },
   echo: (line: string) => void,
 ): string {
   const result = spawnSync("git", args, {
@@ -49,6 +53,7 @@ function gitCapturing(
     stdio: ["ignore", "pipe", "pipe"],
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
     ...(opts.timeout ? { timeout: opts.timeout } : {}),
+    ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
   });
   const stdout = result.stdout ?? "";
   const stderr = result.stderr ?? "";
@@ -95,11 +100,18 @@ export function withOutputPrefix(git: GitRunner, write: (line: string) => void):
  * instance's `repoSlug` — reading one repo's issues and doing the work on
  * another's tree. So a mismatch fails loudly instead: isolate the instances (see
  * `COMPOSE_PROJECT_NAME`) or wipe the shared volume.
+ *
+ * Remote URLs are compared, cloned and kept without credentials (#1140). An
+ * adopted clone whose remotes embed a token (`https://x-access-token:…@…`) has
+ * them rewritten to the bare URL, so no coding agent finds a token in
+ * `.git/config`; the engine supplies auth per command instead
+ * (`withGitHubAuth`). Returns the config keys that were scrubbed.
  */
 export function ensureClone(
   opts: { repoUrl: string; repoDir: string },
   git: GitRunner = defaultGit,
-): void {
+): string[] {
+  const repoUrl = stripUrlCredentials(opts.repoUrl);
   if (existsSync(join(opts.repoDir, ".git"))) {
     let origin = "";
     try {
@@ -107,18 +119,20 @@ export function ensureClone(
     } catch {
       origin = "";
     }
-    if (origin !== opts.repoUrl) {
+    const bareOrigin = stripUrlCredentials(origin);
+    if (bareOrigin !== repoUrl) {
       throw new Error(
-        `Existing clone at ${opts.repoDir} has origin \`${origin || "<none>"}\`, but this ` +
-          `Phoebe is configured for \`${opts.repoUrl}\`. Refusing to work a foreign clone — the ` +
+        `Existing clone at ${opts.repoDir} has origin \`${bareOrigin || "<none>"}\`, but this ` +
+          `Phoebe is configured for \`${repoUrl}\`. Refusing to work a foreign clone — the ` +
           `state volume is shared with another instance. Give each instance a distinct compose ` +
           `project (COMPOSE_PROJECT_NAME), or wipe this volume, then retry.`,
       );
     }
-    return;
+    return scrubRemoteCredentials(opts.repoDir, git);
   }
   mkdirSync(opts.repoDir, { recursive: true });
-  git(["clone", opts.repoUrl, opts.repoDir], { stdio: "inherit" });
+  git(["clone", repoUrl, opts.repoDir], { stdio: "inherit" });
+  return [];
 }
 
 const FETCH_RETRY_SCHEDULE_MS = [2_000, 8_000];

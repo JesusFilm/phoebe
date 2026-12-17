@@ -990,6 +990,14 @@ export type PhoebeConfig = {
    */
   clearErrorsOnStart: boolean;
   /**
+   * Hand `GH_TOKEN` back to every agent child (#1140). Off by default: agents
+   * reach GitHub only through the engine's unit-scoped MCP tools, and the
+   * engine fetches and pushes for them. For a tenant whose prompt overrides
+   * still shell out to `gh` or run `git push`; `phoebe doctor` warns while it
+   * is on. Default false.
+   */
+  legacyAgentGitHubToken: boolean;
+  /**
    * Human off-switch for this tenant (#202). When `true`, the engine starts no
    * new work units; a unit already in flight finishes. Quarantine state is
    * cleared when disabled — no work means nothing to get stuck on, and a
@@ -1170,6 +1178,8 @@ export type PhoebeUserConfig = {
   featureBranchCatchUp?: boolean;
   /** Wipe each pipeline's last error and timeout when the engine starts; default false. */
   clearErrorsOnStart?: boolean;
+  /** Give agent children `GH_TOKEN` for prompts that still run `gh` (#1140); default false. */
+  legacyAgentGitHubToken?: boolean;
   /**
    * Human off-switch for this tenant (#202). When `true`, the engine starts no
    * new work. Hot — takes effect on the next engine cycle without a restart. A
@@ -1243,6 +1253,7 @@ export const CONFIG_DEFAULTS = {
   creditIssueAuthor: true,
   featureBranchCatchUp: true,
   clearErrorsOnStart: false,
+  legacyAgentGitHubToken: false,
   disabled: false,
 } as const;
 
@@ -1938,6 +1949,7 @@ export function resolveConfig(
     creditIssueAuthor: user.creditIssueAuthor ?? CONFIG_DEFAULTS.creditIssueAuthor,
     featureBranchCatchUp: user.featureBranchCatchUp ?? CONFIG_DEFAULTS.featureBranchCatchUp,
     clearErrorsOnStart: user.clearErrorsOnStart ?? CONFIG_DEFAULTS.clearErrorsOnStart,
+    legacyAgentGitHubToken: user.legacyAgentGitHubToken === true,
     disabled: user.disabled ?? CONFIG_DEFAULTS.disabled,
     ...spendOf(user),
     paths: derivePaths(user.repoSlug, opts.dataBase),

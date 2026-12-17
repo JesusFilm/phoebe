@@ -105,7 +105,7 @@ const BOOTSTRAPPER_BLOCKS = [
 const DEPLOYMENT_COMMANDS = ["startCommand", "stopCommand", "stopNowCommand"] as const;
 
 const FILE_ONLY_RECORDS = ["defaultModels", "defaultEfforts", "providerEnv"] as const;
-const FILE_ONLY_SCALARS = ["creditIssueAuthor", "disabled"] as const;
+const FILE_ONLY_SCALARS = ["creditIssueAuthor", "legacyAgentGitHubToken", "disabled"] as const;
 
 function isSet(value: string | undefined): value is string {
   return typeof value === "string" && value.length > 0;

@@ -23,11 +23,11 @@ import {
   parseSlug,
   renderTenantConfig,
   slugFromRemoteUrl,
-  stripUrlCredentials,
   TENANT_ENV_EXAMPLE,
   TENANT_PLACEHOLDER_SLUG,
   TENANT_PLACEHOLDER_URL,
 } from "./tenant-commands.ts";
+import { stripUrlCredentials } from "./git-auth.ts";
 
 export type { InitOutcome, InitProfile, InitReport, InitScaffoldOutcome, InitTenantOutcome };
 

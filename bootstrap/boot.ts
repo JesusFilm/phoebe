@@ -254,8 +254,10 @@ export const defaultGh: GhRunner = (args) => {
 
 /**
  * Configure a global git credential helper so every later git call against
- * github.com authenticates — the engine's `ensureClone` / `fetchOrigin` /
- * `pushBranch`, and the agent child's own `git push`/`fetch`.
+ * github.com that runs with `GH_TOKEN` authenticates. The engine also hands its
+ * own `fetch` / `push` the token per command (`withGitHubAuth`), and the agent
+ * child holds no `GH_TOKEN` unless `legacyAgentGitHubToken` gives it one, so for
+ * the agent the helper answers nothing.
  *
  * Uses `gh auth setup-git --hostname github.com`, which writes a
  * `!gh auth git-credential` helper into `~/.gitconfig`. That helper reads

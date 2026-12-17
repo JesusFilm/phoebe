@@ -15,7 +15,6 @@ import {
   assertContenderKeys,
   benchRoot,
   BENCH_RUNS_KEPT,
-  isGitHubCredentialKey,
   newRunId,
   parseBenchConfig,
   parseShortstat,
@@ -27,6 +26,7 @@ import {
   TRIALS_FILE,
   WORK_DIR,
 } from "./bench-run.ts";
+import { isGitHubCredentialKey } from "./agent-env.ts";
 import { renderBenchReport } from "./bench-report.ts";
 import { resolveConfig, type PhoebeConfig } from "./config-schema.ts";
 import type { BenchConfig, BenchRunConfig, BenchSuite, BenchTrial } from "./contracts/bench.ts";

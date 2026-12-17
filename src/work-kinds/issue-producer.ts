@@ -92,6 +92,7 @@ export function issueProducerKind(opts: {
   unitLabel: string;
   listIssues: (ctx: WorkKindCtx) => Issue[];
   prBodyTrailer?: (issue: Issue) => string | null;
+  legacyAgentGitHubToken?: boolean;
 }): WorkKindDefinition<IssueProducerGathered, IssueProducerUnit> {
   const { name, promptFile, noun, unitNoun, verb, unitLabel, listIssues } = opts;
   return defineWorkKind<IssueProducerGathered, IssueProducerUnit>({
@@ -101,6 +102,7 @@ export function issueProducerKind(opts: {
     workspace: "worktree",
     unitKey: "issue",
     unitLabel,
+    ...(opts.legacyAgentGitHubToken === true ? { legacyAgentGitHubToken: true } : {}),
     report: {
       noun,
       describe: (unit) =>

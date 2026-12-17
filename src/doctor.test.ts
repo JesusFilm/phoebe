@@ -20,6 +20,7 @@ import {
   strayMembersCheck,
   tenantCredential,
   tenantRow,
+  LEGACY_AGENT_GITHUB_TOKEN_CHECK,
   tenantTokenCheck,
   remoteCheck,
   telemetryCheck,
@@ -681,6 +682,43 @@ describe("tenantRow applies the PHOEBE_* env overlay to label names", () => {
       if (previous === undefined) delete process.env.PHOEBE_MERGED_LABEL;
       else process.env.PHOEBE_MERGED_LABEL = previous;
     }
+  });
+});
+
+describe("tenantRow legacyAgentGitHubToken (#1140)", () => {
+  const okFetch = async () =>
+    new Response(JSON.stringify({ id: 1, name: "widget" }), { status: 200 });
+
+  async function agentTokenCheckFor(configBody: string) {
+    const dir = mkdtempSync(join(tmpdir(), "phoebe-doctor-agent-token-"));
+    writeFileSync(
+      join(dir, "phoebe.config.ts"),
+      `export const config = {\n  repoSlug: "acme/widget",\n${configBody}};\n`,
+    );
+    const row = await tenantRow({
+      path: "tenant",
+      slug: "acme/widget",
+      arm: "pat",
+      token: "ghp_tok",
+      envLabel: "/etc/phoebe/.env",
+      fetchFn: okFetch as typeof fetch,
+      inContainer: false,
+      configPath: join(dir, "phoebe.config.ts"),
+      env: {},
+    });
+    return row.checks.find((c) => c.id === LEGACY_AGENT_GITHUB_TOKEN_CHECK.id);
+  }
+
+  test("warns while the escape hatch is on", async () => {
+    const check = await agentTokenCheckFor("  legacyAgentGitHubToken: true,\n");
+    expect(check?.state).toBe("warn");
+    expect(check?.detail).toMatch(/legacyAgentGitHubToken/);
+    expect(check?.detail).toMatch(/GH_TOKEN/);
+  });
+
+  test("says nothing when it is off or unset", async () => {
+    expect(await agentTokenCheckFor("  legacyAgentGitHubToken: false,\n")).toBeUndefined();
+    expect(await agentTokenCheckFor("")).toBeUndefined();
   });
 });
 

@@ -85,6 +85,7 @@ import {
   isInsideContainer,
 } from "./execution-gate.ts";
 import { defaultGit, type GitRunner } from "./git-model.ts";
+import { withGitHubAuth } from "./git-auth.ts";
 import {
   branchHeadOnOrigin,
   breakOwnLeases,
@@ -209,12 +210,13 @@ const MERGED_TITLE_SAMPLE = 20;
 
 type CleanMergeOutcome = "pushed" | "conflicted" | "failed";
 
-function gitInWorktree(
+function runGitInWorktree(
+  git: GitRunner,
   worktreeDir: string,
   args: string[],
   opts?: { stdio?: "inherit" | "ignore" | "pipe"; echo?: (line: string) => void },
 ): string {
-  return defaultGit(["-C", worktreeDir, ...args], {
+  return git(["-C", worktreeDir, ...args], {
     timeout: CHILD_PROCESS_TIMEOUT_MS,
     ...(opts?.stdio ? { stdio: opts.stdio } : {}),
     ...(opts?.echo ? { echo: opts.echo } : {}),
@@ -469,9 +471,19 @@ export function createEngine(options: EngineOptions): Engine {
   const prBase = config.defaultBranch;
 
   const inContainer = options.inContainer ?? isInsideContainer();
+  const gitHubToken = (): string | undefined => env["GH_TOKEN"];
   const hub =
     options.originHub ??
-    createOriginHub(config, inContainer, git, { warn: (line) => log.warn(line) });
+    createOriginHub(config, inContainer, git, {
+      warn: (line) => log.warn(line),
+      token: gitHubToken,
+    });
+  const worktreeGit = withGitHubAuth(defaultGit, gitHubToken);
+  const gitInWorktree = (
+    worktreeDir: string,
+    args: string[],
+    opts?: { stdio?: "inherit" | "ignore" | "pipe"; echo?: (line: string) => void },
+  ): string => runGitInWorktree(worktreeGit, worktreeDir, args, opts);
 
   const titleConvention: () => TitleConvention = cachedTitleConvention({
     head: () => hub.branchHead(asBranchRef(config.defaultBranch)),
@@ -1328,6 +1340,8 @@ export function createEngine(options: EngineOptions): Engine {
       parentEnv: env,
       provider: provider.name,
       providerEnv: config.providerEnv,
+      gitHubToken:
+        config.legacyAgentGitHubToken || opts.picked.definition.legacyAgentGitHubToken === true,
       ...(opts.picked.definition.agentEnv !== undefined
         ? { agentEnv: opts.picked.definition.agentEnv }
         : {}),
@@ -2604,9 +2618,14 @@ export async function runEngine(
     const workspaceModeFor = (kind: string): string =>
       registeredKind(registry, kind).definition.workspace;
     if (requiresOriginClone(workOrder, workspaceModeFor)) {
-      withCloneLock(config.paths.stateDir, () => ensureOriginClone(config, inContainer), {
-        log: (line) => log.say(line),
-      });
+      const scrubbed = withCloneLock(
+        config.paths.stateDir,
+        () => ensureOriginClone(config, inContainer),
+        { log: (line) => log.say(line) },
+      );
+      if (scrubbed.length > 0) {
+        log.say(`Removed an embedded GitHub token from the clone's ${scrubbed.join(", ")}.`);
+      }
     } else {
       log.say("No scheduled kind needs a repo workspace — skipping the origin clone.");
     }

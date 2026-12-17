@@ -1826,6 +1826,16 @@ declaration move them would let one kind take the token away from a sibling
 pipeline. Naming one is a validation error, as is an `agentEnv` key your
 `requiredEnv` does not list.
 
+`agentEnv` never reaches a GitHub token. The agent child gets no `GH_TOKEN` or
+`GITHUB_TOKEN`: it reads and writes GitHub through unit tools, and the engine
+pushes for it. A kind whose prompt still runs `gh` sets
+`legacyAgentGitHubToken: true` on its definition, which hands that kind's agents
+`GH_TOKEN` and nothing else. The tenant-wide config field of the same name does
+it for every kind
+([`configuration.md`](configuration.md#agent-github-access-legacyagentgithubtoken)).
+Prefer `mcpTools` below: a unit tool acts on one unit, and a token acts on the
+whole repo.
+
 ### Unit tools: `mcpTools`
 
 Each pipeline process hosts one MCP server on `127.0.0.1`, and every agent run

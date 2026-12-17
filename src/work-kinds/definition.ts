@@ -466,6 +466,15 @@ export type WorkKindDefinition<G = unknown, U extends WorkUnitShape = WorkUnitSh
    */
   agentEnv?: readonly string[];
   /**
+   * Hand this kind's agent children `GH_TOKEN` (#1140). Agents get no GitHub
+   * credential by default: they reach GitHub through the engine's unit tools,
+   * and the engine fetches and pushes for them. A kind whose prompt still
+   * shells out to `gh` sets this until the prompt moves to unit tools. The
+   * tenant-wide `legacyAgentGitHubToken` config field does the same for every
+   * kind.
+   */
+  legacyAgentGitHubToken?: boolean;
+  /**
    * Definition-level agent defaults, sitting at the repo-defaults rung of the
    * resolution ladder: per-kind env → `workKinds` block → global env → these →
    * repo defaults.

@@ -60,24 +60,6 @@ export function defaultRepoUrl(slug: string): string {
 }
 
 /**
- * Strip `user[:password]@` userinfo from an http(s) URL so a tokenised origin
- * (e.g. `https://x-access-token:ghs_…@github.com/owner/repo.git`) never lands in
- * a committed `phoebe.config.ts` or a printed init report. SSH scp-like remotes
- * carry no secret and are returned unchanged; unparseable input is returned as-is.
- */
-export function stripUrlCredentials(url: string): string {
-  if (!/^https?:\/\//i.test(url)) return url;
-  try {
-    const parsed = new URL(url);
-    parsed.username = "";
-    parsed.password = "";
-    return parsed.toString();
-  } catch {
-    return url;
-  }
-}
-
-/**
  * Render a per-tenant `phoebe.config.ts`. Type-only import (like the shipped
  * solo scaffold) so it loads from the container mount with no `node_modules`;
  * deliberately carries NO `engine` field — engine source is shared, set in the

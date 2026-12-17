@@ -656,6 +656,14 @@ describe("resolveConfig", () => {
     ).toBe(false);
   });
 
+  test("legacyAgentGitHubToken defaults off and turns on only for true (#1140)", () => {
+    expect(CONFIG_DEFAULTS.legacyAgentGitHubToken).toBe(false);
+    expect(resolveConfig(minimalUserConfig()).legacyAgentGitHubToken).toBe(false);
+    expect(
+      resolveConfig(minimalUserConfig({ legacyAgentGitHubToken: true })).legacyAgentGitHubToken,
+    ).toBe(true);
+  });
+
   test("clearErrorsOnStart defaults off and can be switched on", () => {
     expect(CONFIG_DEFAULTS.clearErrorsOnStart).toBe(false);
     expect(resolveConfig(minimalUserConfig()).clearErrorsOnStart).toBe(false);

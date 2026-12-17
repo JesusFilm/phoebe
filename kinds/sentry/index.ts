@@ -144,6 +144,7 @@ export function createSentryKind(
     promptFile: SENTRY_PROMPT_FILE,
     workspace: "readonly",
     requiredEnv: [SENTRY_TOKEN_ENV],
+    legacyAgentGitHubToken: true,
     ...(definitionModel !== undefined ? { model: definitionModel } : {}),
     effort: TRIAGE_EFFORT,
     report: {

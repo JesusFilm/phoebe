@@ -1643,6 +1643,20 @@ async function tenantStaleState(fields: {
   return staleStateCheck({ dataDir, items });
 }
 
+/**
+ * The tenant finding while `legacyAgentGitHubToken` is on (#1140): every agent
+ * child holds `GH_TOKEN`, so a prompt-injected agent can reach all of GitHub the
+ * token can, not just the unit tools.
+ */
+export const LEGACY_AGENT_GITHUB_TOKEN_CHECK: DoctorCheck = {
+  id: "agent-gh-token",
+  state: "warn",
+  detail:
+    "legacyAgentGitHubToken is on — every agent child gets GH_TOKEN and can use GitHub " +
+    "beyond its unit tools. Move prompt overrides that run `gh` or `git push` to the unit " +
+    "tools, then remove the setting.",
+};
+
 export async function tenantRow(fields: {
   path: string;
   slug: string | null;
@@ -1677,6 +1691,7 @@ export async function tenantRow(fields: {
 
   if (fields.configPath !== undefined) {
     let disabled = false;
+    let legacyAgentGitHubToken = false;
     try {
       const user = applyEnvOverlay(
         await loadUserConfig(fields.configPath),
@@ -1684,6 +1699,7 @@ export async function tenantRow(fields: {
       );
       const anyUser = user as {
         disabled?: unknown;
+        legacyAgentGitHubToken?: unknown;
         promptFiles?: { issue?: unknown };
         pipelines?: Record<string, { kinds?: Record<string, { promptFile?: unknown }> }>;
         readyLabel?: unknown;
@@ -1696,6 +1712,7 @@ export async function tenantRow(fields: {
         partOfPattern?: unknown;
       };
       disabled = anyUser.disabled === true;
+      legacyAgentGitHubToken = anyUser.legacyAgentGitHubToken === true;
       if (typeof anyUser.readyLabel === "string") readyLabel = anyUser.readyLabel;
       if (typeof anyUser.researchLabel === "string") researchLabel = anyUser.researchLabel;
       if (typeof anyUser.processingLabel === "string") processingLabel = anyUser.processingLabel;
@@ -1719,6 +1736,7 @@ export async function tenantRow(fields: {
         detail: "tenant is disabled — no agent work will start until `disabled` is removed",
       });
     }
+    if (legacyAgentGitHubToken) checks.push(LEGACY_AGENT_GITHUB_TOKEN_CHECK);
   }
 
   if (fields.declaredEnv !== undefined) {

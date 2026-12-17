@@ -210,14 +210,19 @@ describe("git model", () => {
     });
   });
 
-  test("ensureClone is a no-op when the existing clone's origin matches", () => {
+  test("ensureClone only reads config when the existing clone's origin matches and is clean", () => {
     const calls: Array<{ args: string[]; cwd?: string }> = [];
     const runner: GitRunner = (args, opts) => {
       calls.push({ args, ...(opts?.cwd ? { cwd: opts.cwd } : {}) });
-      return "https://example.com/repo.git\n";
+      return args.includes("--get-regexp")
+        ? "remote.origin.url https://example.com/repo.git\n"
+        : "https://example.com/repo.git\n";
     };
-    ensureClone({ repoUrl: "https://example.com/repo.git", repoDir }, runner);
-    expect(calls).toEqual([{ args: ["config", "--get", "remote.origin.url"], cwd: repoDir }]);
+    expect(ensureClone({ repoUrl: "https://example.com/repo.git", repoDir }, runner)).toEqual([]);
+    expect(calls.map((call) => call.args.slice(0, 2))).toEqual([
+      ["config", "--get"],
+      ["config", "--local"],
+    ]);
   });
 
   test("ensureClone refuses an existing clone whose origin is a different repo", () => {

@@ -389,3 +389,38 @@ The engine strips its own credentials — `GH_TOKEN`, the `GH_APP_*` pair, and
 every configured provider API key — from the `installCommand` environment
 (`src/shell-env.ts`), so an install hook lands in the operator's toolchain
 env, not the engine's keyring.
+
+## The agent holds no GitHub token
+
+A coding agent reads whatever lands in front of it: issue bodies, PR comments,
+files in the branch. Any of that can carry instructions. So the agent child
+gets no GitHub credential (`src/agent-env.ts`). `GH_TOKEN` and `GITHUB_TOKEN`
+stay out of its environment, and the hub clone's `.git/config` holds a bare
+remote URL. The agent reaches GitHub through the engine's unit tools, which act
+only on the unit it was given and refuse Phoebe's control labels. The engine
+pushes the branch after the agent exits, passing the token to that one `git`
+process as an `http.extraheader`.
+
+What a prompt-injected agent can still do is what the unit tools allow on its
+own unit, and what its worktree allows on disk. It cannot comment on another
+issue, push to another branch, or read a private repo the token could reach.
+
+The prompt `` !`…` `` expansions keep `GH_TOKEN`. They come from the raw template
+the operator controls, and the engine runs them before the agent starts. Shell
+blocks that arrive through substituted values are never run.
+
+Two settings put the token back in the agent's environment:
+
+- `legacyAgentGitHubToken: true` in a tenant's config hands every agent in that
+  tenant `GH_TOKEN`. It exists for prompt overrides that still run `gh` or
+  `git push`. `phoebe doctor` warns while it is on
+  ([`configuration.md`](configuration.md#agent-github-access-legacyagentgithubtoken)).
+- `legacyAgentGitHubToken: true` on a work-kind definition does the same for
+  that kind's agents only. The `dependencies`, `sentry` and `observer` catalog
+  kinds set it until their prompts move to unit tools.
+
+This boundary is a process environment, not an OS boundary. The agent runs as
+the same uid as the engine, so the residual described under
+[one container = one trust domain](#one-container--one-trust-domain) still
+applies. A `git` process the engine spawns is readable while it runs, and the
+tenant's `.env` is readable on disk.
