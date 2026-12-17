@@ -49,6 +49,13 @@ import {
 } from "./remote-routes.ts";
 import { HOME_HREF, remoteConsoleHref, SETTINGS_HREF } from "./route.ts";
 import phoebeMark from "./assets/phoebe-mark.svg";
+import { setInboxOpen } from "./prototype-paused-queue/data.ts";
+import {
+  RailDeploymentPausedBadge,
+  RailFootPausedBadge,
+  RailInboxEntry,
+  RailTenantPausedBadge,
+} from "./prototype-paused-queue/variants.tsx";
 
 export function Rail({
   surface,
@@ -69,6 +76,7 @@ export function Rail({
   onAction,
   onAdd,
   onHome,
+  onOpenInbox,
   onDownload,
   onRestart,
   remotes = [],
@@ -122,6 +130,7 @@ export function Rail({
   onAction?: (dir: string, action: InstallAction) => void;
   onAdd?: () => void;
   onHome?: () => void;
+  onOpenInbox?: () => void;
   onDownload?: () => void;
   onRestart?: () => void;
   stats?: readonly StatsDeployment[];
@@ -132,6 +141,12 @@ export function Rail({
   return (
     <nav className="rail" aria-label="This machine">
       <RailBrand surface={surface} {...(onHome === undefined ? {} : { onHome })} />
+      <RailInboxEntry
+        onOpen={() => {
+          setInboxOpen(true);
+          onOpenInbox?.();
+        }}
+      />
       <section className="rail-group" aria-label="This machine">
         <h2 className="rail-heading">
           This machine
@@ -208,7 +223,10 @@ export function Rail({
         {...(onDownload !== undefined ? { onDownload } : {})}
         {...(onRestart !== undefined ? { onRestart } : {})}
       />
-      <RailFoot {...(onStats === undefined ? {} : { stats: stats ?? [], onStats })} />
+      <RailFoot
+        {...(onStats === undefined ? {} : { stats: stats ?? [], onStats })}
+        {...(onSettings === undefined ? {} : { onJumpPausedInstall: onSettings })}
+      />
     </nav>
   );
 }
@@ -517,16 +535,21 @@ function RailBrand({ surface, onHome }: { surface: Surface; onHome?: () => void 
 function RailFoot({
   stats,
   onStats,
+  onJumpPausedInstall,
 }: {
   stats?: readonly StatsDeployment[];
   onStats?: () => void;
+  onJumpPausedInstall?: (dir: string) => void;
 }) {
   return (
-    <footer className="rail-foot">
+    <footer className="rail-foot" style={{ display: "flex", alignItems: "center", gap: 4 }}>
       <a className="rail-settings" href={SETTINGS_HREF} aria-label="Settings" title="Settings">
         <Settings size={16} aria-hidden="true" />
       </a>
       {onStats === undefined ? null : <StatsButton deployments={stats ?? []} onOpen={onStats} />}
+      <RailFootPausedBadge
+        {...(onJumpPausedInstall === undefined ? {} : { onJumpInstall: onJumpPausedInstall })}
+      />
     </footer>
   );
 }
@@ -660,6 +683,10 @@ function InstallEntry({
         </div>
         <div className="sub">
           {reading.text}
+          <RailDeploymentPausedBadge
+            installDir={install.dir}
+            onJump={() => onSettings?.(install.dir)}
+          />
           <ProblemBadges
             {...problemCounts(problems)}
             title={problems.map(problemLine).join("\n")}
@@ -761,6 +788,7 @@ function InstallEntry({
                     aria-hidden="true"
                   />
                   <span className="label">{child.label}</span>
+                  <RailTenantPausedBadge installDir={install.dir} tenantSlug={child.slug} />
                   <ProblemBadges {...problemCounts(child.problems)} />
                   {child.text === "" ? null : <span className="word">{child.text}</span>}
                 </button>

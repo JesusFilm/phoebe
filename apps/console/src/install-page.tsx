@@ -43,6 +43,12 @@ import { hostnameOf } from "./reachability.ts";
 import { LocalDevices, RemoteStep } from "./remote-step.tsx";
 import { setupApplies, SetupSteps } from "./setup-steps.tsx";
 import { receiptOfRun, useInstallRun } from "./verb-run.ts";
+import { countForInstall, usePausedStore } from "./prototype-paused-queue/data.ts";
+import { usePausedVariant } from "./prototype-paused-queue/switcher.tsx";
+import {
+  OverviewPausedBanner,
+  VariantBDeploymentPausedTab,
+} from "./prototype-paused-queue/variants.tsx";
 
 export function InstallPage({
   install,
@@ -73,7 +79,19 @@ export function InstallPage({
   onUpdate: (dir: string, patch: InstallPatch) => Promise<void>;
   onForget: (dir: string) => void;
 }) {
-  const [tab, setTab] = useState<DeploymentTab | "install">(() => landingTab(install));
+  const [chosenTab, setTab] = useState<DeploymentTab | "install" | "paused">(() =>
+    landingTab(install),
+  );
+  const pausedVariant = usePausedVariant();
+  const pausedStore = usePausedStore();
+  const pausedTabOn = pausedVariant === "B";
+  const pausedCount = countForInstall(pausedStore.items, install.dir);
+  const tab = chosenTab === "paused" && !pausedTabOn ? "overview" : chosenTab;
+  useEffect(() => {
+    if (pausedTabOn && pausedStore.tabJump?.installDir === install.dir) {
+      setTab("paused");
+    }
+  }, [pausedTabOn, pausedStore.tabJump, install.dir]);
   const [environment, setEnvironment] = useState<CompanionEnvironment | null>(null);
   const { run, running, trouble, start, rebuild } = useInstallRun(bridge, install.dir);
 
@@ -163,6 +181,16 @@ export function InstallPage({
               </button>
             );
           })}
+          {pausedTabOn ? (
+            <button
+              type="button"
+              className={`tab${tab === "paused" ? " current" : ""}`}
+              {...(tab === "paused" ? { "aria-current": "page" as const } : {})}
+              onClick={() => setTab("paused")}
+            >
+              paused{pausedCount > 0 ? ` (${pausedCount})` : ""}
+            </button>
+          ) : null}
         </nav>
 
         {tab === "install" ? (
@@ -219,8 +247,16 @@ export function InstallPage({
               )
             }
           />
+        ) : tab === "paused" ? (
+          <VariantBDeploymentPausedTab installDir={install.dir} />
         ) : (
           <>
+            {tab === "overview" ? (
+              <OverviewPausedBanner
+                installDir={install.dir}
+                onOpenPausedTab={() => setTab("paused")}
+              />
+            ) : null}
             <DeploymentTabPanel
               tab={tab}
               reading={reading}

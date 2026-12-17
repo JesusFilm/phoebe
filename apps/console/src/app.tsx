@@ -85,6 +85,19 @@ import { CLI_CHANNEL } from "./logs-channels.ts";
 import { UpdateAlerts } from "./update-alert.tsx";
 import { exitOf } from "./verb-run.ts";
 import { useLatest } from "./hooks.ts";
+import {
+  LOCAL_INSTALL_DIR,
+  setDrawerOpen,
+  setInboxOpen,
+  usePausedStore,
+} from "./prototype-paused-queue/data.ts";
+import { usePausedVariant } from "./prototype-paused-queue/switcher.tsx";
+import {
+  RouteLinePausedPill,
+  SimulatedNeedsInputToast,
+  VariantACrossFleetInbox,
+  VariantCCommandDrawer,
+} from "./prototype-paused-queue/variants.tsx";
 
 export function App({
   surface,
@@ -101,6 +114,8 @@ export function App({
   const [openChild, setOpenChild] = useState<string | null>(null);
   const [openTenant, setOpenTenant] = useState<string | null>(null);
   const [openChannel, setOpenChannel] = useState<string | null>(null);
+  const pausedVariant = usePausedVariant();
+  const pausedStore = usePausedStore();
   const [notifications, setNotifications] = useState(true);
   const [consoleTheme, setConsoleTheme] = useState<ConsoleThemeChoice>(SYSTEM_CONSOLE_THEME);
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(false);
@@ -132,7 +147,29 @@ export function App({
 
   useEffect(() => {
     setOpenInstall(null);
+    if (route.page !== "home") setInboxOpen(false);
   }, [route]);
+
+  useEffect(() => {
+    if (pausedVariant === null) return;
+    if (pausedVariant === "A") {
+      setInboxOpen(true);
+      setDrawerOpen(false);
+      setOpenInstall(null);
+    } else if (pausedVariant === "B") {
+      setInboxOpen(false);
+      setDrawerOpen(false);
+      setOpenInstall(LOCAL_INSTALL_DIR);
+      setOpenView("settings");
+      setOpenTenant(null);
+    } else if (pausedVariant === "C") {
+      setInboxOpen(false);
+      setOpenInstall(LOCAL_INSTALL_DIR);
+      setOpenView("console");
+      setOpenTenant(null);
+      setDrawerOpen(true);
+    }
+  }, [pausedVariant]);
 
   useEffect(() => {
     if (bridge === null) return;
@@ -616,14 +653,25 @@ export function App({
         surface={surface}
         installs={installs}
         selected={openInstall}
+        {...(pausedVariant === null
+          ? {}
+          : { defaultExpanded: new Set([LOCAL_INSTALL_DIR]) })}
         selectedChild={openView === "tenant" ? openChild : null}
         onSelect={(dir) => {
+          setInboxOpen(false);
           setOpenView("console");
           setOpenTenant(null);
           setOpenChannel(null);
           setOpenInstall(dir);
         }}
-        onHome={() => setOpenInstall(null)}
+        onHome={() => {
+          setInboxOpen(false);
+          setOpenInstall(null);
+        }}
+        onOpenInbox={() => {
+          setOpenInstall(null);
+          setInboxOpen(true);
+        }}
         reports={reports}
         updates={Object.fromEntries(
           Object.entries(updatesByInstall).map(([dir, updates]) => [dir, updates.length]),
@@ -646,17 +694,20 @@ export function App({
               },
               busy: busyInstalls(activity),
               onSettings: (dir: string) => {
+                setInboxOpen(false);
                 setOpenView("settings");
                 setOpenTenant(null);
                 setOpenInstall(dir);
               },
               onChild: (dir: string, child: RailChild) => {
+                setInboxOpen(false);
                 setOpenView("console");
                 setOpenTenant(child.slug);
                 setOpenChannel(null);
                 setOpenInstall(dir);
               },
               onChildSettings: (dir: string, child: RailChild) => {
+                setInboxOpen(false);
                 setOpenView("tenant");
                 setOpenChild(child.dir);
                 setOpenTenant(null);
@@ -709,18 +760,31 @@ export function App({
       />
       <section className="pane">
         <RouteLine
-          crumbs={routeCrumbs({
-            surface,
-            route,
-            open,
-            view: openView,
-            tenant: openTenant,
-            remote: openRemote,
-            child:
-              open?.workspace?.children
-                .filter((child) => child.dir === openChild)
-                .map((child) => child.slug ?? child.name)[0] ?? null,
-          })}
+          crumbs={
+            pausedVariant === "A" && pausedStore.inboxOpen
+              ? ["Phoebe", "Needs input"]
+              : routeCrumbs({
+                  surface,
+                  route,
+                  open,
+                  view: openView,
+                  tenant: openTenant,
+                  remote: openRemote,
+                  child:
+                    open?.workspace?.children
+                      .filter((child) => child.dir === openChild)
+                      .map((child) => child.slug ?? child.name)[0] ?? null,
+                })
+          }
+        />
+        <VariantCCommandDrawer />
+        <SimulatedNeedsInputToast
+          onOpenInstall={(dir) => {
+            setInboxOpen(false);
+            setOpenView("settings");
+            setOpenTenant(null);
+            setOpenInstall(dir);
+          }}
         />
         {bridge === null ? null : (
           <UpdateAlerts
@@ -735,7 +799,9 @@ export function App({
             }}
           />
         )}
-        {open !== null && bridge !== null && openView === "console" ? (
+        {pausedVariant === "A" && pausedStore.inboxOpen ? (
+          <VariantACrossFleetInbox />
+        ) : open !== null && bridge !== null && openView === "console" ? (
           <ConsoleView
             key={`${open.dir}#${openTenant ?? ""}#${openChannel ?? ""}`}
             bridge={bridge}
@@ -1139,6 +1205,7 @@ function RouteLine({ crumbs }: { crumbs: Crumbs }) {
           </span>
         ))}
       </nav>
+      <RouteLinePausedPill />
     </header>
   );
 }
