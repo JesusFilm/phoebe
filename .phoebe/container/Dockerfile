@@ -96,7 +96,7 @@ RUN useradd --create-home --shell /bin/bash --uid 10001 --user-group phoebe \
 # and the shim dies with MODULE_NOT_FOUND on the first `pnpm install`.
 ENV COREPACK_HOME=/opt/corepack \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-ARG PNPM_VERSION=12.18.0
+ARG PNPM_VERSION=12.29.0
 RUN npm install -g corepack@0.37.0 \
  && corepack enable \
  && corepack install -g "pnpm@${PNPM_VERSION}" \
