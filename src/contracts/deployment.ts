@@ -218,7 +218,22 @@ export type FleetCell = {
    * {@link DEPLOYMENT_SCHEMA}.
    */
   spend?: CellSpend;
+  /**
+   * When this pipeline was last woken (#1133): the moment the bootstrapper sent
+   * it a wake. Absent until the first wake since the bootstrapper started. An
+   * addition, so it does not move {@link DEPLOYMENT_SCHEMA}.
+   */
+  lastWakeAt?: string;
+  /** Who sent {@link FleetCell.lastWakeAt}'s wake. Present exactly when it is. */
+  lastWakeSource?: WakeSource;
 };
+
+/**
+ * Where a wake came from (#1133): `api` is `POST /api/wake`, `cli` is
+ * `phoebe wake`, `answer` is an answer to a paused unit, and `webhook` is a
+ * GitHub event.
+ */
+export type WakeSource = "api" | "cli" | "answer" | "webhook";
 
 export type FleetReport = {
   /**

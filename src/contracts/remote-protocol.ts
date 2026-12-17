@@ -33,6 +33,7 @@ export const REMOTE_ROUTES = {
   fleetStop: "/api/fleet/stop",
   fleetStart: "/api/fleet/start",
   observe: "/api/observe",
+  wake: "/api/wake",
 } as const;
 
 /** What a session may do: `read` sees, `operate` changes files or the store. */
@@ -127,6 +128,31 @@ export type ObserveResponse = {
   tenant?: string;
   /** With a refusal because a run is in flight: when that run started. */
   runningSince?: string;
+};
+
+/**
+ * `POST /api/wake`'s body (#1133). Both fields narrow the targets: no tenant
+ * means every tenant, no pipeline means every pipeline of the tenants named.
+ */
+export type WakeRequest = { tenant?: string; pipeline?: string };
+
+/** One pipeline a wake was for: the tenant's `owner/repo` and the pipeline's name. */
+export type WakeTarget = { tenant: string; pipeline: string };
+
+/**
+ * `POST /api/wake`'s answer, and what `phoebe wake` prints. `woken` means at
+ * least one target was sent a wake, and `targets` lists the ones that were;
+ * `detail` names any it skipped. `noop` means nothing was sent, because a
+ * fleet stop, a spend hold or a `disabled` switch keeps the targets idle;
+ * `targets` lists what the ask matched and `detail` says why. `refused` means
+ * the ask named a tenant or pipeline this deployment does not have, and
+ * `targets` is empty. A wake carries no work: the woken pipeline starts its
+ * next pass now and reads GitHub for what to do.
+ */
+export type WakeResponse = {
+  outcome: "woken" | "noop" | "refused";
+  targets: WakeTarget[];
+  detail?: string;
 };
 
 /**

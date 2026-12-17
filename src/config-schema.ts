@@ -713,6 +713,32 @@ export type RemoteField =
   | { tailscale: "sidecar" }
   | { tailscale: "host"; port?: number; httpsPort?: number };
 
+/**
+ * How the bootstrapper paces the wakes it passes to pipelines (#1133). A wake
+ * ends a pipeline's idle wait so its next pass starts now; `pollIntervalMs`
+ * stays the fallback either way.
+ *
+ * - `debounceMs`: a GitHub-event wake waits this long, and every such wake for
+ *   the same pipeline in that window joins it. Default 3 000.
+ * - `minIntervalMs`: the shortest gap between two GitHub-event wakes of one
+ *   pipeline. Default 5 000.
+ *
+ * An operator's own wake (`phoebe wake`, `POST /api/wake`, an answer to a
+ * paused unit) is sent at once and is paced by neither. Root config only and
+ * bootstrapper-only: `resolveConfig` drops it, a tenant config's block is never
+ * read, and a change takes effect at the next `phoebe start`.
+ */
+export type WakeField = { debounceMs?: number; minIntervalMs?: number };
+
+/** The `wake` block with its defaults filled. */
+export type ResolvedWake = { debounceMs: number; minIntervalMs: number };
+
+/** What an absent `wake` block, or an absent field in one, means. */
+export const WAKE_DEFAULTS: ResolvedWake = Object.freeze({
+  debounceMs: 3_000,
+  minIntervalMs: 5_000,
+});
+
 /** The transport arms a `remote` block may name. */
 export type RemoteArm = RemoteField["tailscale"];
 
@@ -993,6 +1019,12 @@ export type PhoebeUserConfig = {
    * effect at the next `phoebe start`.
    */
   remote?: RemoteField;
+  /**
+   * How the bootstrapper paces wakes (see {@link WakeField}). Root config
+   * only, bootstrapper-only, boot-time: the engine never reads it and
+   * `resolveConfig` drops it.
+   */
+  wake?: WakeField;
   /**
    * Bootstrapper-only asset directory (#98). Relocates where this tenant's
    * co-located `.env` and prompt/asset files live to a subdirectory of the dir
@@ -1302,6 +1334,56 @@ export function validateUserConfig(user: PhoebeUserConfig): void {
   if (user.remote !== undefined) {
     validateRemoteField(user.remote);
   }
+  if (user.wake !== undefined) {
+    validateWakeField(user.wake);
+  }
+}
+
+/** Reject a malformed `wake` block: two optional non-negative integers, and nothing else. */
+export function validateWakeField(wake: WakeField): void {
+  if (typeof wake !== "object" || wake === null || Array.isArray(wake)) {
+    throw new Error(
+      `phoebe.config.ts \`wake\` must be an object with optional \`debounceMs\` and ` +
+        `\`minIntervalMs\` (got ${JSON.stringify(wake)}).`,
+    );
+  }
+  for (const key of Object.keys(wake)) {
+    if (key === "debounceMs" || key === "minIntervalMs") continue;
+    throw new Error(
+      `phoebe.config.ts \`wake\` names unknown field "${key}". The block holds only ` +
+        `\`debounceMs\` and \`minIntervalMs\`.`,
+    );
+  }
+  for (const key of ["debounceMs", "minIntervalMs"] as const) {
+    const value = wake[key];
+    if (value === undefined) continue;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+      throw new Error(
+        `phoebe.config.ts \`wake.${key}\` must be a whole number of milliseconds, 0 or more ` +
+          `(got ${JSON.stringify(value)}).`,
+      );
+    }
+  }
+}
+
+/**
+ * The root config's `wake` block with its defaults filled, read the lenient
+ * way boot reads `remote`: a block that will not validate is no block, and the
+ * defaults govern.
+ */
+export function readWakeLeniently(user: unknown): ResolvedWake {
+  const block = (user as { wake?: unknown } | null | undefined)?.wake;
+  if (block === undefined) return { ...WAKE_DEFAULTS };
+  try {
+    validateWakeField(block as WakeField);
+  } catch {
+    return { ...WAKE_DEFAULTS };
+  }
+  const field = block as WakeField;
+  return {
+    debounceMs: field.debounceMs ?? WAKE_DEFAULTS.debounceMs,
+    minIntervalMs: field.minIntervalMs ?? WAKE_DEFAULTS.minIntervalMs,
+  };
 }
 
 function assertPort(value: unknown, at: string): void {

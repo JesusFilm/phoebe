@@ -30,6 +30,7 @@ function recorder(): { state: DeploymentState; seen: Array<[string, EngineReport
       noteEngineReport: (id: string, report: EngineReport) => seen.push([id, report]),
       notePipelines: noop,
       noteHolds: noop,
+      noteWake: noop,
       publish: noop,
     } as unknown as DeploymentState,
   };

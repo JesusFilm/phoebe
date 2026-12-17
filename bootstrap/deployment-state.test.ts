@@ -488,6 +488,28 @@ describe("the fleet matrix", () => {
   });
 });
 
+describe("the last wake (#1133)", () => {
+  test("a cell carries its latest wake and who sent it; an unwoken cell carries neither", () => {
+    const h = harness();
+    h.state.notePipelines([pipelineOf("/t/a", "work"), pipelineOf("/t/a", "reviews")]);
+    const before = h.latest()!.fleet.cells;
+    expect(before.every((cell) => !("lastWakeAt" in cell) && !("lastWakeSource" in cell))).toBe(
+      true,
+    );
+
+    h.state.noteWake("/t/a#work", "cli");
+    h.advance(60_000);
+    h.state.noteWake("/t/a#work", "api");
+
+    const cells = h.latest()!.fleet.cells;
+    expect(cells.find((cell) => cell.pipeline === "work")).toMatchObject({
+      lastWakeAt: "2026-05-05T00:01:00.000Z",
+      lastWakeSource: "api",
+    });
+    expect(cells.find((cell) => cell.pipeline === "reviews")).not.toHaveProperty("lastWakeAt");
+  });
+});
+
 describe("the remote section (map #690)", () => {
   test("a deployment with no `remote` block says so rather than staying silent", () => {
     const h = harness();

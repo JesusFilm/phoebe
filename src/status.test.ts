@@ -23,6 +23,7 @@ import {
   formatReleaseAt,
   formatRemoteLine,
   formatSpendLines,
+  formatWakeLine,
   formatStateLine,
   formatStatusReport,
   LIST_DEPRECATION_NOTICE,
@@ -630,6 +631,32 @@ describe("the spend lines (#991)", () => {
 
   test("a release stamp that will not parse is said plainly", () => {
     expect(formatReleaseAt("soon", NOW)).toBe("an unknown time");
+  });
+});
+
+describe("the wake line (#1133)", () => {
+  test("says how long ago the pipeline was woken, and by what", () => {
+    expect(
+      formatWakeLine(
+        cell({ pipeline: "work", lastWakeAt: MINUTES_AGO(3), lastWakeSource: "cli" }),
+        NOW,
+      ),
+    ).toBe("last wake 3m ago (cli)");
+  });
+
+  test("a cell never woken has no line", () => {
+    expect(formatWakeLine(cell({ pipeline: "work" }), NOW)).toBeNull();
+  });
+
+  test("sits under the pipeline's state line in the fleet section", () => {
+    const text = view({
+      report: report({
+        cells: [cell({ pipeline: "work", lastWakeAt: MINUTES_AGO(1), lastWakeSource: "api" })],
+      }),
+    });
+    const lines = text.split("\n");
+    const state = lines.findIndex((line) => line.trim() === "idle");
+    expect(lines[state + 1]?.trim()).toBe("last wake 1m ago (api)");
   });
 });
 

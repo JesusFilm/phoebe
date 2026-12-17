@@ -11,10 +11,13 @@ import {
   readReportingField,
   readRemoteField,
   readRemoteLeniently,
+  readWakeLeniently,
   resolveConfig,
   resolveRemote,
   validateRemoteField,
   validateUserConfig,
+  validateWakeField,
+  WAKE_DEFAULTS,
   workKindOverride,
   type PhoebeUserConfig,
 } from "./config-schema.ts";
@@ -1080,5 +1083,31 @@ describe("the `remote` block (map #690)", () => {
       httpsPort: 443,
     });
     expect(readRemoteLeniently(null)).toBeUndefined();
+  });
+});
+
+describe("the wake block (#1133)", () => {
+  test("holds two optional whole-millisecond fields and nothing else", () => {
+    expect(() =>
+      validateUserConfig(minimalUserConfig({ wake: { debounceMs: 0, minIntervalMs: 10_000 } })),
+    ).not.toThrow();
+    expect(() => validateWakeField({ debounceMs: -1 })).toThrow(/wake\.debounceMs/);
+    expect(() => validateWakeField({ minIntervalMs: 1.5 })).toThrow(/wake\.minIntervalMs/);
+    expect(() => validateWakeField({ githubRelay: {} } as never)).toThrow(
+      /unknown field "githubRelay"/,
+    );
+    expect(() => validateWakeField([] as never)).toThrow(/must be an object/);
+  });
+
+  test("resolveConfig drops it, and boot reads it leniently with defaults filled", () => {
+    expect("wake" in resolveConfig(minimalUserConfig({ wake: { debounceMs: 1_000 } }))).toBe(false);
+    expect(WAKE_DEFAULTS).toEqual({ debounceMs: 3_000, minIntervalMs: 5_000 });
+    expect(readWakeLeniently({})).toEqual(WAKE_DEFAULTS);
+    expect(readWakeLeniently(null)).toEqual(WAKE_DEFAULTS);
+    expect(readWakeLeniently({ wake: { debounceMs: 1_000 } })).toEqual({
+      debounceMs: 1_000,
+      minIntervalMs: 5_000,
+    });
+    expect(readWakeLeniently({ wake: { debounceMs: "soon" } })).toEqual(WAKE_DEFAULTS);
   });
 });

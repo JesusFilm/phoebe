@@ -51,6 +51,7 @@ import { CredentialRefreshBlockedError, type CredentialClient } from "./credenti
 import type { SlotClient } from "./slot-client.ts";
 import type { ReportClient } from "./report-client.ts";
 import { createManualRunInbox, MANUAL_RUN, type ManualRunInbox } from "./manual-run.ts";
+import { createWakeListener, WAKE, type WakeListener } from "./wake.ts";
 import {
   createSpendHoldState,
   SPEND_HOLD,
@@ -3636,6 +3637,7 @@ function concurrentEngine(opts: {
   inherited?: StatusSnapshot;
   manualRuns?: ManualRunInbox;
   spendHold?: SpendHoldState;
+  wakes?: WakeListener;
   recordUnit?: RecordUnit;
   now?: () => Date;
   originHub?: OriginHub;
@@ -3697,6 +3699,7 @@ function concurrentEngine(opts: {
     reportClient: opts.reportClient ?? null,
     manualRuns: opts.manualRuns ?? null,
     spendHold: opts.spendHold ?? null,
+    wakes: opts.wakes ?? null,
     emitUnitEvent: createEmitUnitEvent(snapshotWriter),
     forgetInherited: createForgetInherited(snapshotWriter, (abandoned) =>
       opts.recordUnit?.(abandonedRecord(abandoned)),
@@ -3806,6 +3809,89 @@ describe("manual runs (#937)", () => {
     expect(inbox.take("gated")).toBeNull();
 
     await gated.release("u:1");
+    engine.drain.request();
+    await loop;
+  });
+});
+
+describe("wakes (#1133)", () => {
+  function countingKind(onFetch: (passes: number) => void = () => {}): {
+    kind: LoadedCustomKind;
+    passes: () => number;
+  } {
+    const gated = gatedKind({ refs: [] });
+    const definition = gated.kind.definition;
+    let passes = 0;
+    return {
+      passes: () => passes,
+      kind: {
+        ...gated.kind,
+        definition: {
+          ...definition,
+          fetch: (ctx) => {
+            passes += 1;
+            onFetch(passes);
+            return definition.fetch(ctx);
+          },
+        },
+      },
+    };
+  }
+
+  function wakeChannel(): { channel: EventEmitter; wakes: WakeListener } {
+    const channel = new EventEmitter();
+    const wakes = createWakeListener({ on: (event, listener) => channel.on(event, listener) })!;
+    return { channel, wakes };
+  }
+
+  test("a wake ends the idle wait at once, without the poll timer", async () => {
+    const { channel, wakes } = wakeChannel();
+    const counting = countingKind();
+    const engine = concurrentEngine({ kinds: [{ kind: counting.kind }], concurrency: 1, wakes });
+    const loop = engine.loop();
+    await settle();
+    expect(counting.passes()).toBe(1);
+
+    channel.emit("message", { type: WAKE });
+    await settle();
+    expect(counting.passes()).toBe(2);
+
+    await settle();
+    expect(counting.passes()).toBe(2);
+
+    engine.drain.request();
+    await loop;
+  });
+
+  test("wakes that land mid-pass latch once: one more pass, then the wait", async () => {
+    const { channel, wakes } = wakeChannel();
+    const counting = countingKind((passes) => {
+      if (passes !== 1) return;
+      channel.emit("message", { type: WAKE });
+      channel.emit("message", { type: WAKE });
+      channel.emit("message", { type: WAKE });
+    });
+    const engine = concurrentEngine({ kinds: [{ kind: counting.kind }], concurrency: 1, wakes });
+    const loop = engine.loop();
+    await settle();
+    await settle();
+    expect(counting.passes()).toBe(2);
+
+    engine.drain.request();
+    await loop;
+  });
+
+  test("anything else on the channel is not a wake", async () => {
+    const { channel, wakes } = wakeChannel();
+    const counting = countingKind();
+    const engine = concurrentEngine({ kinds: [{ kind: counting.kind }], concurrency: 1, wakes });
+    const loop = engine.loop();
+    await settle();
+    channel.emit("message", { type: "wake-up" });
+    channel.emit("message", "wake");
+    await settle();
+    expect(counting.passes()).toBe(1);
+
     engine.drain.request();
     await loop;
   });

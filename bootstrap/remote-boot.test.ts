@@ -54,6 +54,7 @@ function fakeState(): DeploymentState & { noted: unknown[] } {
     noteSecrets: () => {},
     notePipelines: () => {},
     noteHolds: () => {},
+    noteWake: () => {},
     refreshHistory: () => {},
     publish: () => {},
   };
