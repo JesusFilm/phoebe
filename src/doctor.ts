@@ -63,6 +63,7 @@ import { followConfigPointer } from "./config-pointer.ts";
 import { enumerateDeclaredEnv, enumerateScheduledKinds } from "./pipeline-enumerate.ts";
 import {
   cannotSeeLoginFiles,
+  credentialPosture,
   describeMissingKey,
   loginFileLabel,
   loginFileProbe,
@@ -1280,6 +1281,36 @@ export function providerKeyCheck(scan: ProviderKeyScan | null, envLabel: string)
 }
 
 /**
+ * Where each provider's credential sits relative to its agent (#1137):
+ * `proxied` behind the bootstrapper's loopback proxy, `direct-file-login` in a
+ * login file under the agent's `HOME`, or `direct-env` in the agent's own
+ * environment. A direct posture warns, because a prompt-injected agent can
+ * read that credential. A provider that cannot sign in at all is the
+ * `provider-key` check's finding, not this one's.
+ */
+export function credentialIsolationCheck(scan: ProviderKeyScan | null): DoctorCheck | null {
+  if (scan === null || !Array.isArray(scan)) return null;
+  const postures = scan.flatMap((use) => {
+    const posture = credentialPosture(use);
+    return posture === null ? [] : [{ use, posture }];
+  });
+  if (postures.length === 0) return null;
+  const detail = postures.map(({ use, posture }) => `${use.provider}: ${posture}`).join("; ");
+  const direct = postures.filter(({ posture }) => posture !== "proxied");
+  if (direct.length === 0) {
+    return { id: "credential-isolation", state: "ok", detail };
+  }
+  return {
+    id: "credential-isolation",
+    state: "warn",
+    detail:
+      `${detail}. ${direct.map(({ use }) => use.provider).join(", ")} ` +
+      `${direct.length === 1 ? "hands its agent" : "hand their agents"} a real credential; ` +
+      `see docs/trust.md#credential-proxy`,
+  };
+}
+
+/**
  * The `secret-store` check (#504) — the loud half of "the store wins over the
  * `.env`".
  *
@@ -1600,6 +1631,8 @@ export async function tenantRow(fields: {
 
   if (fields.providerKeys !== undefined) {
     checks.push(providerKeyCheck(fields.providerKeys, fields.envLabel));
+    const isolation = credentialIsolationCheck(fields.providerKeys);
+    if (isolation !== null) checks.push(isolation);
   }
 
   if (fields.secrets !== undefined && fields.secrets.path !== null) {

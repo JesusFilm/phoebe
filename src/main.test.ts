@@ -49,6 +49,7 @@ import { createEngine, type EngineRunOptions } from "./main.ts";
 import type { DrainSignal } from "./drain.ts";
 import { CredentialRefreshBlockedError, type CredentialClient } from "./credential-client.ts";
 import type { SlotClient } from "./slot-client.ts";
+import type { ProxyClient, ProxyMintRequest } from "./credential-proxy-client.ts";
 import type { ReportClient } from "./report-client.ts";
 import { createManualRunInbox, MANUAL_RUN, type ManualRunInbox } from "./manual-run.ts";
 import {
@@ -342,6 +343,7 @@ async function runCycle(opts: {
   gitCalls?: string[][];
   files?: Record<string, string>;
   materializeWorktrees?: boolean;
+  proxyClient?: ProxyClient;
 }): Promise<CycleResult> {
   const { git: stub, calls: gitCalls } = stubGit(
     opts.shas ?? {},
@@ -388,6 +390,7 @@ async function runCycle(opts: {
     },
     slotClient: null,
     credentialClient: null,
+    ...(opts.proxyClient !== undefined ? { proxyClient: opts.proxyClient } : {}),
     emitUnitEvent: (event) => {
       events.push(event.unit);
     },
@@ -2887,6 +2890,7 @@ describe("the unit history", () => {
     after?: () => void | WorkKindRunResult;
     github?: GitHubStubOverrides;
     prompt?: string;
+    proxyClient?: ProxyClient;
   }): Promise<{ records: UnitRecordInput[]; error: unknown }> {
     const dataBase = tenantRoot();
     const promptFile = join(dataBase, "nudge-prompt.md");
@@ -2909,6 +2913,7 @@ describe("the unit history", () => {
         env: { GH_TOKEN: "t", ...opts.env },
         inContainer: true,
         run: { runOnce: true, dryRun: false },
+        ...(opts.proxyClient !== undefined ? { proxyClient: opts.proxyClient } : {}),
       });
     } catch (thrown) {
       error = thrown;
@@ -2980,6 +2985,45 @@ describe("the unit history", () => {
 
     expect(records[0]?.agentRuns[0]?.costBasis).toBe("subscription-estimate");
     expect(records[0]?.agentRuns[0]?.costUsd).toBe(0.0024);
+  });
+
+  test("a supervised Claude run holds a proxy token, not its key, and revokes it when it ends", async () => {
+    const minted: ProxyMintRequest[] = [];
+    const revoked: string[] = [];
+    const proxyClient: ProxyClient = {
+      mint: async (request) => {
+        minted.push(request);
+        return { token: "phoebe-proxy-run-token", baseUrl: "http://127.0.0.1:4100" };
+      },
+      revoke: (token) => revoked.push(token),
+    };
+    const spawnedEnv: Record<string, string>[] = [];
+    const { records, error } = await unitRecords({
+      agent: (file, args, opts) => {
+        spawnedEnv.push(opts.env);
+        return scriptedAgent([resultLine], 0)(file, args, opts);
+      },
+      env: { ANTHROPIC_API_KEY: "sk-real-test-key" },
+      proxyClient,
+    });
+
+    expect(error).toBeUndefined();
+    expect(minted).toEqual([
+      expect.objectContaining({
+        provider: "claude",
+        unit: "nudge pr:44",
+        credential: "sk-real-test-key",
+      }),
+    ]);
+    expect(spawnedEnv).toHaveLength(1);
+    expect(Object.values(spawnedEnv[0]!)).not.toContain("sk-real-test-key");
+    expect(spawnedEnv[0]).toMatchObject({
+      ANTHROPIC_API_KEY: "phoebe-proxy-run-token",
+      ANTHROPIC_BASE_URL: "http://127.0.0.1:4100/anthropic",
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    });
+    expect(revoked).toEqual(["phoebe-proxy-run-token"]);
+    expect(records[0]?.agentRuns[0]?.costBasis).toBe("api");
   });
 
   function groupAlive(pid: number): boolean {

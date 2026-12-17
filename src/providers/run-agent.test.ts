@@ -431,6 +431,92 @@ describe("runAgent capability gating", () => {
   });
 });
 
+describe("runAgent credential proxy launch", () => {
+  const proxy = { baseUrl: "http://127.0.0.1:4100", token: "phoebe-proxy-run-token" };
+
+  test("a proxied Claude run gets the token as its key and the loopback base URL", async () => {
+    const { spawn, spawned } = spawnReplying([]);
+    await runAgent({
+      ...base,
+      provider: PROVIDERS.claude,
+      env: { PATH: "/bin" },
+      credentialProxy: { ...proxy, keyVar: "CLAUDE_CODE_OAUTH_TOKEN" },
+      spawn,
+    });
+    expect(spawned[0]!.env).toEqual({
+      PATH: "/bin",
+      ANTHROPIC_BASE_URL: "http://127.0.0.1:4100/anthropic",
+      CLAUDE_CODE_OAUTH_TOKEN: "phoebe-proxy-run-token",
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    });
+  });
+
+  test("a proxied Codex run gets a generated model provider pointed at the proxy", async () => {
+    const { spawn, spawned } = spawnReplying([]);
+    await runAgent({
+      ...base,
+      provider: PROVIDERS.codex,
+      env: { PATH: "/bin" },
+      credentialProxy: { ...proxy, keyVar: "CODEX_API_KEY" },
+      resumeSessionId: "thread-9",
+      spawn,
+    });
+    const { args, env } = spawned[0]!;
+    expect(env).toMatchObject({
+      CODEX_API_KEY: "phoebe-proxy-run-token",
+      NO_PROXY: "127.0.0.1,localhost",
+    });
+    expect(args.slice(0, 9)).toEqual([
+      "exec",
+      "-c",
+      'model_providers.phoebe={name="phoebe",base_url="http://127.0.0.1:4100/openai/v1",wire_api="responses",env_key="CODEX_API_KEY"}',
+      "-c",
+      'model_provider="phoebe"',
+      "-c",
+      "features.plugins=false",
+      "-c",
+      "analytics.enabled=false",
+    ]);
+    expect(args.slice(-3)).toEqual(["resume", "thread-9", "-"]);
+  });
+
+  test("an unproxied run spawns with its env as given", async () => {
+    const { spawn, spawned } = spawnReplying([]);
+    await runAgent({ ...base, provider: PROVIDERS.codex, env: { CODEX_API_KEY: "k" }, spawn });
+    expect(spawned[0]!.env).toEqual({ CODEX_API_KEY: "k" });
+    expect(spawned[0]!.args).not.toContain("-c");
+  });
+
+  test("refuses the proxy on a provider whose credentialProxy is not set", async () => {
+    const { spawn, spawned } = spawnReplying([]);
+    await expect(
+      runAgent({
+        ...base,
+        provider: PROVIDERS.cursor,
+        credentialProxy: { ...proxy, keyVar: "CURSOR_API_KEY" },
+        spawn,
+      }),
+    ).rejects.toThrow(/credential proxy/);
+    expect(spawned).toEqual([]);
+  });
+
+  test("a provider must declare credentialProxy exactly when it has the wiring", () => {
+    expect(() =>
+      cliProvider({
+        name: "cursor",
+        capabilities: {
+          mcpInjection: "temp-home",
+          sessionResume: false,
+          credentialProxy: true,
+          effortFlag: false,
+        },
+        driver: { buildCommand: () => ({ argv: ["agent"] }), parseStreamLine: () => [] },
+        meterUsage: meterClaudeUsage,
+      }),
+    ).toThrow(/credentialProxy/);
+  });
+});
+
 describe("CLI runner lifecycle", () => {
   test("stop sends SIGTERM, then SIGKILL once the grace runs out", async () => {
     vi.useFakeTimers();

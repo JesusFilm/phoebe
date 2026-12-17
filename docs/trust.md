@@ -153,6 +153,8 @@ that is a deliberate isolation boundary with one sharp edge.
 **deny-by-default, tenant-only environment** (`buildEngineChildEnv`): it holds
 that tenant's `GH_TOKEN` and provider key and nothing else. It never holds
 another tenant's secrets, and never the deployment's engine-clone credential.
+A Claude or Codex agent that the engine spawns gets a per-run token in place
+of the key ([Credential proxy](#credential-proxy)).
 Every Phoebe process runs on a node binary shipped non-readable at mode `0711`:
 the vendored cursor node covers the agent process, and the image's system node
 covers the bootstrapper and every engine child. Executing a binary the running
@@ -246,6 +248,80 @@ This is the same kind of statement as the co-location constraint above: both are
 first-class policies because the runtime boundary is not a full security boundary.
 See [`github-app-mode.md` §2](github-app-mode.md#2-what-the-app-arm-costs-you) for
 the full blast-radius accounting.
+
+## Credential proxy
+
+The bootstrapper runs a loopback HTTP proxy on `127.0.0.1` at a port the
+kernel picks at boot. It keeps Anthropic and OpenAI keys out of the agent's
+environment. The engine child still holds its tenant's provider key, and runs
+on the `0711` system node like the bootstrapper. Before each Claude or Codex
+run, the engine asks the bootstrapper over IPC for a token scoped to that one
+unit. The bootstrapper keeps the real key in memory and answers with a random
+token. The agent gets that token where its key would go, plus a base URL on
+the proxy:
+
+- Claude Code gets the token in `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or
+  `CLAUDE_CODE_OAUTH_TOKEN`, whichever var `providerEnv.claude` names. It also
+  gets `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>/anthropic` and
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. The last one stops the calls
+  Claude Code makes straight to `api.anthropic.com`, which would carry the
+  credential past the proxy.
+- Codex gets the token in `CODEX_API_KEY`, from `providerEnv.codex` or the
+  legacy `OPENAI_KEY`. It also gets a generated `model_providers.phoebe` entry
+  pointed at `http://127.0.0.1:<port>/openai/v1` over HTTP POST, with
+  `features.plugins=false` and `analytics.enabled=false`.
+
+The proxy answers a call only when all of these hold:
+
+- The token is live. The engine revokes it when the run exits or is killed,
+  and the bootstrapper revokes every token a pipeline holds when its engine
+  child exits. A missing, unknown or revoked token gets `401`.
+- The path is on the allowlist: `/v1/messages` and `/v1/models` for Anthropic,
+  `/v1/responses` and `/v1/models` for OpenAI. Any other path gets `404` and
+  never reaches the upstream.
+- No spend hold covers the pipeline that minted the token. A held pipeline's
+  calls get `403`, so a run already in flight stops spending too.
+
+The proxy then replaces the token with the real key, as `x-api-key` for an
+Anthropic API key and as a bearer for everything else. It sends the call to
+`ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL` from the tenant's env when one is
+set, so a deployment behind an LLM gateway keeps working. Otherwise it sends
+the call to `api.anthropic.com` or `api.openai.com`.
+
+A stolen token gives model calls on that tenant's key until the run ends. It
+never gives the key itself.
+
+**Runs the proxy does not cover.** These runs still hold a real credential:
+
+- A Claude login hoisted as `~/.claude/.credentials.json`, and a Codex
+  ChatGPT login in `~/.codex/auth.json`. Both CLIs refresh these logins
+  against hosts that no base URL covers, so the file stays in the agent's
+  `HOME`. Prefer `claude setup-token`
+  ([`claude-subscription-auth.md`](claude-subscription-auth.md)), which the
+  proxy does cover.
+- Cursor. Its CLI swaps its key for an access token, which would put a live
+  credential back in the agent, so Cursor stays out of the proxy until that
+  flow is checked against a real login.
+- A Claude key under a var name the proxy does not know how to present.
+- An engine with no bootstrapper behind it, such as `phoebe start` on a host,
+  and any run whose mint the bootstrapper refused. The engine logs the
+  fallback and runs the agent with its key in its env, as before the proxy.
+
+`phoebe doctor` reports each tenant's providers in a `credential-isolation`
+check. `proxied` means the agent holds only a per-run token.
+`direct-file-login` means it signs in from a login file in its `HOME`.
+`direct-env` means it holds the key in its env. Any direct posture is a warn.
+
+**The proxy does not close the same-uid residual.** The proxy stops an agent
+from reading its key from its own environment or a sibling's
+`/proc/<pid>/environ`. It does not stop the agent from reading
+`/etc/phoebe/<child>/.env` or `state/secrets.json` off disk, as the section
+above says. Every tenant's agent runs as uid 10001, and the files that hold
+the keys are readable by that uid. To keep one tenant's `.env` from another
+tenant's agent, run each tenant in its own container, or as its own OS user
+once separate execution backends land
+([#1089](https://github.com/JesusFilm/phoebe/issues/1089)). One container per
+tenant also means the agent can reach only its own tenant's keys on disk.
 
 ## The config is code
 

@@ -1,4 +1,5 @@
 import { createCredentialClient, type CredentialClient } from "./credential-client.ts";
+import { createProxyClient, type ProxyClient } from "./credential-proxy-client.ts";
 import { createManualRunInbox, type ManualRunInbox } from "./manual-run.ts";
 import { createReportClient, type ReportClient } from "./report-client.ts";
 import { createSlotClient, type ParentChannel, type SlotClient } from "./slot-client.ts";
@@ -10,6 +11,8 @@ export type EngineIpc = {
   slotClient: SlotClient | null;
   /** Leases credentials from the bootstrapper, or null with no channel. */
   credentialClient: CredentialClient | null;
+  /** Mints and revokes per-run credential proxy tokens, or null with no channel. */
+  proxyClient: ProxyClient | null;
   /** Reports passes, snapshots and records, or null with no channel. */
   reportClient: ReportClient | null;
   /** Holds the manual runs the bootstrapper asked for, or null with no channel. */
@@ -53,6 +56,7 @@ export function createEngineIpc(
   return {
     slotClient: createSlotClient(channel),
     credentialClient: createCredentialClient(channel),
+    proxyClient: createProxyClient(channel),
     reportClient: createReportClient(channel),
     manualRuns,
     spendHold,

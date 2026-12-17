@@ -18,6 +18,8 @@ export type SpendHoldRelay = {
   attach: (pipeline: SupervisedPipeline, child: BrokerChild) => void;
   /** The holds as of this publish, keyed by pipeline id. */
   update: (holds: ReadonlyMap<string, SpendHold>) => void;
+  /** Whether a hold covers this pipeline as of the last publish. */
+  holding: (pipelineId: string) => boolean;
   /** Cancel the pending refresh. */
   stop: () => void;
 };
@@ -108,6 +110,8 @@ export function createSpendHoldRelay(deps: {
       told = next;
       schedule();
     },
+
+    holding: (pipelineId) => told.has(pipelineId),
 
     stop() {
       timer?.handle.cancel();

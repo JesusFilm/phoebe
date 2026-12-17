@@ -25,6 +25,7 @@ import {
   telemetryCheck,
   scanDeclaredEnv,
   providerKeyCheck,
+  credentialIsolationCheck,
   scanProviderKeys,
   tenantKnobEnv,
 } from "./doctor.ts";
@@ -834,6 +835,65 @@ describe("scanDeclaredEnv", () => {
     const { error } = scan as { error: string };
     expect(error).toMatch(/missing required field\(s\)/);
     expect(error).not.toContain("\n");
+  });
+});
+
+describe("credentialIsolationCheck", () => {
+  test("a proxied provider reports ok", () => {
+    const check = credentialIsolationCheck([
+      {
+        provider: "claude",
+        key: "CLAUDE_CODE_OAUTH_TOKEN",
+        kinds: ["default/issues"],
+        state: "set",
+      },
+      { provider: "codex", key: "CODEX_API_KEY", kinds: ["default/reviews"], state: "set" },
+    ]);
+    expect(check).toEqual({
+      id: "credential-isolation",
+      state: "ok",
+      detail: "claude: proxied; codex: proxied",
+    });
+  });
+
+  test("a login file or a key the agent holds warns, naming the posture of each", () => {
+    const check = credentialIsolationCheck([
+      {
+        provider: "claude",
+        key: "ANTHROPIC_API_KEY",
+        kinds: ["default/issues"],
+        state: "login-file",
+      },
+      { provider: "cursor", key: "CURSOR_API_KEY", kinds: ["default/reviews"], state: "set" },
+      { provider: "codex", key: "CODEX_API_KEY", kinds: ["default/checks"], state: "set" },
+    ]);
+    expect(check?.state).toBe("warn");
+    expect(check?.detail).toContain(
+      "claude: direct-file-login; cursor: direct-env; codex: proxied",
+    );
+    expect(check?.detail).toContain("claude, cursor hand their agents a real credential");
+  });
+
+  test("a Claude key under a var the proxy cannot present is direct-env", () => {
+    const check = credentialIsolationCheck([
+      { provider: "claude", key: "MY_KEY", kinds: ["default/issues"], state: "set" },
+    ]);
+    expect(check?.detail).toContain("claude: direct-env");
+  });
+
+  test("says nothing when no provider can sign in or the scan failed", () => {
+    expect(
+      credentialIsolationCheck([
+        {
+          provider: "claude",
+          key: "ANTHROPIC_API_KEY",
+          kinds: ["default/issues"],
+          state: "missing",
+        },
+      ]),
+    ).toBeNull();
+    expect(credentialIsolationCheck({ error: "boom" })).toBeNull();
+    expect(credentialIsolationCheck(null)).toBeNull();
   });
 });
 

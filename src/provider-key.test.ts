@@ -161,13 +161,22 @@ describe("loginFileProbe", () => {
 
   test("a provider with no documented login file has none", () => {
     const home = mkdtempSync(join(tmpdir(), "phoebe-provider-key-"));
-    expect(loginFileProbe(home)("codex")).toBe(false);
     expect(loginFileProbe(home)("cursor")).toBe(false);
   });
 
   test("a host that cannot look knows only which providers have no login file", () => {
     expect(cannotSeeLoginFiles("claude")).toBeNull();
-    expect(cannotSeeLoginFiles("codex")).toBe(false);
+    expect(cannotSeeLoginFiles("codex")).toBeNull();
+    expect(cannotSeeLoginFiles("cursor")).toBe(false);
+  });
+
+  test("finds Codex's auth.json under HOME", () => {
+    const home = mkdtempSync(join(tmpdir(), "phoebe-provider-key-"));
+    const probe = loginFileProbe(home);
+    expect(probe("codex")).toBe(false);
+    mkdirSync(join(home, ".codex"));
+    writeFileSync(join(home, ".codex", "auth.json"), "{}");
+    expect(probe("codex")).toBe(true);
   });
 });
 

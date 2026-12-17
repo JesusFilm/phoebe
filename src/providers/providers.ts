@@ -1,6 +1,7 @@
 import type { AgentEvent, Provider } from "./types.ts";
 import type { ProviderName } from "../config-schema.ts";
 import { cliProvider, type CliCommandRequest, type CliDriver } from "./cli-runner.ts";
+import { claudeCredentialProxy, codexCredentialProxy } from "./credential-proxy.ts";
 import { meterClaudeUsage, meterCodexUsage, meterCursorUsage } from "./usage.ts";
 
 const TOOL_ARG_FIELDS: Record<string, string> = {
@@ -196,9 +197,10 @@ const claudeDriver: CliDriver = {
   parseStreamLine: parseClaudeStreamLine,
 };
 
-const codexArgv = ({ model }: CliCommandRequest): string[] => [
+const codexArgv = ({ model, proxyArgs = [] }: CliCommandRequest): string[] => [
   "codex",
   "exec",
+  ...proxyArgs,
   "--json",
   "--dangerously-bypass-approvals-and-sandbox",
   "-m",
@@ -243,6 +245,7 @@ export const PROVIDERS: Record<ProviderName, Provider> = {
     },
     driver: claudeDriver,
     meterUsage: meterClaudeUsage,
+    credentialProxy: claudeCredentialProxy,
   }),
   codex: cliProvider({
     name: "codex",
@@ -254,5 +257,6 @@ export const PROVIDERS: Record<ProviderName, Provider> = {
     },
     driver: codexDriver,
     meterUsage: meterCodexUsage,
+    credentialProxy: codexCredentialProxy,
   }),
 };
