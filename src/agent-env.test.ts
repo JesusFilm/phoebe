@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
-import { buildAgentEnv } from "./agent-env.ts";
+import { buildAgentEnv, providerKeyNames, providerKeySource } from "./agent-env.ts";
+import { CONFIG_DEFAULTS } from "./config-schema.ts";
 import { GH_APP_ENV_PREFIX } from "./gh-app.ts";
 
 const providerEnv = {
@@ -141,5 +142,86 @@ describe("the per-kind agentEnv opening (#425)", () => {
     expect(
       buildAgentEnv({ parentEnv, provider: "claude", providerEnv, agentEnv: ["SLACK_BOT_TOKEN"] }),
     ).not.toHaveProperty("SLACK_BOT_TOKEN");
+  });
+});
+
+describe("the Codex key (#1130)", () => {
+  const defaults = CONFIG_DEFAULTS.providerEnv;
+  const base = { PATH: "/usr/bin", HOME: "/home/agent" };
+
+  test("the default names CODEX_API_KEY, the var Codex reads", () => {
+    expect(defaults.codex).toBe("CODEX_API_KEY");
+    const env = buildAgentEnv({
+      parentEnv: { ...base, CODEX_API_KEY: "codex-secret" },
+      provider: "codex",
+      providerEnv: defaults,
+    });
+    expect(env["CODEX_API_KEY"]).toBe("codex-secret");
+  });
+
+  test("an OPENAI_KEY from before the default moved reaches Codex as CODEX_API_KEY", () => {
+    const env = buildAgentEnv({
+      parentEnv: { ...base, OPENAI_KEY: "legacy-secret" },
+      provider: "codex",
+      providerEnv: defaults,
+    });
+    expect(env["CODEX_API_KEY"]).toBe("legacy-secret");
+    expect(env).not.toHaveProperty("OPENAI_KEY");
+  });
+
+  test("CODEX_API_KEY wins over OPENAI_KEY when both are set", () => {
+    const env = buildAgentEnv({
+      parentEnv: { ...base, CODEX_API_KEY: "new-secret", OPENAI_KEY: "legacy-secret" },
+      provider: "codex",
+      providerEnv: defaults,
+    });
+    expect(env["CODEX_API_KEY"]).toBe("new-secret");
+    expect(JSON.stringify(env)).not.toContain("legacy-secret");
+  });
+
+  test("a providerEnv.codex naming another var still hands Codex CODEX_API_KEY", () => {
+    const env = buildAgentEnv({
+      parentEnv: { ...base, OPENAI_KEY: "pinned-secret" },
+      provider: "codex",
+      providerEnv,
+    });
+    expect(env["OPENAI_KEY"]).toBe("pinned-secret");
+    expect(env["CODEX_API_KEY"]).toBe("pinned-secret");
+  });
+
+  test("the fallback stays with Codex: other providers never see OPENAI_KEY", () => {
+    for (const provider of ["claude", "cursor"] as const) {
+      const env = buildAgentEnv({
+        parentEnv: { ...base, OPENAI_KEY: "legacy-secret" },
+        provider,
+        providerEnv: defaults,
+      });
+      expect(JSON.stringify(env)).not.toContain("legacy-secret");
+    }
+  });
+
+  test("the source is the legacy name only while the new one is blank", () => {
+    expect(providerKeySource("CODEX_API_KEY", { OPENAI_KEY: "k" })).toBe("OPENAI_KEY");
+    expect(providerKeySource("CODEX_API_KEY", { CODEX_API_KEY: " ", OPENAI_KEY: "k" })).toBe(
+      "OPENAI_KEY",
+    );
+    expect(providerKeySource("CODEX_API_KEY", { CODEX_API_KEY: "k", OPENAI_KEY: "k" })).toBe(
+      "CODEX_API_KEY",
+    );
+    expect(providerKeySource("CODEX_API_KEY", {})).toBe("CODEX_API_KEY");
+    expect(providerKeySource("ANTHROPIC_API_KEY", { OPENAI_KEY: "k" })).toBe("ANTHROPIC_API_KEY");
+  });
+
+  test("every name a provider key can travel under is a provider key name", () => {
+    expect(providerKeyNames(defaults).sort()).toEqual([
+      "ANTHROPIC_API_KEY",
+      "CODEX_API_KEY",
+      "CURSOR_API_KEY",
+      "OPENAI_KEY",
+    ]);
+    expect(providerKeyNames({ codex: "MY_CODEX_KEY" }).sort()).toEqual([
+      "CODEX_API_KEY",
+      "MY_CODEX_KEY",
+    ]);
   });
 });

@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { buildAgentEnv } from "./agent-env.ts";
+import { buildAgentEnv, providerKeyNames, providerKeySource } from "./agent-env.ts";
 import {
   GH_SHIM_SNAPSHOT_FILE,
   GH_SHIM_WOULD_HAVE_FILE,
@@ -348,7 +348,7 @@ function trialPromptShellEnv(
   config: PhoebeConfig,
   dirs: TrialDirs,
 ): NodeJS.ProcessEnv {
-  const env = buildPromptShellEnv(withoutGitHub(parentEnv), Object.values(config.providerEnv));
+  const env = buildPromptShellEnv(withoutGitHub(parentEnv), providerKeyNames(config.providerEnv));
   return { ...env, ...trialOverlay(dirs, env["PATH"]) };
 }
 
@@ -357,7 +357,10 @@ function trialGateEnv(
   config: PhoebeConfig,
   dirs: TrialDirs,
 ): NodeJS.ProcessEnv {
-  const env = buildInstallCommandEnv(withoutGitHub(parentEnv), Object.values(config.providerEnv));
+  const env = buildInstallCommandEnv(
+    withoutGitHub(parentEnv),
+    providerKeyNames(config.providerEnv),
+  );
   const path = env["PATH"];
   return {
     ...env,
@@ -1068,7 +1071,7 @@ export function assertContenderKeys(opts: {
 }): void {
   const missing = opts.contenders.flatMap((contender) => {
     const key = opts.config.providerEnv[contender.provider as ProviderName];
-    const value = key === undefined ? undefined : opts.env[key];
+    const value = key === undefined ? undefined : opts.env[providerKeySource(key, opts.env)];
     return value !== undefined && value.trim() !== ""
       ? []
       : [`  ${contender.name}: ${contender.provider} needs ${key ?? "a key"}, which is unset`];

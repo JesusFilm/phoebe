@@ -14,7 +14,7 @@ import {
   type StackedPhoebePr,
   type UnitTarget,
 } from "./github-client.ts";
-import { buildAgentEnv } from "./agent-env.ts";
+import { buildAgentEnv, providerKeyNames } from "./agent-env.ts";
 import { buildInstallCommandEnv, buildPromptShellEnv } from "./shell-env.ts";
 import { installDrainSignal, type DrainSignal } from "./drain.ts";
 import {
@@ -828,7 +828,7 @@ export function createEngine(options: EngineOptions): Engine {
       convention,
       worktreeDir,
       title,
-      buildInstallCommandEnv(env, Object.values(config.providerEnv), pipelineDeclaredEnv),
+      buildInstallCommandEnv(env, providerKeyNames(config.providerEnv), pipelineDeclaredEnv),
     );
     return verdict === null ? titleProblems(convention, title).length === 0 : verdict.ok;
   }
@@ -1184,7 +1184,7 @@ export function createEngine(options: EngineOptions): Engine {
         ...buildDefaultPromptArgs(config, titleConvention()),
         ...opts.promptArgs,
       },
-      promptShell(opts.worktreeDir, env, Object.values(config.providerEnv), pipelineDeclaredEnv),
+      promptShell(opts.worktreeDir, env, providerKeyNames(config.providerEnv), pipelineDeclaredEnv),
       opts.signal,
     );
     const agentEnv = buildAgentEnv({
@@ -1334,7 +1334,7 @@ export function createEngine(options: EngineOptions): Engine {
         config.installCommand,
         worktreeDir,
         env,
-        Object.values(config.providerEnv),
+        providerKeyNames(config.providerEnv),
         pipelineDeclaredEnv,
         scope.echo,
       );
@@ -1453,7 +1453,7 @@ export function createEngine(options: EngineOptions): Engine {
         config.installCommand,
         worktreeDir,
         env,
-        Object.values(config.providerEnv),
+        providerKeyNames(config.providerEnv),
         pipelineDeclaredEnv,
         scope.echo,
       );

@@ -20,7 +20,7 @@ top to bottom. It assumes no `vp` on the target side.
 - An API key for the agent provider you plan to use. The default is Claude
   Code (`ANTHROPIC_API_KEY`, or a subscription token: see
   [`claude-subscription-auth.md`](claude-subscription-auth.md)); Cursor takes
-  `CURSOR_API_KEY` and Codex `OPENAI_KEY`.
+  `CURSOR_API_KEY` and Codex `CODEX_API_KEY`.
 
 ## 1. Scaffold the runtime
 

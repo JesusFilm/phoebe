@@ -67,6 +67,8 @@ services:
       # `providerEnv.claude` names it (docs/claude-subscription-auth.md).
       CLAUDE_CODE_OAUTH_TOKEN: "${CLAUDE_CODE_OAUTH_TOKEN:-}"
       CURSOR_API_KEY: "${CURSOR_API_KEY:-}"
+      CODEX_API_KEY: "${CODEX_API_KEY:-}"
+      # The Codex key's name before CODEX_API_KEY. Still read when CODEX_API_KEY is unset.
       OPENAI_KEY: "${OPENAI_KEY:-}"
       # Where `boot` keeps engine checkouts. Pointed at a named volume below so
       # a restart fetches into an existing clone instead of cloning again.

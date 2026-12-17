@@ -60,7 +60,7 @@ export function isPlaceholderSlug(slug: string): boolean {
 export const PROVIDER_KEYS: Record<HarnessName, string> = {
   claude: "ANTHROPIC_API_KEY",
   cursor: "CURSOR_API_KEY",
-  codex: "OPENAI_KEY",
+  codex: "CODEX_API_KEY",
 };
 
 /**
