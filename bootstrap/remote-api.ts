@@ -12,6 +12,7 @@ import {
   type LogsBacklog,
   type LogsLineEvent,
   type ObserveResponse,
+  type WakeResponse,
   type PairResponse,
   type RemoteDescriptor,
   type RemoteDeviceType,
@@ -21,6 +22,7 @@ import {
 import { REMOTE_CONTAINER_PORT } from "../src/config-schema.ts";
 import type { SecretOutcome } from "../src/contracts/secrets.ts";
 import { parseObserveBody, type ObserveAsk } from "./observe.ts";
+import { parseWakeBody, type WakeAsk } from "./wake.ts";
 import { hashCode, normalizeCode, type PendingCodes } from "./pairing-codes.ts";
 import { bearerToken, type Sessions } from "./remote-sessions.ts";
 
@@ -66,6 +68,8 @@ export type RemoteVerbs = {
   fleetStart?: (by: string) => FleetVerbResponse;
   /** Start an observer run now (#937), or say why not. The handler `phoebe observe` reaches. */
   observe?: (ask: ObserveAsk) => ObserveResponse;
+  /** Wake pipelines now (#1133), or say why not. The handler `phoebe wake` reaches. */
+  wake?: (ask: WakeAsk) => WakeResponse;
 };
 
 /**
@@ -359,6 +363,33 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
     json(response, 200, answer);
   }
 
+  async function wake(
+    request: IncomingMessage,
+    response: ServerResponse,
+    caller: Caller,
+  ): Promise<void> {
+    const body = await readJsonBody(request);
+    if (body === "too-large") return json(response, 413, { error: "body-too-large" });
+    const ask = parseWakeBody(body);
+    if (ask === null) return json(response, 400, { error: "bad-request" });
+    let answer: WakeResponse;
+    if (deps.verbs?.wake === undefined) {
+      answer = {
+        outcome: "refused",
+        targets: [],
+        detail: "this deployment takes no wakes over the API",
+      };
+    } else {
+      try {
+        answer = deps.verbs.wake({ ...ask, source: "api" });
+      } catch (error) {
+        answer = { outcome: "refused", targets: [], detail: messageOf(error) };
+      }
+    }
+    log(`[phoebe] remote: ${caller.by} asked for a wake — ${answer.outcome}.`);
+    json(response, answer.outcome === "refused" ? 400 : 200, answer);
+  }
+
   async function configSet(
     request: IncomingMessage,
     response: ServerResponse,
@@ -574,6 +605,12 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
       const caller = gate(request, response, "operate");
       if (caller === null) return;
       return observe(request, response, caller);
+    }
+    if (path === REMOTE_ROUTES.wake) {
+      if (method !== "POST") return json(response, 405, { error: "method-not-allowed" });
+      const caller = gate(request, response, "operate");
+      if (caller === null) return;
+      return wake(request, response, caller);
     }
     if (path === REMOTE_ROUTES.fleetStop || path === REMOTE_ROUTES.fleetStart) {
       if (method !== "POST") return json(response, 405, { error: "method-not-allowed" });

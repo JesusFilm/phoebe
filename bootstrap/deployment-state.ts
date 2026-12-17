@@ -18,6 +18,7 @@ import type {
   SlotReport,
   TelemetryReport,
   TenantFacts,
+  WakeSource,
 } from "../src/contracts/deployment.ts";
 import type { DoctorSection } from "../src/contracts/doctor.ts";
 import type { FleetStop, RemoteReport } from "../src/contracts/remote-protocol.ts";
@@ -213,6 +214,11 @@ export type DeploymentState = {
    * loads every tenant's work kinds, which is far too much work for a poll.
    */
   noteSecrets: (section: Omit<SecretsSection, "updatedAt">) => void;
+  /**
+   * A wake was sent to this pipeline's child (#1133). The cell carries the
+   * latest as `lastWakeAt` and `lastWakeSource` until the bootstrapper exits.
+   */
+  noteWake: (pipelineId: string, source: WakeSource) => void;
   /** The live pipeline matrix, as of this poll. */
   notePipelines: (pipelines: readonly SupervisedPipeline[]) => void;
   /**
@@ -298,6 +304,7 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
   let collector: ConfigCollector | null = null;
   let config: { tenants: TenantEffectiveConfig[]; omitted: number } = { tenants: [], omitted: 0 };
   const unitRecords = new Map<string, UnitRecord[]>();
+  const wakes = new Map<string, { lastWakeAt: string; lastWakeSource: WakeSource }>();
   let histories: { cells: Map<string, HistorySummary>; fleet: HistorySummary } | null = null;
   const spendClock = createSpendClock();
   let spendHolds: ReadonlyMap<string, SpendHold> = new Map();
@@ -447,7 +454,11 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
     }
     const byId = <T extends { id: string }>(a: T, b: T): number =>
       a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    return { tenants: rows.sort(byId), cells: cells.sort(byId) };
+    const woken = cells.map((cell) => {
+      const wake = wakes.get(cell.id);
+      return wake === undefined ? cell : { ...cell, ...wake };
+    });
+    return { tenants: rows.sort(byId), cells: woken.sort(byId) };
   };
 
   const withHistory = (
@@ -706,6 +717,11 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
 
     noteDoctor(section) {
       doctor = section;
+      publish();
+    },
+
+    noteWake(pipelineId, source) {
+      wakes.set(pipelineId, { lastWakeAt: iso(now()), lastWakeSource: source });
       publish();
     },
 

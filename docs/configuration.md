@@ -1287,6 +1287,30 @@ config edit from the console refuses it; a change takes effect at the next
 nothing, exactly as before the field existed. The whole feature, both arms, the
 pairing walkthrough and the sessions, is [`remote.md`](remote.md).
 
+## Wake pacing (`wake`)
+
+Root-only, bootstrapper-only and boot-time. A [wake](operating.md#waking-a-pipeline-phoebe-wake)
+ends a pipeline's wait between passes. `wake` sets how the bootstrapper paces
+wakes that come from GitHub events:
+
+```ts
+wake: { debounceMs: 3_000, minIntervalMs: 5_000 },
+```
+
+| Field           | Default | Meaning                                                                                          |
+| --------------- | ------- | ------------------------------------------------------------------------------------------------ |
+| `debounceMs`    | `3000`  | A GitHub-event wake waits this long, and every such wake for the pipeline in that time joins it. |
+| `minIntervalMs` | `5000`  | The shortest gap between two GitHub-event wakes of one pipeline.                                 |
+
+Both are whole milliseconds, 0 or more. An operator's own wake (`phoebe wake`,
+`POST /api/wake`) is sent at once and ignores both. No GitHub-event receiver
+ships yet, so today the block shapes nothing; it is read now so the pacing is
+in place when one does. `pollIntervalMs` is
+unchanged either way and stays the fallback. The engine never reads the block,
+`resolveConfig` drops it, a tenant config's `wake` is never read, and a change
+takes effect at the next `phoebe stop` and `phoebe start`. A block that does
+not validate is ignored at boot, and the defaults apply.
+
 ## Settings (`PHOEBE_*`)
 
 Every setting Phoebe reads from the environment is one entry in the **settings

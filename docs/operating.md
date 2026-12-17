@@ -395,6 +395,43 @@ The verb then exits 1 with the reason. On the host it runs itself in the
 container with the same flags. `POST /api/observe` reaches the same handler
 from a paired device ([`remote.md`](remote.md)).
 
+## Waking a pipeline: `phoebe wake`
+
+A pipeline with nothing to do waits out its poll interval before it looks at
+GitHub again. That is `pollIntervalMs`, five minutes by default. `phoebe wake` ends
+that wait, so the next pass starts now:
+
+```sh
+phoebe wake
+phoebe wake --tenant acme/widget
+phoebe wake --tenant acme/widget --pipeline reviews
+```
+
+With no flags it wakes every pipeline on the deployment. `--tenant <owner/repo>`
+and `--pipeline <name>` narrow it. A wake carries no work. The woken pass reads
+GitHub the same way a timed pass does, so labelling an issue and then running
+`phoebe wake` gets it picked up in seconds. A pipeline that is mid-pass
+remembers the wake and starts its next pass straight after, and several wakes
+in that time still make one pass. The poll interval keeps running as before.
+
+The verb drops an ask under `state/wake/`, and the bootstrapper answers it
+within a second or two with one of three outcomes:
+
+- `woken`: the named pipelines were sent a wake. Any that were skipped are
+  listed with the reason.
+- `noop`: nothing was sent, because the fleet is stopped, a spend ceiling holds
+  the pipelines, or they are `disabled`. The wake leaves the stop, the ceiling
+  and the switch as they are.
+- `refused`: the tenant or pipeline named is not on this deployment. The verb
+  exits 1.
+
+`--json` prints the answer as `{ outcome, targets, detail }`, the same shape
+`POST /api/wake` returns to a paired device ([`remote.md`](remote.md)). On the
+host the verb runs itself in the container with the same flags.
+`phoebe status` shows each pipeline's last wake and where it came from: `cli`,
+`api`, `answer` or `webhook`. The deployment report carries the same as
+`lastWakeAt` and `lastWakeSource` on the pipeline's cell.
+
 ## Picking issues to benchmark: `phoebe bench select`
 
 `phoebe bench select` builds a suite of fixtures for the offline replay
@@ -1001,6 +1038,7 @@ with its value, the thing that supplied it, and whatever it beat. See
 | See who is paired, or end a session           | `phoebe sessions`; `phoebe sessions revoke <id>` or `--all`.                                                                                                                    |
 | See which units ran, failed, or cost the most | `phoebe history`, with `--outcome failed`, `--since <date>` or `--json`.                                                                                                        |
 | Run the observer now, outside its schedule    | `phoebe observe`, with `--tenant <owner/repo>` when several tenants declare it and `--lookback <period>` for this run only.                                                     |
+| Make a pipeline look at GitHub now            | `phoebe wake`, with `--tenant <owner/repo>` and `--pipeline <name>` to narrow it.                                                                                               |
 | Pick solved issues to benchmark against       | `phoebe bench select --issues 12,34`, or `--since <date> --limit <n>`, to stdout as JSON.                                                                                       |
 
 ## Running many repos in one container

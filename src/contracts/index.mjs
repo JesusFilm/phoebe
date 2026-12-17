@@ -76,6 +76,7 @@ export const REMOTE_ROUTES = {
   fleetStop: "/api/fleet/stop",
   fleetStart: "/api/fleet/start",
   observe: "/api/observe",
+  wake: "/api/wake",
 };
 
 /** The global the companion's preload exposes its bridge on — see desktop-bridge.ts. */

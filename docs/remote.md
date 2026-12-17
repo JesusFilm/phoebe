@@ -334,6 +334,7 @@ Everything is JSON. The descriptor is open; everything under `/api` takes
 | `POST /api/fleet/stop`               | `operate` | `{ outcome: "stopped" \| "unchanged" \| "refused", detail? }`                                                              |
 | `POST /api/fleet/start`              | `operate` | `{ outcome: "started" \| "unchanged" \| "refused", detail? }`                                                              |
 | `POST /api/observe`                  | `operate` | `{ outcome: "started" \| "refused", detail, tenant?, runningSince? }` for `{ tenant?, lookback? }`                         |
+| `POST /api/wake`                     | `operate` | `{ outcome: "woken" \| "noop" \| "refused", targets, detail? }` for `{ tenant?, pipeline? }`; `refused` is 400             |
 
 The pair body is `{ code, client: { label, deviceType: "desktop" | "mobile", os } }`.
 A missing, malformed, unknown, revoked or expired bearer is
@@ -347,8 +348,8 @@ Serve supplied one and `device:<label>` otherwise.
 
 `protocol` is the integer that moves only for a change an older client would
 misread. A client that finds a newer one than it knows stops and says so. A new
-route does not move it. `POST /api/observe` came later than the rest, and a
-deployment from before it answers 404.
+route does not move it. `POST /api/observe` and `POST /api/wake` came later
+than the rest, and a deployment from before either answers 404.
 
 ### The console, and what never leaves
 
