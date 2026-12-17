@@ -28,8 +28,21 @@ export type WakeRouter = {
    * paced by the `wake` block; every other source is sent at once. Never throws.
    */
   request: (ask: WakeAsk) => WakeResponse;
+  /**
+   * The pipelines with a live child, each with the tenant and pipeline names
+   * {@link WakeRouter.request} takes, the repository it works, and the kinds
+   * it schedules. A GitHub event is routed over this list.
+   */
+  running: () => RunningPipeline[];
   /** Cancel every paced wake still waiting. */
   stop: () => void;
+};
+
+/** One pipeline a wake can reach now. */
+export type RunningPipeline = WakeTarget & {
+  /** `owner/repo`, once discovery or the engine's status has said; null before. */
+  repo: string | null;
+  kinds: readonly string[];
 };
 
 type Entry = { pipeline: SupervisedPipeline; child: BrokerChild | null };
@@ -258,6 +271,22 @@ export function createWakeRouter(deps: WakeRouterDeps): WakeRouter {
             ? `woke ${names}; each starts its next pass now.`
             : `${names} will wake within ${settings.debounceMs} ms.`) + idleNote,
       };
+    },
+
+    running() {
+      const cells = new Map((deps.report()?.fleet.cells ?? []).map((cell) => [cell.id, cell]));
+      const out: RunningPipeline[] = [];
+      for (const [id, entry] of entries) {
+        if (entry.child === null) continue;
+        const cell = cells.get(id);
+        out.push({
+          tenant: tenantOf(cell, entry),
+          pipeline: entry.pipeline.pipeline.name,
+          repo: entry.pipeline.tenant.slug ?? cell?.tenant.slug ?? cell?.snapshot?.tenant ?? null,
+          kinds: entry.pipeline.pipeline.kinds,
+        });
+      }
+      return out;
     },
 
     stop() {

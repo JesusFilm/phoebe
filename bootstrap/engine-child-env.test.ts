@@ -59,6 +59,18 @@ describe("buildEngineChildEnv", () => {
     expect(Object.keys(env).filter((key) => key.startsWith("OTEL_"))).toEqual([]);
   });
 
+  test("never hands a child the webhook relay's URL or secret (#1135)", () => {
+    const env = buildEngineChildEnv({
+      base: {
+        ...base,
+        PHOEBE_WEBHOOK_RELAY_URL: "https://relay.example.com/stream/abc",
+        PHOEBE_WEBHOOK_SECRET: "relay-secret",
+      },
+      tenantEnv: {},
+    });
+    expect(Object.keys(env).filter((key) => key.startsWith("PHOEBE_WEBHOOK_"))).toEqual([]);
+  });
+
   test("hands the child the deployment's name (#686)", () => {
     const env = buildEngineChildEnv({
       base: { ...base, PHOEBE_DEPLOYMENT_NAME: "phoebe" },

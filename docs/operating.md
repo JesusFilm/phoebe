@@ -432,6 +432,10 @@ host the verb runs itself in the container with the same flags.
 `api`, `answer` or `webhook`. The deployment report carries the same as
 `lastWakeAt` and `lastWakeSource` on the pipeline's cell.
 
+A `webhook` wake comes from a GitHub event. With a `wake.githubRelay` block the
+bootstrapper dials an outbound relay and wakes the pipelines an event concerns
+([`remote.md`](remote.md#github-webhooks-through-an-outbound-relay)).
+
 ## Picking issues to benchmark: `phoebe bench select`
 
 `phoebe bench select` builds a suite of fixtures for the offline replay

@@ -336,6 +336,41 @@ describe("a webhook wake", () => {
   });
 });
 
+describe("running", () => {
+  test("lists the pipelines with a live child, with the repo each works and its kinds", () => {
+    const { router, children, state } = harness([
+      { pipeline: widgetWork },
+      { pipeline: gadgetWork },
+    ]);
+    expect(router.running()).toEqual([
+      { tenant: "acme/widget", pipeline: "work", repo: "acme/widget", kinds: ["issues"] },
+      { tenant: "acme/gadget", pipeline: "work", repo: "acme/gadget", kinds: ["issues"] },
+    ]);
+    children.get(gadgetWork.id)!.emit("exit");
+    state.report = false;
+    expect(router.running().map((target) => target.tenant)).toEqual(["acme/widget"]);
+  });
+
+  test("a solo pipeline takes its repo from the engine's status once it has one", () => {
+    const solo = pipelineOf(null, "work");
+    const report = reportOf([{ pipeline: solo }]);
+    let snapshot = false;
+    const router = createWakeRouter({
+      stopped: () => null,
+      report: () => {
+        report.fleet.cells[0]!.snapshot = snapshot ? ({ tenant: "acme/solo" } as never) : null;
+        return report;
+      },
+    });
+    router.attach(solo, new FakeChild());
+    expect(router.running()[0]!.repo).toBeNull();
+    snapshot = true;
+    expect(router.running()).toEqual([
+      { tenant: "acme/solo", pipeline: "work", repo: "acme/solo", kinds: ["issues"] },
+    ]);
+  });
+});
+
 describe("parseWakeBody", () => {
   test("takes an object with optional string tenant and pipeline, and nothing else", () => {
     expect(parseWakeBody({})).toEqual({ tenant: null, pipeline: null });
