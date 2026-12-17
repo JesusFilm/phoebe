@@ -31,7 +31,7 @@ import { renderBenchReport } from "./bench-report.ts";
 import { resolveConfig, type PhoebeConfig } from "./config-schema.ts";
 import type { BenchConfig, BenchRunConfig, BenchSuite, BenchTrial } from "./contracts/bench.ts";
 import type { BenchReport } from "./contracts/bench-report.ts";
-import type { SpawnAgent } from "./providers/run-agent.ts";
+import type { SpawnAgent } from "./providers/types.ts";
 
 const IDENTITY = [
   "-c",

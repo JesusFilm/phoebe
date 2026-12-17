@@ -82,7 +82,7 @@ import { READONLY_WORKTREES_SEGMENT } from "./paths.ts";
 import { sweepScope, type SweepScope } from "./sweep-scope.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 import { resolveIssueCoAuthorTrailer } from "./co-author.ts";
-import { runAgent, type SpawnAgent } from "./providers/run-agent.ts";
+import { runAgent } from "./providers/run-agent.ts";
 import { costBasisFor } from "./providers/usage.ts";
 import {
   abandonedRecord,
@@ -97,7 +97,7 @@ import {
 } from "./unit-record.ts";
 import type { UnitRecord, UnitRecordOutcome } from "./contracts/unit-record.ts";
 import { moduleDirOf } from "./package-resource.ts";
-import type { Provider } from "./providers/types.ts";
+import type { Provider, SpawnAgent } from "./providers/types.ts";
 import {
   assertPromptFilesExist,
   buildDefaultPromptArgs,
