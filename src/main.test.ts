@@ -72,7 +72,7 @@ import type {
   WorkUnitGitHubTarget,
 } from "./work-kinds/definition.ts";
 import { buildRegistry, type LoadedCustomKind } from "./work-kinds/registry.ts";
-import type { AgentChild, SpawnAgent } from "./providers/run-agent.ts";
+import type { AgentChild, SpawnAgent } from "./providers/types.ts";
 import {
   abandonedRecord,
   promptShaOf,

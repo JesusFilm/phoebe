@@ -1,5 +1,6 @@
-import type { AgentCommand, AgentEvent, Provider } from "./types.ts";
+import type { AgentEvent, Provider } from "./types.ts";
 import type { ProviderName } from "../config-schema.ts";
+import { cliProvider, type CliCommandRequest, type CliDriver } from "./cli-runner.ts";
 import { meterClaudeUsage, meterCodexUsage, meterCursorUsage } from "./usage.ts";
 
 const TOOL_ARG_FIELDS: Record<string, string> = {
@@ -13,6 +14,13 @@ const parseClaudeStreamLine = (line: string): AgentEvent[] => {
   if (!line.startsWith("{")) return [];
   try {
     const obj = JSON.parse(line) as Record<string, unknown>;
+    if (
+      obj["type"] === "system" &&
+      obj["subtype"] === "init" &&
+      typeof obj["session_id"] === "string"
+    ) {
+      return [{ type: "session", sessionId: obj["session_id"] }];
+    }
     const message = obj["message"] as { content?: unknown } | undefined;
     if (obj["type"] === "assistant" && Array.isArray(message?.content)) {
       const events: AgentEvent[] = [];
@@ -109,6 +117,9 @@ const parseCodexStreamLine = (line: string): AgentEvent[] => {
   if (!line.startsWith("{")) return [];
   try {
     const obj = JSON.parse(line) as Record<string, unknown>;
+    if (obj["type"] === "thread.started" && typeof obj["thread_id"] === "string") {
+      return [{ type: "session", sessionId: obj["thread_id"] }];
+    }
     const item = obj["item"] as { type?: string; text?: unknown; command?: unknown } | undefined;
     if (
       obj["type"] === "item.completed" &&
@@ -137,9 +148,8 @@ const parseCodexStreamLine = (line: string): AgentEvent[] => {
 
 const CURSOR_PROMPT_MAX_BYTES = 120 * 1024;
 
-const cursor: Provider = {
-  name: "cursor",
-  buildCommand({ prompt, model }): AgentCommand {
+const cursorDriver: CliDriver = {
+  buildCommand({ prompt, model }) {
     const bytes = Buffer.byteLength(prompt, "utf8");
     if (bytes > CURSOR_PROMPT_MAX_BYTES) {
       throw new Error(
@@ -160,43 +170,89 @@ const cursor: Provider = {
     };
   },
   parseStreamLine: parseCursorStreamLine,
-  meterUsage: meterCursorUsage,
 };
 
-const claude: Provider = {
-  name: "claude",
-  buildCommand({ prompt, model, effort }): AgentCommand {
-    return {
-      argv: [
-        "claude",
-        "--print",
-        "--verbose",
-        "--dangerously-skip-permissions",
-        "--output-format",
-        "stream-json",
-        "--model",
-        model,
-        ...(effort === undefined ? [] : ["--effort", effort]),
-        "-p",
-        "-",
-      ],
-      stdin: prompt,
-    };
-  },
+const claudeArgv = ({ model, effort }: CliCommandRequest, session: readonly string[]): string[] => [
+  "claude",
+  "--print",
+  "--verbose",
+  "--dangerously-skip-permissions",
+  "--output-format",
+  "stream-json",
+  "--model",
+  model,
+  ...(effort === undefined ? [] : ["--effort", effort]),
+  ...session,
+  "-p",
+  "-",
+];
+
+const claudeDriver: CliDriver = {
+  buildCommand: (request) => ({ argv: claudeArgv(request, []), stdin: request.prompt }),
+  buildResumeCommand: (request) => ({
+    argv: claudeArgv(request, ["--resume", request.sessionId]),
+    stdin: request.prompt,
+  }),
   parseStreamLine: parseClaudeStreamLine,
-  meterUsage: meterClaudeUsage,
 };
 
-const codex: Provider = {
-  name: "codex",
-  buildCommand({ prompt, model }): AgentCommand {
-    return {
-      argv: ["codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "-m", model],
-      stdin: prompt,
-    };
-  },
+const codexArgv = ({ model }: CliCommandRequest): string[] => [
+  "codex",
+  "exec",
+  "--json",
+  "--dangerously-bypass-approvals-and-sandbox",
+  "-m",
+  model,
+];
+
+const codexDriver: CliDriver = {
+  buildCommand: (request) => ({ argv: codexArgv(request), stdin: request.prompt }),
+  buildResumeCommand: (request) => ({
+    argv: [...codexArgv(request), "--cd", request.cwd, "resume", request.sessionId, "-"],
+    stdin: request.prompt,
+  }),
   parseStreamLine: parseCodexStreamLine,
-  meterUsage: meterCodexUsage,
 };
 
-export const PROVIDERS: Record<ProviderName, Provider> = { cursor, claude, codex };
+/** The CLI invocation and stream parsing behind each built-in provider. */
+export const CLI_DRIVERS: Record<ProviderName, CliDriver> = {
+  cursor: cursorDriver,
+  claude: claudeDriver,
+  codex: codexDriver,
+};
+
+export const PROVIDERS: Record<ProviderName, Provider> = {
+  cursor: cliProvider({
+    name: "cursor",
+    capabilities: {
+      mcpInjection: "temp-home",
+      sessionResume: false,
+      credentialProxy: false,
+      effortFlag: false,
+    },
+    driver: cursorDriver,
+    meterUsage: meterCursorUsage,
+  }),
+  claude: cliProvider({
+    name: "claude",
+    capabilities: {
+      mcpInjection: "strict",
+      sessionResume: true,
+      credentialProxy: true,
+      effortFlag: true,
+    },
+    driver: claudeDriver,
+    meterUsage: meterClaudeUsage,
+  }),
+  codex: cliProvider({
+    name: "codex",
+    capabilities: {
+      mcpInjection: "strict",
+      sessionResume: true,
+      credentialProxy: true,
+      effortFlag: false,
+    },
+    driver: codexDriver,
+    meterUsage: meterCodexUsage,
+  }),
+};

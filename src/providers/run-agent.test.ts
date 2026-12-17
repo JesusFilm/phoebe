@@ -1,6 +1,9 @@
-import { describe, expect, test } from "vite-plus/test";
-import { runAgent, type AgentChild, type SpawnAgent } from "./run-agent.ts";
+import { describe, expect, test, vi } from "vite-plus/test";
+import { AGENT_KILL_GRACE_MS, cliProvider } from "./cli-runner.ts";
+import { runAgent } from "./run-agent.ts";
+import type { AgentChild, AgentRunRequest, Provider, SpawnAgent } from "./types.ts";
 import { PROVIDERS } from "./providers.ts";
+import { meterClaudeUsage } from "./usage.ts";
 
 type Listener = (...args: never[]) => void;
 
@@ -11,6 +14,7 @@ function makeFakeChild(): {
   emitStdout: (data: string) => void;
   emitStderr: (data: string) => void;
   close: (code: number | null) => void;
+  signals: NodeJS.Signals[];
 } {
   const listeners = new Map<string, Listener[]>();
   const on = (key: string, listener: Listener): void => {
@@ -22,6 +26,7 @@ function makeFakeChild(): {
     }
   };
   const written: string[] = [];
+  const signals: NodeJS.Signals[] = [];
   let stdinEnded = false;
   const child: AgentChild = {
     stdout: { on: (event, l) => on(`stdout:${event}`, l as Listener) },
@@ -33,6 +38,10 @@ function makeFakeChild(): {
       },
     },
     on: (event: string, l: Listener) => on(`child:${event}`, l),
+    kill: (signal) => {
+      signals.push(signal ?? "SIGTERM");
+      return true;
+    },
   };
   return {
     child,
@@ -41,6 +50,7 @@ function makeFakeChild(): {
     emitStdout: (data) => emit("stdout:data", Buffer.from(data)),
     emitStderr: (data) => emit("stderr:data", Buffer.from(data)),
     close: (code) => emit("child:close", code),
+    signals,
   };
 }
 
@@ -77,7 +87,7 @@ describe("runAgent", () => {
     expect(spawned!.env).toEqual({ PATH: "/bin", CI: "true" });
     expect(fake.written.join("")).toBe("the prompt");
     expect(fake.ended()).toBe(true);
-    expect(result).toEqual({ exitCode: 0, resultText: "finished" });
+    expect(result).toEqual({ exitCode: 0, resultText: "finished", sessionId: null });
   });
 
   test("keeps the last result across chunk-split lines and maps failure exit codes", async () => {
@@ -102,7 +112,7 @@ describe("runAgent", () => {
       log: () => {},
     });
 
-    expect(result).toEqual({ exitCode: 3, resultText: "partial answer" });
+    expect(result).toEqual({ exitCode: 3, resultText: "partial answer", sessionId: null });
   });
 
   test("with a tenant and no unit, the line is the pipeline bracket then the provider", async () => {
@@ -284,5 +294,240 @@ describe("runAgent", () => {
       log: () => {},
     });
     expect(result.exitCode).toBe(1);
+  });
+});
+
+type Spawned = { file: string; args: readonly string[]; env: Record<string, string> };
+
+function spawnReplying(lines: readonly object[], fake = makeFakeChild()) {
+  const spawned: Spawned[] = [];
+  const spawn: SpawnAgent = (file, args, opts) => {
+    spawned.push({ file, args, env: opts.env });
+    queueMicrotask(() => {
+      for (const line of lines) fake.emitStdout(`${JSON.stringify(line)}\n`);
+      fake.close(0);
+    });
+    return fake.child;
+  };
+  return { spawn, spawned, fake };
+}
+
+function recordingProvider(overrides: Partial<Provider["capabilities"]>): {
+  provider: Provider;
+  requests: AgentRunRequest[];
+} {
+  const requests: AgentRunRequest[] = [];
+  const provider: Provider = {
+    name: "claude",
+    capabilities: {
+      mcpInjection: "strict",
+      sessionResume: false,
+      credentialProxy: false,
+      effortFlag: false,
+      ...overrides,
+    },
+    startRun: (request) => {
+      requests.push(request);
+      return { done: Promise.resolve({ exitCode: 0, resultText: "", sessionId: null }), stop() {} };
+    },
+    meterUsage: meterClaudeUsage,
+  };
+  return { provider, requests };
+}
+
+const base = { model: "m", prompt: "p", cwd: "/w", env: {}, log: () => {} };
+
+describe("runAgent sessions", () => {
+  test("reports the session id Claude announces on its init line", async () => {
+    const { spawn } = spawnReplying([
+      { type: "system", subtype: "init", session_id: "sess-1" },
+      { type: "result", result: "ok" },
+    ]);
+    const events: unknown[] = [];
+    const result = await runAgent({
+      ...base,
+      provider: PROVIDERS.claude,
+      spawn,
+      onEvent: (event) => events.push(event),
+    });
+    expect(result).toEqual({ exitCode: 0, resultText: "ok", sessionId: "sess-1" });
+    expect(events).toContainEqual({ type: "session", sessionId: "sess-1" });
+  });
+
+  test("reports the thread id Codex announces as the session id", async () => {
+    const { spawn } = spawnReplying([{ type: "thread.started", thread_id: "thread-9" }]);
+    const result = await runAgent({ ...base, provider: PROVIDERS.codex, spawn });
+    expect(result.sessionId).toBe("thread-9");
+  });
+
+  test("a resumed Claude run passes --resume and the answer on stdin", async () => {
+    const { spawn, spawned, fake } = spawnReplying([]);
+    await runAgent({
+      ...base,
+      provider: PROVIDERS.claude,
+      prompt: "the answer",
+      resumeSessionId: "sess-1",
+      spawn,
+    });
+    const args = spawned[0]!.args;
+    expect(args[args.indexOf("--resume") + 1]).toBe("sess-1");
+    expect(args.slice(-2)).toEqual(["-p", "-"]);
+    expect(fake.written.join("")).toBe("the answer");
+  });
+
+  test("a resumed Codex run resumes the thread in the run's worktree", async () => {
+    const { spawn, spawned, fake } = spawnReplying([]);
+    await runAgent({
+      ...base,
+      provider: PROVIDERS.codex,
+      cwd: "/work/tree",
+      prompt: "the answer",
+      resumeSessionId: "thread-9",
+      spawn,
+    });
+    expect(spawned[0]!.args.slice(-5)).toEqual(["--cd", "/work/tree", "resume", "thread-9", "-"]);
+    expect(fake.written.join("")).toBe("the answer");
+  });
+
+  test("refuses to resume on a provider without sessionResume", async () => {
+    const { spawn, spawned } = spawnReplying([]);
+    await expect(
+      runAgent({ ...base, provider: PROVIDERS.cursor, resumeSessionId: "chat-1", spawn }),
+    ).rejects.toThrow(/cannot resume/);
+    expect(spawned).toEqual([]);
+  });
+});
+
+describe("runAgent capability gating", () => {
+  test("hands effort only to a provider whose effortFlag is set", async () => {
+    const without = recordingProvider({ effortFlag: false });
+    await runAgent({ ...base, provider: without.provider, effort: "high" });
+    expect(without.requests[0]!.effort).toBeUndefined();
+
+    const withFlag = recordingProvider({ effortFlag: true });
+    await runAgent({ ...base, provider: withFlag.provider, effort: "high" });
+    expect(withFlag.requests[0]!.effort).toBe("high");
+  });
+
+  test("refuses MCP servers on a provider whose mcpInjection is none", async () => {
+    const { provider, requests } = recordingProvider({ mcpInjection: "none" });
+    await expect(
+      runAgent({
+        ...base,
+        provider,
+        mcpServers: [{ name: "phoebe", transport: "http", url: "http://127.0.0.1:1/mcp" }],
+      }),
+    ).rejects.toThrow(/cannot take MCP servers/);
+    expect(requests).toEqual([]);
+  });
+
+  test("hands MCP servers through to the runner", async () => {
+    const { provider, requests } = recordingProvider({ mcpInjection: "acp" });
+    const mcpServers = [
+      { name: "phoebe", transport: "http", url: "http://127.0.0.1:1/mcp" },
+    ] as const;
+    await runAgent({ ...base, provider, mcpServers });
+    expect(requests[0]!.mcpServers).toEqual(mcpServers);
+  });
+});
+
+describe("CLI runner lifecycle", () => {
+  test("stop sends SIGTERM, then SIGKILL once the grace runs out", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFakeChild();
+      const run = PROVIDERS.claude.startRun({
+        prompt: "p",
+        model: "m",
+        cwd: "/w",
+        env: {},
+        spawn: () => fake.child,
+      });
+      run.stop();
+      run.stop();
+      expect(fake.signals).toEqual(["SIGTERM"]);
+      vi.advanceTimersByTime(AGENT_KILL_GRACE_MS);
+      expect(fake.signals).toEqual(["SIGTERM", "SIGKILL"]);
+      fake.close(null);
+      expect((await run.done).exitCode).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a child that exits within the grace is not killed again", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFakeChild();
+      const run = PROVIDERS.codex.startRun({
+        prompt: "p",
+        model: "m",
+        cwd: "/w",
+        env: {},
+        spawn: () => fake.child,
+      });
+      run.stop();
+      fake.close(143);
+      vi.advanceTimersByTime(AGENT_KILL_GRACE_MS);
+      expect(fake.signals).toEqual(["SIGTERM"]);
+      run.stop();
+      expect(fake.signals).toEqual(["SIGTERM"]);
+      expect(await run.done).toEqual({ exitCode: 143, resultText: "", sessionId: null });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("an aborted signal stops the run", async () => {
+    const fake = makeFakeChild();
+    const controller = new AbortController();
+    const run = PROVIDERS.claude.startRun({
+      prompt: "p",
+      model: "m",
+      cwd: "/w",
+      env: {},
+      signal: controller.signal,
+      spawn: () => fake.child,
+    });
+    controller.abort();
+    expect(fake.signals).toEqual(["SIGTERM"]);
+    fake.close(null);
+    await run.done;
+  });
+
+  test("the CLI runner refuses MCP servers rather than drop them", () => {
+    for (const provider of Object.values(PROVIDERS)) {
+      const spawned: string[] = [];
+      expect(() =>
+        provider.startRun({
+          prompt: "p",
+          model: "m",
+          cwd: "/w",
+          env: {},
+          mcpServers: [{ name: "phoebe", transport: "http", url: "http://127.0.0.1:1/mcp" }],
+          spawn: (file) => {
+            spawned.push(file);
+            return makeFakeChild().child;
+          },
+        }),
+      ).toThrow(/does not inject MCP servers/);
+      expect(spawned).toEqual([]);
+    }
+  });
+
+  test("a provider must declare sessionResume exactly when its driver can resume", () => {
+    expect(() =>
+      cliProvider({
+        name: "cursor",
+        capabilities: {
+          mcpInjection: "temp-home",
+          sessionResume: true,
+          credentialProxy: false,
+          effortFlag: false,
+        },
+        driver: { buildCommand: () => ({ argv: ["agent"] }), parseStreamLine: () => [] },
+        meterUsage: meterClaudeUsage,
+      }),
+    ).toThrow(/sessionResume/);
   });
 });
