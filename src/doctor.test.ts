@@ -413,6 +413,15 @@ describe("promptDriftCheck", () => {
     expect(check.detail).toMatch(/blocker-recording rule/);
   });
 
+  test("override that calls mark_blocked_by — ok", () => {
+    const check = promptDriftCheck({
+      issuePromptPath: "vendor/issues.md",
+      defaultIssuePromptPath: "prompts/issues-prompt.md",
+      promptContent: "If another issue blocks this one, call `mark_blocked_by`.",
+    });
+    expect(check.state).toBe("ok");
+  });
+
   test("override with 'Blocked By' (mixed case) — ok", () => {
     const check = promptDriftCheck({
       issuePromptPath: "vendor/issues.md",
@@ -431,6 +440,7 @@ describe("promptDriftCheck", () => {
     expect(check.state).toBe("warn");
     expect(check.detail).toMatch(/no blocker-recording rule/);
     expect(check.detail).toMatch(/quarantine/);
+    expect(check.detail).toMatch(/mark_blocked_by/);
     expect(check.detail).toMatch(/Blocked by #N/);
     expect(check.detail).toMatch(/prompts\/issues-prompt\.md/);
   });

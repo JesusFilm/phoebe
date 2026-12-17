@@ -73,6 +73,15 @@ export type UnitToolDefinition = {
   handler(args: Record<string, unknown>, ctx: UnitToolContext): string | Promise<string>;
 };
 
+/**
+ * Thrown by a handler that turns a call away on a guardrail rather than
+ * failing at it. The server logs it as a refusal, and the agent reads the
+ * message as the reason.
+ */
+export class UnitToolRefusal extends Error {
+  override readonly name = "UnitToolRefusal";
+}
+
 /** A built-in tool may also cut its text from the head, keeping the tail, as a log wants. */
 export type ServedUnitTool = UnitToolDefinition & { readonly truncate?: "head" | "tail" };
 

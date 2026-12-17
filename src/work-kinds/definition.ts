@@ -3,6 +3,7 @@ import type { PhoebeConfig } from "../config-schema.ts";
 import type { Feature } from "../feature-branch.ts";
 import type { CycleGitHubClient, GitHubClient } from "../github-client.ts";
 import type { ManualRun } from "../manual-run.ts";
+import type { UnitToolOutcome } from "../mcp/shared-tools.ts";
 import type { UnitToolDefinition } from "../mcp/unit-tool.ts";
 import type { BlockerPrState, Issue } from "../orchestrator.ts";
 import type { TitleConvention } from "../pr-title.ts";
@@ -279,6 +280,11 @@ export type AgentWorkflowOutcome = {
   originShaAfter: Sha;
   localCommitCount: number;
   push: () => void;
+  /**
+   * What the unit's tools reported so far, `finish_review` among them. A
+   * typed field here wins over the legacy marker or heading it replaces.
+   */
+  unitTools: Readonly<UnitToolOutcome>;
 };
 
 /**
@@ -333,7 +339,10 @@ export type AgentHelpers = {
   /**
    * The issue-producer skeleton: branch off the resolved base, run the prompt,
    * and — only when the agent left commits — credit the issue author, push,
-   * and open (or follow up on) a PR, stacking it natively when blocked.
+   * and open (or follow up on) a PR, stacking it natively when blocked. When
+   * the agent called `set_pr_description`, the PR takes its title and body,
+   * an already open PR is rewritten to them, and a PR the engine opens is
+   * linked from the issue.
    * When `featureIssueNumber` is set the PR targets the feature branch instead
    * of the default branch. `prBodyTrailer` ends the body of a PR the engine
    * opens, after everything else it writes.
@@ -466,7 +475,8 @@ export type WorkKindDefinition<G = unknown, U extends WorkUnitShape = WorkUnitSh
   /**
    * Unit tools every agent run of this kind gets, served by the engine's MCP
    * server beside the shared ones (`get_unit`, `get_thread`, `list_checks`,
-   * `get_check_log`, `mark_blocked`) and bound to the running unit. Plain
+   * `get_check_log`, `mark_blocked`) and, under a built-in kind's name, that
+   * kind's write tools, all bound to the running unit. Plain
    * JSON Schema in, text out: a handler runs in the engine, so it can use a
    * `requiredEnv` token the agent never sees. A provider whose
    * `mcpInjection` is `none` runs without them.

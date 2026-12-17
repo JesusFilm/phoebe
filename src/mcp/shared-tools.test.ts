@@ -3,6 +3,10 @@ import { emptyUnitToolOutcome, sharedUnitTools } from "./shared-tools.ts";
 import { createUnitToolGitHub, type AsyncGh, type UnitToolGitHub } from "./unit-github.ts";
 import type { UnitToolContext, UnitToolTarget } from "./unit-tool.ts";
 
+const unused = (): never => {
+  throw new Error("not in this test");
+};
+
 function fakeGitHub(overrides: Partial<UnitToolGitHub> = {}) {
   const posted: Array<{ number: number; body: string }> = [];
   const github: UnitToolGitHub = {
@@ -36,6 +40,16 @@ function fakeGitHub(overrides: Partial<UnitToolGitHub> = {}) {
     postComment: async (number, body) => {
       posted.push({ number, body });
     },
+    editIssueBody: unused,
+    closeIssue: unused,
+    createIssue: unused,
+    addLabels: unused,
+    retitlePull: unused,
+    reviewThreads: unused,
+    replyToReviewThread: unused,
+    resolveReviewThread: unused,
+    checkJob: unused,
+    rerunFailedJobs: unused,
     ...overrides,
   };
   return { github, posted };
@@ -219,5 +233,79 @@ describe("createUnitToolGitHub", () => {
       args: ["api", "--method", "POST", "repos/acme/widgets/issues/7/comments", "--input", "-"],
       input: '{"body":"hello"}',
     });
+  });
+
+  test("the kind tools' writes go to the tenant's repository with JSON bodies on stdin", async () => {
+    const { gh, calls } = recordingGh((args) => {
+      if (args.includes("repos/acme/widgets/issues") && args.includes("POST")) {
+        return '{"number":100,"html_url":"https://github.com/acme/widgets/issues/100"}';
+      }
+      if (args[1] === "repos/acme/widgets/actions/jobs/11") {
+        return '{"run_id":110,"head_sha":"abc"}';
+      }
+      if (args.includes("--paginate")) {
+        return '{"id":"T1","isResolved":false,"isOutdated":true,"path":"a.ts","line":null,"originalLine":4,"comments":[]}\n';
+      }
+      return "{}";
+    });
+    const client = createUnitToolGitHub("acme/widgets", gh);
+    await client.editIssueBody(7, "new body", signal);
+    await client.closeIssue(7, signal);
+    expect(await client.createIssue({ title: "t", body: "b" }, signal)).toEqual({
+      number: 100,
+      url: "https://github.com/acme/widgets/issues/100",
+    });
+    await client.addLabels(9, ["skip-changeset"], signal);
+    await client.retitlePull(9, "fix: x", signal);
+    expect(await client.checkJob(11, signal)).toEqual({ runId: 110, headSha: "abc" });
+    await client.rerunFailedJobs(110, signal);
+    expect(await client.reviewThreads(9, signal)).toEqual([
+      {
+        id: "T1",
+        isResolved: false,
+        isOutdated: true,
+        path: "a.ts",
+        line: null,
+        originalLine: 4,
+        comments: [],
+      },
+    ]);
+    await client.replyToReviewThread("T1", "reply", signal);
+    await client.resolveReviewThread("T1", signal);
+
+    expect(calls.slice(0, 5)).toEqual([
+      {
+        args: ["api", "--method", "PATCH", "repos/acme/widgets/issues/7", "--input", "-"],
+        input: '{"body":"new body"}',
+      },
+      {
+        args: ["api", "--method", "PATCH", "repos/acme/widgets/issues/7", "--input", "-"],
+        input: '{"state":"closed","state_reason":"completed"}',
+      },
+      {
+        args: ["api", "--method", "POST", "repos/acme/widgets/issues", "--input", "-"],
+        input: '{"title":"t","body":"b"}',
+      },
+      {
+        args: ["api", "--method", "POST", "repos/acme/widgets/issues/9/labels", "--input", "-"],
+        input: '{"labels":["skip-changeset"]}',
+      },
+      {
+        args: ["api", "--method", "PATCH", "repos/acme/widgets/pulls/9", "--input", "-"],
+        input: '{"title":"fix: x"}',
+      },
+    ]);
+    expect(calls[6]!.args).toEqual([
+      "api",
+      "--method",
+      "POST",
+      "repos/acme/widgets/actions/runs/110/rerun-failed-jobs",
+    ]);
+    const threads = calls[7]!.args;
+    expect(threads.slice(0, 3)).toEqual(["api", "graphql", "--paginate"]);
+    expect(threads).toEqual(expect.arrayContaining(["owner=acme", "name=widgets", "pr=9"]));
+    expect(threads.find((arg) => arg.startsWith("query="))).toContain("$endCursor");
+    expect(calls[8]!.args).toEqual(expect.arrayContaining(["threadId=T1", "body=reply"]));
+    expect(calls[9]!.args.find((arg) => arg.startsWith("query="))).toContain("resolveReviewThread");
   });
 });

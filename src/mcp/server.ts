@@ -6,6 +6,7 @@ import {
   checkToolArguments,
   redactToolArguments,
   UNIT_TOOL_WRITE_TIMEOUT_MS,
+  UnitToolRefusal,
   type ServedUnitTool,
   type UnitToolContext,
 } from "./unit-tool.ts";
@@ -176,8 +177,9 @@ async function callTool(session: Session, params: unknown): Promise<ToolResult |
       SECRET_TEXT_RE,
       "[redacted]",
     );
-    log(`[mcp] ${tool.name} failed: ${message}`);
-    return textResult(capToolText(`${tool.name} failed: ${message}`), true);
+    const verdict = error instanceof UnitToolRefusal ? "refused" : "failed";
+    log(`[mcp] ${tool.name} ${verdict}: ${message}`);
+    return textResult(capToolText(`${tool.name} ${verdict}: ${message}`), true);
   }
 }
 

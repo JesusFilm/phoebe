@@ -124,7 +124,7 @@ export function reviewsKind(config: PhoebeConfig): AnyWorkKindDefinition {
           PR_NUMBER: String(pr.prNumber),
           PR_BRANCH: pr.headRefName,
         },
-        onResult: ({ originShaBefore, originShaAfter, localCommitCount, push }) => {
+        onResult: ({ originShaBefore, originShaAfter, localCommitCount, push, unitTools }) => {
           if (localCommitCount > 0) {
             push();
             ctx.log(`Review feedback handled for PR #${pr.prNumber} — pushed.`);
@@ -132,7 +132,10 @@ export function reviewsKind(config: PhoebeConfig): AnyWorkKindDefinition {
             ctx.log(`Review feedback handled for PR #${pr.prNumber} — already pushed by agent.`);
           }
 
-          const reported = newReviewSummaryOutcome(ctx, unit, runStartedAt);
+          const reported =
+            unitTools.review === null
+              ? newReviewSummaryOutcome(ctx, unit, runStartedAt)
+              : { summary: unitTools.review.handled, failure: !unitTools.review.handled };
           const pushed = localCommitCount > 0 || originShaAfter !== originShaBefore;
           const latestActivityAt = newestReviewThreadCommentCreatedAt(pr.threads);
 

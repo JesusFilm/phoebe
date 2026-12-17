@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import { asPrNumber, asSha } from "../branded.ts";
 import { resolveConfig, type PhoebeConfig } from "../config-schema.ts";
+import { emptyUnitToolOutcome } from "../mcp/shared-tools.ts";
 import { issueBranch } from "../orchestrator.ts";
 import { checksKind } from "./checks.ts";
 import { conflictsKind } from "./conflicts.ts";
@@ -67,6 +68,7 @@ function pushFailingCtx(kind: string): { ctx: WorkKindRunCtx; comments: string[]
           push: () => {
             throw new Error(PUSH_ERROR);
           },
+          unitTools: emptyUnitToolOutcome(),
         });
       },
       issueWorkflow: () => Promise.resolve(),
