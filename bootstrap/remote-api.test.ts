@@ -6,6 +6,7 @@ import type { DeploymentReport } from "../src/contracts/deployment.ts";
 import type { HistoryPage, HistoryQuery } from "../src/contracts/history.ts";
 import { parseHistoryQuery, queryHistory, type HistorySource } from "../src/history.ts";
 import type { ObserveAsk } from "./observe.ts";
+import type { WakeAsk } from "./wake.ts";
 import { CODE_LIFETIME_MS, createPendingCodes, hashCode } from "./pairing-codes.ts";
 import {
   byOf,
@@ -699,7 +700,13 @@ describe("the operate handlers", () => {
   test("a read session gets 403 on every operate route", async () => {
     const h = await harness();
     const token = await paired(h, ["read"]);
-    for (const path of ["/api/config-set", "/api/doctor-run", "/api/secrets", "/api/observe"]) {
+    for (const path of [
+      "/api/config-set",
+      "/api/doctor-run",
+      "/api/secrets",
+      "/api/observe",
+      "/api/wake",
+    ]) {
       const response = await fetch(`${h.url}${path}`, {
         method: "POST",
         headers: auth(token),
@@ -1054,6 +1061,100 @@ describe("POST /api/observe (#937)", () => {
     expect(await response.json()).toEqual({
       outcome: "refused",
       detail: "this deployment takes no observer runs over the API",
+    });
+  });
+});
+
+describe("POST /api/wake (#1133)", () => {
+  test("needs operate, and answers woken, noop and refused with 200, 200 and 400", async () => {
+    const asked: WakeAsk[] = [];
+    const h = await harness({
+      verbs: {
+        wake: (ask) => {
+          asked.push(ask);
+          if (ask.tenant === "acme/nope") {
+            return { outcome: "refused", targets: [], detail: "acme/nope is not a tenant here." };
+          }
+          if (ask.pipeline === "held") {
+            return {
+              outcome: "noop",
+              targets: [{ tenant: "acme/widget", pipeline: "held" }],
+              detail: "nothing was woken: acme/widget:held is disabled.",
+            };
+          }
+          return {
+            outcome: "woken",
+            targets: [{ tenant: "acme/widget", pipeline: "work" }],
+            detail: "woke acme/widget:work; each starts its next pass now.",
+          };
+        },
+      },
+    });
+    const reader = await paired(h, ["read"], "reader");
+    const denied = await fetch(`${h.url}/api/wake`, { method: "POST", headers: auth(reader) });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "forbidden", needs: "operate" });
+    expect(asked).toEqual([]);
+
+    const operator = await paired(h, ["read", "operate"], "operator");
+    const post = (body?: unknown) =>
+      fetch(`${h.url}/api/wake`, {
+        method: "POST",
+        headers: { ...auth(operator), "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+
+    const woken = await post();
+    expect(woken.status).toBe(200);
+    expect(await woken.json()).toEqual({
+      outcome: "woken",
+      targets: [{ tenant: "acme/widget", pipeline: "work" }],
+      detail: "woke acme/widget:work; each starts its next pass now.",
+    });
+    const noop = await post({ tenant: "acme/widget", pipeline: "held" });
+    expect(noop.status).toBe(200);
+    expect(((await noop.json()) as { outcome: string }).outcome).toBe("noop");
+    const refused = await post({ tenant: "acme/nope" });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({
+      outcome: "refused",
+      targets: [],
+      detail: "acme/nope is not a tenant here.",
+    });
+
+    expect(asked).toEqual([
+      { tenant: null, pipeline: null, source: "api" },
+      { tenant: "acme/widget", pipeline: "held", source: "api" },
+      { tenant: "acme/nope", pipeline: null, source: "api" },
+    ]);
+    expect(h.logged.join("\n")).toContain("device:operator asked for a wake — refused");
+  });
+
+  test("a body of the wrong shape is 400, and GET is 405", async () => {
+    const h = await harness({
+      verbs: { wake: () => ({ outcome: "woken", targets: [] }) },
+    });
+    const operator = await paired(h, ["read", "operate"]);
+    for (const body of [{ by: "someone" }, { tenant: 7 }, { pipeline: [] }, [], "work"]) {
+      const response = await fetch(`${h.url}/api/wake`, {
+        method: "POST",
+        headers: { ...auth(operator), "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(400);
+    }
+    expect((await fetch(`${h.url}/api/wake`, { headers: auth(operator) })).status).toBe(405);
+  });
+
+  test("a deployment with no handler refuses in its own words", async () => {
+    const h = await harness();
+    const operator = await paired(h, ["read", "operate"]);
+    const response = await fetch(`${h.url}/api/wake`, { method: "POST", headers: auth(operator) });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      outcome: "refused",
+      targets: [],
+      detail: "this deployment takes no wakes over the API",
     });
   });
 });

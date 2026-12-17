@@ -75,6 +75,7 @@ export {
   type SlotReport,
   type TelemetryReport,
   type TenantFacts,
+  type WakeSource,
 } from "./deployment.ts";
 export { EFFECTIVE_CONFIG_VERSION } from "./effective-config.ts";
 export type {
@@ -207,6 +208,9 @@ export {
   type SessionSelf,
   type SessionsResponse,
   type UnauthenticatedBody,
+  type WakeRequest,
+  type WakeResponse,
+  type WakeTarget,
 } from "./remote-protocol.ts";
 export { DESKTOP_BRIDGE_GLOBAL } from "./desktop-bridge.ts";
 export type {

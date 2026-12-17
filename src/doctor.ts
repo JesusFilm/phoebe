@@ -17,6 +17,12 @@ import {
   githubEngineDir,
   LS_REMOTE_TIMEOUT_MS,
 } from "../bootstrap/github-engine.ts";
+import {
+  readRelayStatus,
+  relaySettingsProblem,
+  relayStatusPath,
+  type RelayStatus,
+} from "../bootstrap/github-relay.ts";
 import { TENANT_CONFIG_FILE } from "../bootstrap/tenants.ts";
 import { inspectMintDrop, type MintDropFacts } from "../bootstrap/mint-drop.ts";
 import { displayUrl, OTLP_SUPPORTED_PROTOCOL, resolveOtlpTarget } from "../bootstrap/otlp.ts";
@@ -50,11 +56,13 @@ import {
   CONFIG_DEFAULTS,
   DEFAULT_PIPELINE_NAME,
   DEFAULT_PROMPT_FILE_BY_KIND,
+  readGithubRelayLeniently,
   readRemoteField,
   REMOTE_CONTAINER_PORT,
   resolveConfig,
   resolveRemote,
   type PhoebeConfig,
+  type ResolvedGithubRelay,
   type ResolvedRemote,
 } from "./config-schema.ts";
 import { resolveDataBase } from "./paths.ts";
@@ -332,6 +340,90 @@ export function telemetryCheck(env: Record<string, string | undefined>): DoctorC
     };
   }
   return { id: "telemetry", state: "ok", detail: where };
+}
+
+/** Everything the `wake` check reads (#1135). Pure data, so the verdict is tested without a stream. */
+export type WakeCheckFacts = {
+  /** The root config's `wake.githubRelay`, defaults filled; null when there is none. */
+  relay: ResolvedGithubRelay | null;
+  /** Why the relay cannot start with this environment, or null. */
+  problem: string | null;
+  /** The relay's host, when its URL parses. */
+  host: string | null;
+  /** What the running relay client last recorded; null when nothing has. */
+  status: RelayStatus | null;
+};
+
+const POLL_FALLBACK = "pollIntervalMs stays active as the fallback";
+
+/**
+ * The `wake` check (#1135): the GitHub webhook relay's settings and stream.
+ * Null, and so no check at all, when `wake.githubRelay` is not configured.
+ * Never prints the URL's path or either value. Pure, for tests.
+ */
+export function wakeCheck(facts: WakeCheckFacts): DoctorCheck | null {
+  const id = "wake";
+  if (facts.relay === null) return null;
+  if (facts.problem !== null) {
+    return {
+      id,
+      state: "fail",
+      detail: `GitHub relay: ${facts.problem}, so no relay is dialled; ${POLL_FALLBACK}`,
+    };
+  }
+  const parts: string[] = [`GitHub relay at ${facts.host ?? "?"}, ${facts.relay.secretEnv} set`];
+  const status = facts.status;
+  let state: CheckState = "ok";
+  if (status === null) {
+    state = "unknown";
+    parts.push(
+      "no stream state recorded. The relay runs inside `phoebe boot`, so run doctor where it runs",
+    );
+  } else {
+    if (status.state === "connected") {
+      parts.push(`stream connected since ${status.since}`);
+    } else if (status.state === "connecting") {
+      state = "unknown";
+      parts.push(`dialling the stream since ${status.since}`);
+    } else {
+      state = "warn";
+      parts.push(
+        `stream down since ${status.since} (${status.lastError ?? "no reason recorded"}); ` +
+          `${status.failures} failed dial(s), next at ${status.retryAt ?? "?"}`,
+      );
+    }
+    parts.push(`${status.accepted} verified deliveries`);
+    if (status.rejected > 0) {
+      state = state === "ok" ? "warn" : state;
+      parts.push(
+        `${status.rejected} rejected for a missing or wrong X-Hub-Signature-256, the last at ` +
+          `${status.lastRejectedAt ?? "?"}. Does the webhook's secret match ${facts.relay.secretEnv}?`,
+      );
+    }
+  }
+  parts.push(POLL_FALLBACK);
+  return { id, state, detail: parts.join("; ") };
+}
+
+/** Gather the `wake` facts from the root config, the environment and the status file. */
+export function gatherWakeFacts(opts: {
+  rootConfig: Record<string, unknown> | null;
+  env: NodeJS.ProcessEnv;
+  dataBase: string;
+}): WakeCheckFacts {
+  const relay = readGithubRelayLeniently(opts.rootConfig);
+  if (relay === null) return { relay, problem: null, host: null, status: null };
+  const problem = relaySettingsProblem(relay, opts.env);
+  let host: string | null = null;
+  try {
+    host = new URL(opts.env[relay.urlEnv] ?? "").host;
+  } catch {}
+  return {
+    relay,
+    problem,
+    host,
+    status: problem === null ? readRelayStatus(relayStatusPath(opts.dataBase)) : null,
+  };
 }
 
 /**
@@ -2039,6 +2131,9 @@ export async function runDoctor(
   );
 
   checks.push(telemetryCheck(env));
+
+  const wake = wakeCheck(gatherWakeFacts({ rootConfig, env, dataBase }));
+  if (wake !== null) checks.push(wake);
 
   const tenants: TenantDoctorRow[] = [];
   const inContainer = isInsideContainer();

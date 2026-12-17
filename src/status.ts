@@ -371,6 +371,13 @@ function childrenById(report: DeploymentReport): Map<string, ChildLiveness> {
   return new Map(report.bootstrapper.children.map((child) => [child.id, child]));
 }
 
+/** When the pipeline was last woken and by what (#1133), or null when it has not been. */
+export function formatWakeLine(cell: FleetCell, now: number): string | null {
+  if (cell.lastWakeAt === undefined) return null;
+  const source = cell.lastWakeSource === undefined ? "" : ` (${cell.lastWakeSource})`;
+  return `last wake ${ageOf(cell.lastWakeAt, now)}${source}`;
+}
+
 /**
  * The fleet section: every tenant's row, and under it two lines per pipeline —
  * the process line and the state line (#507 §2). This is the whole of what
@@ -405,6 +412,8 @@ export function formatFleetSection(
       for (const line of formatSpendLines(cell, now)) {
         lines.push(`        ${" ".repeat(width)}  ${line}`);
       }
+      const wake = formatWakeLine(cell, now);
+      if (wake !== null) lines.push(`        ${" ".repeat(width)}  ${wake}`);
       if (opts.verbose === true && cell.history !== undefined) {
         lines.push(`        ${" ".repeat(width)}  history ${formatHistorySummary(cell.history)}`);
       }

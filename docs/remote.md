@@ -334,6 +334,7 @@ Everything is JSON. The descriptor is open; everything under `/api` takes
 | `POST /api/fleet/stop`               | `operate` | `{ outcome: "stopped" \| "unchanged" \| "refused", detail? }`                                                              |
 | `POST /api/fleet/start`              | `operate` | `{ outcome: "started" \| "unchanged" \| "refused", detail? }`                                                              |
 | `POST /api/observe`                  | `operate` | `{ outcome: "started" \| "refused", detail, tenant?, runningSince? }` for `{ tenant?, lookback? }`                         |
+| `POST /api/wake`                     | `operate` | `{ outcome: "woken" \| "noop" \| "refused", targets, detail? }` for `{ tenant?, pipeline? }`; `refused` is 400             |
 
 The pair body is `{ code, client: { label, deviceType: "desktop" | "mobile", os } }`.
 A missing, malformed, unknown, revoked or expired bearer is
@@ -347,8 +348,8 @@ Serve supplied one and `device:<label>` otherwise.
 
 `protocol` is the integer that moves only for a change an older client would
 misread. A client that finds a newer one than it knows stops and says so. A new
-route does not move it. `POST /api/observe` came later than the rest, and a
-deployment from before it answers 404.
+route does not move it. `POST /api/observe` and `POST /api/wake` came later
+than the rest, and a deployment from before either answers 404.
 
 ### The console, and what never leaves
 
@@ -434,6 +435,163 @@ PHOEBE_REMOTE_PORT=7463 docker compose -f container/compose.yml -f container/com
 and run `tailscale serve --bg --https=443 http://127.0.0.1:7463` on the host
 arm by hand. `phoebe pair` and `phoebe sessions` refuse under such a block and
 print the `docker exec` line to run instead.
+
+## GitHub webhooks through an outbound relay
+
+A pipeline with nothing to do waits `pollIntervalMs` before it reads GitHub
+again. A `wake.githubRelay` block shortens that wait to seconds after a GitHub
+event, and it opens no port to do it. GitHub posts each webhook delivery to a
+relay you run, or to a Smee.io channel. The container dials the relay's
+event stream over HTTPS and reads each delivery from it. The container dials
+out. Nothing dials in.
+
+The boundary is the one the rest of this page keeps. The container publishes
+nothing for the relay, on any interface. Tailscale Funnel stays forbidden, for
+this and for everything else. The relay runs somewhere else, and it holds
+nothing Phoebe trusts:
+
+- The relay never needs the webhook secret. Phoebe checks each delivery's
+  `X-Hub-Signature-256` against the secret in its own `.env`, with an HMAC
+  SHA-256 compared in constant time. A delivery with no signature, or a wrong
+  one, is dropped and counted.
+- A delivery that verifies is read for two values: the `X-GitHub-Event` header
+  and `repository.full_name`. The rest of the payload is discarded. A wake
+  carries no work, so the woken pass reads GitHub itself, the same way a timed
+  pass does.
+- A relay that drops, delays or replays deliveries can cost a wake or cause an
+  extra one. It cannot hand a pipeline work.
+- The relay sees every payload GitHub sends. A public Smee.io channel lets
+  anyone holding its URL read them too, so for a private repository run your
+  own relay.
+
+### Setting it up
+
+1. Add the block to the root `phoebe.config.ts`:
+
+   ```ts
+   wake: { githubRelay: {} },
+   ```
+
+2. Put the stream URL and the webhook secret in the root `.env`. The URL must
+   be `https://`. Neither value goes in config, and neither reaches an engine
+   or an agent.
+
+   ```sh
+   PHOEBE_WEBHOOK_RELAY_URL=https://phoebe-relay.example.workers.dev/events/<stream token>
+   PHOEBE_WEBHOOK_SECRET=<the secret set on the GitHub webhook>
+   ```
+
+   `urlEnv` and `secretEnv` in the block name other variables instead. The
+   scaffolded `container/compose.yml` forwards the two default names. A custom
+   name needs its own line under `environment:` there.
+
+3. On each repository, add a webhook that points at the relay's receiving URL.
+   Set the content type to `application/json`, set the secret, and send the
+   events below.
+
+4. `phoebe stop`, then `phoebe start`. The block is read at boot.
+
+### Which pipelines an event wakes
+
+The event wakes every running pipeline on the delivery's repository that
+schedules a kind the event concerns:
+
+| `X-GitHub-Event`                                     | Built-in kinds it wakes          |
+| ---------------------------------------------------- | -------------------------------- |
+| `issues`                                             | `issues`, `research`             |
+| `issue_comment`                                      | `issues`, `research`, `reviews`  |
+| `pull_request`                                       | `conflicts`, `checks`, `reviews` |
+| `pull_request_review`, `pull_request_review_comment` | `reviews`                        |
+| `check_suite`, `workflow_run`                        | `checks`                         |
+
+A custom kind wakes on every verified event for its repository. These wakes
+are `webhook` wakes, so `wake.debounceMs` and `wake.minIntervalMs` pace them
+([`configuration.md`](configuration.md#wake-pacing-wake)). A burst of events
+for one pipeline makes one wake.
+
+### When the stream drops
+
+The relay client redials after 1 s, then 2 s, 4 s and so on, up to 60 s
+between attempts. A good connection resets the delay. A stream that sends
+nothing, not even a keepalive, for 120 s counts as dropped. Nothing waits on
+the relay: every pipeline keeps its `pollIntervalMs` cycle whether the stream
+is up or down.
+
+### The doctor `wake` check
+
+With a `wake.githubRelay` block, `phoebe doctor` adds a `wake` check. It fails
+when the URL or the secret is missing, or the URL is not `https://`. It reads
+the stream's state as the running bootstrapper last recorded it: connected
+since when, or down since when, why, and when it dials next. It warns on any
+rejected delivery and gives the count and the time of the last one. A rejected
+delivery usually means the webhook's secret and the `.env` secret differ. The
+check prints the relay's host and never its path or the secret. With no block
+there is no `wake` check.
+
+### A reference relay on Cloudflare Workers
+
+This Worker takes GitHub's POST on `/github` and passes the exact bytes on, as
+`{ headers, rawBodyBase64 }`, to every stream open on `/events/<STREAM_TOKEN>`.
+`STREAM_TOKEN` is a Worker secret. It makes the stream URL hard to guess,
+since Phoebe sends no credential when it dials. The streams live in one Durable
+Object, bound as `RELAY`, so a POST reaches every open stream. A keepalive every
+30 s keeps the 120 s idle limit from closing a quiet stream.
+
+```js
+export default {
+  fetch(request, env) {
+    return env.RELAY.get(env.RELAY.idFromName("phoebe")).fetch(request);
+  },
+};
+
+export class Relay {
+  constructor(state, env) {
+    this.env = env;
+    this.streams = new Set();
+    setInterval(() => this.send(": keepalive\n\n"), 30_000);
+  }
+
+  async fetch(request) {
+    const { pathname } = new URL(request.url);
+    if (request.method === "POST" && pathname === "/github") {
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      const headers = {};
+      for (const name of ["x-github-event", "x-github-delivery", "x-hub-signature-256"]) {
+        const value = request.headers.get(name);
+        if (value !== null) headers[name] = value;
+      }
+      let binary = "";
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      this.send(`data: ${JSON.stringify({ headers, rawBodyBase64: btoa(binary) })}\n\n`);
+      return new Response("relayed");
+    }
+    if (request.method === "GET" && pathname === `/events/${this.env.STREAM_TOKEN}`) {
+      const { readable, writable } = new TransformStream();
+      this.streams.add(writable.getWriter());
+      return new Response(readable, {
+        headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
+      });
+    }
+    return new Response("not found", { status: 404 });
+  }
+
+  send(text) {
+    const bytes = new TextEncoder().encode(text);
+    for (const writer of this.streams) {
+      writer.write(bytes).catch(() => this.streams.delete(writer));
+    }
+  }
+}
+```
+
+The GitHub webhook points at `https://<worker>/github`, and
+`PHOEBE_WEBHOOK_RELAY_URL` is `https://<worker>/events/<STREAM_TOKEN>`.
+
+Smee.io works without a Worker. Its channel URL is the stream URL and the
+webhook URL both. Smee sends each delivery as parsed JSON, so Phoebe checks
+the signature against `JSON.stringify(body)`. That matches the bytes GitHub
+signed for ordinary payloads. A payload whose re-serialised JSON differs is
+rejected and counted. The byte-exact envelope has no such case.
 
 ## Not here
 

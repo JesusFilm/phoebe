@@ -293,6 +293,14 @@ export const DEPLOYMENT_FACTS: readonly { name: string; why: string }[] = [
     why: "The credential leases the bootstrapper hands a doctor child it spawned.",
   },
   {
+    name: "PHOEBE_WEBHOOK_RELAY_URL",
+    why: "The GitHub webhook relay's stream URL (`wake.githubRelay`): a capability held in the root `.env`, read by the bootstrapper alone.",
+  },
+  {
+    name: "PHOEBE_WEBHOOK_SECRET",
+    why: "The webhook secret relayed deliveries are verified against (`wake.githubRelay`): a credential, read by the bootstrapper alone.",
+  },
+  {
     name: "PHOEBE_REMOTE_PORT",
     why: "The loopback port the host overlay publishes; `phoebe start` exports it from `remote.port`, which is its one home.",
   },

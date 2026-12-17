@@ -27,6 +27,7 @@ import type { SlotClient } from "./slot-client.ts";
 import type { ReportClient } from "./report-client.ts";
 import type { ManualRunInbox } from "./manual-run.ts";
 import type { SpendHoldState } from "./spend-hold.ts";
+import type { WakeListener } from "./wake.ts";
 import { createEngineIpc, processChannel } from "./engine-ipc.ts";
 import { agentCredential } from "./agent-credential.ts";
 import type { ProxyClient } from "./credential-proxy-client.ts";
@@ -348,6 +349,12 @@ export type EngineOptions = {
    */
   spendHold?: SpendHoldState | null;
   /**
+   * The bootstrapper's wakes (#1133), or null when nothing is supervising this
+   * engine. A wake ends the idle wait at once; one that lands mid-pass is
+   * latched, so the next wait is skipped, and any more before then add nothing.
+   */
+  wakes?: WakeListener | null;
+  /**
    * How an agent child is spawned. Defaults to the real `child_process.spawn`
    * (src/providers/run-agent.ts). A cycle test hands in a fake so what the
    * engine puts on an agent's lines — its tenant, its pipeline, its unit — is
@@ -395,6 +402,7 @@ export function createEngine(options: EngineOptions): Engine {
   const manualRuns = options.manualRuns ?? null;
   const spendHold = options.spendHold ?? null;
   const proxyClient = options.proxyClient ?? null;
+  const wakes = options.wakes ?? null;
   const { runOnce, dryRun, pollIntervalMs } = options.run;
   const concurrency = runOnce ? 1 : Math.max(1, Math.floor(options.run.concurrency ?? 1));
   const pipeline = options.pipeline ?? DEFAULT_PIPELINE_NAME;
@@ -1768,6 +1776,7 @@ export function createEngine(options: EngineOptions): Engine {
 
   manualRuns?.onArrival(announceSettled);
   spendHold?.onRelease(announceSettled);
+  wakes?.onWake(announceSettled);
 
   async function waitForNextPass(): Promise<void> {
     reportClient?.pass(pollIntervalMs);
@@ -2404,7 +2413,8 @@ export async function runEngine(
     schedules: (kind) => workOrder.includes(kind),
     log: (line) => log.say(line),
   });
-  const { slotClient, credentialClient, proxyClient, reportClient, manualRuns, spendHold } = ipc;
+  const { slotClient, credentialClient, proxyClient, reportClient, manualRuns, spendHold, wakes } =
+    ipc;
 
   const snapshotWriter: SnapshotWriterDeps = {
     deployment,
@@ -2442,6 +2452,7 @@ export async function runEngine(
       reportClient,
       manualRuns,
       spendHold,
+      wakes,
       emitUnitEvent,
       forgetInherited: createForgetInherited(
         snapshotWriter,

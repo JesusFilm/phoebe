@@ -89,6 +89,18 @@ engine reports each completed pass to its bootstrapper, which is the only eviden
 loop with nothing to do is still turning.
 _Avoid_: tick, cycle (that is the whole life of a work unit), iteration
 
+**Wake**:
+A message from the bootstrapper that ends a pipeline's wait between passes, so its next
+pass starts now instead of when the poll interval runs out. It carries no work; the woken
+pass reads GitHub for what to do, and the poll stays as the fallback.
+_Avoid_: trigger, kick, nudge (that is the reconcile's own early poll), ping
+
+**Webhook relay**:
+A service outside the deployment that takes GitHub's webhook deliveries and streams them to
+the bootstrapper, which dials out to it, so the container listens on nothing. The
+bootstrapper verifies each delivery's signature itself and turns it into wakes.
+_Avoid_: webhook server, tunnel, Funnel
+
 **Doctor run**:
 One pass of the health checks over a deployment, spawned by the bootstrapper at boot,
 after a reconcile, on request or on the six-hour schedule. Its report is a section of the

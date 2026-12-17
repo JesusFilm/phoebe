@@ -4,6 +4,7 @@ import { createManualRunInbox, type ManualRunInbox } from "./manual-run.ts";
 import { createReportClient, type ReportClient } from "./report-client.ts";
 import { createSlotClient, type ParentChannel, type SlotClient } from "./slot-client.ts";
 import { createSpendHoldState, type SpendHoldState } from "./spend-hold.ts";
+import { createWakeListener, type WakeListener } from "./wake.ts";
 
 /** Every client the engine keeps on its channel to the bootstrapper. */
 export type EngineIpc = {
@@ -19,6 +20,8 @@ export type EngineIpc = {
   manualRuns: ManualRunInbox | null;
   /** Tracks the spend hold the bootstrapper set, or null with no channel. */
   spendHold: SpendHoldState | null;
+  /** Hears the bootstrapper's wakes, or null with no channel. */
+  wakes: WakeListener | null;
   /**
    * Removes every listener the clients left on the channel. Node keeps a child's
    * IPC channel referenced while `process` has a `message` listener, so an engine
@@ -53,6 +56,7 @@ export function createEngineIpc(
 ): EngineIpc {
   const manualRuns = createManualRunInbox(channel, opts);
   const spendHold = createSpendHoldState(channel, { log: opts.log });
+  const wakes = createWakeListener(channel);
   return {
     slotClient: createSlotClient(channel),
     credentialClient: createCredentialClient(channel),
@@ -60,9 +64,11 @@ export function createEngineIpc(
     reportClient: createReportClient(channel),
     manualRuns,
     spendHold,
+    wakes,
     dispose() {
       manualRuns?.dispose();
       spendHold?.dispose();
+      wakes?.dispose();
     },
   };
 }

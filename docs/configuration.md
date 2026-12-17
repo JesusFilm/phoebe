@@ -1287,6 +1287,43 @@ config edit from the console refuses it; a change takes effect at the next
 nothing, exactly as before the field existed. The whole feature, both arms, the
 pairing walkthrough and the sessions, is [`remote.md`](remote.md).
 
+## Wake pacing (`wake`)
+
+Root-only, bootstrapper-only and boot-time. A [wake](operating.md#waking-a-pipeline-phoebe-wake)
+ends a pipeline's wait between passes. `wake` sets how the bootstrapper paces
+wakes that come from GitHub events:
+
+```ts
+wake: { debounceMs: 3_000, minIntervalMs: 5_000 },
+```
+
+| Field           | Default | Meaning                                                                                          |
+| --------------- | ------- | ------------------------------------------------------------------------------------------------ |
+| `debounceMs`    | `3000`  | A GitHub-event wake waits this long, and every such wake for the pipeline in that time joins it. |
+| `minIntervalMs` | `5000`  | The shortest gap between two GitHub-event wakes of one pipeline.                                 |
+
+Both are whole milliseconds, 0 or more. An operator's own wake (`phoebe wake`,
+`POST /api/wake`) is sent at once and ignores both. GitHub-event wakes come
+from the relay that `githubRelay` turns on:
+
+```ts
+wake: { githubRelay: { urlEnv: "PHOEBE_WEBHOOK_RELAY_URL", secretEnv: "PHOEBE_WEBHOOK_SECRET" } },
+```
+
+| Field                   | Default                    | Meaning                                                                   |
+| ----------------------- | -------------------------- | ------------------------------------------------------------------------- |
+| `githubRelay.urlEnv`    | `PHOEBE_WEBHOOK_RELAY_URL` | The root `.env` variable that holds the relay's `https://` stream URL.    |
+| `githubRelay.secretEnv` | `PHOEBE_WEBHOOK_SECRET`    | The root `.env` variable that holds the secret set on the GitHub webhook. |
+
+Both fields name variables. The values stay in the root `.env`, and no engine
+or agent child sees them. With no `githubRelay` the bootstrapper dials nothing.
+The relay, its security boundary and a reference relay are in
+[`remote.md`](remote.md#github-webhooks-through-an-outbound-relay). `pollIntervalMs` is
+unchanged either way and stays the fallback. The engine never reads the block,
+`resolveConfig` drops it, a tenant config's `wake` is never read, and a change
+takes effect at the next `phoebe stop` and `phoebe start`. A block that does
+not validate is ignored at boot, and the defaults apply.
+
 ## Settings (`PHOEBE_*`)
 
 Every setting Phoebe reads from the environment is one entry in the **settings

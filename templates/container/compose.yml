@@ -96,6 +96,14 @@ services:
       OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: "${OTEL_EXPORTER_OTLP_TRACES_PROTOCOL:-}"
       OTEL_SERVICE_NAME: "${OTEL_SERVICE_NAME:-}"
       OTEL_RESOURCE_ATTRIBUTES: "${OTEL_RESOURCE_ATTRIBUTES:-}"
+      # Optional: the GitHub webhook relay a `wake.githubRelay` block dials
+      # (docs/remote.md → GitHub webhooks through an outbound relay). The
+      # container dials out and listens on nothing for it. Only the
+      # bootstrapper reads these; no engine or agent ever sees them. Names
+      # other than these two, set with `urlEnv`/`secretEnv`, need their own
+      # lines here.
+      PHOEBE_WEBHOOK_RELAY_URL: "${PHOEBE_WEBHOOK_RELAY_URL:-}"
+      PHOEBE_WEBHOOK_SECRET: "${PHOEBE_WEBHOOK_SECRET:-}"
     volumes:
       # Two named volumes (#62). All tenant data nests under /data/repos as
       # /data/repos/<owner>/<repo>/{repo,worktrees,state,scratch}; the shared engine
