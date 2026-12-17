@@ -137,14 +137,20 @@ RUN ln -s ../lib/node_modules/renovate/dist/renovate.js /usr/local/bin/renovate
 # Claude Code, which the "claude" provider spawns as `claude`. npm resolves the
 # tarball through the registry with an integrity hash from the lock metadata,
 # so there is no separate digest to carry here: the version pin is the whole
-# control. It runs on the image's own node, which the `chmod` further down
-# makes execute-only.
+# control. The package installs a native binary at bin/claude.exe, and that
+# binary is the long-lived process holding GH_TOKEN and the provider key, so
+# it is made execute-only for the same reason as Cursor's `node` (#61): a
+# same-uid sibling tenant cannot read its /proc/<pid>/environ. The `test`
+# fails the build if a release moves the binary.
 #
 # The pin is also a floor set by the model: the CLI refuses a model released
 # after it ("Claude Code <v> does not support this model"). Move it in the
 # same change as a model bump in phoebe.config.ts.
 ARG CLAUDE_CODE_VERSION=2.1.337
-RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+ && claude_bin="$(npm root -g)/@anthropic-ai/claude-code/bin/claude.exe" \
+ && test -f "$claude_bin" \
+ && chmod 0711 "$claude_bin"
 # phoebe:end-provider claude
 
 # phoebe:provider cursor
@@ -220,13 +226,13 @@ RUN npm install -g "@openai/codex@${CODEX_VERSION}" \
 # phoebe:end-provider codex
 
 # The system node — used by the supervisor (`phoebe boot`), every engine child,
-# and the Claude Code and Codex launchers — is made execute-only, like Cursor's
+# and the Codex launcher — is made execute-only, like Cursor's
 # vendored `node` in its block above. Those long-lived processes hold the
 # deployment GH_TOKEN and any provider key. Making this binary non-readable to
 # others (root-owned 0711) causes the kernel to make each exec non-dumpable
 # (the unreadable-binary path in fs/exec.c, not AT_SECURE) — a same-uid sibling
 # cannot read /proc/<pid>/environ to lift those secrets. Execute-only ELFs load
-# fine; the shebang shims (`npm`, `claude`, `codex`) are read by the *kernel*,
+# fine; the shebang shims (`npm`, `codex`) are read by the *kernel*,
 # not by node. Together with the provider blocks' own chmods this covers every
 # Phoebe process in the image.
 RUN chmod 0711 "$(command -v node)"
