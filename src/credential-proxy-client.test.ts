@@ -97,6 +97,18 @@ describe("createProxyClient", () => {
     await expect(dropped).resolves.toBeNull();
 
     await expect(client.mint(REQUEST)).resolves.toBeNull();
+    expect(channel.listenerCount()).toBe(2);
+  });
+
+  test("revokes a grant that arrives after the mint timed out", async () => {
+    const channel = mockChannel();
+    const client = createProxyClient(channel, { newId: counter(), timeoutMs: 5 })!;
+
+    await expect(client.mint(REQUEST)).resolves.toBeNull();
+    channel.sent.length = 0;
+    channel.emit({ type: PROXY_GRANT, id: "mint-1", token: "late", baseUrl: "http://127.0.0.1:1" });
+
+    expect(channel.sent).toEqual([{ type: PROXY_REVOKE, token: "late" }]);
     expect(channel.listenerCount()).toBe(0);
   });
 

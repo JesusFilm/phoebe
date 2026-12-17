@@ -37,6 +37,7 @@ export function parseMintRequest(value: unknown): ProxyMintRequest | null {
     return null;
   if (typeof unit !== "string") return null;
   if (typeof credential !== "string" || credential.trim().length === 0) return null;
+  if (!/^[\x21-\x7e]+(?: [\x21-\x7e]+)*$/.test(credential.trim())) return null;
   if (typeof upstream !== "string" || !isHttpUrl(upstream)) return null;
   return { provider, unit, route, header, credential, upstream } as ProxyMintRequest;
 }

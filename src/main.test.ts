@@ -3489,7 +3489,7 @@ describe("the worktree lease at the unit boundary", () => {
           };
         },
         run: (_unit, ctx) => {
-          void ctx.workspace.dir;
+          ctx.workspace.dir;
           return Promise.resolve();
         },
       } as AnyWorkKindDefinition,

@@ -144,6 +144,7 @@ describe("parseMintRequest", () => {
     ["an unknown provider", { provider: "gemini" }],
     ["an unknown header", { header: "cookie" }],
     ["a blank credential", { credential: " " }],
+    ["a credential with a control character", { credential: "abc\rdef" }],
     ["a non-http upstream", { upstream: "file:///etc/passwd" }],
     ["an unparseable upstream", { upstream: "not a url" }],
     ["a missing unit", { unit: undefined }],

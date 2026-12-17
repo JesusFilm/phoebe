@@ -380,6 +380,54 @@ describe("createCredentialProxy", () => {
   });
 });
 
+describe("createCredentialProxy hardening", () => {
+  test("answers 400 to a malformed request target and keeps serving", async () => {
+    const proxy = await proxyWith();
+    const port = Number(new URL(proxy.baseUrl()!).port);
+    const { connect } = await import("node:net");
+    const raw = await new Promise<string>((resolve) => {
+      const socket = connect(port, "127.0.0.1", () => {
+        socket.write("GET //[ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+      });
+      let data = "";
+      socket.on("data", (chunk) => (data += chunk.toString()));
+      socket.on("close", () => resolve(data));
+    });
+    expect(raw).toMatch(/^HTTP\/1\.1 400/);
+    const after = await fetch(`${proxy.baseUrl()}/anthropic/v1/messages`);
+    expect(after.status).toBe(401);
+  });
+
+  test("refuses a non-loopback plaintext upstream before attaching the credential", async () => {
+    const proxy = await proxyWith();
+    const grant = proxy.mint("pipe", claudeRequest("http://gateway.example.test"));
+    const res = await fetch(`${grant.baseUrl}/anthropic/v1/messages`, {
+      method: "POST",
+      headers: { "x-api-key": grant.token },
+      body: "{}",
+    });
+    expect(res.status).toBe(502);
+  });
+
+  test("answers 502 when the upstream request cannot be built", async () => {
+    const proxy = createCredentialProxy({
+      held: () => false,
+      http: () => {
+        throw new Error("ERR_INVALID_CHAR");
+      },
+    });
+    await proxy.listen();
+    closers.push(() => proxy.close());
+    const grant = proxy.mint("pipe", claudeRequest("http://127.0.0.1:9"));
+    const res = await fetch(`${grant.baseUrl}/anthropic/v1/messages`, {
+      method: "POST",
+      headers: { "x-api-key": grant.token },
+      body: "{}",
+    });
+    expect(res.status).toBe(502);
+  });
+});
+
 describe("upstreamUrl", () => {
   test("joins an Anthropic base with the full path", () => {
     expect(upstreamUrl("https://api.anthropic.com", "anthropic", "/v1/messages", "").href).toBe(

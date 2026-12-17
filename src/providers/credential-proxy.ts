@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { providerKeySource } from "../agent-env.ts";
 import type { ProxyAuthHeader } from "../credential-proxy-client.ts";
 import type { CredentialProxyWiring } from "./types.ts";
@@ -31,12 +33,27 @@ function upstreamFrom(value: string | undefined, fallback: string): string {
   return isSet(value) ? value.trim() : fallback;
 }
 
+function claudeSettingsPinGateway(home: string | undefined): boolean {
+  if (!isSet(home)) return false;
+  try {
+    const parsed: unknown = JSON.parse(
+      readFileSync(join(home, ".claude", "settings.json"), "utf8"),
+    );
+    const env = (parsed as { env?: unknown } | null)?.env;
+    if (typeof env !== "object" || env === null) return false;
+    return isSet((env as Record<string, unknown>)["ANTHROPIC_BASE_URL"] as string | undefined);
+  } catch {
+    return false;
+  }
+}
+
 export const claudeCredentialProxy: CredentialProxyWiring = {
   proxies: (key) => CLAUDE_PROXIED_KEYS[key] !== undefined,
   credential(key, env) {
     const header = CLAUDE_PROXIED_KEYS[key];
     const value = env[key];
     if (header === undefined || !isSet(value)) return null;
+    if (claudeSettingsPinGateway(env["HOME"])) return null;
     return {
       route: "anthropic",
       header,

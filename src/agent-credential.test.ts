@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import { agentCredential } from "./agent-credential.ts";
 import { buildAgentEnv, providerKeyNames } from "./agent-env.ts";
@@ -108,6 +111,38 @@ describe("agentCredential", () => {
 
     expect(client.minted[0]!.upstream).toBe("https://gateway.example/anthropic");
     expect(credential.env["ANTHROPIC_BASE_URL"]).toBeUndefined();
+  });
+
+  test("a Claude gateway pinned in ~/.claude/settings.json keeps the run direct", async () => {
+    const home = mkdtempSync(join(tmpdir(), "phoebe-home-"));
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(
+      join(home, ".claude", "settings.json"),
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://gateway.example" } }),
+    );
+    const client = fakeClient();
+    const credential = await credentialFor({
+      provider: "claude",
+      env: { ANTHROPIC_API_KEY: REAL, HOME: home },
+      client,
+    });
+    rmSync(home, { recursive: true });
+
+    expect(credential.posture).toBe("direct-env");
+    expect(client.minted).toEqual([]);
+  });
+
+  test("a legacy OPENAI_KEY is stripped even when providerEnv names another var", async () => {
+    const client = fakeClient();
+    const credential = await credentialFor({
+      provider: "codex",
+      env: { MY_CODEX_KEY: REAL, OPENAI_KEY: REAL },
+      providerEnv: { codex: "MY_CODEX_KEY" },
+      client,
+    });
+
+    expect(credential.posture).toBe("proxied");
+    expect(credential.env["OPENAI_KEY"]).toBeUndefined();
   });
 
   test("a Codex key, legacy OPENAI_KEY included, is proxied under CODEX_API_KEY via OPENAI_BASE_URL", async () => {

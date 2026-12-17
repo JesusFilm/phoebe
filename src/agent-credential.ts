@@ -1,3 +1,4 @@
+import { LEGACY_PROVIDER_KEYS, PROVIDER_CLI_KEYS } from "./agent-env.ts";
 import type { ProxyClient } from "./credential-proxy-client.ts";
 import type { CredentialProxyLaunch, Provider } from "./providers/types.ts";
 import type { CredentialPosture } from "./provider-key.ts";
@@ -70,6 +71,8 @@ export async function agentCredential(opts: AgentCredentialInput): Promise<Agent
   const env = { ...agentEnv };
   for (const name of [
     ...opts.providerKeys,
+    ...Object.values(LEGACY_PROVIDER_KEYS),
+    ...Object.values(PROVIDER_CLI_KEYS),
     credential.keyVar,
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",

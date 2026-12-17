@@ -1298,7 +1298,11 @@ export function credentialIsolationCheck(scan: ProviderKeyScan | null): DoctorCh
   const detail = postures.map(({ use, posture }) => `${use.provider}: ${posture}`).join("; ");
   const direct = postures.filter(({ posture }) => posture !== "proxied");
   if (direct.length === 0) {
-    return { id: "credential-isolation", state: "ok", detail };
+    return {
+      id: "credential-isolation",
+      state: "ok",
+      detail: `${detail} (proxied runs need a supervising bootstrapper; without one the agent holds the key directly)`,
+    };
   }
   return {
     id: "credential-isolation",

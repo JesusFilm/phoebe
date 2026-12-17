@@ -852,7 +852,8 @@ describe("credentialIsolationCheck", () => {
     expect(check).toEqual({
       id: "credential-isolation",
       state: "ok",
-      detail: "claude: proxied; codex: proxied",
+      detail:
+        "claude: proxied; codex: proxied (proxied runs need a supervising bootstrapper; without one the agent holds the key directly)",
     });
   });
 

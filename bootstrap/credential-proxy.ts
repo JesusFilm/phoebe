@@ -44,6 +44,8 @@ const HOP_BY_HOP = new Set([
   "host",
 ]);
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
 const CLIENT_CREDENTIAL_HEADERS = new Set(["x-api-key", "authorization"]);
 
 type Grant = ProxyMintRequest & {
@@ -160,7 +162,19 @@ export function createCredentialProxy(deps: CredentialProxyDeps): CredentialProx
   const handle = (req: IncomingMessage, res: ServerResponse): void => {
     const token = presentedToken(req.headers);
     const grant = token === null ? undefined : grants.get(token);
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      refuse(
+        res,
+        400,
+        "invalid_request_error",
+        "Phoebe credential proxy: malformed request target",
+      );
+      req.resume();
+      return;
+    }
     const routed = routeOf(url.pathname);
     if (grant === undefined || (routed !== null && routed.route !== grant.route)) {
       refuse(res, 401, "authentication_error", "Phoebe credential proxy: unknown or revoked token");
@@ -191,16 +205,33 @@ export function createCredentialProxy(deps: CredentialProxyDeps): CredentialProx
       req.resume();
       return;
     }
+    if (target.protocol === "http:" && !LOOPBACK_HOSTS.has(target.hostname)) {
+      refuse(
+        res,
+        502,
+        "api_error",
+        "Phoebe credential proxy: refusing to send a credential over plaintext http to a non-loopback upstream",
+      );
+      req.resume();
+      return;
+    }
     const headers = forwardedHeaders(req.headers, CLIENT_CREDENTIAL_HEADERS);
     headers[grant.header] =
       grant.header === "authorization" ? `Bearer ${grant.credential}` : grant.credential;
 
     const send = target.protocol === "https:" ? sendHttps : sendHttp;
-    const upstream = send(target, { method: req.method ?? "GET", headers }, (answer) => {
-      answer.on("error", () => res.destroy());
-      res.writeHead(answer.statusCode ?? 502, forwardedHeaders(answer.headers, new Set()));
-      answer.pipe(res);
-    });
+    let upstream: ReturnType<UpstreamRequest>;
+    try {
+      upstream = send(target, { method: req.method ?? "GET", headers }, (answer) => {
+        answer.on("error", () => res.destroy());
+        res.writeHead(answer.statusCode ?? 502, forwardedHeaders(answer.headers, new Set()));
+        answer.pipe(res);
+      });
+    } catch {
+      refuse(res, 502, "api_error", "Phoebe credential proxy: the upstream request was not valid");
+      req.resume();
+      return;
+    }
     const cut = (): void => {
       upstream.destroy();
       res.destroy();

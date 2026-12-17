@@ -50,6 +50,7 @@ export type ProxyClient = {
 };
 
 const DEFAULT_MINT_TIMEOUT_MS = 10_000;
+const LATE_GRANT_WINDOW_MS = 120_000;
 
 function recordOf(message: unknown): Record<string, unknown> | null {
   return typeof message === "object" && message !== null
@@ -76,6 +77,11 @@ export function createProxyClient(
   const send = proc.send.bind(proc);
   const newId = deps?.newId ?? randomUUID;
   const timeoutMs = deps?.timeoutMs ?? DEFAULT_MINT_TIMEOUT_MS;
+  const revokeToken = (token: string): void => {
+    try {
+      send({ type: PROXY_REVOKE, token }, () => {});
+    } catch {}
+  };
   return {
     mint(request) {
       const id = newId();
@@ -100,7 +106,27 @@ export function createProxyClient(
           );
         };
         const onDisconnect = (): void => settle(null);
-        const timer = setTimeout(() => settle(null), timeoutMs);
+        const reclaimLate = (): void => {
+          const onLate = (message: unknown): void => {
+            const record = recordOf(message);
+            if (record === null || record["id"] !== id || record["type"] !== PROXY_GRANT) return;
+            stopLate();
+            if (typeof record["token"] === "string") revokeToken(record["token"]);
+          };
+          const stopLate = (): void => {
+            clearTimeout(lateTimer);
+            proc.off?.("message", onLate);
+            proc.off?.("disconnect", stopLate);
+          };
+          const lateTimer = setTimeout(stopLate, LATE_GRANT_WINDOW_MS);
+          lateTimer.unref?.();
+          proc.on?.("message", onLate);
+          proc.on?.("disconnect", stopLate);
+        };
+        const timer = setTimeout(() => {
+          settle(null);
+          reclaimLate();
+        }, timeoutMs);
         timer.unref?.();
         proc.on?.("message", onMessage);
         proc.on?.("disconnect", onDisconnect);
@@ -113,10 +139,6 @@ export function createProxyClient(
         }
       });
     },
-    revoke(token) {
-      try {
-        send({ type: PROXY_REVOKE, token }, () => {});
-      } catch {}
-    },
+    revoke: revokeToken,
   };
 }
