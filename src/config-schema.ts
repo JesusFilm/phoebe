@@ -986,6 +986,12 @@ export type PhoebeConfig = {
    */
   maxPauseAge: string;
   /**
+   * GitHub handles whose comment answers a paused unit's question (#1141), on
+   * top of the repository's owners, members and collaborators. Phoebe's own
+   * login and bots never answer. Default none.
+   */
+  pauseAnswerAuthors: readonly string[];
+  /**
    * Credit the issue author on issue-derived work (#198): when true, every
    * commit Phoebe pushes for an `issues` / `research` unit carries a
    * `Co-authored-by: <login> <id>+<login>@users.noreply.github.com` trailer
@@ -1198,6 +1204,8 @@ export type PhoebeUserConfig = {
   maxQuestionsPerUnit?: number;
   /** How long a paused unit waits for an answer, e.g. `"7d"` (#1139); default `"7d"`. */
   maxPauseAge?: string;
+  /** Handles besides owners, members and collaborators whose comment answers a paused unit (#1141). */
+  pauseAnswerAuthors?: readonly string[];
   /** Co-author trailer for the issue author on issue-derived commits (#198); default true. */
   creditIssueAuthor?: boolean;
   /** Keep live feature branches current with the default branch (#341); default true. */
@@ -1278,6 +1286,7 @@ export const CONFIG_DEFAULTS = {
   maxUnproductiveRuns: 3,
   maxQuestionsPerUnit: 3,
   maxPauseAge: "7d",
+  pauseAnswerAuthors: [] as readonly string[],
   creditIssueAuthor: true,
   featureBranchCatchUp: true,
   clearErrorsOnStart: false,
@@ -1378,6 +1387,18 @@ export function validateUserConfig(user: PhoebeUserConfig): void {
     throw new Error(
       `phoebe.config.ts \`maxPauseAge\` must be a duration such as "7d", "36h" or "90m" — ` +
         `got ${JSON.stringify(user.maxPauseAge)}.`,
+    );
+  }
+  if (
+    user.pauseAnswerAuthors !== undefined &&
+    (!Array.isArray(user.pauseAnswerAuthors) ||
+      !user.pauseAnswerAuthors.every(
+        (handle) => typeof handle === "string" && handle.trim() !== "",
+      ))
+  ) {
+    throw new Error(
+      `phoebe.config.ts \`pauseAnswerAuthors\` must be a list of GitHub handles, such as ` +
+        `["octocat"] — got ${JSON.stringify(user.pauseAnswerAuthors)}.`,
     );
   }
   if (user.workKinds !== undefined) {
@@ -2000,6 +2021,7 @@ export function resolveConfig(
       user.maxUnproductiveRuns ?? user.maxUnitTimeouts ?? CONFIG_DEFAULTS.maxUnproductiveRuns,
     maxQuestionsPerUnit: user.maxQuestionsPerUnit ?? CONFIG_DEFAULTS.maxQuestionsPerUnit,
     maxPauseAge: user.maxPauseAge ?? CONFIG_DEFAULTS.maxPauseAge,
+    pauseAnswerAuthors: user.pauseAnswerAuthors ?? CONFIG_DEFAULTS.pauseAnswerAuthors,
     creditIssueAuthor: user.creditIssueAuthor ?? CONFIG_DEFAULTS.creditIssueAuthor,
     featureBranchCatchUp: user.featureBranchCatchUp ?? CONFIG_DEFAULTS.featureBranchCatchUp,
     clearErrorsOnStart: user.clearErrorsOnStart ?? CONFIG_DEFAULTS.clearErrorsOnStart,

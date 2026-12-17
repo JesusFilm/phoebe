@@ -819,6 +819,87 @@ describe("transient-failure retry", () => {
   });
 });
 
+describe("pauseThread", () => {
+  function restComment(id: number, overrides: Record<string, unknown> = {}) {
+    return {
+      id,
+      body: `comment ${id}`,
+      created_at: "2026-08-18T01:00:00Z",
+      author_association: "MEMBER",
+      user: { login: "octo", type: "User" },
+      ...overrides,
+    };
+  }
+
+  test("reads state, labels and comments since the pause, with each author's association, for a PR as for an issue", () => {
+    const { github, calls } = clientWith([
+      JSON.stringify({ state: "open", labels: [{ name: "phoebe:paused" }] }),
+      JSON.stringify([
+        restComment(1),
+        restComment(2, {
+          body: null,
+          author_association: "NONE",
+          user: { login: "helper[bot]", type: "Bot" },
+        }),
+        restComment(3, { user: null }),
+      ]),
+    ]);
+    const thread = github.pauseThread({ objectType: "pr", id: 7 }, "2026-08-18T00:00:00.000Z");
+
+    expect(calls.map((call) => call.args)).toEqual([
+      ["api", "repos/acme/widget/issues/7"],
+      [
+        "api",
+        "repos/acme/widget/issues/7/comments?since=2026-08-18T00%3A00%3A00.000Z&per_page=100&page=1",
+      ],
+    ]);
+    expect(thread).toEqual({
+      state: "open",
+      labels: ["phoebe:paused"],
+      comments: [
+        {
+          id: 1,
+          body: "comment 1",
+          createdAt: "2026-08-18T01:00:00Z",
+          authorLogin: "octo",
+          authorAssociation: "MEMBER",
+          authorIsBot: false,
+        },
+        {
+          id: 2,
+          body: "",
+          createdAt: "2026-08-18T01:00:00Z",
+          authorLogin: "helper[bot]",
+          authorAssociation: "NONE",
+          authorIsBot: true,
+        },
+        {
+          id: 3,
+          body: "comment 3",
+          createdAt: "2026-08-18T01:00:00Z",
+          authorLogin: null,
+          authorAssociation: "MEMBER",
+          authorIsBot: false,
+        },
+      ],
+    });
+  });
+
+  test("pages through a busy thread until a short page", () => {
+    const full = Array.from({ length: 100 }, (_, i) => restComment(i));
+    const { github, calls } = clientWith([
+      JSON.stringify({ state: "closed", labels: [] }),
+      JSON.stringify(full),
+      JSON.stringify([restComment(100)]),
+    ]);
+    const thread = github.pauseThread({ objectType: "issue", id: 12 }, "2026-08-18T00:00:00Z");
+    expect(calls).toHaveLength(3);
+    expect(calls[2]!.args[1]).toMatch(/&page=2$/);
+    expect(thread.state).toBe("closed");
+    expect(thread.comments).toHaveLength(101);
+  });
+});
+
 describe("issueGraphNode", () => {
   function restIssue(overrides: Record<string, unknown> = {}): string {
     return JSON.stringify({

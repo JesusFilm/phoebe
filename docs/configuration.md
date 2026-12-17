@@ -267,6 +267,7 @@ it.
 | --------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `maxQuestionsPerUnit` | `3`     | How many questions one unit may ask through `ask_human`. The next call posts the question on the issue or PR and parks the unit as `phoebe:blocked`. |
 | `maxPauseAge`         | `"7d"`  | How long a question waits for its answer, as `"7d"`, `"36h"`, `"90m"` or `"30s"`. Past it the unit is parked as `phoebe:blocked`.                    |
+| `pauseAnswerAuthors`  | `[]`    | GitHub handles whose reply answers a question, on top of the repository's owners, members and collaborators.                                         |
 
 An agent run of a pausable kind gets the `ask_human` tool on its MCP server
 when its provider can resume a session (`claude` and `codex`; not `cursor`).
@@ -305,9 +306,34 @@ saved session continues with the answer, and the segment gets a fresh
 prompt says so; the engine does not merge it. If the CLI cannot resume the
 session, a fresh run gets the original prompt, the question, the answer and a
 summary of the work in the worktree. The ref and the state file go once the
-unit ends any way but another pause. This release records the answer on the
-state file only; answering over GitHub comments (#1141) and the deployment API
-(#1142) comes next.
+unit ends any way but another pause.
+
+### Answering on GitHub
+
+When a unit on an issue or PR pauses, the engine labels it `phoebe:paused`
+(creating the label if the repository lacks it) and posts the question as a
+comment. The comment quotes the question, adds the context and numbered
+choices when the agent gave them, says whether an answer of your own is
+taken, counts the question (`1 of 3`) and says when it expires. It ends with
+a hidden `<!-- phoebe-paused id=<questionId> -->` line, and the state file
+notes that the question is posted. If the label or the comment fails, the
+next pass tries again.
+
+Each pass reads the issue or PR of every unanswered paused unit. The first
+comment created after the question comment answers it, as long as its author
+is an `OWNER`, `MEMBER` or `COLLABORATOR` of the repository, or a handle in
+`pauseAnswerAuthors`. Phoebe's own login, bot accounts and any comment that
+carries a Phoebe marker never answer. Other comments are logged once and
+passed over, and the question stays open. Editing the issue or PR body, or a
+comment written before the question, does not answer it. A reply that starts
+with a choice number has that choice spelled out ahead of the full reply.
+
+The answer goes on the state file, `phoebe:paused` comes off, and the unit
+resumes on that same pass, ahead of new work. Close the issue or PR, or
+remove `phoebe:paused` by hand, before anyone answers and the engine drops
+the state file and the checkpoint ref without resuming. A ticket whose label
+you removed goes back to normal selection and starts fresh. Answering through
+the deployment API (#1142) comes next.
 
 ## Agent GitHub access (`legacyAgentGitHubToken`)
 
