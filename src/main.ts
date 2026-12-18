@@ -21,6 +21,7 @@ import {
   baseDriftNote,
   checkpointRefFor,
   checkpointWorktree,
+  consumePausedState,
   continuationPrompt,
   deleteCheckpointRef,
   deletePausedState,
@@ -28,6 +29,7 @@ import {
   isGitWorktree,
   listPausedStates,
   newQuestionId,
+  PAUSE_OVERTIME_MS,
   pauseExpired,
   pauseExpiredComment,
   pausedAnswerText,
@@ -38,6 +40,7 @@ import {
   sessionsDirFor,
   submoduleWork,
   submoduleWorkMessage,
+  unconsumePausedState,
   worktreeDiffSummary,
   writePausedState,
   type AskedQuestion,
@@ -100,6 +103,7 @@ import {
   resolveRunTimeoutMs,
   resolveRunTimeoutMsForKind,
   runWithDeadline,
+  type DeadlineTimers,
 } from "./run-timeout.ts";
 import {
   createEmitUnitEvent,
@@ -399,6 +403,8 @@ export type EngineOptions = {
   originHub?: OriginHub;
   /** Defaults to real time. */
   clock?: Clock;
+  /** The timers each unit's wall-clock deadline runs on. Defaults to real time. */
+  deadlineTimers?: DeadlineTimers;
   /**
    * Whether this process may execute work units — the container-marker check
    * (src/execution-gate.ts), which is also what decides whether the origin hub
@@ -2273,6 +2279,15 @@ export function createEngine(options: EngineOptions): Engine {
     try {
       return await runWithDeadline({
         ms: runTimeoutMsFor(picked.kind),
+        ...(options.deadlineTimers !== undefined ? { timers: options.deadlineTimers } : {}),
+        overtimeMs: () => {
+          if (scope.toolOutcome.paused === null) return 0;
+          log.say(
+            `${describeUnit(picked)} ran out of its budget while stopping to ask a person — ` +
+              `waiting up to ${PAUSE_OVERTIME_MS / 1000}s for its pause to be saved.`,
+          );
+          return PAUSE_OVERTIME_MS;
+        },
         work: (signal) => {
           const runCtx: WorkKindRunCtx = {
             ...ctx,
@@ -2403,17 +2418,31 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
-  function dropPausedUnit(unit: UnitRef, checkpoint: PausedCheckpoint | null): void {
+  function dropPausedUnit(unit: UnitRef, checkpoint: PausedCheckpoint | null): boolean {
     if (checkpoint !== null) deleteCheckpointRef(git, hubRepoDir, checkpoint.ref);
+    pausedUnits.delete(inFlightKey(unit));
     try {
       deletePausedState(config.paths.stateDir, pipeline, unit);
+      return true;
     } catch (error) {
       log.warn(
         `Could not delete the paused state of ${unit.kind} ${unit.id} — ` +
           `${error instanceof Error ? error.message : String(error)}`,
       );
+      return false;
     }
-    pausedUnits.delete(inFlightKey(unit));
+  }
+
+  function handBackPausedUnit(state: PausedUnitState): void {
+    try {
+      unconsumePausedState(config.paths.stateDir, state);
+    } catch (error) {
+      log.fail(
+        `Could not hand ${state.unit.kind} ${state.unit.id}'s answered question back for ` +
+          `another resume — ${error instanceof Error ? error.message : String(error)}; ` +
+          `it is dropped rather than resumed twice.`,
+      );
+    }
   }
 
   function parkBlockedPr(picked: PickedWorkUnit, scope: UnitScope): void {
@@ -2582,8 +2611,9 @@ export function createEngine(options: EngineOptions): Engine {
           `${error instanceof Error ? error.message : String(error)}`,
       );
     } finally {
-      if (resume !== null && scope.pause === null && !skipped && !scope.restoreFailed) {
-        dropPausedUnit(ref, resume.checkpoint);
+      if (resume !== null && scope.pause === null) {
+        if (skipped || scope.restoreFailed) handBackPausedUnit(resume);
+        else dropPausedUnit(ref, resume.checkpoint);
       }
       slotClient?.release();
     }
@@ -2670,6 +2700,21 @@ export function createEngine(options: EngineOptions): Engine {
       return "refused";
     }
 
+    let resumed = resume;
+    if (resume !== null) {
+      try {
+        resumed = consumePausedState(config.paths.stateDir, resume, clock.now());
+      } catch (error) {
+        slotClient?.release();
+        log.fail(
+          `Not resuming ${describeUnit(picked)} — could not mark question ` +
+            `${resume.question.id} as taken: ` +
+            `${error instanceof Error ? error.message : String(error)}; trying again next pass.`,
+        );
+        return "refused";
+      }
+    }
+
     emitUnitEvent({
       unit: ref,
       event: "started",
@@ -2680,7 +2725,7 @@ export function createEngine(options: EngineOptions): Engine {
     refsInFlight(ref.kind).add(ref.id);
     const key = inFlightKey(ref);
     let outcome: UnitOutcome = "worked";
-    const settled = workUnit(picked, ctx, startedAt, resume)
+    const settled = workUnit(picked, ctx, startedAt, resumed)
       .then((result) => {
         outcome = result;
       })
@@ -3074,6 +3119,15 @@ export function createEngine(options: EngineOptions): Engine {
     };
   }
 
+  function clearConsumedPause(state: PausedUnitState): void {
+    if (refsInFlight(state.unit.kind).has(state.unit.id)) return;
+    if (!dropPausedUnit(state.unit, state.checkpoint)) return;
+    log.say(
+      `Cleared ${state.unit.kind} ${state.unit.id}'s answered question ${state.question.id} — ` +
+        `the run that took the answer has ended.`,
+    );
+  }
+
   function syncPausedUnits(): PausedUnitState[] {
     let states: PausedUnitState[];
     try {
@@ -3094,6 +3148,10 @@ export function createEngine(options: EngineOptions): Engine {
     const live: PausedUnitState[] = [];
     const phoebeLogin = lazyPhoebeLogin();
     for (const state of states) {
+      if (state.consumedAt !== undefined) {
+        if (!dryRun) clearConsumedPause(state);
+        continue;
+      }
       markPaused(state);
       if (dryRun) {
         live.push(state);

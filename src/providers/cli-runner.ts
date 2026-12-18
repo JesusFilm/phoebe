@@ -22,6 +22,13 @@ import type { SessionStore } from "./session-store.ts";
 /** Grace between SIGTERM and SIGKILL when a run is stopped or aborted (#72). */
 export const AGENT_KILL_GRACE_MS = 5_000;
 
+/**
+ * The longest a stopped run takes to settle: the SIGTERM grace, then as long
+ * again for the SIGKILLed child to close its output. A child whose output is
+ * still open by then, held by a process it left behind, is given up on.
+ */
+export const AGENT_STOP_MAX_MS = 2 * AGENT_KILL_GRACE_MS;
+
 /** A ready-to-spawn CLI invocation. `argv[0]` is the binary; no shell involved. */
 export type AgentCommand = {
   readonly argv: readonly string[];
@@ -189,6 +196,10 @@ export function cliProvider(opts: {
   };
 }
 
+function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
+  (timer as unknown as { unref?: () => void }).unref?.();
+}
+
 function runCliCommand(
   name: ProviderName,
   { command, staged }: { command: AgentCommand; staged: StagedRun },
@@ -205,10 +216,12 @@ function runCliCommand(
 
   const done = new Promise<AgentRunResult>((resolve, reject) => {
     let exited = false;
-    const release = (): void => {
+    const release = (): boolean => {
+      if (exited) return false;
       exited = true;
       request.signal?.removeEventListener("abort", stop);
       staged.cleanup();
+      return true;
     };
 
     let child: AgentChild;
@@ -226,10 +239,13 @@ function runCliCommand(
       if (stopping || exited || !kill) return;
       stopping = true;
       kill("SIGTERM");
-      const grace = setTimeout(() => {
-        if (!exited) kill("SIGKILL");
-      }, AGENT_KILL_GRACE_MS);
-      (grace as unknown as { unref?: () => void }).unref?.();
+      unrefTimer(
+        setTimeout(() => {
+          if (exited) return;
+          kill("SIGKILL");
+          unrefTimer(setTimeout(settle, AGENT_STOP_MAX_MS - AGENT_KILL_GRACE_MS, 1));
+        }, AGENT_KILL_GRACE_MS),
+      );
     };
     if (request.signal) {
       if (request.signal.aborted) stop();
@@ -249,7 +265,15 @@ function runCliCommand(
       }
     };
 
+    const settle = (code: number | null): void => {
+      if (exited) return;
+      if (stdoutBuffer) handleLine(stdoutBuffer);
+      release();
+      resolve({ exitCode: code ?? 1, resultText, sessionId });
+    };
+
     child.stdout.on("data", (chunk) => {
+      if (exited) return;
       stdoutBuffer += chunk.toString();
       const lines = stdoutBuffer.split("\n");
       stdoutBuffer = lines.pop() ?? "";
@@ -259,14 +283,9 @@ function runCliCommand(
       request.onStderr?.(chunk.toString());
     });
     child.on("error", (error) => {
-      release();
-      reject(error);
+      if (release()) reject(error);
     });
-    child.on("close", (code) => {
-      if (stdoutBuffer) handleLine(stdoutBuffer);
-      release();
-      resolve({ exitCode: code ?? 1, resultText, sessionId });
-    });
+    child.on("close", settle);
 
     if (command.stdin !== undefined) {
       child.stdin.write(command.stdin);
