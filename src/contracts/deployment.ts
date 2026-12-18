@@ -226,6 +226,26 @@ export type FleetCell = {
   lastWakeAt?: string;
   /** Who sent {@link FleetCell.lastWakeAt}'s wake. Present exactly when it is. */
   lastWakeSource?: WakeSource;
+  /**
+   * The units on this pipeline waiting for a person's answer (#1142), read off
+   * its paused-unit files. Absent on a report from a bootstrapper that predates
+   * it, and on a cell whose tenant has no state yet. An addition, so it does
+   * not move {@link DEPLOYMENT_SCHEMA}.
+   */
+  paused?: CellPaused;
+};
+
+/** How many units wait on a person, and since when. */
+export type CellPaused = {
+  count: number;
+  /** When the longest-waiting question was asked; null when none waits. */
+  oldestAskedAt: string | null;
+  /**
+   * When the latest question was asked; null when none waits. A later value
+   * than last time means another unit paused, which is what raises the
+   * `needs-input` alert again.
+   */
+  newestAskedAt: string | null;
 };
 
 /**

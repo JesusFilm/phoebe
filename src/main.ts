@@ -24,11 +24,13 @@ import {
   continuationPrompt,
   deleteCheckpointRef,
   deletePausedState,
+  findPausedByQuestion,
   isGitWorktree,
   listPausedStates,
   newQuestionId,
   pauseExpired,
   pauseExpiredComment,
+  pausedAnswerText,
   recordPausedAnswer,
   readPausedState,
   restoreCheckpoint,
@@ -39,12 +41,15 @@ import {
   worktreeDiffSummary,
   writePausedState,
   type AskedQuestion,
+  type PausedAnswer,
   type PausedCheckpoint,
   type PausedUnitState,
 } from "./paused-unit.ts";
 import {
   answerFromReply,
   githubChannelOf,
+  pausedAnsweredComment,
+  pausedCancelledComment,
   pausedQuestionComment,
   PHOEBE_PAUSED,
   PHOEBE_PAUSED_LABEL,
@@ -83,6 +88,7 @@ import type { ReportClient } from "./report-client.ts";
 import type { ManualRunInbox } from "./manual-run.ts";
 import type { SpendHoldState } from "./spend-hold.ts";
 import type { WakeListener } from "./wake.ts";
+import type { PausedVerbResult, PausedVerbServer } from "./paused-verbs.ts";
 import { createEngineIpc, processChannel } from "./engine-ipc.ts";
 import { mergeOrderPlan } from "./merge-order.ts";
 import { agentCredential, type AgentCredential } from "./agent-credential.ts";
@@ -437,6 +443,11 @@ export type EngineOptions = {
    */
   wakes?: WakeListener | null;
   /**
+   * The bootstrapper's asks to answer or cancel a paused unit (#1142), or null
+   * when nothing is supervising this engine.
+   */
+  pausedVerbs?: PausedVerbServer | null;
+  /**
    * How an agent child is spawned. Defaults to the real `child_process.spawn`
    * (src/providers/run-agent.ts). A cycle test hands in a fake so what the
    * engine puts on an agent's lines — its tenant, its pipeline, its unit — is
@@ -491,6 +502,7 @@ export function createEngine(options: EngineOptions): Engine {
   const spendHold = options.spendHold ?? null;
   const proxyClient = options.proxyClient ?? null;
   const wakes = options.wakes ?? null;
+  const pausedVerbs = options.pausedVerbs ?? null;
   const { runOnce, dryRun, pollIntervalMs } = options.run;
   const concurrency = runOnce ? 1 : Math.max(1, Math.floor(options.run.concurrency ?? 1));
   const pipeline = options.pipeline ?? DEFAULT_PIPELINE_NAME;
@@ -2456,7 +2468,9 @@ export function createEngine(options: EngineOptions): Engine {
       priorUsageTotals: pause.priorUsageTotals,
       channel: scope.resume?.channel ?? {},
       answer: null,
+      maxQuestionsPerUnit: config.maxQuestionsPerUnit,
     };
+    state.expiresAt = new Date(Date.parse(state.askedAt) + maxPauseAgeMs).toISOString();
     try {
       writePausedState(config.paths.stateDir, state);
       return state;
@@ -2767,9 +2781,11 @@ export function createEngine(options: EngineOptions): Engine {
       );
       return state;
     }
+    const title = readUnitTitle(target);
     const announced: PausedUnitState = {
       ...state,
       channel: { ...state.channel, github: posted },
+      ...(title !== null ? { targetTitle: title } : {}),
     };
     try {
       writePausedState(config.paths.stateDir, announced);
@@ -2783,6 +2799,14 @@ export function createEngine(options: EngineOptions): Engine {
       `Asked question ${state.question.id} on ${where} and labelled it ${PHOEBE_PAUSED_LABEL}.`,
     );
     return announced;
+  }
+
+  function readUnitTitle(target: UnitTarget): string | null {
+    try {
+      return github.unitTitle(target);
+    } catch {
+      return null;
+    }
   }
 
   function cancelPausedUnit(state: PausedUnitState, because: string): void {
@@ -2855,6 +2879,183 @@ export function createEngine(options: EngineOptions): Engine {
     }
     return state;
   }
+
+  function errorText(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  function findPausedForVerb(questionId: string): PausedUnitState | PausedVerbResult {
+    let state: PausedUnitState | null;
+    try {
+      state = findPausedByQuestion(config.paths.stateDir, pipeline, questionId);
+    } catch (error) {
+      return {
+        outcome: "unavailable",
+        detail: `this pipeline's paused units could not be read: ${errorText(error)}`,
+      };
+    }
+    if (state === null) {
+      return {
+        outcome: "not-found",
+        detail: `no unit on ${pipeline} waits on question ${questionId}`,
+      };
+    }
+    return state;
+  }
+
+  function earlierAnswer(state: PausedUnitState): PausedVerbResult {
+    const answer = state.answer!;
+    return {
+      outcome: "conflict",
+      detail:
+        `question ${state.question.id} was already answered` +
+        `${answer.by !== null ? ` by ${answer.by}` : ""} at ${answer.answeredAt}`,
+    };
+  }
+
+  function gitHubAnswerFirst(state: PausedUnitState, target: UnitTarget): PausedVerbResult | null {
+    const announced = githubChannelOf(state.channel, state.question.id);
+    if (announced === null) return null;
+    const where = describeUnitTarget(target);
+    let thread: PauseThread;
+    try {
+      thread = github.pauseThread(target, state.askedAt);
+    } catch (error) {
+      return {
+        outcome: "unavailable",
+        detail: `${where} could not be read to check for an answer there first: ${errorText(error)}`,
+      };
+    }
+    if (thread.state !== "open") {
+      unlabelPaused(target);
+      cancelPausedUnit(state, `${where} was closed`);
+      return {
+        outcome: "not-found",
+        detail: `${where} was closed, so the paused work was dropped`,
+      };
+    }
+    const login = lazyPhoebeLogin()();
+    if (login === null) {
+      return {
+        outcome: "unavailable",
+        detail: `Phoebe's GitHub login could not be resolved to check ${where} for an answer`,
+      };
+    }
+    const scan = scanPauseReplies({
+      comments: thread.comments,
+      questionId: state.question.id,
+      postedAt: announced.postedAt,
+      policy: { phoebeLogin: login, extraAuthors: config.pauseAnswerAuthors },
+    });
+    const reply = scan.answer;
+    if (reply === null) return null;
+    const answer = answerFromReply(state.question, reply);
+    if (recordPausedAnswer(config.paths.stateDir, pipeline, state.unit, answer)) {
+      unlabelPaused(target);
+      log.say(
+        `${answer.by ?? "Someone"} answered question ${state.question.id} on ${where} ` +
+          `(comment ${reply.id}) before the answer sent outside GitHub — resuming with theirs.`,
+      );
+    }
+    return {
+      outcome: "conflict",
+      detail: `${reply.authorLogin ?? "someone"} answered question ${state.question.id} on ${where} first`,
+      winner: {
+        commentId: reply.id,
+        url: reply.url ?? null,
+        author: reply.authorLogin,
+        createdAt: reply.createdAt,
+        body: reply.body,
+      },
+    };
+  }
+
+  function answerPausedUnit(questionId: string, text: string, by: string): PausedVerbResult {
+    if (text.trim() === "") return { outcome: "refused", detail: "the answer is empty" };
+    const found = findPausedForVerb(questionId);
+    if (!("unit" in found)) return found;
+    const state = found;
+    if (state.answer !== null) return earlierAnswer(state);
+    const target = state.target;
+    if (target !== null) {
+      const first = gitHubAnswerFirst(state, target);
+      if (first !== null) return first;
+    }
+    const answer: PausedAnswer = {
+      text: pausedAnswerText(state.question, text),
+      answeredAt: clock.now().toISOString(),
+      by,
+    };
+    if (!recordPausedAnswer(config.paths.stateDir, pipeline, state.unit, answer)) {
+      const now = readPausedState(config.paths.stateDir, pipeline, state.unit);
+      return now === null || now.answer === null
+        ? { outcome: "not-found", detail: `question ${questionId} no longer waits` }
+        : earlierAnswer(now);
+    }
+    let mirrored = "";
+    if (target !== null) {
+      const where = describeUnitTarget(target);
+      try {
+        github.postUnitComment(target, pausedAnsweredComment({ question: state.question, answer }));
+        mirrored = ` and noted on ${where}`;
+      } catch (error) {
+        log.warn(
+          `Could not note on ${where} that ${by} answered question ${questionId} — ` +
+            `${errorText(error)}`,
+        );
+        mirrored = `; noting it on ${where} failed: ${errorText(error)}`;
+      }
+      unlabelPaused(target);
+    }
+    log.say(
+      `${by} answered question ${questionId} outside GitHub — resuming ` +
+        `${state.unit.kind} ${state.unit.id} on the next pass.`,
+    );
+    return {
+      outcome: "answered",
+      detail: `answer to question ${questionId} recorded${mirrored}`,
+    };
+  }
+
+  function cancelPausedByQuestion(questionId: string, by: string): PausedVerbResult {
+    const found = findPausedForVerb(questionId);
+    if (!("unit" in found)) return found;
+    const state = found;
+    if (state.answer !== null) {
+      return {
+        outcome: "conflict",
+        detail: `question ${questionId} was answered and ${state.unit.kind} ${state.unit.id} is resuming`,
+      };
+    }
+    const target = state.target;
+    if (target !== null) {
+      if (githubChannelOf(state.channel, state.question.id) !== null) {
+        try {
+          github.postUnitComment(target, pausedCancelledComment({ question: state.question, by }));
+        } catch (error) {
+          log.warn(
+            `Could not note on ${describeUnitTarget(target)} that ${by} cancelled question ` +
+              `${questionId} — ${errorText(error)}`,
+          );
+        }
+      }
+      unlabelPaused(target);
+    }
+    cancelPausedUnit(state, `${by} cancelled it`);
+    return {
+      outcome: "cancelled",
+      detail: `dropped the paused work on ${state.unit.kind} ${state.unit.id}`,
+    };
+  }
+
+  pausedVerbs?.serve((ask) => {
+    if (!pausingAllowed) {
+      return { outcome: "unavailable", detail: "this engine does not keep paused units" };
+    }
+    return ask.verb === "answer"
+      ? answerPausedUnit(ask.questionId, ask.text, ask.by)
+      : cancelPausedByQuestion(ask.questionId, ask.by);
+  });
 
   function lazyPhoebeLogin(): () => string | null {
     let resolved: string | null | undefined;
@@ -3403,8 +3604,16 @@ export async function runEngine(
     schedules: (kind) => workOrder.includes(kind),
     log: (line) => log.say(line),
   });
-  const { slotClient, credentialClient, proxyClient, reportClient, manualRuns, spendHold, wakes } =
-    ipc;
+  const {
+    slotClient,
+    credentialClient,
+    proxyClient,
+    reportClient,
+    manualRuns,
+    spendHold,
+    wakes,
+    pausedVerbs,
+  } = ipc;
 
   const snapshotWriter: SnapshotWriterDeps = {
     deployment,
@@ -3443,6 +3652,7 @@ export async function runEngine(
       manualRuns,
       spendHold,
       wakes,
+      pausedVerbs,
       emitUnitEvent,
       forgetInherited: createForgetInherited(
         snapshotWriter,

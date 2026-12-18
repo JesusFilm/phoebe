@@ -96,6 +96,12 @@ export type PausedUnitState = {
   /** Free for an answer channel's own bookkeeping. */
   channel: Record<string, unknown>;
   answer: PausedAnswer | null;
+  /** When the question lapses under the `maxPauseAge` in force when it was asked. */
+  expiresAt?: string;
+  /** The `maxQuestionsPerUnit` in force when the question was asked. */
+  maxQuestionsPerUnit?: number;
+  /** The title of {@link PausedUnitState.target}, as read when the question was posted there. */
+  targetTitle?: string;
 };
 
 /** What `ask_human` reported, before the engine has checkpointed anything. */
@@ -213,6 +219,28 @@ export function listPausedStates(
     }
   }
   return states.sort((a, b) => a.askedAt.localeCompare(b.askedAt));
+}
+
+/** The paused unit of one pipeline waiting on question `questionId`, or `null`. */
+export function findPausedByQuestion(
+  stateDir: string,
+  pipeline: string,
+  questionId: string,
+): PausedUnitState | null {
+  return (
+    listPausedStates(stateDir, pipeline).find((state) => state.question.id === questionId) ?? null
+  );
+}
+
+/**
+ * The text an answer records. One that opens with the number of one of the
+ * question's choices has that choice spelled out ahead of its full text.
+ */
+export function pausedAnswerText(question: PausedQuestion, reply: string): string {
+  const text = reply.trim();
+  const number = /^#?(\d+)(?=$|[\s.):,])/.exec(text)?.[1];
+  const choice = number !== undefined ? question.choices[Number(number) - 1] : undefined;
+  return choice !== undefined ? `Choice ${number}: ${choice}\n\n${text}` : text;
 }
 
 /**

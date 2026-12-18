@@ -466,6 +466,8 @@ export type GitHubClient = {
    * GitHub answer scan reads each pass.
    */
   pauseThread(target: UnitTarget, since: string): PauseThread;
+  /** An issue or PR's title, read fresh. */
+  unitTitle(target: UnitTarget): string;
   /**
    * Every issue (never a PR) of this repository whose body mentions `text`,
    * across all states, newest first — the one read a body-marker watermark
@@ -1716,6 +1718,7 @@ export function createGitHubClient({
       type RestThread = { state: "open" | "closed"; labels: Array<{ name: string } | string> };
       type RestComment = {
         id: number;
+        html_url?: string;
         body: string | null;
         created_at: string;
         author_association: string;
@@ -1731,6 +1734,7 @@ export function createGitHubClient({
         comments.push(
           ...rows.map((row) => ({
             id: row.id,
+            ...(row.html_url !== undefined ? { url: row.html_url } : {}),
             body: row.body ?? "",
             createdAt: row.created_at,
             authorLogin: row.user?.login ?? null,
@@ -1746,6 +1750,9 @@ export function createGitHubClient({
         comments,
       };
     },
+
+    unitTitle: (target) =>
+      ghApiJson<{ title: string }>(`repos/${config.repoSlug}/issues/${target.id}`).title,
 
     listIssuesMentioning: (text) =>
       searchMentioning(text, "issue").map((hit) => ({

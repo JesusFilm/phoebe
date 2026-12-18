@@ -17,15 +17,20 @@ export const ALERT_SCHEMA = 1;
 export const ALERT_DARK_AFTER_MS = 5 * 60_000;
 
 /**
- * The seven conditions: the five #515 §3 lists, in its order, then the two
- * spend conditions (#991, decision #978). Two are the relay's own — `dark` and
- * `replaced` are read off connection facts — and the rest come off a pushed
- * report, which is why a companion watching a local install raises only those.
+ * The eight conditions: the five #515 §3 lists, in its order, then the two
+ * spend conditions (#991, decision #978), then `needs-input` (#1142). Two are
+ * the relay's own — `dark` and `replaced` are read off connection facts — and
+ * the rest come off a pushed report, which is why a companion watching a local
+ * install raises only those.
  *
  * `spend-warning` is a pipeline past a warning limit: raised once when the
  * limit is crossed, cleared when the window falls back under it, and work goes
  * on. `spend-ceiling` is a pipeline a ceiling holds, raised while admission is
  * held and cleared when the hold lifts.
+ *
+ * `needs-input` is informational: nothing is wrong, a unit asked a person a
+ * question and waits for the answer. It is raised when a unit on the pipeline
+ * pauses, raised again each time another one does, and cleared when none waits.
  */
 export const ALERT_CONDITIONS = [
   "dark",
@@ -35,7 +40,11 @@ export const ALERT_CONDITIONS = [
   "replaced",
   "spend-warning",
   "spend-ceiling",
+  "needs-input",
 ] as const;
+
+/** The conditions that report something to act on rather than something wrong. */
+export const INFORMATIONAL_CONDITIONS: readonly AlertCondition[] = ["needs-input"];
 
 /** One named condition. */
 export type AlertCondition = (typeof ALERT_CONDITIONS)[number];
@@ -68,6 +77,12 @@ export type PipelineAlertFacts = {
   spendCeiling: boolean;
   /** Which, and when it should lift — `… held until about 2026-05-05T21:00:00.000Z`. */
   spendCeilingDetail: string;
+  /**
+   * The units waiting for an answer (#1142), as the cell's `paused` block
+   * reports them. Absent when the report does not say, which neither raises
+   * nor clears `needs-input`.
+   */
+  paused?: { count: number; newestAskedAt: string | null };
 };
 
 /**
@@ -161,7 +176,13 @@ type Observation =
 
 const SILENT: Observation = { state: "silent" };
 
-const PIPELINE_CONDITIONS = ["wedged", "crash-looping", "spend-warning", "spend-ceiling"] as const;
+const PIPELINE_CONDITIONS = [
+  "wedged",
+  "crash-looping",
+  "spend-warning",
+  "spend-ceiling",
+  "needs-input",
+] as const;
 
 /**
  * **The edge rule.** Everything that has crossed a condition boundary since the
@@ -191,7 +212,13 @@ export function alertEdges(input: {
     if (observation.state === "silent") return;
     const key = alertKeyOf(condition, pipeline);
     const last = notified[key];
-    if (last !== undefined && last.state === observation.state) return;
+    if (
+      last !== undefined &&
+      last.state === observation.state &&
+      !(condition === "needs-input" && anotherUnitPaused(last, observation))
+    ) {
+      return;
+    }
     if (last === undefined && observation.state === "cleared") return;
     edges.push({
       key,
@@ -216,6 +243,7 @@ export function alertEdges(input: {
     consider("crash-looping", pipeline.pipeline, crashLooping(pipeline, report.at));
     consider("spend-warning", pipeline.pipeline, spendWarning(pipeline, report.at));
     consider("spend-ceiling", pipeline.pipeline, spendCeiling(pipeline, report.at));
+    consider("needs-input", pipeline.pipeline, needsInput(pipeline));
   }
   for (const key of Object.keys(notified)) {
     const gone = departed(key, report.pipelines);
@@ -281,6 +309,30 @@ function spendCeiling(pipeline: PipelineAlertFacts, at: string): Observation {
   return pipeline.spendCeiling
     ? { state: "raised", since: at, detail: pipeline.spendCeilingDetail }
     : { state: "cleared", detail: pipeline.spendCeilingDetail };
+}
+
+function needsInput(pipeline: PipelineAlertFacts): Observation {
+  const paused = pipeline.paused;
+  if (paused === undefined) return SILENT;
+  if (paused.count === 0 || paused.newestAskedAt === null) {
+    return { state: "cleared", detail: "no unit waits for an answer" };
+  }
+  return {
+    state: "raised",
+    since: paused.newestAskedAt,
+    detail:
+      paused.count === 1
+        ? "1 unit waits for an answer"
+        : `${paused.count} units wait for an answer`,
+  };
+}
+
+function anotherUnitPaused(last: NotifiedAlert, observation: Observation): boolean {
+  return (
+    observation.state === "raised" &&
+    observation.since !== "" &&
+    Date.parse(observation.since) > Date.parse(last.since)
+  );
 }
 
 function departed(
@@ -413,6 +465,7 @@ const CONDITION_WORD: Record<AlertCondition, string> = {
   replaced: "probably replaced",
   "spend-warning": "past a spend warning limit",
   "spend-ceiling": "held by a spend ceiling",
+  "needs-input": "waiting for an answer",
 };
 
 function leafOf(pipeline: string): string {

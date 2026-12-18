@@ -25,10 +25,11 @@ export type DropWatcherDeps = {
   /** Only files owned by this uid are read. Absent: any owner. */
   requireUid?: number;
   /**
-   * Handle one ask. The string returned is the ack's content; the ask file is
-   * left to the asker to delete, so a slow asker still finds its ack.
+   * Handle one ask. The string returned, or resolved, is the ack's content;
+   * the ask file is left to the asker to delete, so a slow asker still finds
+   * its ack.
    */
-  onFile: (file: DropFile) => string;
+  onFile: (file: DropFile) => string | Promise<string>;
   /** Injectable file system, for tests. */
   fs?: {
     readdir?: (dir: string) => string[];
@@ -102,20 +103,22 @@ export function watchDrop(deps: DropWatcherDeps): DropWatcher {
         continue;
       }
       seen.add(name);
-      let ack: string;
+      const acknowledge = (ack: string): void => {
+        try {
+          fs.mkdir(deps.ackDir);
+          fs.writeFile(join(deps.ackDir, name.replace(/\.json$/, "")), `${ack}\n`);
+        } catch (error) {
+          log(`[phoebe] boot: could not acknowledge ${path} — ${refusal(error)}`);
+        }
+      };
+      let ack: string | Promise<string>;
       try {
         ack = deps.onFile({ name, uid: info.uid, content });
       } catch (error) {
-        ack = `refused ${error instanceof Error ? error.message : String(error)}`;
+        ack = `refused ${refusal(error)}`;
       }
-      try {
-        fs.mkdir(deps.ackDir);
-        fs.writeFile(join(deps.ackDir, name.replace(/\.json$/, "")), `${ack}\n`);
-      } catch (error) {
-        log(
-          `[phoebe] boot: could not acknowledge ${path} — ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
+      if (typeof ack === "string") acknowledge(ack);
+      else ack.then(acknowledge, (error: unknown) => acknowledge(`refused ${refusal(error)}`));
     }
     for (const name of seen) if (!names.includes(name)) seen.delete(name);
   };
@@ -131,6 +134,10 @@ export function watchDrop(deps: DropWatcherDeps): DropWatcher {
       timer.clear();
     },
   };
+}
+
+function refusal(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function defaultInterval(fn: () => void, ms: number): { unref: () => void; clear: () => void } {

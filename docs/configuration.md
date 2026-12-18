@@ -332,8 +332,38 @@ The answer goes on the state file, `phoebe:paused` comes off, and the unit
 resumes on that same pass, ahead of new work. Close the issue or PR, or
 remove `phoebe:paused` by hand, before anyone answers and the engine drops
 the state file and the checkpoint ref without resuming. A ticket whose label
-you removed goes back to normal selection and starts fresh. Answering through
-the deployment API (#1142) comes next.
+you removed goes back to normal selection and starts fresh.
+
+### Answering from the shell or a paired device
+
+`phoebe paused` lists every unit waiting for an answer, across tenants and
+pipelines, with the `questionId` each one is answered by. `phoebe answer
+<questionId> <text>` answers one, and `phoebe cancel-paused <questionId>`
+drops one. A paired device does the same through `GET /api/paused`,
+`POST /api/paused/:id/answer` and `POST /api/paused/:id/cancel`
+([`remote.md`](remote.md)). Each verb is sent to the pipeline that owns the
+unit, so it fails with `unavailable` while that pipeline is not running.
+
+The first answer wins. Before it records yours, the pipeline reads the issue or
+PR the same way a pass does. If an authorized reply is already there, that
+reply becomes the answer, and yours is refused with a `conflict` that names
+the reply. Otherwise your answer goes on the state file, and a comment
+records it on the issue or PR: who answered, the question and the answer,
+ending in a hidden `<!-- phoebe-paused-answered id=<questionId> -->` line.
+Then `phoebe:paused` comes off. Either way the bootstrapper wakes the
+pipeline, and the unit resumes within seconds. An answer that starts with a
+choice number picks that choice, as a reply on GitHub does.
+
+A cancel takes `phoebe:paused` off, comments on the issue or PR that the
+question was withdrawn, and deletes the state file and the checkpoint ref
+without resuming. A unit whose answer is already recorded and resuming cannot
+be cancelled.
+
+Each cell of `state/deployment.json` carries
+`paused: { count, oldestAskedAt, newestAskedAt }` for its waiting units. A
+paired companion raises an informational `needs-input` alert when a unit on a
+pipeline pauses, raises it again when another one does, and clears it once
+none waits. It does not count toward the companion's badge.
 
 ## Agent GitHub access (`legacyAgentGitHubToken`)
 

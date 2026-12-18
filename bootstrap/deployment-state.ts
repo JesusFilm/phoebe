@@ -44,6 +44,8 @@ import {
 import { boundConfigRows, unknownConfig, type ConfigCollector } from "./config-report.ts";
 import { PIPELINE_DEFAULTS } from "../src/config-schema.ts";
 import { derivePaths } from "../src/paths.ts";
+import type { PausedUnitState } from "../src/paused-unit.ts";
+import { readPausedQuietly, summarizePaused } from "./paused.ts";
 import {
   pipelineState,
   stateDirNames,
@@ -155,6 +157,8 @@ export type DeploymentStateDeps = {
   /** One pipeline's unit history, both generations (#929). */
   readUnits?: (stateDir: string, pipeline: string) => UnitRecord[];
   listStateDirs?: (stateDir: string) => string[];
+  /** One pipeline's paused units (#1142), for the cell's `paused` block. */
+  readPaused?: (stateDir: string, pipeline: string) => PausedUnitState[];
   exists?: (path: string) => boolean;
   /** How long a child must live to stop counting as crash-looping (#401). */
   healthyRunMs?: number;
@@ -285,6 +289,7 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
   const readSnapshot = deps.readSnapshot ?? readStatus;
   const readUnits = deps.readUnits ?? readUnitHistory;
   const listStateDirs = deps.listStateDirs ?? ((stateDir: string) => stateDirNames(stateDir));
+  const readPaused = deps.readPaused ?? readPausedQuietly;
   const exists = deps.exists ?? existsSync;
   const healthyRunMs = deps.healthyRunMs ?? HEALTHY_RUN_MS;
 
@@ -456,7 +461,16 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
       a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     const woken = cells.map((cell) => {
       const wake = wakes.get(cell.id);
-      return wake === undefined ? cell : { ...cell, ...wake };
+      const slug = cell.tenant.slug;
+      const paused =
+        slug === null
+          ? null
+          : summarizePaused(readPaused(derivePaths(slug, deps.dataBase).stateDir, cell.pipeline));
+      return {
+        ...cell,
+        ...(wake === undefined ? {} : wake),
+        ...(paused === null ? {} : { paused }),
+      };
     });
     return { tenants: rows.sort(byId), cells: woken.sort(byId) };
   };

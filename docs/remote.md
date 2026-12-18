@@ -335,6 +335,9 @@ Everything is JSON. The descriptor is open; everything under `/api` takes
 | `POST /api/fleet/start`              | `operate` | `{ outcome: "started" \| "unchanged" \| "refused", detail? }`                                                              |
 | `POST /api/observe`                  | `operate` | `{ outcome: "started" \| "refused", detail, tenant?, runningSince? }` for `{ tenant?, lookback? }`                         |
 | `POST /api/wake`                     | `operate` | `{ outcome: "woken" \| "noop" \| "refused", targets, detail? }` for `{ tenant?, pipeline? }`; `refused` is 400             |
+| `GET /api/paused`                    | `read`    | `{ paused }`: every unit waiting for an answer, oldest question first                                                      |
+| `POST /api/paused/:id/answer`        | `operate` | `{ outcome, questionId, detail, tenant?, pipeline?, winner?, wake? }` for `{ text }`                                       |
+| `POST /api/paused/:id/cancel`        | `operate` | The same shape as an answer, for an empty body                                                                             |
 
 The pair body is `{ code, client: { label, deviceType: "desktop" | "mobile", os } }`.
 A missing, malformed, unknown, revoked or expired bearer is
@@ -348,8 +351,21 @@ Serve supplied one and `device:<label>` otherwise.
 
 `protocol` is the integer that moves only for a change an older client would
 misread. A client that finds a newer one than it knows stops and says so. A new
-route does not move it. `POST /api/observe` and `POST /api/wake` came later
-than the rest, and a deployment from before either answers 404.
+route does not move it. `POST /api/observe`, `POST /api/wake` and the
+`/api/paused` routes came later than the rest, and a deployment from before
+any of them answers 404.
+
+The `:id` in the paused routes is the question's `questionId` from
+`GET /api/paused`. An answer or a cancel answers with a status for each
+outcome: `answered` and `cancelled` are 200, `conflict` is 409, `not-found`
+is 404, `refused` is 400 and `unavailable` is 503. A 409 on an answer means
+someone answered first. When that answer was a reply on the issue or PR,
+`winner` names the comment: `{ commentId, url, author, createdAt, body }`. The
+deployment records that reply and wakes the pipeline anyway, so the unit
+resumes with it. `unavailable` means the pipeline that owns the unit is not
+running, did not answer in 30 seconds, or could not read GitHub to check for
+an earlier reply. [`configuration.md`](configuration.md#answering-from-the-shell-or-a-paired-device)
+says what each verb does to the issue or PR.
 
 ### The console, and what never leaves
 

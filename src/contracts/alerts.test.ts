@@ -341,6 +341,77 @@ describe("the two spend conditions (#991)", () => {
   });
 });
 
+describe("needs-input (#1142)", () => {
+  const KEY = "needs-input:acme-site/sentry";
+  const waiting = (count: number, newestAskedAt: string | null): PipelineAlertFacts =>
+    pipeline({ paused: { count, newestAskedAt } });
+  const sentWith = (since: string): NotifiedAlerts => ({
+    [KEY]: { state: "raised", at: "2026-09-18T11:00:00.000Z", since },
+  });
+
+  test("a unit pausing raises it, dated from when the question was asked", () => {
+    const sent = edges({
+      report: report({ pipelines: [waiting(1, "2026-09-18T11:58:00.000Z")] }),
+    });
+    expect(sent).toEqual([
+      {
+        key: KEY,
+        condition: "needs-input",
+        state: "raised",
+        pipeline: "acme-site/sentry",
+        since: "2026-09-18T11:58:00.000Z",
+        detail: "1 unit waits for an answer",
+      },
+    ]);
+    const body = alertMessage({
+      edge: sent[0]!,
+      deployment: { name: "acme-site", fingerprint: "fp-widget" },
+      consoleOrigin: "https://relay.example",
+    });
+    expect(body.text).toBe(
+      "acme-site: pipeline sentry waiting for an answer (1 unit waits for an answer)",
+    );
+  });
+
+  test("the same waiting units send nothing twice", () => {
+    expect(
+      edges(
+        { report: report({ pipelines: [waiting(1, "2026-09-18T11:58:00.000Z")] }) },
+        sentWith("2026-09-18T11:58:00.000Z"),
+      ),
+    ).toEqual([]);
+  });
+
+  test("another unit pausing while the first waits raises it again", () => {
+    const sent = edges(
+      { report: report({ pipelines: [waiting(2, "2026-09-18T11:59:30.000Z")] }) },
+      sentWith("2026-09-18T11:58:00.000Z"),
+    );
+    expect(sent.map((edge) => [edge.state, edge.since, edge.detail])).toEqual([
+      ["raised", "2026-09-18T11:59:30.000Z", "2 units wait for an answer"],
+    ]);
+  });
+
+  test("the newest being answered while an older one waits is not news", () => {
+    expect(
+      edges(
+        { report: report({ pipelines: [waiting(1, "2026-09-18T11:50:00.000Z")] }) },
+        sentWith("2026-09-18T11:58:00.000Z"),
+      ),
+    ).toEqual([]);
+  });
+
+  test("the last answer clears it, and a report that does not say leaves it be", () => {
+    expect(
+      edges(
+        { report: report({ pipelines: [waiting(0, null)] }) },
+        sentWith("2026-09-18T11:58:00.000Z"),
+      ).map((edge) => [edge.condition, edge.state]),
+    ).toEqual([["needs-input", "cleared"]]);
+    expect(edges({}, sentWith("2026-09-18T11:58:00.000Z"))).toEqual([]);
+  });
+});
+
 describe("replaced", () => {
   test("a newer link on a dark link's name raises", () => {
     const sent = edges({

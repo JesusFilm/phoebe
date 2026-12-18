@@ -13,7 +13,12 @@ import type {
   ReportAlertFacts,
   StoredReport,
 } from "phoebe-agent/contracts";
-import { alertEdges, alertText, ALERT_SCHEMA } from "phoebe-agent/contracts/alerts";
+import {
+  alertEdges,
+  alertText,
+  ALERT_SCHEMA,
+  INFORMATIONAL_CONDITIONS,
+} from "phoebe-agent/contracts/alerts";
 import { spendCrossingText, spendReleaseText } from "phoebe-agent/contracts/spend";
 
 /** Where the `url` on a local install's alert points: this companion's own page. */
@@ -197,6 +202,7 @@ export function createCompanionAlerts(options: CompanionAlertsOptions = {}): Com
 }
 
 function mark(raised: Raised, subject: string, key: string, state: "raised" | "cleared"): void {
+  if (informational(key)) return;
   const conditions = raised.get(subject) ?? new Set<string>();
   if (state === "raised") conditions.add(key);
   else conditions.delete(key);
@@ -245,6 +251,24 @@ function pipelineAlertFacts(cell: FleetCell, child: ChildLiveness | undefined): 
     crashLooping,
     crashLoopDetail: crashLooping ? `${child?.restarts ?? 0} restart(s)` : "",
     ...spendAlertFacts(cell),
+    ...pausedAlertFacts(cell),
+  };
+}
+
+function informational(key: string): boolean {
+  return INFORMATIONAL_CONDITIONS.some(
+    (condition) => key === condition || key.startsWith(`${condition}:`),
+  );
+}
+
+function pausedAlertFacts(cell: FleetCell): Pick<PipelineAlertFacts, "paused"> {
+  const paused = isRecord(cell.paused) ? cell.paused : null;
+  if (paused === null || typeof paused.count !== "number") return {};
+  return {
+    paused: {
+      count: paused.count,
+      newestAskedAt: typeof paused.newestAskedAt === "string" ? paused.newestAskedAt : null,
+    },
   };
 }
 

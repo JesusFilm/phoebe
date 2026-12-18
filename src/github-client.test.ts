@@ -885,6 +885,17 @@ describe("pauseThread", () => {
     });
   });
 
+  test("carries each comment's page when GitHub sends one", () => {
+    const { github } = clientWith([
+      JSON.stringify({ state: "open", labels: [] }),
+      JSON.stringify([
+        restComment(5, { html_url: "https://github.com/acme/widget/issues/7#issuecomment-5" }),
+      ]),
+    ]);
+    const thread = github.pauseThread({ objectType: "issue", id: 7 }, "2026-08-18T00:00:00Z");
+    expect(thread.comments[0]!.url).toBe("https://github.com/acme/widget/issues/7#issuecomment-5");
+  });
+
   test("pages through a busy thread until a short page", () => {
     const full = Array.from({ length: 100 }, (_, i) => restComment(i));
     const { github, calls } = clientWith([
@@ -897,6 +908,14 @@ describe("pauseThread", () => {
     expect(calls[2]!.args[1]).toMatch(/&page=2$/);
     expect(thread.state).toBe("closed");
     expect(thread.comments).toHaveLength(101);
+  });
+});
+
+describe("unitTitle", () => {
+  test("reads a PR's title through the issues endpoint, as an issue's", () => {
+    const { github, calls } = clientWith([JSON.stringify({ title: "Add the widget" })]);
+    expect(github.unitTitle({ objectType: "pr", id: 7 })).toBe("Add the widget");
+    expect(calls[0]!.args).toEqual(["api", "repos/acme/widget/issues/7"]);
   });
 });
 
