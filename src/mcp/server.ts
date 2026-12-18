@@ -129,6 +129,10 @@ function withDeadline<T>(
       clearTimeout(timer);
       reject(new Error("the agent run ended"));
     };
+    if (runSignal.aborted) {
+      reject(new Error("the agent run ended"));
+      return;
+    }
     const timer = setTimeout(() => {
       runSignal.removeEventListener("abort", onRunEnd);
       deadline.abort();
@@ -153,7 +157,7 @@ async function callTool(session: Session, params: unknown): Promise<ToolResult |
   log(`[mcp] ${tool.name} ${redactToolArguments(args)}`);
   const problems = checkToolArguments(args, tool.inputSchema);
   if (problems.length > 0) {
-    const text = `Invalid arguments: ${problems.join("; ")}.`;
+    const text = capToolText(`Invalid arguments: ${problems.join("; ")}.`);
     log(`[mcp] ${tool.name} refused: ${text}`);
     return textResult(text, true);
   }

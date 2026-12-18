@@ -1056,19 +1056,19 @@ export function createEngine(options: EngineOptions): Engine {
     let settled: ClaimSettlement = "left";
     try {
       const target: UnitTarget = { objectType: "issue", id: issueNumber };
-      const login = github.resolveLogin(env["PHOEBE_GH_LOGIN"]);
-      const markedBlocked = toolOutcome?.blocked != null;
-      const inputs = github.issueTimeoutInputs(issueNumber);
-      if (markedBlocked || hasLiveBlockedMarker(inputs.comments, login)) {
+      const markBlocked = (why: string): ClaimSettlement => {
         addLabelCreatingIfMissing(github, issueNumber, PHOEBE_BLOCKED, (line) => log.say(line));
         github.removeIssueLabel(issueNumber, config.processingLabel);
         settled = "blocked";
         github.postUnitComment(target, buildBlockedComment());
-        log.say(
-          `Labelled ${label} ${PHOEBE_BLOCKED_LABEL} — ` +
-            `${markedBlocked ? "its run called mark_blocked" : "its run says it needs a human"}.`,
-        );
+        log.say(`Labelled ${label} ${PHOEBE_BLOCKED_LABEL} — ${why}.`);
         return settled;
+      };
+      if (toolOutcome?.blocked != null) return markBlocked("its run called mark_blocked");
+      const login = github.resolveLogin(env["PHOEBE_GH_LOGIN"]);
+      const inputs = github.issueTimeoutInputs(issueNumber);
+      if (hasLiveBlockedMarker(inputs.comments, login)) {
+        return markBlocked("its run says it needs a human");
       }
       github.removeIssueLabel(issueNumber, config.processingLabel);
       settled = { rearmed: true, quarantined: false };

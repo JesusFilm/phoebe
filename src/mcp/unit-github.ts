@@ -38,6 +38,7 @@ export function createAsyncGh(env: NodeJS.ProcessEnv): AsyncGh {
         const stderr = Buffer.concat(err).toString("utf8").trim();
         reject(new Error(`gh ${args[0] ?? ""} failed: ${stderr || `exit ${code ?? "signal"}`}`));
       });
+      child.stdin.on("error", reject);
       child.stdin.end(input ?? "");
     });
 }

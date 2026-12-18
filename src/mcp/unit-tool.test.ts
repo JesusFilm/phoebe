@@ -111,3 +111,20 @@ describe("redactToolArguments", () => {
     expect(redactToolArguments({ body: "x".repeat(500) })).toMatch(/…\(500 chars\)/);
   });
 });
+
+describe("checkToolArguments edge cases", () => {
+  test("compares enum containers by value", () => {
+    const schema = {
+      type: "object",
+      properties: { mode: { type: "object", enum: [{ a: 1 }] } },
+    } as never;
+    expect(checkToolArguments({ mode: { a: 1 } }, schema)).toEqual([]);
+  });
+
+  test("does not treat inherited keys as supplied or declared", () => {
+    const required = { type: "object", required: ["constructor"] } as never;
+    expect(checkToolArguments({}, required)).toHaveLength(1);
+    const closed = { type: "object", properties: {}, additionalProperties: false } as never;
+    expect(checkToolArguments(JSON.parse('{"constructor":1}'), closed)).toHaveLength(1);
+  });
+});

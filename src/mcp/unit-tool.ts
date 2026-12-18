@@ -118,12 +118,19 @@ function matchesType(value: unknown, type: JsonSchema["type"]): boolean {
   return actual === type;
 }
 
+function sameJson(a: unknown, b: unknown): boolean {
+  if (typeof a === "object" && a !== null && typeof b === "object" && b !== null) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+  return a === b;
+}
+
 function checkValue(value: unknown, schema: JsonSchema, at: string, problems: string[]): void {
   if (!matchesType(value, schema.type)) {
     problems.push(`${at} must be ${schema.type} (got ${typeOf(value)})`);
     return;
   }
-  if (schema.enum !== undefined && !schema.enum.some((allowed) => allowed === value)) {
+  if (schema.enum !== undefined && !schema.enum.some((allowed) => sameJson(allowed, value))) {
     problems.push(`${at} must be one of ${JSON.stringify(schema.enum)}`);
   }
   if (Array.isArray(value) && schema.items !== undefined) {
@@ -132,10 +139,14 @@ function checkValue(value: unknown, schema: JsonSchema, at: string, problems: st
   if (typeOf(value) === "object") {
     const record = value as Record<string, unknown>;
     for (const key of schema.required ?? []) {
-      if (record[key] === undefined) problems.push(`${at}.${key} is required`);
+      if (!Object.hasOwn(record, key) || record[key] === undefined)
+        problems.push(`${at}.${key} is required`);
     }
     for (const [key, item] of Object.entries(record)) {
-      const property = schema.properties?.[key];
+      const property =
+        schema.properties !== undefined && Object.hasOwn(schema.properties, key)
+          ? schema.properties[key]
+          : undefined;
       if (property !== undefined) checkValue(item, property, `${at}.${key}`, problems);
       else if (schema.additionalProperties === false) {
         problems.push(`${at}.${key} is not a known argument`);
