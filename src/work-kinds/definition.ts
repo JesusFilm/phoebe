@@ -188,7 +188,10 @@ export type WorkKindCtx = {
    * This kind's paused units (#1139): refs waiting on a person's answer to a
    * question their run asked. `select` must not offer one; the engine resumes
    * it itself once answered. A pick of one is dropped like a pick of a ref in
-   * {@link inFlight}. Absent outside the engine loop.
+   * {@link inFlight}. The set also holds `issue:<n>` or `pr:<n>` for the
+   * GitHub target of every paused unit in the pipeline, whatever its kind,
+   * and the engine refuses to admit a new unit on a paused unit's target.
+   * Absent outside the engine loop.
    */
   paused?: ReadonlySet<string>;
   /**

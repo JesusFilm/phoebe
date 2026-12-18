@@ -275,6 +275,12 @@ Any other kind pauses only when its definition or its config block sets
 `pausable: true`, and `pausable: false` in a kind block turns it off.
 `--run-once` never pauses.
 
+While a unit waits, no kind in the pipeline starts a new unit on its issue or
+PR. A unit parked as `phoebe:blocked`, issue or PR, stays parked until a person
+takes the label off. `ask_human` refuses the call while a submodule in the
+worktree holds new commits or changed files, since the checkpoint saves only
+the parent repository.
+
 When the agent calls `ask_human`, the engine refuses its further tool calls
 and stops the CLI if it has not exited 5 seconds later. It commits the
 worktree, untracked files included, to the private ref
@@ -285,10 +291,12 @@ issue and frees the slot. The record in `units.jsonl` has the outcome
 `paused`. It does not count toward quarantine, a failure hold or the observer.
 
 Claude Code and Codex keep their sessions under
-`state/<pipeline>/sessions/claude` and `state/<pipeline>/sessions/codex`
-(`CLAUDE_CONFIG_DIR` and `CODEX_HOME`), so a paused session survives a
-container restart. A login file in `~/.claude` or `~/.codex` is linked
-in.
+`state/<pipeline>/sessions/claude` and `state/<pipeline>/sessions/codex`,
+so a paused session survives a container restart. Claude Code keeps its
+usual config folder, so its login and `~/.claude/settings.json` are the same
+ones every other run uses; only the pipeline's transcript folder under
+`~/.claude/projects` is a link to the data volume. Codex runs with
+`CODEX_HOME` on the data volume, with `~/.codex/auth.json` linked in.
 
 Once an answer is recorded on the paused state, the next pass resumes the
 unit before it takes new work. The worktree comes back from the ref, the

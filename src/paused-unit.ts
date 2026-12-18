@@ -256,15 +256,54 @@ export function isGitWorktree(git: GitRunner, dir: string): boolean {
 }
 
 /**
+ * The submodules in `worktreeDir` that hold work a checkpoint cannot save: a
+ * new commit, a changed file or an untracked one. That work lives only in the
+ * worktree, which a pause removes.
+ */
+export function submoduleWork(git: GitRunner, worktreeDir: string): string[] {
+  const status = inWorktree(git, worktreeDir, [
+    "status",
+    "--porcelain=v2",
+    "--ignore-submodules=none",
+    "-z",
+  ]);
+  const paths: string[] = [];
+  const records = status.split("\0");
+  for (let i = 0; i < records.length; i++) {
+    const fields = records[i]!.split(" ");
+    const kind = fields[0];
+    if (kind !== "1" && kind !== "2") continue;
+    const sub = fields[2] ?? "";
+    const path = fields.slice(kind === "1" ? 8 : 9).join(" ");
+    if (kind === "2") i++;
+    if (sub.startsWith("S") && sub !== "S...") paths.push(path);
+  }
+  return paths;
+}
+
+/** Why a pause would lose the submodule work at `paths`. */
+export function submoduleWorkMessage(paths: readonly string[]): string {
+  return (
+    `a pause cannot save work inside submodules (${paths.join(", ")}), and the worktree is ` +
+    `removed while the unit waits`
+  );
+}
+
+/**
  * Commit everything in the worktree, untracked files included, onto `ref`
  * without moving its branch. A clean tree puts `ref` on `HEAD` and records no
- * WIP commit. Ignored files stay out, as they would from any commit.
+ * WIP commit. Ignored files stay out, as they would from any commit. Throws
+ * rather than checkpoint a worktree whose submodules hold work.
  */
 export function checkpointWorktree(
   git: GitRunner,
   worktreeDir: string,
   ref: string,
 ): PausedCheckpoint {
+  const unsaved = submoduleWork(git, worktreeDir);
+  if (unsaved.length > 0) {
+    throw new Error(`Cannot pause: ${submoduleWorkMessage(unsaved)}.`);
+  }
   const head = inWorktree(git, worktreeDir, ["rev-parse", "HEAD"]).trim();
   const branchName = inWorktree(git, worktreeDir, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
   inWorktree(git, worktreeDir, ["add", "-A"]);

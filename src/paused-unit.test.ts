@@ -21,6 +21,7 @@ import {
   recordPausedAnswer,
   restoreCheckpoint,
   resumePrompt,
+  submoduleWork,
   subtractPriorUsage,
   worktreeDiffSummary,
   writePausedState,
@@ -160,6 +161,38 @@ describe("the checkpoint ref", () => {
     deleteCheckpointRef(git, repo, ref);
     expect(() => git(["rev-parse", "--verify", "--quiet", ref], { cwd: repo })).toThrow();
     expect(() => deleteCheckpointRef(git, repo, ref)).not.toThrow();
+  });
+
+  test("refuses to checkpoint a worktree whose submodule holds work the removed worktree would take with it", () => {
+    const root = tempDir();
+    const lib = join(root, "lib-src");
+    mkdirSync(lib);
+    git(["init", "--quiet", "--initial-branch=main"], { cwd: lib });
+    writeFileSync(join(lib, "x.txt"), "x\n");
+    git(["add", "-A"], { cwd: lib });
+    git(["commit", "--quiet", "-m", "lib"], { cwd: lib });
+    const { repo, worktree } = repoWithWorktree();
+    const fileProtocol = ["-c", "protocol.file.allow=always"];
+    git([...fileProtocol, "submodule", "add", "--quiet", lib, "vendor lib"], { cwd: repo });
+    git(["commit", "--quiet", "-m", "add lib"], { cwd: repo });
+    git(["merge", "--quiet", "main"], { cwd: worktree });
+    git([...fileProtocol, "submodule", "update", "--quiet", "--init"], { cwd: worktree });
+    writeFileSync(join(worktree, "a.txt"), "parent\n");
+    expect(submoduleWork(git, worktree)).toEqual([]);
+
+    const sub = join(worktree, "vendor lib");
+    writeFileSync(join(sub, "x.txt"), "edited\n");
+    expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
+    git(["commit", "--quiet", "-am", "agent commit in the submodule"], { cwd: sub });
+    expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
+    writeFileSync(join(sub, "y.txt"), "untracked\n");
+    expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
+
+    const ref = checkpointRefFor("work", { kind: "issues", id: "issue:7" });
+    expect(() => checkpointWorktree(git, worktree, ref)).toThrow(
+      /cannot save work inside submodules \(vendor lib\)/,
+    );
+    expect(() => git(["rev-parse", "--verify", "--quiet", ref], { cwd: repo })).toThrow();
   });
 
   test("a continuation run's summary lists the uncommitted files and the recent commits", () => {

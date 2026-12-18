@@ -110,7 +110,11 @@ export function conflictsKind(config: PhoebeConfig): AnyWorkKindDefinition {
         stack,
         { currentMainHead: gathered.currentMainHead },
       );
-      const pick = pickOldestPr(candidates);
+      const unpaused = candidates.filter(
+        (candidate) => !ctx.paused?.has(`pr:${candidate.prNumber}`),
+      );
+      const paused = candidates.length - unpaused.length;
+      const pick = pickOldestPr(unpaused);
       return {
         unit: pick
           ? {
@@ -129,6 +133,7 @@ export function conflictsKind(config: PhoebeConfig): AnyWorkKindDefinition {
           ...(watermarked > 0
             ? [{ reason: "unchanged failure watermark", count: watermarked }]
             : []),
+          ...(paused > 0 ? [{ reason: "paused on a question", count: paused }] : []),
         ],
         total: gathered.candidates.length,
       };

@@ -62,6 +62,7 @@ import {
   type StatusCheckItem,
   type FeatureLookup,
 } from "./orchestrator.ts";
+import { PHOEBE_BLOCKED_LABEL } from "./blocked.ts";
 import { PHOEBE_QUARANTINE_LABEL } from "./quarantine.ts";
 import type { WorkKindCtx } from "./work-kinds/definition.ts";
 import type { IssueProducerUnit } from "./work-kinds/issue-producer.ts";
@@ -707,6 +708,15 @@ describe("isPrInScope", () => {
     ).toBe(false);
   });
 
+  test("a PR parked as phoebe:blocked is out of scope until a person takes the label off", () => {
+    expect(
+      isPrInScope(
+        prScanFields({ headRefName: "phoebe/issue-1", labels: [PHOEBE_BLOCKED_LABEL] }),
+        defaultPrScopeConfig,
+      ),
+    ).toBe(false);
+  });
+
   test("skip-all draft mode excludes all drafts", () => {
     expect(
       isPrInScope(prScanFields({ headRefName: "phoebe/issue-1", isDraft: true }), {
@@ -923,6 +933,7 @@ type WalkData = {
   phoebeBase?: string;
   phoebeLogin?: string;
   currentMainHead?: Sha;
+  paused?: ReadonlySet<string>;
 };
 
 const NO_WORK: WalkData = {
@@ -962,6 +973,7 @@ function walkCtx(kind: string, data: WalkData): WorkKindCtx {
     clock: { now: () => new Date(0), sleep: () => Promise.resolve() },
     inFlight: new Set<string>(),
     quarantined: new Set<string>(),
+    ...(data.paused !== undefined ? { paused: data.paused } : {}),
     log: () => {},
   };
 }
@@ -2355,6 +2367,38 @@ describe("the skip record selection returns", () => {
       { kind: "conflicts", reason: "stacked on open blocker", count: 1 },
       { kind: "conflicts", reason: "unchanged failure watermark", count: 1 },
     ]);
+  });
+
+  test("conflicts and checks pass over a PR a paused unit holds and count it apart", () => {
+    const paused = new Set(["pr:120"]);
+    const conflicts = selectFirstWorkUnit(["conflicts"], {
+      ...emptyData,
+      conflictingPrs: [
+        conflictPr({ prNumber: 120, failureWatermark: null }),
+        conflictPr({ prNumber: 121, failureWatermark: null }),
+      ],
+      currentMainHead: asSha("main1"),
+      paused,
+    });
+    expect(conflicts.unit?.kind === "conflicts" && conflicts.unit.unit.prNumber).toBe(121);
+    expect(conflicts.skipped).toEqual([
+      { kind: "conflicts", reason: "paused on a question", count: 1 },
+    ]);
+
+    const failing = (prNumber: number): ChecksCandidate => ({
+      prNumber: asPrNumber(prNumber),
+      headRefName: asBranchRef(`phoebe/issue-${prNumber}`),
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "UNSTABLE",
+      failingChecks: [{ name: "ci", conclusion: "FAILURE" }],
+    });
+    const checks = selectFirstWorkUnit(["checks"], {
+      ...emptyData,
+      failingCheckPrs: [failing(120), failing(121)],
+      paused,
+    });
+    expect(checks.unit?.kind === "checks" && checks.unit.unit.prNumber).toBe(121);
+    expect(checks.skipped).toEqual([{ kind: "checks", reason: "paused on a question", count: 1 }]);
   });
 
   test("checks records one ineligible count and the total when nothing is fixable", () => {

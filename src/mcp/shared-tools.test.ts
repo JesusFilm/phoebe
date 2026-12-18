@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vite-plus/test";
 import { BLOCKED_MARKER } from "../blocked.ts";
-import { emptyUnitToolOutcome, sharedUnitTools } from "./shared-tools.ts";
+import { emptyUnitToolOutcome, sharedUnitTools, type AskHumanAllowance } from "./shared-tools.ts";
 import { createUnitToolGitHub, type AsyncGh, type UnitToolGitHub } from "./unit-github.ts";
-import type { UnitToolContext, UnitToolTarget } from "./unit-tool.ts";
+import { UnitToolRefusal, type UnitToolContext, type UnitToolTarget } from "./unit-tool.ts";
 
 const unused = (): never => {
   throw new Error("not in this test");
@@ -312,10 +312,7 @@ describe("createUnitToolGitHub", () => {
 });
 
 describe("ask_human", () => {
-  function askingTools(
-    target: UnitToolTarget | null,
-    askHuman: { asked: number; max: number } | null,
-  ) {
+  function askingTools(target: UnitToolTarget | null, askHuman: AskHumanAllowance | null) {
     const { github, posted } = fakeGitHub();
     const outcome = emptyUnitToolOutcome();
     const tools = new Map(
@@ -359,6 +356,25 @@ describe("ask_human", () => {
     });
     expect(outcome.blocked).toBeNull();
     expect(posted).toEqual([]);
+  });
+
+  test("refuses, without pausing, while the workspace holds work a pause cannot save", async () => {
+    let unsavable: string | null = "a pause cannot save work inside submodules (lib)";
+    const { outcome, posted, ask } = askingTools(
+      { objectType: "issue", id: 7 },
+      { asked: 0, max: 3, unsavable: () => unsavable },
+    );
+    const refused = ask({ question: "REST or gRPC?" });
+    await expect(refused).rejects.toBeInstanceOf(UnitToolRefusal);
+    await expect(refused).rejects.toThrow(
+      "a pause cannot save work inside submodules (lib). Finish without asking, or undo that work and ask again.",
+    );
+    expect(outcome.paused).toBeNull();
+    expect(posted).toEqual([]);
+
+    unsavable = null;
+    await expect(ask({ question: "REST or gRPC?" })).resolves.toMatch(/Question recorded/);
+    expect(outcome.paused?.question).toBe("REST or gRPC?");
   });
 
   test("takes at most five choices, and needs one when freeform answers are off", async () => {

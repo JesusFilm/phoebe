@@ -5,6 +5,7 @@ import {
   UNIT_TOOL_LOG_TIMEOUT_MS,
   UNIT_TOOL_READ_TIMEOUT_MS,
   UNIT_TOOL_WRITE_TIMEOUT_MS,
+  UnitToolRefusal,
   type ServedUnitTool,
   type UnitToolContext,
   type UnitToolTarget,
@@ -56,7 +57,12 @@ export function emptyUnitToolOutcome(): UnitToolOutcome {
 }
 
 /** How many questions a pausable run's unit has asked, and how many it may. */
-export type AskHumanAllowance = { readonly asked: number; readonly max: number };
+export type AskHumanAllowance = {
+  readonly asked: number;
+  readonly max: number;
+  /** Why a pause would lose work in the run's workspace now, or `null` when it can save it all. */
+  readonly unsavable?: () => string | null;
+};
 
 const NO_ARGS = { type: "object", properties: {}, additionalProperties: false } as const;
 
@@ -271,6 +277,12 @@ function askHuman(
         if (ctx.target !== null) await github.postComment(ctx.target.id, reason, ctx.signal);
         outcome.blocked = { reason };
         return `This unit has already asked ${allowance.max} question${allowance.max === 1 ? "" : "s"}, the most it may. The engine parks it as blocked once this run ends. End your turn now.`;
+      }
+      const unsavable = allowance.unsavable?.() ?? null;
+      if (unsavable !== null) {
+        throw new UnitToolRefusal(
+          `${unsavable}. Finish without asking, or undo that work and ask again.`,
+        );
       }
       outcome.paused = asked;
       return "Question recorded; stopping run to wait for human answer.";

@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -23,6 +24,7 @@ import {
 import { resolveConfig, type PhoebeUserConfig } from "./config-schema.ts";
 import type { GitRunner } from "./git-model.ts";
 import { createOriginHub, type OriginHub } from "./origin-hub.ts";
+import { claudeSessionProject } from "./providers/session-store.ts";
 import { featureBranch, type IssueGraphNode } from "./feature-branch.ts";
 import { CLOSES_SECTION_START } from "./feature-closes.ts";
 import type { QuarantinedUnit } from "./github-client.ts";
@@ -6348,6 +6350,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
     dataBase?: string;
     originHub?: OriginHub;
     git?: GitRunner;
+    siblings?: LoadedCustomKind[];
   }) {
     const dataBase = opts.dataBase ?? tenantRoot();
     const stateDir = derivePaths(minimalUser().repoSlug, dataBase).stateDir;
@@ -6396,7 +6399,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
       } as AnyWorkKindDefinition,
     };
     const engine = concurrentEngine({
-      kinds: [{ kind }],
+      kinds: [{ kind }, ...(opts.siblings ?? []).map((sibling) => ({ kind: sibling }))],
       concurrency: 1,
       dataBase,
       ...(opts.env !== undefined ? { env: opts.env } : {}),
@@ -6505,9 +6508,89 @@ describe("a pausable unit's question for a person (#1139)", () => {
     arguments: { question: "REST or gRPC?", choices: ["REST", "gRPC"] },
   };
 
+  function siblingKind(opts: {
+    name: string;
+    ref: string;
+    honorsPaused: boolean;
+    offering: () => boolean;
+  }) {
+    const saw: string[][] = [];
+    const ran: unknown[] = [];
+    let offers = 0;
+    const kind: LoadedCustomKind = {
+      name: opts.name,
+      options: undefined,
+      definition: {
+        name: opts.name,
+        oneShotEligible: true,
+        promptFile: "unused.md",
+        workspace: "scratch",
+        unitKey: "issue",
+        unitLabel: opts.name,
+        report: { noun: "unit(s)", describe: (unit: { ref: string }) => unit.ref },
+        fetch: () => Promise.resolve({}),
+        select: (_gathered: unknown, ctx: WorkKindCtx) => {
+          saw.push([...(ctx.paused ?? [])]);
+          const offered =
+            offers === 0 && opts.offering() && !(opts.honorsPaused && ctx.paused?.has(opts.ref));
+          if (offered) offers += 1;
+          const unit = offered
+            ? { ref: opts.ref, github: { objectType: "issue", id: TICKET } }
+            : null;
+          return { unit, skipped: [], total: unit ? 1 : 0 };
+        },
+        run: async (unit: unknown) => {
+          ran.push(unit);
+        },
+      } as AnyWorkKindDefinition,
+    };
+    return { kind, saw, ran };
+  }
+
+  test("another kind does not pick up a paused unit's issue while it waits for an answer", async () => {
+    let offering = false;
+    const honoring = siblingKind({
+      name: "research",
+      ref: `issue:${TICKET}`,
+      honorsPaused: true,
+      offering: () => offering,
+    });
+    const ignoring = siblingKind({
+      name: "triage",
+      ref: `triage:${TICKET}`,
+      honorsPaused: false,
+      offering: () => offering,
+    });
+    const h = harness({
+      turns: [{ sessionId: "sess-1", calls: [ASK] }],
+      siblings: [honoring.kind, ignoring.kind],
+    });
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the paused segment to be recorded");
+    expect(h.records[0]).toMatchObject({ outcome: "paused" });
+
+    offering = true;
+    const asked = ignoring.saw.length;
+    h.engine.drain.tick();
+    await waitUntil(() => ignoring.saw.length > asked, "the siblings to be asked again");
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(honoring.saw.at(-1)).toContain(`issue:${TICKET}`);
+    expect(ignoring.saw.at(-1)).toContain(`issue:${TICKET}`);
+    expect(honoring.ran).toEqual([]);
+    expect(ignoring.ran).toEqual([]);
+    expect(h.records).toHaveLength(1);
+
+    h.engine.drain.request();
+    await loop;
+  });
+
   test("ask_human locks the run's tools, saves the session, releases the claim and the slot, and the unit is not picked again", async () => {
+    const home = tenantRoot();
     const h = harness({
       keepOffering: true,
+      env: { HOME: home },
       turns: [{ sessionId: "sess-1", calls: [ASK, { name: "get_unit", arguments: {} }] }],
     });
     const loop = h.engine.loop();
@@ -6520,8 +6603,13 @@ describe("a pausable unit's question for a person (#1139)", () => {
     );
     expect(spawn!.replies[1]).toMatchObject({ isError: true });
     expect(spawn!.signals).toEqual(["SIGTERM"]);
-    expect(spawn!.env["CLAUDE_CONFIG_DIR"]).toBe(join(h.stateDir, "work", "sessions", "claude"));
-    expect(spawn!.env["CLAUDE_CODE_PROJECT_DIR_NAME"]).toBe("phoebe");
+    const sessions = join(h.stateDir, "work", "sessions", "claude");
+    const project = claudeSessionProject(sessions);
+    expect(spawn!.env["CLAUDE_CONFIG_DIR"]).toBeUndefined();
+    expect(spawn!.env["CLAUDE_CODE_PROJECT_DIR_NAME"]).toBe(project);
+    expect(readlinkSync(join(home, ".claude", "projects", project))).toBe(
+      join(sessions, "projects", project),
+    );
 
     expect(h.records[0]).toMatchObject({
       unit: UNIT,

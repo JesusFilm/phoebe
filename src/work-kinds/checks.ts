@@ -96,9 +96,13 @@ export function checksKind(config: PhoebeConfig): AnyWorkKindDefinition {
     },
     select(gathered, ctx) {
       const stack = stackContextFor(gathered, ctx);
-      const candidates = selectChecksCandidates(gathered.candidates, stack);
+      const eligible = selectChecksCandidates(gathered.candidates, stack);
+      const candidates = eligible.filter(
+        (candidate) => !ctx.paused?.has(`pr:${candidate.prNumber}`),
+      );
       const pick = pickOldestPr(candidates);
-      const turnedAway = gathered.candidates.length - candidates.length;
+      const turnedAway = gathered.candidates.length - eligible.length;
+      const paused = eligible.length - candidates.length;
       return {
         unit: pick
           ? {
@@ -112,10 +116,12 @@ export function checksKind(config: PhoebeConfig): AnyWorkKindDefinition {
               ),
             }
           : null,
-        skipped:
-          turnedAway > 0
+        skipped: [
+          ...(turnedAway > 0
             ? [{ reason: "conflicting, stacked, or watermarked", count: turnedAway }]
-            : [],
+            : []),
+          ...(paused > 0 ? [{ reason: "paused on a question", count: paused }] : []),
+        ],
         total: gathered.candidates.length,
       };
     },

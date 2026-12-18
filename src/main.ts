@@ -32,6 +32,8 @@ import {
   restoreCheckpoint,
   resumePrompt,
   sessionsDirFor,
+  submoduleWork,
+  submoduleWorkMessage,
   worktreeDiffSummary,
   writePausedState,
   type AskedQuestion,
@@ -588,9 +590,12 @@ export function createEngine(options: EngineOptions): Engine {
   }
 
   function pausedRefsOf(kind: string): string[] {
-    return [...pausedUnits.values()]
-      .filter((paused) => paused.unit.kind === kind)
-      .map((paused) => paused.unit.id);
+    const refs = new Set<string>();
+    for (const paused of pausedUnits.values()) {
+      if (paused.unit.kind === kind) refs.add(paused.unit.id);
+      if (paused.target !== null) refs.add(`${paused.target.objectType}:${paused.target.id}`);
+    }
+    return [...refs];
   }
 
   function targetPaused(target: UnitTarget): boolean {
@@ -1390,6 +1395,7 @@ export function createEngine(options: EngineOptions): Engine {
     scope: UnitScope,
     runTools: readonly UnitToolDefinition[],
     askHuman: boolean,
+    worktreeDir: string,
     onRunEnding: () => void,
   ): Promise<McpSession> {
     const kindTools = picked.definition.mcpTools ?? [];
@@ -1409,7 +1415,15 @@ export function createEngine(options: EngineOptions): Engine {
           target,
           outcome: scope.toolOutcome,
           askHuman: askHuman
-            ? { asked: scope.resume?.questionCount ?? 0, max: config.maxQuestionsPerUnit }
+            ? {
+                asked: scope.resume?.questionCount ?? 0,
+                max: config.maxQuestionsPerUnit,
+                unsavable: () => {
+                  if (!isGitWorktree(git, worktreeDir)) return null;
+                  const paths = submoduleWork(git, worktreeDir);
+                  return paths.length > 0 ? submoduleWorkMessage(paths) : null;
+                },
+              }
             : null,
         }),
         ...kindUnitTools({
@@ -1470,9 +1484,16 @@ export function createEngine(options: EngineOptions): Engine {
     const session =
       provider.capabilities.mcpInjection === "none"
         ? null
-        : await openUnitToolSession(opts.picked, scope, opts.mcpTools, opts.askHuman, () => {
-            void clock.sleep(ASK_HUMAN_STOP_GRACE_MS).then(() => stopper.abort());
-          });
+        : await openUnitToolSession(
+            opts.picked,
+            scope,
+            opts.mcpTools,
+            opts.askHuman,
+            opts.worktreeDir,
+            () => {
+              void clock.sleep(ASK_HUMAN_STOP_GRACE_MS).then(() => stopper.abort());
+            },
+          );
     if (session === null) {
       scope.echo(`Provider ${provider.name} cannot take MCP servers; this run has no unit tools.`);
     }
@@ -1580,25 +1601,24 @@ export function createEngine(options: EngineOptions): Engine {
       scope.pausable &&
       provider.capabilities.sessionResume &&
       provider.capabilities.mcpInjection !== "none";
-    const sessionEnv =
-      (askHuman || resume !== null) && provider.persistSessions !== undefined
+    const baseAgentEnv = buildAgentEnv({
+      parentEnv: env,
+      provider: provider.name,
+      providerEnv: config.providerEnv,
+      gitHubToken:
+        config.legacyAgentGitHubToken || opts.picked.definition.legacyAgentGitHubToken === true,
+      ...(opts.picked.definition.agentEnv !== undefined
+        ? { agentEnv: opts.picked.definition.agentEnv }
+        : {}),
+    });
+    const agentEnv = {
+      ...baseAgentEnv,
+      ...((askHuman || resume !== null) && provider.persistSessions !== undefined
         ? provider.persistSessions(
             sessionsDirFor(config.paths.stateDir, pipeline, provider.name),
-            env["HOME"],
+            baseAgentEnv,
           )
-        : {};
-    const agentEnv = {
-      ...buildAgentEnv({
-        parentEnv: env,
-        provider: provider.name,
-        providerEnv: config.providerEnv,
-        gitHubToken:
-          config.legacyAgentGitHubToken || opts.picked.definition.legacyAgentGitHubToken === true,
-        ...(opts.picked.definition.agentEnv !== undefined
-          ? { agentEnv: opts.picked.definition.agentEnv }
-          : {}),
-      }),
-      ...sessionEnv,
+        : {}),
     };
     const pass = (overrides: {
       prompt: string;
@@ -2541,6 +2561,13 @@ export function createEngine(options: EngineOptions): Engine {
         log.say(
           `Not admitting ${describeUnit(picked)} — ` +
             `${describeUnitTarget(target)} is already in flight.`,
+        );
+        return "refused";
+      }
+      if (resume === null && targetPaused(target)) {
+        log.say(
+          `Not admitting ${describeUnit(picked)} — ` +
+            `${describeUnitTarget(target)} has a paused unit waiting on an answer.`,
         );
         return "refused";
       }

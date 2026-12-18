@@ -1,0 +1,107 @@
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vite-plus/test";
+import { claudeSessionProject, claudeSessionStore, codexSessionStore } from "./session-store.ts";
+
+function scratch(): string {
+  const root = mkdtempSync(join(tmpdir(), "phoebe-session-store-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+describe("claudeSessionStore", () => {
+  test("keeps the config dir in HOME and links only this session dir's transcripts onto the data volume", () => {
+    const root = scratch();
+    const home = join(root, "home");
+    const dir = join(root, "data", "sessions", "claude");
+    const login = join(home, ".claude", ".credentials.json");
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    writeFileSync(login, "old");
+
+    const env = claudeSessionStore(dir, { HOME: home });
+
+    const project = claudeSessionProject(dir);
+    expect(env).toEqual({ CLAUDE_CODE_PROJECT_DIR_NAME: project });
+    const transcripts = join(dir, "projects", project);
+    expect(readlinkSync(join(home, ".claude", "projects", project))).toBe(transcripts);
+
+    writeFileSync(`${login}.tmp`, "refreshed");
+    renameSync(`${login}.tmp`, login);
+    expect(readFileSync(login, "utf8")).toBe("refreshed");
+    writeFileSync(join(home, ".claude", "projects", project, "sess-1.jsonl"), "{}");
+    expect(readFileSync(join(transcripts, "sess-1.jsonl"), "utf8")).toBe("{}");
+  });
+
+  test("gives each session dir its own project, so pipelines sharing a HOME keep separate transcripts", () => {
+    const root = scratch();
+    expect(claudeSessionProject(join(root, "a"))).not.toBe(claudeSessionProject(join(root, "b")));
+    expect(claudeSessionProject(join(root, "a"))).toBe(claudeSessionProject(join(root, "a")));
+  });
+
+  test("links under a config dir the run already names", () => {
+    const root = scratch();
+    const config = join(root, "config");
+    const dir = join(root, "sessions");
+
+    claudeSessionStore(dir, { HOME: join(root, "home"), CLAUDE_CONFIG_DIR: config });
+
+    const project = claudeSessionProject(dir);
+    expect(readlinkSync(join(config, "projects", project))).toBe(join(dir, "projects", project));
+  });
+
+  test("is idempotent and repoints a link left at another path", () => {
+    const root = scratch();
+    const home = join(root, "home");
+    const dir = join(root, "sessions");
+    const project = claudeSessionProject(dir);
+    const link = join(home, ".claude", "projects", project);
+    mkdirSync(join(home, ".claude", "projects"), { recursive: true });
+    symlinkSync(join(root, "elsewhere"), link);
+
+    claudeSessionStore(dir, { HOME: home });
+    claudeSessionStore(dir, { HOME: home });
+
+    expect(readlinkSync(link)).toBe(join(dir, "projects", project));
+  });
+
+  test("refuses to replace a real folder where the link goes", () => {
+    const root = scratch();
+    const home = join(root, "home");
+    const dir = join(root, "sessions");
+    mkdirSync(join(home, ".claude", "projects", claudeSessionProject(dir)), { recursive: true });
+
+    expect(() => claudeSessionStore(dir, { HOME: home })).toThrow(/is not a link/);
+  });
+
+  test("moves the whole config dir onto the data volume when the run has no HOME", () => {
+    const dir = join(scratch(), "sessions");
+
+    expect(claudeSessionStore(dir, {})).toEqual({
+      CLAUDE_CONFIG_DIR: dir,
+      CLAUDE_CODE_PROJECT_DIR_NAME: claudeSessionProject(dir),
+    });
+  });
+});
+
+describe("codexSessionStore", () => {
+  test("moves CODEX_HOME onto the data volume and links the login from HOME", () => {
+    const root = scratch();
+    const home = join(root, "home");
+    const dir = join(root, "sessions");
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(join(home, ".codex", "auth.json"), "{}");
+
+    expect(codexSessionStore(dir, { HOME: home })).toEqual({ CODEX_HOME: dir });
+    expect(readlinkSync(join(dir, "auth.json"))).toBe(join(home, ".codex", "auth.json"));
+  });
+});
