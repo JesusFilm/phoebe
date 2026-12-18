@@ -57,12 +57,13 @@ export function resolveRunTimeoutMsForKind(opts: {
   return resolveRunTimeoutMs(env, opts.configValue);
 }
 
-type Timers = {
+/** The timers a deadline runs on; a test hands in ones it fires by hand. */
+export type DeadlineTimers = {
   setTimer: (fn: () => void, ms: number) => unknown;
   clearTimer: (handle: unknown) => void;
 };
 
-const realTimers: Timers = {
+const realTimers: DeadlineTimers = {
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
@@ -74,11 +75,16 @@ const realTimers: Timers = {
  * deadline wins the race, this rejects with `RunTimeoutError` after signalling
  * the abort; otherwise it resolves/rejects with `work`'s own result and the
  * timer is always cleared.
+ *
+ * `overtimeMs` is asked once, when the budget runs out. A positive answer
+ * holds the deadline that much longer without aborting, and `work` that
+ * settles inside it settles the run as if it had finished in time.
  */
 export async function runWithDeadline<T>(opts: {
   ms: number;
   work: (signal: AbortSignal) => Promise<T>;
-  timers?: Timers;
+  overtimeMs?: () => number;
+  timers?: DeadlineTimers;
 }): Promise<T> {
   const timers = opts.timers ?? realTimers;
   const controller = new AbortController();
@@ -86,10 +92,15 @@ export async function runWithDeadline<T>(opts: {
   let handle: unknown;
 
   const timeout = new Promise<{ kind: "timeout" }>((resolve) => {
-    handle = timers.setTimer(() => {
+    const expire = (): void => {
       timedOut = true;
       controller.abort();
       resolve({ kind: "timeout" });
+    };
+    handle = timers.setTimer(() => {
+      const overtime = opts.overtimeMs?.() ?? 0;
+      if (overtime > 0) handle = timers.setTimer(expire, overtime);
+      else expire();
     }, opts.ms);
   });
   const settled = opts.work(controller.signal).then(

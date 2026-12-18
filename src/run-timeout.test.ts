@@ -89,6 +89,61 @@ describe("runWithDeadline", () => {
     await expect(pending).rejects.toBeInstanceOf(RunTimeoutError);
   });
 
+  test("overtime holds the deadline without aborting, and work that settles inside it wins", async () => {
+    const timers = fakeTimers();
+    const signals: AbortSignal[] = [];
+    let finish = (): void => {};
+    const pending = runWithDeadline({
+      ms: 1000,
+      overtimeMs: () => 500,
+      work: (signal) => {
+        signals.push(signal);
+        return new Promise<string>((resolve) => {
+          finish = () => resolve("paused in time");
+        });
+      },
+      timers,
+    });
+    timers.fire();
+    expect(signals[0]!.aborted).toBe(false);
+    finish();
+    await expect(pending).resolves.toBe("paused in time");
+  });
+
+  test("work still running when the overtime runs out is aborted and times out", async () => {
+    const timers = fakeTimers();
+    let sawAbort = false;
+    const pending = runWithDeadline({
+      ms: 1000,
+      overtimeMs: () => 500,
+      work: (signal) =>
+        new Promise<string>((resolve) => {
+          signal.addEventListener("abort", () => {
+            sawAbort = true;
+            resolve("late");
+          });
+        }),
+      timers,
+    });
+    timers.fire();
+    expect(sawAbort).toBe(false);
+    timers.fire();
+    await expect(pending).rejects.toBeInstanceOf(RunTimeoutError);
+    expect(sawAbort).toBe(true);
+  });
+
+  test("no overtime aborts at the deadline", async () => {
+    const timers = fakeTimers();
+    const pending = runWithDeadline({
+      ms: 1000,
+      overtimeMs: () => 0,
+      work: () => new Promise<string>(() => {}),
+      timers,
+    });
+    timers.fire();
+    await expect(pending).rejects.toBeInstanceOf(RunTimeoutError);
+  });
+
   test("propagates work's own error when it fails before the deadline", async () => {
     const timers = fakeTimers();
     await expect(

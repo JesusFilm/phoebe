@@ -10,6 +10,7 @@ import {
   baseDriftNote,
   checkpointRefFor,
   checkpointWorktree,
+  consumePausedState,
   continuationPrompt,
   deleteCheckpointRef,
   deletePausedState,
@@ -23,6 +24,7 @@ import {
   resumePrompt,
   submoduleWork,
   subtractPriorUsage,
+  unconsumePausedState,
   worktreeDiffSummary,
   writePausedState,
   type PausedUnitState,
@@ -274,6 +276,21 @@ describe("the paused-unit file", () => {
     expect(readPausedState(stateDir, "work", unit)?.answer).toEqual(answer);
     expect(recordPausedAnswer(stateDir, "work", { kind: "x", id: "y" }, answer)).toBe(false);
     expect(existsSync(join(stateDir, "work", "paused", "x"))).toBe(false);
+  });
+
+  test("a consumed state is marked on disk, and handing it back clears the mark", () => {
+    const stateDir = tempDir();
+    const answered = state({
+      answer: { text: "REST", answeredAt: "2026-12-12T00:00:00.000Z", by: "octo" },
+    });
+    writePausedState(stateDir, answered);
+
+    const consumed = consumePausedState(stateDir, answered, new Date("2026-12-13T00:00:00Z"));
+    expect(consumed.consumedAt).toBe("2026-12-13T00:00:00.000Z");
+    expect(readPausedState(stateDir, "work", answered.unit)).toEqual(consumed);
+
+    unconsumePausedState(stateDir, consumed);
+    expect(readPausedState(stateDir, "work", answered.unit)).toEqual(answered);
   });
 });
 

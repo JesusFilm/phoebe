@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vite-plus/test";
-import { AGENT_KILL_GRACE_MS, cliProvider } from "./cli-runner.ts";
+import { AGENT_KILL_GRACE_MS, AGENT_STOP_MAX_MS, cliProvider } from "./cli-runner.ts";
 import { McpSetupError, runAgent } from "./run-agent.ts";
 import type { AgentChild, AgentRunRequest, Provider, SpawnAgent } from "./types.ts";
 import { PROVIDERS } from "./providers.ts";
@@ -547,6 +547,39 @@ describe("CLI runner lifecycle", () => {
       expect(fake.signals).toEqual(["SIGTERM", "SIGKILL"]);
       fake.close(null);
       expect((await run.done).exitCode).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a SIGKILLed child whose output never closes is given up on once the stop bound runs out", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFakeChild();
+      const run = PROVIDERS.claude.startRun({
+        prompt: "p",
+        model: "m",
+        cwd: "/w",
+        env: {},
+        spawn: () => fake.child,
+      });
+      let settled = false;
+      void run.done.then(() => {
+        settled = true;
+      });
+      fake.emitStdout(
+        `${JSON.stringify({ type: "system", subtype: "init", session_id: "s-1" })}\n`,
+      );
+      run.stop();
+      vi.advanceTimersByTime(AGENT_KILL_GRACE_MS);
+      expect(fake.signals).toEqual(["SIGTERM", "SIGKILL"]);
+      vi.advanceTimersByTime(AGENT_STOP_MAX_MS - AGENT_KILL_GRACE_MS - 1);
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(await run.done).toEqual({ exitCode: 1, resultText: "", sessionId: "s-1" });
+      fake.close(0);
+      expect(await run.done).toEqual({ exitCode: 1, resultText: "", sessionId: "s-1" });
     } finally {
       vi.useRealTimers();
     }

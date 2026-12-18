@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   asBranchRef,
   asPrNumber,
@@ -89,9 +90,11 @@ import {
   type RecordUnit,
   type UnitRecordInput,
 } from "./unit-record.ts";
-import { RunTimeoutError } from "./run-timeout.ts";
+import { RunTimeoutError, type DeadlineTimers } from "./run-timeout.ts";
 import { derivePaths } from "./paths.ts";
 import {
+  PAUSE_OVERTIME_MS,
+  pausedStatePath,
   readPausedState,
   recordPausedAnswer,
   writePausedState,
@@ -3778,6 +3781,7 @@ function concurrentEngine(opts: {
   originHub?: OriginHub;
   spawnAgent?: SpawnAgent;
   unitToolGitHub?: UnitToolGitHub;
+  deadlineTimers?: DeadlineTimers;
 }): {
   drain: ReturnType<typeof manualDrain>;
   lines: string[];
@@ -3830,6 +3834,7 @@ function concurrentEngine(opts: {
     ...(opts.originHub !== undefined ? { originHub: opts.originHub } : {}),
     ...(opts.spawnAgent !== undefined ? { spawnAgent: opts.spawnAgent } : {}),
     ...(opts.unitToolGitHub !== undefined ? { unitToolGitHub: opts.unitToolGitHub } : {}),
+    ...(opts.deadlineTimers !== undefined ? { deadlineTimers: opts.deadlineTimers } : {}),
     drain,
     slotClient: opts.slotClient ?? null,
     credentialClient: opts.credentialClient ?? null,
@@ -6238,6 +6243,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
     costUsd?: number;
     inputTokens?: number;
     exitCode?: number;
+    beforeExit?: () => void | Promise<void>;
   };
 
   type Spawn = {
@@ -6322,6 +6328,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
           total_cost_usd: turn.costUsd ?? 0.1,
           modelUsage: { m: { inputTokens: turn.inputTokens ?? 100, outputTokens: 10 } },
         });
+        await turn.beforeExit?.();
         events.emit("close", turn.exitCode ?? 0);
       })();
       return {
@@ -6356,6 +6363,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
     git?: GitRunner;
     siblings?: LoadedCustomKind[];
     branchPrs?: GitHubClient["branchPrs"];
+    deadlineTimers?: DeadlineTimers;
   }) {
     const dataBase = opts.dataBase ?? tenantRoot();
     const stateDir = derivePaths(minimalUser().repoSlug, dataBase).stateDir;
@@ -6418,6 +6426,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
       spawnAgent: scriptedAgent(opts.turns, spawns),
       ...(opts.originHub !== undefined ? { originHub: opts.originHub } : {}),
       ...(opts.git !== undefined ? { git: () => opts.git! } : {}),
+      ...(opts.deadlineTimers !== undefined ? { deadlineTimers: opts.deadlineTimers } : {}),
       slotClient: {
         acquire: async () => {
           slots.acquired += 1;
@@ -6975,6 +6984,124 @@ describe("a pausable unit's question for a person (#1139)", () => {
         cwd: paths.repoDir,
       }),
     ).toThrow();
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("a deadline that fires while an accepted question stops the CLI waits for the pause: the unit is paused, not timed out, and its work is on the checkpoint ref", async () => {
+    const realGit: GitRunner = (args, gitOpts) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@e", ...args], {
+        encoding: "utf8",
+        stdio: "pipe",
+        ...(gitOpts?.cwd ? { cwd: gitOpts.cwd } : {}),
+      }) as unknown as string;
+    const dataBase = tenantRoot();
+    const paths = derivePaths(minimalUser().repoSlug, dataBase);
+    const origin = join(dataBase, "origin.git");
+    const seed = join(dataBase, "seed");
+    realGit(["init", "--quiet", "--bare", "--initial-branch=main", origin]);
+    realGit(["clone", "--quiet", origin, seed]);
+    writeFileSync(join(seed, "README.md"), "hello\n");
+    realGit(["add", "-A"], { cwd: seed });
+    realGit(["commit", "--quiet", "-m", "base"], { cwd: seed });
+    realGit(["push", "--quiet", "origin", "HEAD:main"], { cwd: seed });
+    mkdirSync(join(dataBase, minimalUser().repoSlug), { recursive: true });
+    realGit(["clone", "--quiet", origin, paths.repoDir]);
+    const config = resolveConfig(minimalUser(), { dataBase });
+
+    const armed: Array<{ fire: () => void; ms: number }> = [];
+    let exit = (): void => {};
+    const exited = new Promise<void>((resolve) => {
+      exit = resolve;
+    });
+    const h = harness({
+      dataBase,
+      workspace: "worktree",
+      git: realGit,
+      originHub: createOriginHub(config, true, realGit),
+      deadlineTimers: {
+        setTimer: (fire, ms) => armed.push({ fire, ms }),
+        clearTimer: () => {},
+      },
+      turns: [
+        {
+          writes: { "notes.txt": "draft\n" },
+          sessionId: "sess-1",
+          calls: [ASK],
+          beforeExit: () => exited,
+        },
+      ],
+    });
+    const loop = h.engine.loop();
+    await waitUntil(() => h.spawns[0]?.replies.length === 1, "ask_human to be accepted");
+    await waitUntil(() => h.spawns[0]!.signals.length === 1, "the CLI to be told to stop");
+
+    expect(armed).toHaveLength(1);
+    armed[0]!.fire();
+    expect(armed.map((timer) => timer.ms).slice(1)).toEqual([PAUSE_OVERTIME_MS]);
+    await settle();
+    expect(h.records).toEqual([]);
+    exit();
+    await waitUntil(() => h.records.length === 1, "the paused segment to be recorded");
+
+    expect(h.records[0]).toMatchObject({ outcome: "paused", quarantined: false });
+    expect(h.engine.lines.join("\n")).toContain("ran out of its budget while stopping to ask");
+    expect(h.engine.lines.join("\n")).not.toContain("budget exceeded");
+    const saved = readPausedState(h.stateDir, "work", UNIT)!;
+    expect(saved.question.question).toBe("REST or gRPC?");
+    expect(realGit(["show", `${saved.checkpoint!.ref}:notes.txt`], { cwd: paths.repoDir })).toBe(
+      "draft\n",
+    );
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("an answered unit whose paused state cannot be deleted after its resumed run is not resumed again, and is cleared once it can be", async () => {
+    const stateDirOf = (stateDir: string): string =>
+      dirname(pausedStatePath(stateDir, "work", UNIT));
+    let locked: string | null = null;
+    const h = harness({
+      offered: false,
+      turns: [
+        {
+          sessionId: "sess-1",
+          beforeExit: () => {
+            locked = stateDirOf(h.stateDir);
+            chmodSync(locked, 0o555);
+          },
+        },
+      ],
+    });
+    onTestFinished(() => {
+      if (locked !== null) chmodSync(locked, 0o755);
+    });
+    pausedOn(h.stateDir);
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the resumed segment to be recorded");
+    expect(h.records[0]).toMatchObject({ outcome: "completed" });
+
+    const cannotDelete = (): number =>
+      h.engine.lines.filter((line) => line.includes("Could not delete the paused state")).length;
+    await waitUntil(() => cannotDelete() >= 2, "the next pass to try the delete again");
+    const tried = cannotDelete();
+    h.engine.drain.tick();
+    await waitUntil(() => cannotDelete() > tried, "another pass to try the delete again");
+    await settle();
+    expect(h.spawns).toHaveLength(1);
+    expect(h.records).toHaveLength(1);
+
+    chmodSync(locked!, 0o755);
+    h.engine.drain.tick();
+    await waitUntil(
+      () => readPausedState(h.stateDir, "work", UNIT) === null,
+      "the consumed state to be cleared",
+    );
+    expect(h.engine.lines.join("\n")).toContain(
+      `Cleared tickets issue:${TICKET}'s answered question q1 — the run that took the answer has ended.`,
+    );
+    expect(h.spawns).toHaveLength(1);
 
     h.engine.drain.request();
     await loop;

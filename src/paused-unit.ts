@@ -13,6 +13,7 @@ import type { ProviderName } from "./config-schema.ts";
 import type { AgentRunUsage } from "./contracts/unit-record.ts";
 import type { UnitRef } from "./contracts/status-snapshot.ts";
 import type { GitRunner } from "./git-model.ts";
+import { AGENT_STOP_MAX_MS } from "./providers/cli-runner.ts";
 import { encodeUnitRef } from "./unit-scope.ts";
 import type { WorkUnitGitHubTarget, WorkUnitShape } from "./work-kinds/definition.ts";
 
@@ -24,6 +25,16 @@ export const ASK_HUMAN_MAX_CHOICES = 5;
 
 /** How long the agent gets to end its turn after `ask_human` before the engine stops it. */
 export const ASK_HUMAN_STOP_GRACE_MS = 5_000;
+
+/** How long saving a paused unit's checkpoint may take once its agent has exited. */
+export const PAUSE_CHECKPOINT_MS = 30_000;
+
+/**
+ * How long a unit whose `ask_human` was accepted may run past its deadline:
+ * long enough for the agent to end its turn, be stopped, and have its work
+ * checkpointed, so the pause rather than the deadline settles the unit.
+ */
+export const PAUSE_OVERTIME_MS = ASK_HUMAN_STOP_GRACE_MS + AGENT_STOP_MAX_MS + PAUSE_CHECKPOINT_MS;
 
 const PAUSED_DIR = "paused";
 const SESSIONS_DIR = "sessions";
@@ -102,6 +113,11 @@ export type PausedUnitState = {
   maxQuestionsPerUnit?: number;
   /** The title of {@link PausedUnitState.target}, as read when the question was posted there. */
   targetTitle?: string;
+  /**
+   * When a resumed run took the answer. A consumed state is never resumed
+   * again; the engine deletes it, and its checkpoint ref, once no run holds it.
+   */
+  consumedAt?: string;
 };
 
 /** What `ask_human` reported, before the engine has checkpointed anything. */
@@ -175,7 +191,8 @@ function isPausedState(value: unknown): value is PausedUnitState {
     typeof v.question.question === "string" &&
     typeof v.askedAt === "string" &&
     typeof v.questionCount === "number" &&
-    isAnswerOrNull(v.answer)
+    isAnswerOrNull(v.answer) &&
+    (v.consumedAt === undefined || typeof v.consumedAt === "string")
   );
 }
 
@@ -258,6 +275,27 @@ export function recordPausedAnswer(
   if (state === null || state.answer !== null) return false;
   writePausedState(stateDir, { ...state, answer });
   return true;
+}
+
+/**
+ * Mark an answered state as taken by the run about to resume it, so that no
+ * later pass resumes it again whatever becomes of its file. Throws when the
+ * mark cannot be written; the unit must not resume without it.
+ */
+export function consumePausedState(
+  stateDir: string,
+  state: PausedUnitState,
+  at: Date,
+): PausedUnitState {
+  const consumed: PausedUnitState = { ...state, consumedAt: at.toISOString() };
+  writePausedState(stateDir, consumed);
+  return consumed;
+}
+
+/** Hand a consumed state back to admission, for a resumed run that never got going. */
+export function unconsumePausedState(stateDir: string, state: PausedUnitState): void {
+  const { consumedAt, ...waiting } = state;
+  if (consumedAt !== undefined) writePausedState(stateDir, waiting);
 }
 
 /** Whether an unanswered question has waited longer than `maxAgeMs`. */
