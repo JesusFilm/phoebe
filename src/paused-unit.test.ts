@@ -242,6 +242,17 @@ describe("the paused-unit file", () => {
     expect(unreadable).toEqual([bad]);
   });
 
+  test("a file whose answer lacks its timestamp is reported, not scheduled", () => {
+    const stateDir = tempDir();
+    writePausedState(stateDir, { ...state(), answer: { text: "REST" } as never });
+    const unreadable: string[] = [];
+
+    const listed = listPausedStates(stateDir, "work", (path) => unreadable.push(path));
+
+    expect(listed).toEqual([]);
+    expect(unreadable).toHaveLength(1);
+  });
+
   test("the first answer wins", () => {
     const stateDir = tempDir();
     writePausedState(stateDir, state());

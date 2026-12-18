@@ -138,6 +138,18 @@ export function deletePausedState(stateDir: string, pipeline: string, unit: Unit
   rmSync(pausedStatePath(stateDir, pipeline, unit), { force: true });
 }
 
+function isAnswerOrNull(value: unknown): boolean {
+  if (value === null) return true;
+  if (typeof value !== "object" || value === undefined) return false;
+  const v = value as Partial<PausedAnswer>;
+  return (
+    typeof v.text === "string" &&
+    typeof v.answeredAt === "string" &&
+    !Number.isNaN(Date.parse(v.answeredAt)) &&
+    (v.by === null || typeof v.by === "string")
+  );
+}
+
 function isPausedState(value: unknown): value is PausedUnitState {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Partial<PausedUnitState>;
@@ -150,7 +162,8 @@ function isPausedState(value: unknown): value is PausedUnitState {
     typeof v.question?.id === "string" &&
     typeof v.question.question === "string" &&
     typeof v.askedAt === "string" &&
-    typeof v.questionCount === "number"
+    typeof v.questionCount === "number" &&
+    isAnswerOrNull(v.answer)
   );
 }
 

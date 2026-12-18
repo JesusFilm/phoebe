@@ -554,6 +554,7 @@ export function createEngine(options: EngineOptions): Engine {
     resume: PausedUnitState | null;
     resumeTaken: boolean;
     restored: boolean;
+    restoreFailed: boolean;
     pause: PendingPause | null;
   };
 
@@ -576,6 +577,7 @@ export function createEngine(options: EngineOptions): Engine {
       resume: opts.resume ?? null,
       resumeTaken: false,
       restored: false,
+      restoreFailed: false,
       pause: null,
     };
   }
@@ -1359,6 +1361,7 @@ export function createEngine(options: EngineOptions): Engine {
     try {
       restorePausedWork(scope, worktreeDir, opts.branch);
     } catch (error) {
+      scope.restoreFailed = true;
       releaseWorktree(worktreeDir, scope);
       throw error;
     }
@@ -1399,6 +1402,12 @@ export function createEngine(options: EngineOptions): Engine {
     onRunEnding: () => void,
   ): Promise<McpSession> {
     const kindTools = picked.definition.mcpTools ?? [];
+    if (askHuman && kindTools.some((tool) => tool.name === ASK_HUMAN_TOOL_NAME)) {
+      throw new Error(
+        `${picked.kind}: the definition's \`mcpTools\` declares \`${ASK_HUMAN_TOOL_NAME}\`, which ` +
+          `the engine offers itself while this kind is pausable.`,
+      );
+    }
     const extraTools = validateUnitTools(runTools, `${picked.kind}: ctx.agent.run`, [
       ...SHARED_UNIT_TOOL_NAMES,
       ...(askHuman ? [ASK_HUMAN_TOOL_NAME] : []),
@@ -1586,15 +1595,16 @@ export function createEngine(options: EngineOptions): Engine {
     const { scope, worktreeDir } = opts;
     const { provider, model, effort } = selectProvider(opts.picked);
     const template = loadPromptTemplate(opts.promptFile);
-    const prompt = await renderPrompt(
-      template,
-      {
-        ...buildDefaultPromptArgs(config, titleConvention()),
-        ...opts.promptArgs,
-      },
-      promptShell(worktreeDir, env, providerKeyNames(config.providerEnv), pipelineDeclaredEnv),
-      opts.signal,
-    );
+    const renderOriginalPrompt = (): Promise<string> =>
+      renderPrompt(
+        template,
+        {
+          ...buildDefaultPromptArgs(config, titleConvention()),
+          ...opts.promptArgs,
+        },
+        promptShell(worktreeDir, env, providerKeyNames(config.providerEnv), pipelineDeclaredEnv),
+        opts.signal,
+      );
     const resume = scope.resume !== null && !scope.resumeTaken ? scope.resume : null;
     scope.resumeTaken = true;
     const askHuman =
@@ -1642,7 +1652,7 @@ export function createEngine(options: EngineOptions): Engine {
 
     let last: AgentPass;
     if (resume === null || resume.answer === null) {
-      last = await pass({ prompt });
+      last = await pass({ prompt: await renderOriginalPrompt() });
     } else {
       const { answer, question } = resume;
       const driftNote = baseDriftNote(
@@ -1686,7 +1696,7 @@ export function createEngine(options: EngineOptions): Engine {
         resumed ??
         (await pass({
           prompt: continuationPrompt({
-            prompt,
+            prompt: await renderOriginalPrompt(),
             question,
             answer,
             diffSummary: isGitWorktree(git, worktreeDir)
@@ -2511,7 +2521,7 @@ export function createEngine(options: EngineOptions): Engine {
           `${error instanceof Error ? error.message : String(error)}`,
       );
     } finally {
-      if (resume !== null && scope.pause === null && !skipped) {
+      if (resume !== null && scope.pause === null && !skipped && !scope.restoreFailed) {
         dropPausedUnit(ref, resume.checkpoint);
       }
       slotClient?.release();
@@ -2636,14 +2646,20 @@ export function createEngine(options: EngineOptions): Engine {
     const target = state.target;
     if (target !== null) {
       try {
-        github.postUnitComment(
-          target,
-          pauseExpiredComment({
-            question: state.question,
-            maxPauseAge: config.maxPauseAge,
-            marker: BLOCKED_MARKER,
-          }),
-        );
+        if (state.channel["expiryCommentedFor"] !== state.question.id) {
+          github.postUnitComment(
+            target,
+            pauseExpiredComment({
+              question: state.question,
+              maxPauseAge: config.maxPauseAge,
+              marker: BLOCKED_MARKER,
+            }),
+          );
+          writePausedState(config.paths.stateDir, {
+            ...state,
+            channel: { ...state.channel, expiryCommentedFor: state.question.id },
+          });
+        }
         addUnitLabelCreatingIfMissing(github, target, PHOEBE_BLOCKED, (line) => log.say(line));
       } catch (error) {
         log.fail(
@@ -2946,6 +2962,8 @@ export function createEngine(options: EngineOptions): Engine {
         sweepPrTitles();
       }
 
+      const paused = syncPausedUnits();
+
       const held = spendHold?.current() ?? null;
       if (held !== null) {
         const line =
@@ -2974,7 +2992,6 @@ export function createEngine(options: EngineOptions): Engine {
         continue;
       }
 
-      const paused = syncPausedUnits();
       const fetchKinds = schedulableKinds(
         runOnce ? oneShotWorkKinds(workOrder, registry) : workOrder,
       );
