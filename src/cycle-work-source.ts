@@ -87,6 +87,7 @@ export function createWorkSource(opts: {
   tag?: string;
   inFlight?: (kind: string) => ReadonlySet<string>;
   quarantined?: (kind: string) => ReadonlySet<string>;
+  paused?: (kind: string) => ReadonlySet<string>;
   takeManualRun?: (kind: string) => ManualRun | null;
   titleConvention?: () => TitleConvention;
 }): WorkSource {
@@ -94,6 +95,7 @@ export function createWorkSource(opts: {
   const tag = opts.tag ?? "[phoebe]";
   const inFlight = opts.inFlight ?? (() => new Set<string>());
   const quarantined = opts.quarantined ?? (() => new Set<string>());
+  const paused = opts.paused ?? (() => new Set<string>());
   const takeManualRun = opts.takeManualRun;
   const titleConvention = opts.titleConvention ?? (() => FREE_TITLES);
 
@@ -220,6 +222,9 @@ export function createWorkSource(opts: {
         },
         get quarantined() {
           return quarantined(kind);
+        },
+        get paused() {
+          return paused(kind);
         },
         ...(takeManualRun !== undefined ? { takeManualRun: () => takeManualRun(kind) } : {}),
         log: (message) => console.log(`${tag}[${kind}] ${message}`),

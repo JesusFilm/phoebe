@@ -260,6 +260,13 @@ selection skips it until a person removes the label.
 _Avoid_: quarantined (that is a unit that kept timing out), waiting on a blocker (that is
 `Blocked by #N`), parked
 
+**Paused unit**:
+A work unit suspended mid-run on a question its agent asked a person through `ask_human`,
+holding a checkpoint of its work and a saved provider session but no slot and no claim. It
+resumes that session once answered, and becomes a blocked ticket when it asks too often or
+waits too long.
+_Avoid_: blocked (that is a ticket a person must unblock by hand), waiting, suspended, parked
+
 **Quarantined commit**:
 An engine commit the bootstrapper refuses to launch after it crash-looped, in favour of the
 last commit that ran healthily. Unrelated to a quarantined unit — do not shorten either to

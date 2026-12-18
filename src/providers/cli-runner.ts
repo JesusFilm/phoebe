@@ -17,6 +17,7 @@ import type {
   SpawnAgent,
   UsageMeter,
 } from "./types.ts";
+import type { SessionStore } from "./session-store.ts";
 
 /** Grace between SIGTERM and SIGKILL when a run is stopped or aborted (#72). */
 export const AGENT_KILL_GRACE_MS = 5_000;
@@ -140,12 +141,18 @@ export function cliProvider(opts: {
   driver: CliDriver;
   meterUsage: () => UsageMeter;
   credentialProxy?: CredentialProxyWiring;
+  persistSessions?: SessionStore;
 }): Provider {
-  const { name, capabilities, driver, meterUsage, credentialProxy } = opts;
+  const { name, capabilities, driver, meterUsage, credentialProxy, persistSessions } = opts;
   const resume = driver.buildResumeCommand;
   if (capabilities.sessionResume !== (resume !== undefined)) {
     throw new Error(
       `Provider "${name}" declares sessionResume: ${capabilities.sessionResume} but its CLI driver ${resume ? "can" : "cannot"} build a resume command.`,
+    );
+  }
+  if (capabilities.sessionResume !== (persistSessions !== undefined)) {
+    throw new Error(
+      `Provider "${name}" declares sessionResume: ${capabilities.sessionResume} but ${persistSessions ? "has" : "has no"} session store.`,
     );
   }
   if (capabilities.credentialProxy !== (credentialProxy !== undefined)) {
@@ -158,6 +165,7 @@ export function cliProvider(opts: {
     capabilities,
     meterUsage,
     ...(credentialProxy !== undefined ? { credentialProxy } : {}),
+    ...(persistSessions !== undefined ? { persistSessions } : {}),
     startRun: (request) =>
       runCliCommand(
         name,

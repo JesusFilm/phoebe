@@ -267,3 +267,65 @@ describe("the engine MCP server", () => {
     expect(lines[1]).toMatch(/^\[mcp\] echo ok \(\d+ bytes, \d+ms\)$/);
   });
 });
+
+describe("a tool that ends the run", () => {
+  test("locks the token after it succeeds, tells the owner once, and refuses every later call", async () => {
+    host = await startMcpServer();
+    const endings: string[] = [];
+    const lines: string[] = [];
+    const ask: ServedUnitTool = {
+      name: "ask",
+      description: "Ask.",
+      inputSchema: { type: "object" },
+      endsRun: true,
+      handler: () => "asked",
+    };
+    const session = host.openSession({
+      tools: [ask, echo],
+      context,
+      log: (line) => lines.push(line),
+      onRunEnding: () => endings.push("ending"),
+    });
+
+    const before = await post(session.url, session.token, call(1, "echo", { text: "a" }));
+    expect(before.json).not.toMatchObject({ result: { isError: true } });
+    expect(session.locked).toBe(false);
+
+    const asked = await post(session.url, session.token, call(2, "ask"));
+    expect(asked.json).toMatchObject({ result: { content: [{ text: "asked" }] } });
+    expect(session.locked).toBe(true);
+
+    for (const name of ["echo", "ask"]) {
+      const after = await post(session.url, session.token, call(3, name, { text: "b" }));
+      expect(after.json).toMatchObject({
+        result: {
+          isError: true,
+          content: [{ text: expect.stringContaining("takes no more tool calls") }],
+        },
+      });
+    }
+    expect(endings).toEqual(["ending"]);
+    expect(lines).toContain("[mcp] ask ended the run: no further tool calls are taken");
+  });
+
+  test("a failed call does not lock the token", async () => {
+    host = await startMcpServer();
+    const session = host.openSession({
+      tools: [
+        {
+          name: "ask",
+          description: "Ask.",
+          inputSchema: { type: "object" },
+          endsRun: true,
+          handler: () => {
+            throw new Error("bad question");
+          },
+        },
+      ],
+      context,
+      log: () => {},
+    });
+    await post(session.url, session.token, call(1, "ask"));
+    expect(session.locked).toBe(false);
+  });
+});

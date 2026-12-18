@@ -460,6 +460,7 @@ const OUTCOME_TONE: Record<UnitRecordOutcome, string> = {
   failed: "chip fail",
   "timed-out": "chip warn",
   abandoned: "chip",
+  paused: "chip",
 };
 
 export function OutcomeChip({ record }: { record: HistoryRecord }) {

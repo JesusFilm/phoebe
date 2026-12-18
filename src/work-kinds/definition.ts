@@ -185,6 +185,17 @@ export type WorkKindCtx = {
    */
   quarantined: ReadonlySet<string>;
   /**
+   * This kind's paused units (#1139): refs waiting on a person's answer to a
+   * question their run asked. `select` must not offer one; the engine resumes
+   * it itself once answered. A pick of one is dropped like a pick of a ref in
+   * {@link inFlight}. The set also holds `issue:<n>` or `pr:<n>` for the
+   * GitHub target of every paused unit in the pipeline, whatever its kind,
+   * and `pr:<n>` for each open PR from a paused issue's branch. The engine
+   * refuses to admit a new unit on any of those targets.
+   * Absent outside the engine loop.
+   */
+  paused?: ReadonlySet<string>;
+  /**
    * The manual run waiting for this kind (#937), removed as it is read: an
    * operator's `phoebe observe` or `POST /api/observe`, forwarded by the
    * bootstrapper. Call it from `fetch`, and offer a unit for it whatever the
@@ -491,6 +502,16 @@ export type WorkKindDefinition<G = unknown, U extends WorkUnitShape = WorkUnitSh
    * `mcpInjection` is `none` runs without them.
    */
   mcpTools?: readonly UnitToolDefinition[];
+  /**
+   * Whether this kind's agent runs may pause on a question for a person
+   * (`ask_human`), checkpoint their work, give up their slot and resume once
+   * answered. Only on providers that can resume a session, and never under
+   * `--run-once`. `pausable` in the kind's config block overrides it. Omitted
+   * ⇒ off. A pausable kind's unit is handed back to `run` when it resumes, so
+   * its payload must survive a JSON round trip, and its first agent run is
+   * the one that resumes.
+   */
+  pausable?: boolean;
   report: WorkKindReport<G, U>;
   fetch(ctx: WorkKindCtx): Promise<G>;
   select(gathered: G, ctx: WorkKindCtx): WorkKindSelection<U>;

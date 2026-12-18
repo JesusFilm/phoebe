@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import {
@@ -6,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -21,10 +23,11 @@ import {
 } from "./branded.ts";
 import { resolveConfig, type PhoebeUserConfig } from "./config-schema.ts";
 import type { GitRunner } from "./git-model.ts";
-import type { OriginHub } from "./origin-hub.ts";
+import { createOriginHub, type OriginHub } from "./origin-hub.ts";
+import { claudeSessionProject } from "./providers/session-store.ts";
 import { featureBranch, type IssueGraphNode } from "./feature-branch.ts";
 import { CLOSES_SECTION_START } from "./feature-closes.ts";
-import type { QuarantinedUnit } from "./github-client.ts";
+import type { GitHubClient, QuarantinedUnit } from "./github-client.ts";
 import { stubGitHub, type GitHubStubOverrides } from "./github-stub.ts";
 import {
   buildChecksFailWatermarkMarker,
@@ -70,6 +73,7 @@ import {
 } from "./unit-event.ts";
 import type {
   AnyWorkKindDefinition,
+  WorkKindCtx,
   WorkKindRunCtx,
   WorkKindRunResult,
   WorkspaceMode,
@@ -84,6 +88,14 @@ import {
   type UnitRecordInput,
 } from "./unit-record.ts";
 import { RunTimeoutError } from "./run-timeout.ts";
+import { derivePaths } from "./paths.ts";
+import {
+  readPausedState,
+  recordPausedAnswer,
+  writePausedState,
+  type PausedUnitState,
+} from "./paused-unit.ts";
+import { noUsage } from "./providers/usage.ts";
 
 const PHOEBE_LOGIN = "phoebe-bot";
 
@@ -6208,5 +6220,736 @@ describe("a PR unit whose push throws after its agent ran (#1025)", () => {
 
     engine.drain.request();
     await loop;
+  });
+});
+
+describe("a pausable unit's question for a person (#1139)", () => {
+  const TICKET = 12;
+  const UNIT = { kind: "tickets", id: `issue:${TICKET}` };
+
+  type Turn = {
+    writes?: Record<string, string>;
+    sessionId?: string | null;
+    calls?: ReadonlyArray<{ name: string; arguments: Record<string, unknown> }>;
+    costUsd?: number;
+    inputTokens?: number;
+    exitCode?: number;
+  };
+
+  type Spawn = {
+    file: string;
+    args: readonly string[];
+    env: Record<string, string>;
+    prompt: string;
+    cwd: string;
+    files: Record<string, string>;
+    tools: string[];
+    replies: Array<{ isError?: boolean; content: Array<{ text: string }> }>;
+    signals: string[];
+  };
+
+  async function rpc(url: string, token: string, id: number, method: string, params?: unknown) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) }),
+    });
+    return (await response.json()) as { result: Record<string, unknown> };
+  }
+
+  function mcpUrlOf(args: readonly string[], env: Record<string, string>): string {
+    const at = args.indexOf("--mcp-config");
+    const file = at === -1 ? join(env["HOME"]!, ".cursor", "mcp.json") : args[at + 1]!;
+    const config = JSON.parse(readFileSync(file, "utf8")) as {
+      mcpServers: { phoebe: { url: string } };
+    };
+    return config.mcpServers.phoebe.url;
+  }
+
+  function scriptedAgent(turns: Turn[], spawns: Spawn[]): SpawnAgent {
+    return (file, args, spawnOpts) => {
+      const turn = turns[spawns.length] ?? {};
+      const events = new EventEmitter();
+      const spawn: Spawn = {
+        file,
+        args,
+        env: spawnOpts.env,
+        prompt: "",
+        cwd: spawnOpts.cwd,
+        files: Object.fromEntries(
+          readdirSync(spawnOpts.cwd, { withFileTypes: true })
+            .filter((entry) => entry.isFile())
+            .map((entry) => [entry.name, readFileSync(join(spawnOpts.cwd, entry.name), "utf8")]),
+        ),
+        tools: [],
+        replies: [],
+        signals: [],
+      };
+      spawns.push(spawn);
+      const line = (value: unknown): void => {
+        events.emit("stdout", Buffer.from(`${JSON.stringify(value)}\n`));
+      };
+      for (const [name, content] of Object.entries(turn.writes ?? {})) {
+        writeFileSync(join(spawnOpts.cwd, name), content);
+      }
+      void (async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        if (turn.sessionId !== null) {
+          line({
+            type: "system",
+            subtype: "init",
+            session_id: turn.sessionId ?? "sess-1",
+            mcp_servers: [{ name: "phoebe", status: "connected" }],
+          });
+        }
+        const token = spawnOpts.env["PHOEBE_MCP_TOKEN"];
+        if (token !== undefined) {
+          const url = mcpUrlOf(args, spawnOpts.env);
+          const list = await rpc(url, token, 1, "tools/list");
+          spawn.tools = (list.result["tools"] as Array<{ name: string }>).map((t) => t.name);
+          for (const [i, call] of (turn.calls ?? []).entries()) {
+            const reply = await rpc(url, token, i + 2, "tools/call", call);
+            spawn.replies.push(reply.result as Spawn["replies"][number]);
+          }
+        }
+        line({
+          type: "result",
+          result: "done",
+          total_cost_usd: turn.costUsd ?? 0.1,
+          modelUsage: { m: { inputTokens: turn.inputTokens ?? 100, outputTokens: 10 } },
+        });
+        events.emit("close", turn.exitCode ?? 0);
+      })();
+      return {
+        stdout: { on: (_event, listener) => events.on("stdout", listener) },
+        stderr: { on: () => {} },
+        stdin: {
+          write: (data: string) => {
+            spawn.prompt += data;
+          },
+          end: () => {},
+        },
+        on: (event: string, listener: (...a: unknown[]) => void) => events.on(event, listener),
+        kill: (signal?: NodeJS.Signals) => {
+          spawn.signals.push(signal ?? "SIGTERM");
+          return true;
+        },
+      } as AgentChild;
+    };
+  }
+
+  function harness(opts: {
+    turns: Turn[];
+    offered?: boolean;
+    pausable?: boolean;
+    env?: NodeJS.ProcessEnv;
+    issueOpen?: boolean;
+    hasPr?: boolean;
+    keepOffering?: boolean;
+    workspace?: "scratch" | "worktree";
+    dataBase?: string;
+    originHub?: OriginHub;
+    git?: GitRunner;
+    siblings?: LoadedCustomKind[];
+    branchPrs?: GitHubClient["branchPrs"];
+  }) {
+    const dataBase = opts.dataBase ?? tenantRoot();
+    const stateDir = derivePaths(minimalUser().repoSlug, dataBase).stateDir;
+    const promptFile = join(dataBase, "tickets-prompt.md");
+    writeFileSync(promptFile, "Work the ticket.");
+    const writes: string[] = [];
+    const posted: string[] = [];
+    const records: UnitRecordInput[] = [];
+    const spawns: Spawn[] = [];
+    const runs: unknown[] = [];
+    const sawPaused: string[][] = [];
+    const slots = { acquired: 0, released: 0 };
+    const notInThisTest = (): never => {
+      throw new Error("not in this test");
+    };
+    let offered = opts.offered ?? true;
+    let claimed = false;
+    const kind: LoadedCustomKind = {
+      name: "tickets",
+      options: undefined,
+      definition: {
+        name: "tickets",
+        oneShotEligible: true,
+        pausable: opts.pausable ?? true,
+        promptFile,
+        workspace: opts.workspace ?? "scratch",
+        unitKey: "issue",
+        unitLabel: "tickets",
+        report: { noun: "ticket(s)", describe: (unit: { ref: string }) => unit.ref },
+        fetch: () => Promise.resolve({}),
+        select: (_gathered: unknown, ctx: WorkKindCtx) => {
+          sawPaused.push([...(ctx.paused ?? [])]);
+          const ref = `issue:${TICKET}`;
+          const unit =
+            offered && !ctx.paused?.has(ref)
+              ? { ref, github: { objectType: "issue", id: TICKET }, note: "from select" }
+              : null;
+          return { unit, skipped: [], total: unit ? 1 : 0 };
+        },
+        run: async (unit: unknown, ctx: WorkKindRunCtx) => {
+          offered = opts.keepOffering ?? false;
+          runs.push(unit);
+          ctx.github.addIssueLabel(TICKET, "processing");
+          await ctx.agent.run();
+        },
+      } as AnyWorkKindDefinition,
+    };
+    const engine = concurrentEngine({
+      kinds: [{ kind }, ...(opts.siblings ?? []).map((sibling) => ({ kind: sibling }))],
+      concurrency: 1,
+      dataBase,
+      ...(opts.env !== undefined ? { env: opts.env } : {}),
+      recordUnit: (record) => records.push(record),
+      spawnAgent: scriptedAgent(opts.turns, spawns),
+      ...(opts.originHub !== undefined ? { originHub: opts.originHub } : {}),
+      ...(opts.git !== undefined ? { git: () => opts.git! } : {}),
+      slotClient: {
+        acquire: async () => {
+          slots.acquired += 1;
+        },
+        release: () => {
+          slots.released += 1;
+        },
+      },
+      unitToolGitHub: {
+        issue: async () => {
+          throw new Error("not in this test");
+        },
+        pull: async () => {
+          throw new Error("not in this test");
+        },
+        comments: async () => [],
+        checkRuns: async () => [],
+        checkRunLog: async () => "",
+        postComment: async (number, body) => {
+          posted.push(`#${number} ${body}`);
+        },
+        editIssueBody: notInThisTest,
+        closeIssue: notInThisTest,
+        createIssue: notInThisTest,
+        addLabels: notInThisTest,
+        retitlePull: notInThisTest,
+        reviewThreads: notInThisTest,
+        replyToReviewThread: notInThisTest,
+        resolveReviewThread: notInThisTest,
+        checkJob: notInThisTest,
+        rerunFailedJobs: notInThisTest,
+      },
+      github: {
+        listQuarantinedIssues: () => [],
+        listNativelyStackedPrs: () => [],
+        listFeatureIntegrationPrs: () => [],
+        createLabel: () => {},
+        addIssueLabel: (issueNumber, label) => {
+          writes.push(`add-label issue #${issueNumber} ${label}`);
+          if (label === "processing") claimed = true;
+        },
+        removeIssueLabel: (issueNumber, label) => {
+          writes.push(`remove-label issue #${issueNumber} ${label}`);
+          if (label === "processing") claimed = false;
+        },
+        listLabeledIssues: () => [],
+        issueState: () => ({
+          state: opts.issueOpen === false ? "closed" : "open",
+          stateReason: null,
+          closedAt: null,
+        }),
+        issueLabels: () => (claimed ? ["tickets", "processing"] : ["tickets"]),
+        blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: opts.hasPr ?? true }),
+        issueTimeoutInputs: () => ({ comments: [], extraActivityAt: null, baseline: "b" }),
+        addUnitLabel: (target, label) => {
+          writes.push(`add-label ${target.objectType} #${target.id} ${label}`);
+        },
+        postUnitComment: (target, body) => {
+          writes.push(`comment ${target.objectType} #${target.id} ${body}`);
+        },
+        ...(opts.branchPrs !== undefined ? { branchPrs: opts.branchPrs } : {}),
+      },
+    });
+    return { engine, stateDir, writes, posted, records, spawns, runs, sawPaused, slots };
+  }
+
+  function pausedOn(stateDir: string, overrides: Partial<PausedUnitState> = {}): PausedUnitState {
+    const state: PausedUnitState = {
+      v: 1,
+      pipeline: "work",
+      unit: UNIT,
+      payload: { ref: `issue:${TICKET}`, github: { objectType: "issue", id: TICKET } },
+      target: { objectType: "issue", id: TICKET },
+      baseBranch: "main",
+      baseSha: null,
+      checkpoint: null,
+      question: {
+        id: "q1",
+        question: "REST or gRPC?",
+        context: null,
+        choices: [],
+        allowFreeform: true,
+      },
+      askedAt: "2026-08-18T00:00:00.000Z",
+      questionCount: 1,
+      provider: "claude",
+      model: "claude-sonnet-5-5",
+      sessionId: "sess-1",
+      priorUsageTotals: null,
+      channel: {},
+      answer: { text: "REST.", answeredAt: "2026-08-18T12:00:00.000Z", by: "octo" },
+      ...overrides,
+    };
+    writePausedState(stateDir, state);
+    return state;
+  }
+
+  const ASK = {
+    name: "ask_human",
+    arguments: { question: "REST or gRPC?", choices: ["REST", "gRPC"] },
+  };
+
+  function siblingKind(opts: {
+    name: string;
+    ref: string;
+    honorsPaused: boolean;
+    offering: () => boolean;
+    target?: { objectType: "issue" | "pr"; id: number };
+  }) {
+    const saw: string[][] = [];
+    const ran: unknown[] = [];
+    let offers = 0;
+    const kind: LoadedCustomKind = {
+      name: opts.name,
+      options: undefined,
+      definition: {
+        name: opts.name,
+        oneShotEligible: true,
+        promptFile: "unused.md",
+        workspace: "scratch",
+        unitKey: "issue",
+        unitLabel: opts.name,
+        report: { noun: "unit(s)", describe: (unit: { ref: string }) => unit.ref },
+        fetch: () => Promise.resolve({}),
+        select: (_gathered: unknown, ctx: WorkKindCtx) => {
+          saw.push([...(ctx.paused ?? [])]);
+          const offered =
+            offers === 0 && opts.offering() && !(opts.honorsPaused && ctx.paused?.has(opts.ref));
+          if (offered) offers += 1;
+          const unit = offered
+            ? { ref: opts.ref, github: opts.target ?? { objectType: "issue", id: TICKET } }
+            : null;
+          return { unit, skipped: [], total: unit ? 1 : 0 };
+        },
+        run: async (unit: unknown) => {
+          ran.push(unit);
+        },
+      } as AnyWorkKindDefinition,
+    };
+    return { kind, saw, ran };
+  }
+
+  test("another kind does not pick up a paused unit's issue while it waits for an answer", async () => {
+    let offering = false;
+    const honoring = siblingKind({
+      name: "research",
+      ref: `issue:${TICKET}`,
+      honorsPaused: true,
+      offering: () => offering,
+    });
+    const ignoring = siblingKind({
+      name: "triage",
+      ref: `triage:${TICKET}`,
+      honorsPaused: false,
+      offering: () => offering,
+    });
+    const h = harness({
+      turns: [{ sessionId: "sess-1", calls: [ASK] }],
+      siblings: [honoring.kind, ignoring.kind],
+    });
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the paused segment to be recorded");
+    expect(h.records[0]).toMatchObject({ outcome: "paused" });
+
+    offering = true;
+    const asked = ignoring.saw.length;
+    h.engine.drain.tick();
+    await waitUntil(() => ignoring.saw.length > asked, "the siblings to be asked again");
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(honoring.saw.at(-1)).toContain(`issue:${TICKET}`);
+    expect(ignoring.saw.at(-1)).toContain(`issue:${TICKET}`);
+    expect(honoring.ran).toEqual([]);
+    expect(ignoring.ran).toEqual([]);
+    expect(h.records).toHaveLength(1);
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("ask_human locks the run's tools, saves the session, releases the claim and the slot, and the unit is not picked again", async () => {
+    const home = tenantRoot();
+    const h = harness({
+      keepOffering: true,
+      env: { HOME: home },
+      turns: [{ sessionId: "sess-1", calls: [ASK, { name: "get_unit", arguments: {} }] }],
+    });
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the paused segment to be recorded");
+
+    const [spawn] = h.spawns;
+    expect(spawn!.tools).toEqual(["get_unit", "get_thread", "mark_blocked", "ask_human"]);
+    expect(spawn!.replies[0]!.content[0]!.text).toBe(
+      "Question recorded; stopping run to wait for human answer.",
+    );
+    expect(spawn!.replies[1]).toMatchObject({ isError: true });
+    expect(spawn!.signals).toEqual(["SIGTERM"]);
+    const sessions = join(h.stateDir, "work", "sessions", "claude");
+    const project = claudeSessionProject(sessions);
+    expect(spawn!.env["CLAUDE_CONFIG_DIR"]).toBeUndefined();
+    expect(spawn!.env["CLAUDE_CODE_PROJECT_DIR_NAME"]).toBe(project);
+    expect(readlinkSync(join(home, ".claude", "projects", project))).toBe(
+      join(sessions, "projects", project),
+    );
+
+    expect(h.records[0]).toMatchObject({
+      unit: UNIT,
+      outcome: "paused",
+      quarantined: false,
+      detail: "asked: REST or gRPC?",
+    });
+    expect(h.records[0]!.agentRuns).toHaveLength(1);
+    expect(h.writes).toEqual([
+      `add-label issue #${TICKET} processing`,
+      `remove-label issue #${TICKET} processing`,
+    ]);
+    expect(h.slots).toEqual({ acquired: 1, released: 1 });
+    expect(h.engine.status()?.currentUnits).toEqual([]);
+
+    const saved = readPausedState(h.stateDir, "work", UNIT);
+    expect(saved).toMatchObject({
+      unit: UNIT,
+      payload: { ref: `issue:${TICKET}`, note: "from select" },
+      target: { objectType: "issue", id: TICKET },
+      checkpoint: null,
+      question: { question: "REST or gRPC?", choices: ["REST", "gRPC"], allowFreeform: true },
+      questionCount: 1,
+      provider: "claude",
+      sessionId: "sess-1",
+      priorUsageTotals: { costUsd: 0.1, inputTokens: 100 },
+      answer: null,
+    });
+
+    h.engine.drain.tick();
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.spawns).toHaveLength(1);
+    expect(h.sawPaused.at(-1)).toEqual([`issue:${TICKET}`]);
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("an answer resumes the saved session first, meters only the resumed run, and clears the paused state", async () => {
+    const h = harness({
+      offered: false,
+      turns: [{ sessionId: "sess-1", costUsd: 0.75, inputTokens: 350 }],
+    });
+    pausedOn(h.stateDir, {
+      payload: { ref: `issue:${TICKET}`, github: { objectType: "issue", id: TICKET } },
+      priorUsageTotals: { ...noUsage(), costUsd: 0.5, inputTokens: 300, usageComplete: true },
+    });
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the resumed segment to be recorded");
+
+    const [spawn] = h.spawns;
+    expect(spawn!.args).toContain("--resume");
+    expect(spawn!.args[spawn!.args.indexOf("--resume") + 1]).toBe("sess-1");
+    expect(spawn!.prompt).toContain("You asked: REST or gRPC?");
+    expect(spawn!.prompt).toContain("The answer from octo:\n\nREST.");
+    expect(h.runs).toEqual([
+      { ref: `issue:${TICKET}`, github: { objectType: "issue", id: TICKET } },
+    ]);
+    expect(h.engine.lines.join("\n")).toContain(
+      `Resuming tickets issue:${TICKET} — question q1 was answered.`,
+    );
+
+    expect(h.records[0]).toMatchObject({ outcome: "completed" });
+    expect(h.records[0]!.agentRuns[0]!.costUsd).toBeCloseTo(0.25);
+    expect(h.records[0]!.agentRuns[0]!.inputTokens).toBe(50);
+    expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("a session the CLI cannot resume falls back to a fresh run seeded with the question and the answer", async () => {
+    const h = harness({
+      offered: false,
+      turns: [{ sessionId: null, exitCode: 1 }, { sessionId: "sess-2" }],
+    });
+    pausedOn(h.stateDir);
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the continuation to be recorded");
+
+    expect(h.spawns).toHaveLength(2);
+    expect(h.spawns[0]!.args).toContain("--resume");
+    expect(h.spawns[1]!.args).not.toContain("--resume");
+    expect(h.spawns[1]!.prompt.startsWith("Work the ticket.\n\n## Continuing paused work")).toBe(
+      true,
+    );
+    expect(h.spawns[1]!.prompt).toContain("REST.");
+    expect(h.records[0]).toMatchObject({ outcome: "completed" });
+    expect(h.records[0]!.agentRuns).toHaveLength(2);
+    expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("a resumed unit that asks again is paused again with its count carried", async () => {
+    const h = harness({ offered: false, turns: [{ sessionId: "sess-1", calls: [ASK] }] });
+    pausedOn(h.stateDir, { channel: { comment: 7 } });
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the second pause to be recorded");
+
+    expect(h.records[0]).toMatchObject({ outcome: "paused" });
+    expect(readPausedState(h.stateDir, "work", UNIT)).toMatchObject({
+      questionCount: 2,
+      answer: null,
+      channel: { comment: 7 },
+    });
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("asking past maxQuestionsPerUnit posts the question, parks the ticket blocked and drops the paused state", async () => {
+    const h = harness({
+      offered: false,
+      hasPr: false,
+      turns: [{ sessionId: "sess-1", calls: [ASK] }],
+    });
+    pausedOn(h.stateDir, { questionCount: 3 });
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the capped segment to be recorded");
+
+    expect(h.spawns[0]!.replies[0]!.content[0]!.text).toMatch(/already asked 3 questions/);
+    expect(h.posted).toHaveLength(1);
+    expect(h.posted[0]).toContain("> REST or gRPC?");
+    expect(h.posted[0]!.endsWith(BLOCKED_MARKER)).toBe(true);
+    expect(h.writes).toContain(`add-label issue #${TICKET} phoebe:blocked`);
+    expect(h.records[0]!.outcome).not.toBe("paused");
+    expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("a question unanswered past maxPauseAge parks the ticket blocked and drops the paused state", async () => {
+    const h = harness({ offered: false, turns: [] });
+    pausedOn(h.stateDir, { askedAt: "2026-08-11T00:00:00.000Z", answer: null });
+    const loop = h.engine.loop();
+    await waitUntil(
+      () => readPausedState(h.stateDir, "work", UNIT) === null,
+      "the expired pause to be dropped",
+    );
+
+    expect(h.spawns).toEqual([]);
+    expect(h.records).toEqual([]);
+    const comment = h.writes.find((write) => write.startsWith(`comment issue #${TICKET}`));
+    expect(comment).toContain("nobody answered within 7d");
+    expect(comment!.endsWith(BLOCKED_MARKER)).toBe(true);
+    expect(h.writes).toContain(`add-label issue #${TICKET} phoebe:blocked`);
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("an answered unit whose issue was closed is dropped, not resumed", async () => {
+    const h = harness({ offered: false, turns: [], issueOpen: false });
+    pausedOn(h.stateDir);
+    const loop = h.engine.loop();
+    await waitUntil(
+      () => readPausedState(h.stateDir, "work", UNIT) === null,
+      "the closed unit to be dropped",
+    );
+    expect(h.spawns).toEqual([]);
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("while an issue waits, no kind starts on the open PR from its branch", async () => {
+    const realGit: GitRunner = (args, gitOpts) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@e", ...args], {
+        encoding: "utf8",
+        stdio: "pipe",
+        ...(gitOpts?.cwd ? { cwd: gitOpts.cwd } : {}),
+      }) as unknown as string;
+    const dataBase = tenantRoot();
+    const paths = derivePaths(minimalUser().repoSlug, dataBase);
+    const origin = join(dataBase, "origin.git");
+    const seed = join(dataBase, "seed");
+    realGit(["init", "--quiet", "--bare", "--initial-branch=main", origin]);
+    realGit(["clone", "--quiet", origin, seed]);
+    writeFileSync(join(seed, "README.md"), "hello\n");
+    realGit(["add", "-A"], { cwd: seed });
+    realGit(["commit", "--quiet", "-m", "base"], { cwd: seed });
+    realGit(["push", "--quiet", "origin", "HEAD:main"], { cwd: seed });
+    mkdirSync(join(dataBase, minimalUser().repoSlug), { recursive: true });
+    realGit(["clone", "--quiet", origin, paths.repoDir]);
+    const config = resolveConfig(minimalUser(), { dataBase });
+    const looked: string[][] = [];
+    let offering = false;
+    const pr = { objectType: "pr", id: 9 } as const;
+    const honoring = siblingKind({
+      name: "checks",
+      ref: "pr:9",
+      honorsPaused: true,
+      offering: () => offering,
+      target: pr,
+    });
+    const ignoring = siblingKind({
+      name: "fixes",
+      ref: "fix:9",
+      honorsPaused: false,
+      offering: () => offering,
+      target: pr,
+    });
+
+    const h = harness({
+      dataBase,
+      workspace: "worktree",
+      git: realGit,
+      originHub: createOriginHub(config, true, realGit),
+      turns: [{ writes: { "notes.txt": "draft\n" }, sessionId: "sess-1", calls: [ASK] }],
+      siblings: [honoring.kind, ignoring.kind],
+      branchPrs: (branches) => {
+        looked.push([...branches]);
+        return new Map([
+          [
+            branches[0]!,
+            [
+              { number: asPrNumber(9), createdAt: "2026-08-02T00:00:00Z", closedAt: null },
+              {
+                number: asPrNumber(8),
+                createdAt: "2026-08-01T00:00:00Z",
+                closedAt: "2026-08-01T12:00:00Z",
+              },
+            ],
+          ],
+        ]);
+      },
+    });
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the paused segment to be recorded");
+
+    expect(looked).toEqual([["phoebe/workspace"]]);
+    expect(readPausedState(h.stateDir, "work", UNIT)!.linkedTargets).toEqual([pr]);
+
+    offering = true;
+    const asked = ignoring.saw.length;
+    h.engine.drain.tick();
+    await waitUntil(() => ignoring.saw.length > asked, "the siblings to be asked again");
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(honoring.saw.at(-1)).toContain("pr:9");
+    expect(honoring.ran).toEqual([]);
+    expect(ignoring.ran).toEqual([]);
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("a worktree's uncommitted work survives the pause on a private ref and comes back on resume, with a note that main moved", async () => {
+    const realGit: GitRunner = (args, gitOpts) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@e", ...args], {
+        encoding: "utf8",
+        stdio: "pipe",
+        ...(gitOpts?.cwd ? { cwd: gitOpts.cwd } : {}),
+      }) as unknown as string;
+    const dataBase = tenantRoot();
+    const paths = derivePaths(minimalUser().repoSlug, dataBase);
+    const origin = join(dataBase, "origin.git");
+    const seed = join(dataBase, "seed");
+    realGit(["init", "--quiet", "--bare", "--initial-branch=main", origin]);
+    realGit(["clone", "--quiet", origin, seed]);
+    writeFileSync(join(seed, "README.md"), "hello\n");
+    realGit(["add", "-A"], { cwd: seed });
+    realGit(["commit", "--quiet", "-m", "base"], { cwd: seed });
+    realGit(["push", "--quiet", "origin", "HEAD:main"], { cwd: seed });
+    mkdirSync(join(dataBase, minimalUser().repoSlug), { recursive: true });
+    realGit(["clone", "--quiet", origin, paths.repoDir]);
+    const config = resolveConfig(minimalUser(), { dataBase });
+
+    const h = harness({
+      dataBase,
+      workspace: "worktree",
+      git: realGit,
+      originHub: createOriginHub(config, true, realGit),
+      turns: [
+        { writes: { "notes.txt": "draft\n" }, sessionId: "sess-1", calls: [ASK] },
+        { sessionId: "sess-1" },
+      ],
+    });
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the paused segment to be recorded");
+
+    const saved = readPausedState(h.stateDir, "work", UNIT)!;
+    expect(saved.checkpoint).toMatchObject({
+      ref: "refs/phoebe/paused/work/tickets/issue%3A12",
+      wip: true,
+      branch: "phoebe/workspace",
+    });
+    expect(realGit(["show", `${saved.checkpoint!.ref}:notes.txt`], { cwd: paths.repoDir })).toBe(
+      "draft\n",
+    );
+    expect(existsSync(h.spawns[0]!.cwd)).toBe(false);
+
+    writeFileSync(join(seed, "README.md"), "moved\n");
+    realGit(["commit", "--quiet", "-am", "move main"], { cwd: seed });
+    realGit(["push", "--quiet", "origin", "HEAD:main"], { cwd: seed });
+    recordPausedAnswer(h.stateDir, "work", UNIT, {
+      text: "REST.",
+      answeredAt: "2026-08-19T00:00:00.000Z",
+      by: null,
+    });
+    h.engine.drain.tick();
+    await waitUntil(() => h.records.length === 2, "the resumed segment to be recorded");
+
+    expect(h.spawns[1]!.files["notes.txt"]).toBe("draft\n");
+    expect(h.spawns[1]!.files["README.md"]).toBe("hello\n");
+    expect(h.spawns[1]!.prompt).toMatch(/`origin\/main` moved from [0-9a-f]{12} to [0-9a-f]{12}/);
+    expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
+    expect(() =>
+      realGit(["rev-parse", "--verify", "--quiet", saved.checkpoint!.ref], {
+        cwd: paths.repoDir,
+      }),
+    ).toThrow();
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("no ask_human on a kind that is not pausable, or on a provider that cannot resume a session", async () => {
+    const off = harness({ pausable: false, turns: [{}] });
+    const offLoop = off.engine.loop();
+    await waitUntil(() => off.records.length === 1, "the unpausable run to settle");
+    expect(off.spawns[0]!.tools).not.toContain("ask_human");
+    expect(off.spawns[0]!.env["CLAUDE_CONFIG_DIR"]).toBeUndefined();
+    off.engine.drain.request();
+    await offLoop;
+
+    const cursor = harness({ turns: [{}], env: { PHOEBE_AGENT: "cursor", HOME: tenantRoot() } });
+    const cursorLoop = cursor.engine.loop();
+    await waitUntil(() => cursor.records.length === 1, "the cursor run to settle");
+    expect(cursor.spawns[0]!.file).toBe("agent");
+    expect(cursor.spawns[0]!.tools).toEqual(["get_unit", "get_thread", "mark_blocked"]);
+    cursor.engine.drain.request();
+    await cursorLoop;
   });
 });

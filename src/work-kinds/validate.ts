@@ -1,4 +1,4 @@
-import { SHARED_UNIT_TOOL_NAMES } from "../mcp/shared-tools.ts";
+import { ASK_HUMAN_TOOL_NAME, SHARED_UNIT_TOOL_NAMES } from "../mcp/shared-tools.ts";
 import { kindUnitToolNames } from "../mcp/kind-tools.ts";
 import { validateUnitTools } from "../mcp/unit-tool.ts";
 import { validateDeclaredEnv } from "./declared-env.ts";
@@ -70,6 +70,9 @@ export function validateWorkKindDefinition(
   } else if (def["unitLabel"] !== undefined) {
     fail(at, 'the definition\'s `unitLabel` is only read when `unitKey` is "issue".');
   }
+  if (def["pausable"] !== undefined && typeof def["pausable"] !== "boolean") {
+    fail(at, "the definition's `pausable` must be a boolean when present.");
+  }
   for (const knob of ["model", "effort"] as const) {
     if (def[knob] !== undefined && typeof def[knob] !== "string") {
       fail(at, `the definition's \`${knob}\` must be a string when present.`);
@@ -100,6 +103,7 @@ export function validateWorkKindDefinition(
   if (def["mcpTools"] !== undefined) {
     validateUnitTools(def["mcpTools"], at, [
       ...SHARED_UNIT_TOOL_NAMES,
+      ...(def["pausable"] === true ? [ASK_HUMAN_TOOL_NAME] : []),
       ...(typeof def["name"] === "string" ? kindUnitToolNames(def["name"]) : []),
     ]);
   }

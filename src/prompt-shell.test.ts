@@ -12,9 +12,13 @@ function isRunning(pid: number): boolean {
   } catch {
     return false;
   }
-  const stat = `/proc/${pid}/stat`;
-  if (!existsSync(stat)) return true;
-  return !/^\d+ \(.*\) Z/.test(readFileSync(stat, "utf8"));
+  let stat: string;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  } catch {
+    return !existsSync("/proc/self/stat");
+  }
+  return !/^\d+ \(.*\) Z/.test(stat);
 }
 
 async function waitFor(check: () => boolean, ms = 5_000): Promise<boolean> {

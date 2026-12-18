@@ -5,10 +5,12 @@ import {
   UNIT_RECORD_DETAIL_MAX,
   UNIT_RECORD_VERSION,
   type AgentRunRecord,
+  type AgentRunUsage,
   type CostBasis,
   type UnitRecord,
 } from "./contracts/unit-record.ts";
 import { defaultGit, type GitRunner } from "./git-model.ts";
+import { subtractPriorUsage } from "./paused-unit.ts";
 import type { UsageMeter } from "./providers/types.ts";
 import { unitTag, type CurrentUnit } from "./unit-event.ts";
 
@@ -101,6 +103,12 @@ export type AgentRunTrack = {
   /** Set when the child exits; `null` while it runs. */
   endedAt: Date | null;
   exitCode: number | null;
+  /**
+   * The conversation totals a resumed session had already reported when it
+   * paused. The CLI's figures for a resumed run include them, so the record
+   * takes them off.
+   */
+  priorUsage?: AgentRunUsage;
 };
 
 /**
@@ -109,7 +117,9 @@ export type AgentRunTrack = {
  * whatever its meter says, and its duration runs to `now`.
  */
 export function agentRunRecord(track: AgentRunTrack, now: Date): AgentRunRecord {
-  const usage = track.meter.read();
+  const metered = track.meter.read();
+  const usage =
+    track.priorUsage === undefined ? metered : subtractPriorUsage(metered, track.priorUsage);
   const end = track.endedAt ?? now;
   return {
     startedAt: track.startedAt.toISOString(),

@@ -1,6 +1,7 @@
 import type { ProviderName } from "../config-schema.ts";
 import type { AgentRunUsage } from "../contracts/unit-record.ts";
 import type { ProxyAuthHeader, ProxyRoute } from "../credential-proxy-client.ts";
+import type { SessionStore } from "./session-store.ts";
 
 /**
  * What a provider can do, declared up front so the engine gates features on
@@ -173,6 +174,11 @@ export type Provider = {
   resumeRun?(request: AgentResumeRequest): AgentRun;
   /** Present exactly when `capabilities.credentialProxy` is set. */
   readonly credentialProxy?: CredentialProxyWiring;
+  /**
+   * Keeps the CLI's sessions in a directory the engine names. Present
+   * exactly when `capabilities.sessionResume` is set.
+   */
+  readonly persistSessions?: SessionStore;
   /** A fresh meter for one run. */
   meterUsage(): UsageMeter;
 };

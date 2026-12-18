@@ -71,7 +71,7 @@ const FLEET_ROWS: readonly Row[] = [
 ];
 
 const TENANT_ROWS: readonly Row[] = SETTINGS.filter(
-  (setting) => setting.envOnly !== true && !setting.path.includes("."),
+  (setting) => setting.envOnly !== true && setting.kindOnly !== true && !setting.path.includes("."),
 ).map((setting) => {
   const fallback = (CONFIG_DEFAULTS as Record<string, unknown>)[setting.path];
   return {

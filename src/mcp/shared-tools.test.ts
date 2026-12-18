@@ -1,7 +1,8 @@
 import { describe, expect, test } from "vite-plus/test";
-import { emptyUnitToolOutcome, sharedUnitTools } from "./shared-tools.ts";
+import { BLOCKED_MARKER } from "../blocked.ts";
+import { emptyUnitToolOutcome, sharedUnitTools, type AskHumanAllowance } from "./shared-tools.ts";
 import { createUnitToolGitHub, type AsyncGh, type UnitToolGitHub } from "./unit-github.ts";
-import type { UnitToolContext, UnitToolTarget } from "./unit-tool.ts";
+import { UnitToolRefusal, type UnitToolContext, type UnitToolTarget } from "./unit-tool.ts";
 
 const unused = (): never => {
   throw new Error("not in this test");
@@ -307,5 +308,100 @@ describe("createUnitToolGitHub", () => {
     expect(threads.find((arg) => arg.startsWith("query="))).toContain("$endCursor");
     expect(calls[8]!.args).toEqual(expect.arrayContaining(["threadId=T1", "body=reply"]));
     expect(calls[9]!.args.find((arg) => arg.startsWith("query="))).toContain("resolveReviewThread");
+  });
+});
+
+describe("ask_human", () => {
+  function askingTools(target: UnitToolTarget | null, askHuman: AskHumanAllowance | null) {
+    const { github, posted } = fakeGitHub();
+    const outcome = emptyUnitToolOutcome();
+    const tools = new Map(
+      sharedUnitTools({ github, target, outcome, askHuman }).map((tool) => [tool.name, tool]),
+    );
+    const ask = async (args: Record<string, unknown>) =>
+      tools.get("ask_human")!.handler(args, ctxFor(target));
+    return { tools, outcome, posted, ask };
+  }
+
+  test("is served only to a pausable run, whatever its target, and ends the run", () => {
+    const issue = { objectType: "issue", id: 7 } as const;
+    expect(askingTools(issue, null).tools.has("ask_human")).toBe(false);
+    expect([...askingTools(null, { asked: 0, max: 3 }).tools.keys()]).toEqual([
+      "get_unit",
+      "ask_human",
+    ]);
+    expect(
+      askingTools({ objectType: "pr", id: 9 }, { asked: 0, max: 3 }).tools.has("ask_human"),
+    ).toBe(true);
+    expect(askingTools(issue, { asked: 0, max: 3 }).tools.get("ask_human")?.endsRun).toBe(true);
+  });
+
+  test("records the question for the engine and posts nothing", async () => {
+    const { outcome, posted, ask } = askingTools(
+      { objectType: "issue", id: 7 },
+      { asked: 1, max: 3 },
+    );
+    const reply = await ask({
+      question: " REST or gRPC? ",
+      context: "Both clients exist.",
+      choices: ["REST", "gRPC", " "],
+      allowFreeform: false,
+    });
+    expect(reply).toBe("Question recorded; stopping run to wait for human answer.");
+    expect(outcome.paused).toEqual({
+      question: "REST or gRPC?",
+      context: "Both clients exist.",
+      choices: ["REST", "gRPC"],
+      allowFreeform: false,
+    });
+    expect(outcome.blocked).toBeNull();
+    expect(posted).toEqual([]);
+  });
+
+  test("refuses, without pausing, while the workspace holds work a pause cannot save", async () => {
+    let unsavable: string | null = "a pause cannot save work inside submodules (lib)";
+    const { outcome, posted, ask } = askingTools(
+      { objectType: "issue", id: 7 },
+      { asked: 0, max: 3, unsavable: () => unsavable },
+    );
+    const refused = ask({ question: "REST or gRPC?" });
+    await expect(refused).rejects.toBeInstanceOf(UnitToolRefusal);
+    await expect(refused).rejects.toThrow(
+      "a pause cannot save work inside submodules (lib). Finish without asking, or undo that work and ask again.",
+    );
+    expect(outcome.paused).toBeNull();
+    expect(posted).toEqual([]);
+
+    unsavable = null;
+    await expect(ask({ question: "REST or gRPC?" })).resolves.toMatch(/Question recorded/);
+    expect(outcome.paused?.question).toBe("REST or gRPC?");
+  });
+
+  test("takes at most five choices, and needs one when freeform answers are off", async () => {
+    const { outcome, ask } = askingTools(null, { asked: 0, max: 3 });
+    await expect(
+      ask({ question: "Pick", choices: ["1", "2", "3", "4", "5", "6"] }),
+    ).rejects.toThrow(/at most 5 choices/);
+    await expect(ask({ question: "Pick", allowFreeform: false })).rejects.toThrow(
+      /needs at least one choice/,
+    );
+    await expect(ask({ question: "  " })).rejects.toThrow(/must not be empty/);
+    expect(outcome.paused).toBeNull();
+  });
+
+  test("past the unit's question limit it posts the question with the blocked marker and parks the unit", async () => {
+    const { outcome, posted, ask } = askingTools(
+      { objectType: "issue", id: 7 },
+      { asked: 3, max: 3 },
+    );
+    const reply = await ask({ question: "One more?", choices: ["yes"] });
+    expect(reply).toMatch(/already asked 3 questions/);
+    expect(outcome.paused).toBeNull();
+    expect(outcome.blocked?.reason).toContain("> One more?");
+    expect(posted).toHaveLength(1);
+    expect(posted[0]!.number).toBe(7);
+    expect(posted[0]!.body).toContain("already asked 3 questions");
+    expect(posted[0]!.body).toContain("1. yes");
+    expect(posted[0]!.body.endsWith(BLOCKED_MARKER)).toBe(true);
   });
 });

@@ -98,6 +98,7 @@ export function issueProducerKind(opts: {
   return defineWorkKind<IssueProducerGathered, IssueProducerUnit>({
     name,
     oneShotEligible: opts.oneShotEligible ?? true,
+    pausable: true,
     promptFile,
     workspace: "worktree",
     unitKey: "issue",
@@ -117,7 +118,7 @@ export function issueProducerKind(opts: {
     },
     select(gathered, ctx) {
       const pick = selectIssue(
-        gathered.issues,
+        gathered.issues.filter((issue) => !ctx.paused?.has(`issue:${issue.number}`)),
         ctx.cycle.blockerStates(),
         readSetting(ctx.env, BASE_SETTING)?.value,
         ctx.config.processingLabel,

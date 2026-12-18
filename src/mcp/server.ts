@@ -31,6 +31,8 @@ export type McpSession = {
   /** The bearer token the run authenticates with. Dead once `close` is called. */
   readonly token: string;
   readonly url: string;
+  /** Whether a tool that `endsRun` has locked the token against further calls. */
+  readonly locked: boolean;
   /** Revoke the token and abort any call still in flight. Safe to call twice. */
   close(): void;
 };
@@ -44,6 +46,8 @@ export type McpHost = {
     context: UnitToolSessionContext;
     /** Where the run's tool calls are logged, already carrying the unit's prefix. */
     log: (line: string) => void;
+    /** Called once, when a tool that `endsRun` succeeds and locks the token. */
+    onRunEnding?: () => void;
   }): McpSession;
   close(): Promise<void>;
 };
@@ -53,6 +57,9 @@ type Session = {
   readonly context: UnitToolSessionContext;
   readonly log: (line: string) => void;
   readonly abort: AbortController;
+  readonly onRunEnding: () => void;
+  locked: boolean;
+  endingReserved: boolean;
 };
 
 type JsonRpcId = string | number | null;
@@ -156,6 +163,13 @@ async function callTool(session: Session, params: unknown): Promise<ToolResult |
   const args = (p.arguments ?? {}) as Record<string, unknown>;
   const { log } = session;
   log(`[mcp] ${tool.name} ${redactToolArguments(args)}`);
+  if (session.locked || (tool.endsRun === true && session.endingReserved)) {
+    log(`[mcp] ${tool.name} refused: the run is stopping`);
+    return textResult(
+      "This run is stopping to wait for a human answer and takes no more tool calls. End your turn.",
+      true,
+    );
+  }
   const problems = checkToolArguments(args, tool.inputSchema);
   if (problems.length > 0) {
     const text = capToolText(`Invalid arguments: ${problems.join("; ")}.`);
@@ -163,6 +177,8 @@ async function callTool(session: Session, params: unknown): Promise<ToolResult |
     return textResult(text, true);
   }
   const startedAt = Date.now();
+  const reserved = tool.endsRun === true;
+  if (reserved) session.endingReserved = true;
   try {
     const text = await withDeadline(
       async (signal) => tool.handler(args, { ...session.context, signal, log }),
@@ -171,12 +187,18 @@ async function callTool(session: Session, params: unknown): Promise<ToolResult |
     );
     const capped = capToolText(String(text), tool.truncate ?? "head");
     log(`[mcp] ${tool.name} ok (${Buffer.byteLength(capped)} bytes, ${Date.now() - startedAt}ms)`);
+    if (tool.endsRun === true && !session.locked) {
+      session.locked = true;
+      log(`[mcp] ${tool.name} ended the run: no further tool calls are taken`);
+      session.onRunEnding();
+    }
     return textResult(capped);
   } catch (error) {
     const message = (error instanceof Error ? error.message : String(error)).replace(
       SECRET_TEXT_RE,
       "[redacted]",
     );
+    if (reserved) session.endingReserved = false;
     const verdict = error instanceof UnitToolRefusal ? "refused" : "failed";
     log(`[mcp] ${tool.name} ${verdict}: ${message}`);
     return textResult(capToolText(`${tool.name} ${verdict}: ${message}`), true);
@@ -321,18 +343,24 @@ export async function startMcpServer(): Promise<McpHost> {
 
   return {
     url,
-    openSession({ tools, context, log }) {
+    openSession({ tools, context, log, onRunEnding }) {
       const token = randomBytes(32).toString("base64url");
       const session: Session = {
         tools: new Map(tools.map((tool) => [tool.name, tool])),
         context,
         log,
         abort: new AbortController(),
+        onRunEnding: onRunEnding ?? (() => {}),
+        locked: false,
+        endingReserved: false,
       };
       sessions.set(token, session);
       return {
         token,
         url,
+        get locked() {
+          return session.locked;
+        },
         close() {
           sessions.delete(token);
           session.abort.abort();

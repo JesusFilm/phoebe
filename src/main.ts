@@ -8,6 +8,7 @@ import {
 } from "./mcp/server.ts";
 import {
   emptyUnitToolOutcome,
+  ASK_HUMAN_TOOL_NAME,
   SHARED_UNIT_TOOL_NAMES,
   sharedUnitTools,
   type UnitToolOutcome,
@@ -15,7 +16,33 @@ import {
 import { kindUnitToolNames, kindUnitTools, type KindToolPolicy } from "./mcp/kind-tools.ts";
 import { createAsyncGh, createUnitToolGitHub, type UnitToolGitHub } from "./mcp/unit-github.ts";
 import { validateUnitTools, type UnitToolDefinition } from "./mcp/unit-tool.ts";
-import { DEFAULT_PIPELINE_NAME, type PhoebeConfig } from "./config-schema.ts";
+import {
+  ASK_HUMAN_STOP_GRACE_MS,
+  baseDriftNote,
+  checkpointRefFor,
+  checkpointWorktree,
+  continuationPrompt,
+  deleteCheckpointRef,
+  deletePausedState,
+  isGitWorktree,
+  listPausedStates,
+  newQuestionId,
+  pauseExpired,
+  pauseExpiredComment,
+  restoreCheckpoint,
+  resumePrompt,
+  sessionsDirFor,
+  submoduleWork,
+  submoduleWorkMessage,
+  worktreeDiffSummary,
+  writePausedState,
+  type AskedQuestion,
+  type PausedCheckpoint,
+  type PausedUnitState,
+} from "./paused-unit.ts";
+import { parseDurationMs } from "./duration.ts";
+import type { AgentRunUsage } from "./contracts/unit-record.ts";
+import { DEFAULT_PIPELINE_NAME, workKindOverride, type PhoebeConfig } from "./config-schema.ts";
 import { selectProviderForKind } from "./provider-selection.ts";
 import { assertProviderKeysPresent, loginFileProbe } from "./provider-key.ts";
 import { parsePipelineName, declaredPipeline, resolvePollIntervalMs } from "./pipeline.ts";
@@ -104,6 +131,7 @@ import { sweepScope, type SweepScope } from "./sweep-scope.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 import { resolveIssueCoAuthorTrailer } from "./co-author.ts";
 import { McpSetupError, runAgent } from "./providers/run-agent.ts";
+import type { AgentRunResult } from "./providers/types.ts";
 import { costBasisFor } from "./providers/usage.ts";
 import {
   abandonedRecord,
@@ -166,6 +194,7 @@ import {
   quarantineLabelOf,
 } from "./labels.ts";
 import {
+  BLOCKED_MARKER,
   buildBlockedComment,
   hasLiveBlockedMarker,
   PHOEBE_BLOCKED,
@@ -264,6 +293,26 @@ function loadPromptTemplate(relativePath: string): string {
 function unitRefOf(picked: PickedWorkUnit): UnitRef {
   return { kind: picked.kind, id: picked.unit.ref };
 }
+
+class UnitPausedError extends Error {
+  constructor(question: string) {
+    super(`paused to ask a person: ${question}`);
+    this.name = "UnitPausedError";
+  }
+}
+
+type PendingPause = {
+  question: AskedQuestion;
+  sessionId: string | null;
+  checkpoint: PausedCheckpoint | null;
+  priorUsageTotals: AgentRunUsage | null;
+  provider: Provider["name"];
+  model: string;
+  baseBranch: string;
+  baseSha: string | null;
+};
+
+const DEFAULT_MAX_PAUSE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 const defaultClock: Clock = {
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -501,9 +550,19 @@ export function createEngine(options: EngineOptions): Engine {
     agentRuns: AgentRunTrack[];
     head: { branch: string | null; sha: string | null } | null;
     toolOutcome: UnitToolOutcome;
+    pausable: boolean;
+    resume: PausedUnitState | null;
+    resumeTaken: boolean;
+    restored: boolean;
+    restoreFailed: boolean;
+    checkpointFailed: boolean;
+    pause: PendingPause | null;
   };
 
-  function unitScope(ref: UnitRef): UnitScope {
+  function unitScope(
+    ref: UnitRef,
+    opts: { pausable?: boolean; resume?: PausedUnitState | null } = {},
+  ): UnitScope {
     const owner = unitOwner(pipeline, ref);
     const echo = prefixedWriter(`${log.tag}[${ref.kind} ${ref.id}]`, (line) => console.log(line));
     return {
@@ -515,7 +574,72 @@ export function createEngine(options: EngineOptions): Engine {
       agentRuns: [],
       head: null,
       toolOutcome: emptyUnitToolOutcome(),
+      pausable: opts.pausable ?? false,
+      resume: opts.resume ?? null,
+      resumeTaken: false,
+      restored: false,
+      restoreFailed: false,
+      checkpointFailed: false,
+      pause: null,
     };
+  }
+
+  const pausingAllowed = !runOnce && !dryRun;
+  const maxPauseAgeMs = parseDurationMs(config.maxPauseAge) ?? DEFAULT_MAX_PAUSE_AGE_MS;
+  const hubRepoDir = inContainer ? config.paths.repoDir : process.cwd();
+  const pausedUnits = new Map<string, { unit: UnitRef; targets: WorkUnitGitHubTarget[] }>();
+
+  function markPaused(state: Pick<PausedUnitState, "unit" | "target" | "linkedTargets">): void {
+    pausedUnits.set(inFlightKey(state.unit), {
+      unit: state.unit,
+      targets: [...(state.target !== null ? [state.target] : []), ...(state.linkedTargets ?? [])],
+    });
+  }
+
+  function pausedRefsOf(kind: string): string[] {
+    const refs = new Set<string>();
+    for (const paused of pausedUnits.values()) {
+      if (paused.unit.kind === kind) refs.add(paused.unit.id);
+      for (const target of paused.targets) refs.add(`${target.objectType}:${target.id}`);
+    }
+    return [...refs];
+  }
+
+  function targetPaused(target: UnitTarget): boolean {
+    for (const paused of pausedUnits.values()) {
+      if (paused.targets.some((t) => t.objectType === target.objectType && t.id === target.id)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function openPrsOnBranch(branch: string): WorkUnitGitHubTarget[] {
+    try {
+      return (github.branchPrs([branch]).get(branch) ?? [])
+        .filter((pr) => pr.closedAt === null)
+        .map((pr) => ({ objectType: "pr", id: Number(pr.number) }));
+    } catch (error) {
+      log.warn(
+        `Could not list the open PRs on ${branch} to hold them while its unit waits — ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+      return [];
+    }
+  }
+
+  function unitPausable(picked: PickedWorkUnit): boolean {
+    if (!pausingAllowed) return false;
+    const declared = workKindOverride(config.workKinds, picked.kind)?.pausable;
+    return declared ?? picked.definition.pausable === true;
+  }
+
+  function baseShaOf(branch: string): string | null {
+    try {
+      return hub.branchHead(asBranchRef(branch));
+    } catch {
+      return null;
+    }
   }
 
   function selectProvider(picked: PickedWorkUnit): {
@@ -1057,6 +1181,7 @@ export function createEngine(options: EngineOptions): Engine {
       const owner = scope.issueOwner(issue.labels);
       if (owner === null) continue;
       if (targetInFlight({ objectType: "issue", id: issue.number })) continue;
+      if (targetPaused({ objectType: "issue", id: issue.number })) continue;
       if (isLandedMember(issue, config.mergedLabel)) continue;
       settleStrandedClaim(issue.number, owner.kind, "the stranded-unit sweep");
     }
@@ -1235,6 +1360,10 @@ export function createEngine(options: EngineOptions): Engine {
       throw new WorktreeLeasedError(worktreeDir, lease.holder);
     }
     if (lease.locked) scope.hub.unlockWorktree(worktreeDir);
+    if (scope.checkpointFailed) {
+      log.say(`Keeping ${worktreeDir}: the pause could not checkpoint its work.`);
+      return;
+    }
     scope.hub.removeWorktree(worktreeDir);
   }
 
@@ -1252,7 +1381,25 @@ export function createEngine(options: EngineOptions): Engine {
       scope.hub.addWorktreeForExisting({ worktreeDir, branch: opts.branch });
     }
     scope.hub.lockWorktree(worktreeDir, scope.leaseReason);
+    try {
+      restorePausedWork(scope, worktreeDir, opts.branch);
+    } catch (error) {
+      scope.restoreFailed = true;
+      releaseWorktree(worktreeDir, scope);
+      throw error;
+    }
     return worktreeDir;
+  }
+
+  function restorePausedWork(scope: UnitScope, worktreeDir: string, branch: string): void {
+    const checkpoint = scope.resume?.checkpoint ?? null;
+    if (checkpoint === null || scope.restored || checkpoint.branch !== branch) return;
+    restoreCheckpoint(git, worktreeDir, checkpoint);
+    scope.restored = true;
+    scope.echo(
+      `Restored the paused work on ${branch} from ${checkpoint.ref} (${checkpoint.sha.slice(0, 12)}` +
+        `${checkpoint.wip ? ", uncommitted files included" : ""}).`,
+    );
   }
 
   let mcpHost: Promise<McpHost> | null = null;
@@ -1273,10 +1420,20 @@ export function createEngine(options: EngineOptions): Engine {
     picked: PickedWorkUnit,
     scope: UnitScope,
     runTools: readonly UnitToolDefinition[],
+    askHuman: boolean,
+    worktreeDir: string,
+    onRunEnding: () => void,
   ): Promise<McpSession> {
     const kindTools = picked.definition.mcpTools ?? [];
+    if (askHuman && kindTools.some((tool) => tool.name === ASK_HUMAN_TOOL_NAME)) {
+      throw new Error(
+        `${picked.kind}: the definition's \`mcpTools\` declares \`${ASK_HUMAN_TOOL_NAME}\`, which ` +
+          `the engine offers itself while this kind is pausable.`,
+      );
+    }
     const extraTools = validateUnitTools(runTools, `${picked.kind}: ctx.agent.run`, [
       ...SHARED_UNIT_TOOL_NAMES,
+      ...(askHuman ? [ASK_HUMAN_TOOL_NAME] : []),
       ...kindUnitToolNames(picked.kind),
       ...kindTools.map((tool) => tool.name),
     ]);
@@ -1285,7 +1442,22 @@ export function createEngine(options: EngineOptions): Engine {
     const target = picked.unit.github ?? null;
     return host.openSession({
       tools: [
-        ...sharedUnitTools({ github: unitToolGitHub, target, outcome: scope.toolOutcome }),
+        ...sharedUnitTools({
+          github: unitToolGitHub,
+          target,
+          outcome: scope.toolOutcome,
+          askHuman: askHuman
+            ? {
+                asked: scope.resume?.questionCount ?? 0,
+                max: config.maxQuestionsPerUnit,
+                unsavable: () => {
+                  if (!isGitWorktree(git, worktreeDir)) return null;
+                  const paths = submoduleWork(git, worktreeDir);
+                  return paths.length > 0 ? submoduleWorkMessage(paths) : null;
+                },
+              }
+            : null,
+        }),
         ...kindUnitTools({
           kind: picked.kind,
           target,
@@ -1305,6 +1477,7 @@ export function createEngine(options: EngineOptions): Engine {
         env,
       },
       log: scope.echo,
+      onRunEnding,
     });
   }
 
@@ -1317,53 +1490,53 @@ export function createEngine(options: EngineOptions): Engine {
     } catch {}
   }
 
-  async function runAgentInWorktree(opts: {
+  type AgentPass = {
+    result: AgentRunResult;
+    track: AgentRunTrack;
+  };
+
+  async function runAgentPass(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
     worktreeDir: string;
-    promptFile: string;
-    promptArgs: Record<string, string>;
+    provider: Provider;
+    model: string;
+    effort: string | undefined;
+    prompt: string;
+    promptSha: string;
+    agentEnv: Record<string, string>;
     signal: AbortSignal;
-    mcpTools?: readonly UnitToolDefinition[];
-  }): Promise<void> {
-    const { provider, model, effort } = selectProvider(opts.picked);
-    const template = loadPromptTemplate(opts.promptFile);
-    const prompt = await renderPrompt(
-      template,
-      {
-        ...buildDefaultPromptArgs(config, titleConvention()),
-        ...opts.promptArgs,
-      },
-      promptShell(opts.worktreeDir, env, providerKeyNames(config.providerEnv), pipelineDeclaredEnv),
-      opts.signal,
-    );
-    const agentEnv = buildAgentEnv({
-      parentEnv: env,
-      provider: provider.name,
-      providerEnv: config.providerEnv,
-      gitHubToken:
-        config.legacyAgentGitHubToken || opts.picked.definition.legacyAgentGitHubToken === true,
-      ...(opts.picked.definition.agentEnv !== undefined
-        ? { agentEnv: opts.picked.definition.agentEnv }
-        : {}),
-    });
+    mcpTools: readonly UnitToolDefinition[];
+    askHuman: boolean;
+    resumeSessionId?: string;
+    priorUsage?: AgentRunUsage | null;
+  }): Promise<AgentPass> {
+    const { provider, scope } = opts;
+    const stopper = new AbortController();
     const session =
       provider.capabilities.mcpInjection === "none"
         ? null
-        : await openUnitToolSession(opts.picked, opts.scope, opts.mcpTools ?? []);
+        : await openUnitToolSession(
+            opts.picked,
+            scope,
+            opts.mcpTools,
+            opts.askHuman,
+            opts.worktreeDir,
+            () => {
+              void clock.sleep(ASK_HUMAN_STOP_GRACE_MS).then(() => stopper.abort());
+            },
+          );
     if (session === null) {
-      opts.scope.echo(
-        `Provider ${provider.name} cannot take MCP servers; this run has no unit tools.`,
-      );
+      scope.echo(`Provider ${provider.name} cannot take MCP servers; this run has no unit tools.`);
     }
-    const unit = `${opts.scope.ref.kind} ${opts.scope.ref.id}`;
+    const unit = `${scope.ref.kind} ${scope.ref.id}`;
     let credential: AgentCredential;
     try {
       credential = await agentCredential({
         provider,
         key: config.providerEnv[provider.name],
         env,
-        agentEnv,
+        agentEnv: opts.agentEnv,
         providerKeys: providerKeyNames(config.providerEnv),
         client: proxyClient,
         unit,
@@ -1376,20 +1549,20 @@ export function createEngine(options: EngineOptions): Engine {
     const meter = provider.meterUsage();
     const track: AgentRunTrack = {
       startedAt: clock.now(),
-      promptSha: promptShaOf(template),
-      costBasis: costBasisFor(provider.name, agentEnv),
+      promptSha: opts.promptSha,
+      costBasis: costBasisFor(provider.name, opts.agentEnv),
       meter,
       endedAt: null,
       exitCode: null,
+      ...(opts.priorUsage != null ? { priorUsage: opts.priorUsage } : {}),
     };
-    opts.scope.agentRuns.push(track);
-    let exitCode: number;
+    scope.agentRuns.push(track);
     try {
-      ({ exitCode } = await runAgent({
+      const result = await runAgent({
         provider,
-        model,
-        effort,
-        prompt,
+        model: opts.model,
+        effort: opts.effort,
+        prompt: opts.prompt,
         cwd: opts.worktreeDir,
         env:
           session === null ? credential.env : { ...credential.env, [MCP_TOKEN_ENV]: session.token },
@@ -1408,18 +1581,21 @@ export function createEngine(options: EngineOptions): Engine {
                 },
               ],
             }),
-        signal: opts.signal,
+        signal: AbortSignal.any([opts.signal, stopper.signal]),
         deployment,
         tenant: config.repoSlug,
         pipeline,
         unit,
         meter,
+        ...(opts.resumeSessionId !== undefined ? { resumeSessionId: opts.resumeSessionId } : {}),
         ...(options.spawnAgent !== undefined ? { spawn: options.spawnAgent } : {}),
-      }));
-      track.exitCode = exitCode;
+      });
+      track.exitCode = result.exitCode;
+      if (result.exitCode !== 0) log.say(`Agent exited with code ${result.exitCode}.`);
+      return { result, track };
     } catch (error) {
       if (error instanceof McpSetupError) {
-        opts.scope.agentRuns.splice(opts.scope.agentRuns.indexOf(track), 1);
+        scope.agentRuns.splice(scope.agentRuns.indexOf(track), 1);
       }
       throw error;
     } finally {
@@ -1427,10 +1603,157 @@ export function createEngine(options: EngineOptions): Engine {
       track.endedAt = clock.now();
       session?.close();
     }
-    opts.scope.head = readTreeHead(opts.worktreeDir);
-    if (exitCode !== 0) {
-      log.say(`Agent exited with code ${exitCode}.`);
+  }
+
+  async function runAgentInWorktree(opts: {
+    picked: PickedWorkUnit;
+    scope: UnitScope;
+    worktreeDir: string;
+    promptFile: string;
+    promptArgs: Record<string, string>;
+    signal: AbortSignal;
+    mcpTools?: readonly UnitToolDefinition[];
+    baseBranch?: string;
+  }): Promise<void> {
+    const { scope, worktreeDir } = opts;
+    const { provider, model, effort } = selectProvider(opts.picked);
+    const template = loadPromptTemplate(opts.promptFile);
+    const renderOriginalPrompt = (): Promise<string> =>
+      renderPrompt(
+        template,
+        {
+          ...buildDefaultPromptArgs(config, titleConvention()),
+          ...opts.promptArgs,
+        },
+        promptShell(worktreeDir, env, providerKeyNames(config.providerEnv), pipelineDeclaredEnv),
+        opts.signal,
+      );
+    const resume = scope.resume !== null && !scope.resumeTaken ? scope.resume : null;
+    scope.resumeTaken = true;
+    const askHuman =
+      scope.pausable &&
+      provider.capabilities.sessionResume &&
+      provider.capabilities.mcpInjection !== "none";
+    const baseAgentEnv = buildAgentEnv({
+      parentEnv: env,
+      provider: provider.name,
+      providerEnv: config.providerEnv,
+      gitHubToken:
+        config.legacyAgentGitHubToken || opts.picked.definition.legacyAgentGitHubToken === true,
+      ...(opts.picked.definition.agentEnv !== undefined
+        ? { agentEnv: opts.picked.definition.agentEnv }
+        : {}),
+    });
+    const agentEnv = {
+      ...baseAgentEnv,
+      ...((askHuman || resume !== null) && provider.persistSessions !== undefined
+        ? provider.persistSessions(
+            sessionsDirFor(config.paths.stateDir, pipeline, provider.name),
+            baseAgentEnv,
+          )
+        : {}),
+    };
+    const pass = (overrides: {
+      prompt: string;
+      resumeSessionId?: string;
+      priorUsage?: AgentRunUsage | null;
+    }): Promise<AgentPass> =>
+      runAgentPass({
+        picked: opts.picked,
+        scope,
+        worktreeDir,
+        provider,
+        model,
+        effort,
+        promptSha: promptShaOf(template),
+        agentEnv,
+        signal: opts.signal,
+        mcpTools: opts.mcpTools ?? [],
+        askHuman,
+        ...overrides,
+      });
+
+    let last: AgentPass;
+    if (resume === null || resume.answer === null) {
+      last = await pass({ prompt: await renderOriginalPrompt() });
+    } else {
+      const { answer, question } = resume;
+      const driftNote = baseDriftNote(
+        resume.baseBranch,
+        resume.baseSha,
+        baseShaOf(resume.baseBranch),
+      );
+      if (driftNote) scope.echo(driftNote);
+      let resumed: AgentPass | null = null;
+      if (
+        resume.sessionId !== null &&
+        resume.provider === provider.name &&
+        provider.capabilities.sessionResume
+      ) {
+        scope.echo(`Resuming ${provider.name} session ${resume.sessionId} with the answer.`);
+        resumed = await pass({
+          prompt: resumePrompt({ question, answer, driftNote }),
+          resumeSessionId: resume.sessionId,
+          priorUsage: resume.priorUsageTotals,
+        });
+        if (
+          resumed.result.exitCode !== 0 &&
+          resumed.result.sessionId === null &&
+          scope.toolOutcome.paused === null
+        ) {
+          scope.echo(
+            `Could not resume session ${resume.sessionId} (exit ${resumed.result.exitCode}); ` +
+              `starting a fresh run seeded with the paused work and the answer.`,
+          );
+          resumed = null;
+        }
+      } else {
+        scope.echo(
+          resume.sessionId === null
+            ? "The paused run left no session to resume; starting a fresh run with the answer."
+            : `The paused session belongs to ${resume.provider}, and this run is on ` +
+                `${provider.name}; starting a fresh run with the answer.`,
+        );
+      }
+      last =
+        resumed ??
+        (await pass({
+          prompt: continuationPrompt({
+            prompt: await renderOriginalPrompt(),
+            question,
+            answer,
+            diffSummary: isGitWorktree(git, worktreeDir)
+              ? worktreeDiffSummary(git, worktreeDir)
+              : "(this unit's workspace is not a git worktree)",
+            driftNote,
+          }),
+        }));
     }
+    scope.head = readTreeHead(worktreeDir);
+
+    const asked = scope.toolOutcome.paused;
+    if (asked === null) return;
+    const baseBranch = opts.baseBranch ?? resume?.baseBranch ?? config.defaultBranch;
+    let checkpoint: PausedCheckpoint | null = null;
+    if (isGitWorktree(git, worktreeDir)) {
+      try {
+        checkpoint = checkpointWorktree(git, worktreeDir, checkpointRefFor(pipeline, scope.ref));
+      } catch (error) {
+        scope.checkpointFailed = true;
+        throw error;
+      }
+    }
+    scope.pause = {
+      question: asked,
+      sessionId: last.result.sessionId,
+      checkpoint,
+      priorUsageTotals: last.track.meter.read(),
+      provider: provider.name,
+      model,
+      baseBranch,
+      baseSha: baseShaOf(baseBranch),
+    };
+    throw new UnitPausedError(asked.question);
   }
 
   function readTreeHead(dir: string): { branch: string | null; sha: string | null } {
@@ -1552,6 +1875,7 @@ export function createEngine(options: EngineOptions): Engine {
         promptFile: opts.promptFile,
         promptArgs: opts.promptArgs,
         signal: opts.signal,
+        ...(opts.baseBranch !== undefined ? { baseBranch: opts.baseBranch } : {}),
       });
 
       scope.hub.fetch();
@@ -1668,6 +1992,7 @@ export function createEngine(options: EngineOptions): Engine {
         promptFile,
         promptArgs: { ISSUE_NUMBER: String(issueNumber), PR_BASE: intendedPrBase },
         signal: opts.signal,
+        baseBranch: intendedPrBase,
       });
 
       const newCommitCount = scope.hub.commitCount(worktreeDir, `${startRef}..HEAD`);
@@ -2054,13 +2379,95 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
+  function dropPausedUnit(unit: UnitRef, checkpoint: PausedCheckpoint | null): void {
+    if (checkpoint !== null) deleteCheckpointRef(git, hubRepoDir, checkpoint.ref);
+    try {
+      deletePausedState(config.paths.stateDir, pipeline, unit);
+    } catch (error) {
+      log.warn(
+        `Could not delete the paused state of ${unit.kind} ${unit.id} — ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    pausedUnits.delete(inFlightKey(unit));
+  }
+
+  function parkBlockedPr(picked: PickedWorkUnit, scope: UnitScope): void {
+    const target = picked.unit.github;
+    if (scope.toolOutcome.blocked === null || target?.objectType !== "pr") return;
+    try {
+      addUnitLabelCreatingIfMissing(github, target, PHOEBE_BLOCKED, (line) => log.say(line));
+      log.say(`Labelled PR #${target.id} ${PHOEBE_BLOCKED_LABEL} — its run needs a person.`);
+    } catch (error) {
+      log.fail(
+        `Could not label PR #${target.id} ${PHOEBE_BLOCKED_LABEL} — ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  function releasePausedClaim(picked: PickedWorkUnit): void {
+    const issueNumber = claimedIssueNumber(picked);
+    if (issueNumber === null) return;
+    try {
+      github.removeIssueLabel(issueNumber, config.processingLabel);
+    } catch (error) {
+      log.fail(
+        `Could not remove ${config.processingLabel} from paused issue #${issueNumber} — ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  function persistPause(picked: PickedWorkUnit, scope: UnitScope): PausedUnitState | null {
+    const pause = scope.pause!;
+    const target = picked.unit.github ?? null;
+    const branch = pause.checkpoint?.branch ?? null;
+    const linkedTargets =
+      target?.objectType === "issue" && branch !== null ? openPrsOnBranch(branch) : [];
+    const state: PausedUnitState = {
+      v: 1,
+      pipeline,
+      unit: scope.ref,
+      payload: picked.unit,
+      target,
+      ...(linkedTargets.length > 0 ? { linkedTargets } : {}),
+      baseBranch: pause.baseBranch,
+      baseSha: pause.baseSha,
+      checkpoint: pause.checkpoint,
+      question: { id: newQuestionId(), ...pause.question },
+      askedAt: clock.now().toISOString(),
+      questionCount: (scope.resume?.questionCount ?? 0) + 1,
+      provider: pause.provider,
+      model: pause.model,
+      sessionId: pause.sessionId,
+      priorUsageTotals: pause.priorUsageTotals,
+      channel: scope.resume?.channel ?? {},
+      answer: null,
+    };
+    try {
+      writePausedState(config.paths.stateDir, state);
+      return state;
+    } catch (error) {
+      log.fail(
+        `Could not save ${describeUnit(picked)} as paused — ` +
+          `${error instanceof Error ? error.message : String(error)}; ` +
+          (pause.checkpoint === null
+            ? "it had no checkpoint."
+            : `its work stays on ${pause.checkpoint.ref}.`),
+      );
+      return null;
+    }
+  }
+
   async function workUnit(
     picked: PickedWorkUnit,
     ctx: WorkKindCtx,
     startedAt: Date,
+    resume: PausedUnitState | null = null,
   ): Promise<UnitOutcome> {
     const ref = unitRefOf(picked);
-    const scope = unitScope(ref);
+    const scope = unitScope(ref, { pausable: unitPausable(picked), resume });
     const record = (
       outcome: UnitRecordOutcome,
       detail: string | null,
@@ -2074,12 +2481,35 @@ export function createEngine(options: EngineOptions): Engine {
         detail,
         ...(quarantined !== undefined ? { quarantined } : {}),
       });
-      countTowardFailureHold(picked, outcome);
+      if (outcome !== "paused") countTowardFailureHold(picked, outcome);
+    };
+    const settlePause = (): boolean => {
+      if (scope.pause === null) return false;
+      const state = persistPause(picked, scope);
+      if (state === null) {
+        scope.pause = null;
+        return false;
+      }
+      markPaused(state);
+      releasePausedClaim(picked);
+      const detail = `asked: ${state.question.question.replace(/\s+/g, " ")}`;
+      emitUnitEvent({ unit: ref, event: "paused", detail });
+      record("paused", detail, false);
+      log.say(
+        `Paused ${describeUnit(picked)} on question ${state.question.id} ` +
+          `(${state.questionCount} of ${config.maxQuestionsPerUnit}) — its slot is free until ` +
+          `a person answers` +
+          (state.checkpoint !== null ? `; its work is on ${state.checkpoint.ref}.` : "."),
+      );
+      return true;
     };
     let outcome: UnitOutcome = "worked";
+    let skipped = false;
     try {
       const result = await runPickedUnit(picked, ctx, scope);
+      if (settlePause()) return outcome;
       emitUnitEvent({ unit: ref, event: "completed" });
+      parkBlockedPr(picked, scope);
       const claim = settleUnitClaim(picked, scope);
       if (claim === null) {
         record("completed", completedDetail(result));
@@ -2087,11 +2517,14 @@ export function createEngine(options: EngineOptions): Engine {
         record("unproductive", completedDetail(result) ?? "ended with no PR", claim.quarantined);
       }
     } catch (error) {
+      if (settlePause()) return outcome;
       if (error instanceof WorktreeLeasedError) {
+        skipped = true;
         emitUnitEvent({ unit: ref, event: "skipped", detail: error.message });
         log.say(`Skipped ${describeUnit(picked)} — ${error.message}.`);
         return "skipped";
       }
+      parkBlockedPr(picked, scope);
       if (error instanceof RunTimeoutError) {
         const detail = `${Math.round(error.elapsedMs / 1000)}s budget exceeded`;
         emitUnitEvent({ unit: ref, event: "timed-out", detail });
@@ -2122,6 +2555,9 @@ export function createEngine(options: EngineOptions): Engine {
           `${error instanceof Error ? error.message : String(error)}`,
       );
     } finally {
+      if (resume !== null && scope.pause === null && !skipped && !scope.restoreFailed) {
+        dropPausedUnit(ref, resume.checkpoint);
+      }
       slotClient?.release();
     }
     return outcome;
@@ -2157,7 +2593,11 @@ export function createEngine(options: EngineOptions): Engine {
 
   type Admission = "started" | "refused" | "drain" | "stop";
 
-  async function admit(picked: PickedWorkUnit, ctx: WorkKindCtx): Promise<Admission> {
+  async function admit(
+    picked: PickedWorkUnit,
+    ctx: WorkKindCtx,
+    resume: PausedUnitState | null = null,
+  ): Promise<Admission> {
     const ref = unitRefOf(picked);
     const target = picked.unit.github;
     if (target) {
@@ -2165,6 +2605,13 @@ export function createEngine(options: EngineOptions): Engine {
         log.say(
           `Not admitting ${describeUnit(picked)} — ` +
             `${describeUnitTarget(target)} is already in flight.`,
+        );
+        return "refused";
+      }
+      if (resume === null && targetPaused(target)) {
+        log.say(
+          `Not admitting ${describeUnit(picked)} — ` +
+            `${describeUnitTarget(target)} has a paused unit waiting on an answer.`,
         );
         return "refused";
       }
@@ -2206,7 +2653,7 @@ export function createEngine(options: EngineOptions): Engine {
     refsInFlight(ref.kind).add(ref.id);
     const key = inFlightKey(ref);
     let outcome: UnitOutcome = "worked";
-    const settled = workUnit(picked, ctx, startedAt)
+    const settled = workUnit(picked, ctx, startedAt, resume)
       .then((result) => {
         outcome = result;
       })
@@ -2222,6 +2669,135 @@ export function createEngine(options: EngineOptions): Engine {
     return "started";
   }
 
+  function selectionExcludes(kind: string): ReadonlySet<string> {
+    const paused = pausedRefsOf(kind);
+    const running = refsInFlight(kind);
+    return paused.length === 0 ? running : new Set([...running, ...paused]);
+  }
+
+  function expirePausedUnit(state: PausedUnitState): void {
+    const label = `${state.unit.kind} ${state.unit.id}`;
+    const target = state.target;
+    if (target !== null) {
+      try {
+        if (state.channel["expiryCommentedFor"] !== state.question.id) {
+          github.postUnitComment(
+            target,
+            pauseExpiredComment({
+              question: state.question,
+              maxPauseAge: config.maxPauseAge,
+              marker: BLOCKED_MARKER,
+            }),
+          );
+          writePausedState(config.paths.stateDir, {
+            ...state,
+            channel: { ...state.channel, expiryCommentedFor: state.question.id },
+          });
+        }
+        addUnitLabelCreatingIfMissing(github, target, PHOEBE_BLOCKED, (line) => log.say(line));
+      } catch (error) {
+        log.fail(
+          `Could not park ${label} after its question went unanswered — ` +
+            `${error instanceof Error ? error.message : String(error)}; trying again next pass.`,
+        );
+        return;
+      }
+    }
+    dropPausedUnit(state.unit, state.checkpoint);
+    log.say(
+      `${label} waited past maxPauseAge (${config.maxPauseAge}) for an answer to question ` +
+        `${state.question.id} — dropped its paused work` +
+        (target !== null
+          ? ` and labelled ${describeUnitTarget(target)} ${PHOEBE_BLOCKED_LABEL}.`
+          : "."),
+    );
+  }
+
+  function syncPausedUnits(): PausedUnitState[] {
+    let states: PausedUnitState[];
+    try {
+      states = listPausedStates(config.paths.stateDir, pipeline, (path, error) =>
+        log.warn(
+          `Skipping unreadable paused unit ${path} — ` +
+            `${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
+    } catch (error) {
+      log.warn(
+        `Could not read this pipeline's paused units — ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+      return [];
+    }
+    pausedUnits.clear();
+    const live: PausedUnitState[] = [];
+    for (const state of states) {
+      markPaused(state);
+      if (!dryRun && pauseExpired(state, clock.now(), maxPauseAgeMs)) {
+        expirePausedUnit(state);
+        continue;
+      }
+      live.push(state);
+    }
+    return live;
+  }
+
+  function pausedTargetState(state: PausedUnitState): "open" | "closed" | "unknown" {
+    const target = state.target;
+    if (target === null) return "open";
+    try {
+      if (target.objectType === "issue") {
+        return github.issueState(target.id).state === "open" ? "open" : "closed";
+      }
+      const found = github.observedPrs([target.id]).find((pr) => pr.number === target.id);
+      if (found === undefined) return "unknown";
+      return found.state === "open" ? "open" : "closed";
+    } catch {
+      return target.objectType === "issue" ? "open" : "unknown";
+    }
+  }
+
+  function resumableUnits(
+    paused: readonly PausedUnitState[],
+    kinds: readonly string[],
+    room: number,
+  ): PausedUnitState[] {
+    if (!pausingAllowed || room <= 0) return [];
+    const answered = paused
+      .filter(
+        (state) =>
+          state.answer !== null &&
+          kinds.includes(state.unit.kind) &&
+          !refsInFlight(state.unit.kind).has(state.unit.id) &&
+          (state.target === null || !targetInFlight(state.target)),
+      )
+      .sort((a, b) => a.answer!.answeredAt.localeCompare(b.answer!.answeredAt));
+    const picked: PausedUnitState[] = [];
+    for (const state of answered) {
+      if (picked.length >= room) break;
+      const targetState = pausedTargetState(state);
+      if (targetState === "unknown") continue;
+      if (targetState === "closed") {
+        dropPausedUnit(state.unit, state.checkpoint);
+        log.say(
+          `Dropped paused ${state.unit.kind} ${state.unit.id} — ` +
+            `${describeUnitTarget(state.target!)} was closed while it waited.`,
+        );
+        continue;
+      }
+      picked.push(state);
+    }
+    return picked;
+  }
+
+  function pickedOf(state: PausedUnitState): PickedWorkUnit {
+    return {
+      kind: state.unit.kind,
+      definition: registeredKind(registry, state.unit.kind).definition,
+      unit: state.payload,
+    };
+  }
+
   const workSource: WorkSource = createWorkSource({
     tag: log.tag,
     github,
@@ -2232,6 +2808,7 @@ export function createEngine(options: EngineOptions): Engine {
     registry,
     inFlight: refsInFlight,
     quarantined: quarantinedRefs,
+    paused: (kind: string) => new Set(pausedRefsOf(kind)),
     ...(manualRuns !== null ? { takeManualRun: (kind: string) => manualRuns.take(kind) } : {}),
     titleConvention,
   });
@@ -2427,6 +3004,8 @@ export function createEngine(options: EngineOptions): Engine {
         sweepPrTitles();
       }
 
+      const paused = syncPausedUnits();
+
       const held = spendHold?.current() ?? null;
       if (held !== null) {
         const line =
@@ -2458,14 +3037,15 @@ export function createEngine(options: EngineOptions): Engine {
       const fetchKinds = schedulableKinds(
         runOnce ? oneShotWorkKinds(workOrder, registry) : workOrder,
       );
+      const resuming = resumableUnits(paused, fetchKinds, free);
       const cycle = await workSource.gatherCycle(fetchKinds);
       const { units, skipped } = selectWorkUnits({
         registry,
         kinds: cycle.record.kindsGathered,
         gathered: cycle.record.gathered,
         ctxFor: cycle.ctxFor,
-        limit: free,
-        inFlight: refsInFlight,
+        limit: free - resuming.length,
+        inFlight: selectionExcludes,
         onDropped: (kind, ref) =>
           log.say(
             `${kind} offered ${ref}, which this pipeline is already running — dropped, and ` +
@@ -2480,7 +3060,7 @@ export function createEngine(options: EngineOptions): Engine {
           ),
       });
 
-      if (units.length === 0) {
+      if (units.length === 0 && resuming.length === 0) {
         if (runOnce) {
           log.say(RUN_ONCE_NOTHING_MESSAGE);
         } else if (inFlight.size === 0) {
@@ -2534,7 +3114,17 @@ export function createEngine(options: EngineOptions): Engine {
       }
 
       let stopping = false;
-      for (const picked of units) {
+      for (const state of resuming) {
+        log.say(
+          `Resuming ${state.unit.kind} ${state.unit.id} — question ${state.question.id} was answered.`,
+        );
+        const admission = await admit(pickedOf(state), cycle.ctxFor(state.unit.kind), state);
+        if (admission === "stop" || admission === "drain") {
+          stopping = true;
+          break;
+        }
+      }
+      for (const picked of stopping ? [] : units) {
         const admission = await admit(picked, cycle.ctxFor(picked.kind));
         if (admission === "stop" || admission === "drain") {
           stopping = true;

@@ -1,0 +1,78 @@
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readlinkSync, symlinkSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+/**
+ * Point a provider CLI's session state at `dir`, a fixed path on the data
+ * volume, so a paused unit's session survives a container recreate. `env` is
+ * the environment the run already has; the store returns what to add to it.
+ */
+export type SessionStore = (
+  dir: string,
+  env: Readonly<Record<string, string | undefined>>,
+) => Record<string, string>;
+
+/** The project name Claude Code files one session dir's transcripts under, whatever the run's cwd. */
+export function claudeSessionProject(dir: string): string {
+  return `phoebe-${createHash("sha256").update(dir).digest("hex").slice(0, 16)}`;
+}
+
+function nonEmpty(value: string | undefined): string | undefined {
+  return value === undefined || value === "" ? undefined : value;
+}
+
+function linkTarget(link: string): string | null {
+  try {
+    return lstatSync(link).isSymbolicLink() ? readlinkSync(link) : link;
+  } catch {
+    return null;
+  }
+}
+
+function pointLinkAt(link: string, target: string): void {
+  const current = linkTarget(link);
+  if (current === target) return;
+  if (current === link) {
+    throw new Error(`Cannot keep the agent's sessions on the data volume: ${link} is not a link.`);
+  }
+  if (current !== null) unlinkSync(link);
+  mkdirSync(dirname(link), { recursive: true });
+  try {
+    symlinkSync(target, link);
+  } catch (error) {
+    if (linkTarget(link) !== target) throw error;
+  }
+}
+
+/**
+ * Claude Code keeps its own config dir, so the login it refreshes and the
+ * tenant's settings stay where every other run reads them. Only this session
+ * dir's transcript folder is linked onto the data volume.
+ */
+export const claudeSessionStore: SessionStore = (dir, env) => {
+  const project = claudeSessionProject(dir);
+  const transcripts = join(dir, "projects", project);
+  mkdirSync(transcripts, { recursive: true, mode: 0o700 });
+  const home = nonEmpty(env["HOME"]);
+  const configDir =
+    nonEmpty(env["CLAUDE_CONFIG_DIR"]) ?? (home !== undefined ? join(home, ".claude") : undefined);
+  const named: Record<string, string> = { CLAUDE_CODE_PROJECT_DIR_NAME: project };
+  if (configDir === undefined) return { ...named, CLAUDE_CONFIG_DIR: dir };
+  pointLinkAt(join(configDir, "projects", project), transcripts);
+  return named;
+};
+
+export const codexSessionStore: SessionStore = (dir, env) => {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const home = nonEmpty(env["HOME"]);
+  if (home !== undefined) {
+    const source = join(home, ".codex", "auth.json");
+    const login = join(dir, "auth.json");
+    if (existsSync(source) && linkTarget(login) === null) {
+      try {
+        symlinkSync(source, login);
+      } catch {}
+    }
+  }
+  return { CODEX_HOME: dir };
+};

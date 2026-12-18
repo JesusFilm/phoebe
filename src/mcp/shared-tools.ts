@@ -1,9 +1,11 @@
 import { BLOCKED_MARKER } from "../blocked.ts";
+import { ASK_HUMAN_MAX_CHOICES, questionLimitComment, type AskedQuestion } from "../paused-unit.ts";
 import type { UnitToolGitHub } from "./unit-github.ts";
 import {
   UNIT_TOOL_LOG_TIMEOUT_MS,
   UNIT_TOOL_READ_TIMEOUT_MS,
   UNIT_TOOL_WRITE_TIMEOUT_MS,
+  UnitToolRefusal,
   type ServedUnitTool,
   type UnitToolContext,
   type UnitToolTarget,
@@ -17,6 +19,8 @@ export const SHARED_UNIT_TOOL_NAMES = [
   "get_check_log",
   "mark_blocked",
 ] as const;
+
+export const ASK_HUMAN_TOOL_NAME = "ask_human";
 
 /** The title and body the agent asked for, which the engine uses when it opens or updates the PR. */
 export type PrDescription = { title: string; body: string };
@@ -33,6 +37,8 @@ export type ReviewFinish = { handled: boolean };
  */
 export type UnitToolOutcome = {
   blocked: { reason: string } | null;
+  /** The question `ask_human` recorded, which pauses the unit once the run ends. */
+  paused: AskedQuestion | null;
   prDescription: PrDescription | null;
   review: ReviewFinish | null;
   baselineIssueFiled: boolean;
@@ -42,12 +48,21 @@ export type UnitToolOutcome = {
 export function emptyUnitToolOutcome(): UnitToolOutcome {
   return {
     blocked: null,
+    paused: null,
     prDescription: null,
     review: null,
     baselineIssueFiled: false,
     reranWorkflowRuns: [],
   };
 }
+
+/** How many questions a pausable run's unit has asked, and how many it may. */
+export type AskHumanAllowance = {
+  readonly asked: number;
+  readonly max: number;
+  /** Why a pause would lose work in the run's workspace now, or `null` when it can save it all. */
+  readonly unsavable?: () => string | null;
+};
 
 const NO_ARGS = { type: "object", properties: {}, additionalProperties: false } as const;
 
@@ -201,21 +216,99 @@ function markBlocked(github: UnitToolGitHub, outcome: UnitToolOutcome): ServedUn
   };
 }
 
+function askedQuestionOf(args: Record<string, unknown>): AskedQuestion {
+  const question = String(args["question"]).trim();
+  if (question === "") throw new Error("question must not be empty");
+  const context = typeof args["context"] === "string" ? args["context"].trim() : "";
+  const choices = ((args["choices"] as unknown[] | undefined) ?? [])
+    .map((choice) => String(choice).trim())
+    .filter((choice) => choice !== "");
+  if (choices.length > ASK_HUMAN_MAX_CHOICES) {
+    throw new Error(`at most ${ASK_HUMAN_MAX_CHOICES} choices (got ${choices.length})`);
+  }
+  const allowFreeform = args["allowFreeform"] !== false;
+  if (!allowFreeform && choices.length === 0) {
+    throw new Error("allowFreeform: false needs at least one choice");
+  }
+  return { question, context: context === "" ? null : context, choices, allowFreeform };
+}
+
+function askHuman(
+  github: UnitToolGitHub,
+  outcome: UnitToolOutcome,
+  allowance: AskHumanAllowance,
+): ServedUnitTool {
+  return {
+    name: "ask_human",
+    description:
+      "Ask a person one question you cannot answer yourself and must not guess at: a product decision, an ambiguous requirement, a choice between designs with real trade-offs. The engine saves your work and session, stops this run, and resumes it with the answer once a person replies, which may take hours. End your turn as soon as it returns. Ask only what blocks you, and offer choices when the answer is one of a few.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        question: { type: "string", description: "The question, written for a person." },
+        context: {
+          type: "string",
+          description:
+            "What the person needs to know to answer: what you found and why it matters.",
+        },
+        choices: {
+          type: "array",
+          items: { type: "string" },
+          description: `Up to ${ASK_HUMAN_MAX_CHOICES} answers to pick from.`,
+        },
+        allowFreeform: {
+          type: "boolean",
+          description: "Whether an answer outside the choices is accepted. Defaults to true.",
+        },
+      },
+      required: ["question"],
+      additionalProperties: false,
+    },
+    timeoutMs: UNIT_TOOL_WRITE_TIMEOUT_MS,
+    endsRun: true,
+    async handler(args, ctx) {
+      const asked = askedQuestionOf(args);
+      if (allowance.asked >= allowance.max) {
+        const reason = questionLimitComment({
+          question: asked,
+          maxQuestions: allowance.max,
+          marker: BLOCKED_MARKER,
+        });
+        if (ctx.target !== null) await github.postComment(ctx.target.id, reason, ctx.signal);
+        outcome.blocked = { reason };
+        return `This unit has already asked ${allowance.max} question${allowance.max === 1 ? "" : "s"}, the most it may. The engine parks it as blocked once this run ends. End your turn now.`;
+      }
+      const unsavable = allowance.unsavable?.() ?? null;
+      if (unsavable !== null) {
+        throw new UnitToolRefusal(
+          `${unsavable}. Finish without asking, or undo that work and ask again.`,
+        );
+      }
+      outcome.paused = asked;
+      return "Question recorded; stopping run to wait for human answer.";
+    },
+  };
+}
+
 /**
  * The tools every run gets, chosen by its target: `get_unit` always, the
  * thread for any issue or PR, checks and logs for a PR, and `mark_blocked`
- * for an issue. `outcome` collects what the lifecycle tool reports.
+ * for an issue. A pausable run also gets `ask_human`, whatever its target.
+ * `outcome` collects what the lifecycle tools report.
  */
 export function sharedUnitTools(opts: {
   github: UnitToolGitHub;
   target: UnitToolTarget | null;
   outcome: UnitToolOutcome;
+  askHuman?: AskHumanAllowance | null;
 }): ServedUnitTool[] {
   const { github, target, outcome } = opts;
   const tools = [getUnit(github)];
-  if (target === null) return tools;
-  tools.push(getThread(github));
-  if (target.objectType === "pr") tools.push(listChecks(github), getCheckLog(github));
-  else tools.push(markBlocked(github, outcome));
+  if (target !== null) {
+    tools.push(getThread(github));
+    if (target.objectType === "pr") tools.push(listChecks(github), getCheckLog(github));
+    else tools.push(markBlocked(github, outcome));
+  }
+  if (opts.askHuman != null) tools.push(askHuman(github, outcome, opts.askHuman));
   return tools;
 }

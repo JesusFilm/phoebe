@@ -268,6 +268,7 @@ export function formatHistoryTotals(totals: HistoryTotals): string {
         ["failed", "failed"],
         ["timed-out", "timed out"],
         ["abandoned", "abandoned"],
+        ["paused", "paused"],
       ] as const
     )
       .filter(([key]) => totals.byOutcome[key] > 0)

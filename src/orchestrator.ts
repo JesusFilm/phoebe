@@ -406,6 +406,9 @@ export function isPrInScope(
   if (pr.labels.includes(PHOEBE_QUARANTINE_LABEL)) {
     return false;
   }
+  if (pr.labels.includes(PHOEBE_BLOCKED_LABEL)) {
+    return false;
+  }
   const isPhoebe = pr.headRefName.startsWith(scopeConfig.branchPrefix);
   if (!prScopeAdmits(scopeConfig.prScope, scopeConfig.branchPrefix, pr.headRefName)) {
     return false;
