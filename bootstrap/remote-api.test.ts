@@ -7,6 +7,8 @@ import type { HistoryPage, HistoryQuery } from "../src/contracts/history.ts";
 import { parseHistoryQuery, queryHistory, type HistorySource } from "../src/history.ts";
 import type { ObserveAsk } from "./observe.ts";
 import type { WakeAsk } from "./wake.ts";
+import type { PausedAnswerAsk, PausedCancelAsk } from "./paused.ts";
+import type { PausedListResponse, PausedVerbResponse } from "../src/contracts/remote-protocol.ts";
 import { CODE_LIFETIME_MS, createPendingCodes, hashCode } from "./pairing-codes.ts";
 import {
   byOf,
@@ -57,6 +59,7 @@ async function harness(
     keepAliveMs?: number;
     maxStreams?: number;
     history?: (query: HistoryQuery) => HistoryPage;
+    paused?: () => PausedListResponse;
   } = {},
 ): Promise<Harness> {
   const base = mkdtempSync(join(tmpdir(), "phoebe-api-"));
@@ -87,6 +90,7 @@ async function harness(
     },
     verbs: opts.verbs ?? {},
     ...(opts.history !== undefined ? { history: opts.history } : {}),
+    ...(opts.paused !== undefined ? { paused: opts.paused } : {}),
     now: () => clock.now,
     log: (line) => logged.push(line),
     newId: () => "req_1",
@@ -706,6 +710,8 @@ describe("the operate handlers", () => {
       "/api/secrets",
       "/api/observe",
       "/api/wake",
+      "/api/paused/q1/answer",
+      "/api/paused/q1/cancel",
     ]) {
       const response = await fetch(`${h.url}${path}`, {
         method: "POST",
@@ -1155,6 +1161,199 @@ describe("POST /api/wake (#1133)", () => {
       outcome: "refused",
       targets: [],
       detail: "this deployment takes no wakes over the API",
+    });
+  });
+});
+
+describe("paused units (#1142)", () => {
+  const LIST: PausedListResponse = {
+    paused: [
+      {
+        questionId: "q1",
+        tenant: "acme/widget",
+        pipeline: "work",
+        kind: "issues",
+        unit: "issue:42",
+        target: {
+          type: "issue",
+          number: 42,
+          title: "Add the widget",
+          url: "https://github.com/acme/widget/issues/42",
+        },
+        question: "REST or gRPC?",
+        choices: ["REST", "gRPC"],
+        allowFreeform: true,
+        askedAt: "2026-10-16T11:00:00.000Z",
+        expiresAt: "2026-10-23T11:00:00.000Z",
+        questionIndex: 1,
+        maxQuestionsPerUnit: 3,
+      },
+    ],
+  };
+
+  test("GET /api/paused needs only read, and is 404 on a deployment with no list", async () => {
+    const h = await harness({ paused: () => LIST });
+    const reader = await paired(h, ["read"]);
+    const listed = await fetch(`${h.url}/api/paused`, { headers: auth(reader) });
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual(LIST);
+    expect(
+      (await fetch(`${h.url}/api/paused`, { method: "POST", headers: auth(reader) })).status,
+    ).toBe(405);
+    expect((await fetch(`${h.url}/api/paused`)).status).toBe(401);
+
+    const bare = await harness();
+    const other = await paired(bare, ["read"]);
+    expect((await fetch(`${bare.url}/api/paused`, { headers: auth(other) })).status).toBe(404);
+  });
+
+  function verbs(responses: Record<string, PausedVerbResponse>): {
+    verbs: RemoteVerbs;
+    answers: PausedAnswerAsk[];
+    cancels: PausedCancelAsk[];
+  } {
+    const answers: PausedAnswerAsk[] = [];
+    const cancels: PausedCancelAsk[] = [];
+    return {
+      answers,
+      cancels,
+      verbs: {
+        pausedAnswer: async (ask) => {
+          answers.push(ask);
+          return responses[ask.questionId]!;
+        },
+        pausedCancel: async (ask) => {
+          cancels.push(ask);
+          return responses[ask.questionId]!;
+        },
+      },
+    };
+  }
+
+  test("answering needs operate, and each outcome has its status: 200, 409, 404, 503", async () => {
+    const answered: PausedVerbResponse = {
+      outcome: "answered",
+      questionId: "q1",
+      tenant: "acme/widget",
+      pipeline: "work",
+      detail: "answer to question q1 recorded and noted on issue #42",
+      wake: { outcome: "woken", targets: [{ tenant: "acme/widget", pipeline: "work" }] },
+    };
+    const conflict: PausedVerbResponse = {
+      outcome: "conflict",
+      questionId: "q2",
+      detail: "octo answered question q2 on issue #42 first",
+      winner: {
+        commentId: 9,
+        url: "https://github.com/acme/widget/issues/42#issuecomment-9",
+        author: "octo",
+        createdAt: "2026-10-16T11:30:00.000Z",
+        body: "REST.",
+      },
+    };
+    const v = verbs({
+      q1: answered,
+      q2: conflict,
+      q3: { outcome: "not-found", questionId: "q3", detail: "no unit waits on question q3" },
+      q4: { outcome: "unavailable", questionId: "q4", detail: "acme/widget:work is not running" },
+    });
+    const h = await harness({ verbs: v.verbs });
+    const reader = await paired(h, ["read"], "reader");
+    const denied = await fetch(`${h.url}/api/paused/q1/answer`, {
+      method: "POST",
+      headers: auth(reader),
+      body: JSON.stringify({ text: "REST" }),
+    });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "forbidden", needs: "operate" });
+    expect(v.answers).toEqual([]);
+
+    const operator = await paired(h, ["read", "operate"], "operator");
+    const answer = (id: string, body: unknown) =>
+      fetch(`${h.url}/api/paused/${id}/answer`, {
+        method: "POST",
+        headers: { ...auth(operator), "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const ok = await answer("q1", { text: "REST" });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual(answered);
+    const lost = await answer("q2", { text: "gRPC" });
+    expect(lost.status).toBe(409);
+    expect(await lost.json()).toEqual(conflict);
+    expect((await answer("q3", { text: "x" })).status).toBe(404);
+    expect((await answer("q4", { text: "x" })).status).toBe(503);
+
+    expect(v.answers).toEqual([
+      { questionId: "q1", text: "REST", by: "device:operator" },
+      { questionId: "q2", text: "gRPC", by: "device:operator" },
+      { questionId: "q3", text: "x", by: "device:operator" },
+      { questionId: "q4", text: "x", by: "device:operator" },
+    ]);
+    expect(h.logged.join("\n")).toContain("device:operator asked to answer question q2 — conflict");
+  });
+
+  test("an answer body without a text string is 400, and GET is 405", async () => {
+    const v = verbs({});
+    const h = await harness({ verbs: v.verbs });
+    const operator = await paired(h, ["read", "operate"]);
+    for (const body of [{}, { text: 7 }, { text: "x", by: "someone" }, [], "REST"]) {
+      const response = await fetch(`${h.url}/api/paused/q1/answer`, {
+        method: "POST",
+        headers: { ...auth(operator), "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(400);
+    }
+    expect((await fetch(`${h.url}/api/paused/q1/answer`, { headers: auth(operator) })).status).toBe(
+      405,
+    );
+    expect(v.answers).toEqual([]);
+  });
+
+  test("cancelling needs operate, takes an empty body, and decodes the question id", async () => {
+    const v = verbs({
+      "q 1": {
+        outcome: "cancelled",
+        questionId: "q 1",
+        detail: "dropped the paused work on issues issue:42",
+      },
+    });
+    const h = await harness({ verbs: v.verbs });
+    const reader = await paired(h, ["read"], "reader");
+    expect(
+      (await fetch(`${h.url}/api/paused/q%201/cancel`, { method: "POST", headers: auth(reader) }))
+        .status,
+    ).toBe(403);
+    const operator = await paired(h, ["read", "operate"], "operator");
+    const cancelled = await fetch(`${h.url}/api/paused/q%201/cancel`, {
+      method: "POST",
+      headers: auth(operator),
+    });
+    expect(cancelled.status).toBe(200);
+    expect(((await cancelled.json()) as PausedVerbResponse).outcome).toBe("cancelled");
+    const withBody = await fetch(`${h.url}/api/paused/q%201/cancel`, {
+      method: "POST",
+      headers: auth(operator),
+      body: JSON.stringify({ reason: "nope" }),
+    });
+    expect(withBody.status).toBe(400);
+    expect(v.cancels).toEqual([{ questionId: "q 1", by: "device:operator" }]);
+  });
+
+  test("a deployment with no handler answers 503 in its own words", async () => {
+    const h = await harness();
+    const operator = await paired(h, ["read", "operate"]);
+    const response = await fetch(`${h.url}/api/paused/q1/answer`, {
+      method: "POST",
+      headers: auth(operator),
+      body: JSON.stringify({ text: "REST" }),
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      outcome: "unavailable",
+      questionId: "q1",
+      detail: "this deployment takes no paused-unit answers over the API",
     });
   });
 });

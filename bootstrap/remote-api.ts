@@ -14,6 +14,9 @@ import {
   type ObserveResponse,
   type WakeResponse,
   type PairResponse,
+  type PausedListResponse,
+  type PausedVerbResponse,
+  PAUSED_VERB_STATUS,
   type RemoteDescriptor,
   type RemoteDeviceType,
   type RemoteScope,
@@ -23,6 +26,7 @@ import { REMOTE_CONTAINER_PORT } from "../src/config-schema.ts";
 import type { SecretOutcome } from "../src/contracts/secrets.ts";
 import { parseObserveBody, type ObserveAsk } from "./observe.ts";
 import { parseWakeBody, type WakeAsk } from "./wake.ts";
+import { parsePausedAnswerBody, type PausedAnswerAsk, type PausedCancelAsk } from "./paused.ts";
 import { hashCode, normalizeCode, type PendingCodes } from "./pairing-codes.ts";
 import { bearerToken, type Sessions } from "./remote-sessions.ts";
 
@@ -70,6 +74,10 @@ export type RemoteVerbs = {
   observe?: (ask: ObserveAsk) => ObserveResponse;
   /** Wake pipelines now (#1133), or say why not. The handler `phoebe wake` reaches. */
   wake?: (ask: WakeAsk) => WakeResponse;
+  /** Answer a paused unit (#1142). The handler `phoebe answer` reaches. */
+  pausedAnswer?: (ask: PausedAnswerAsk) => Promise<PausedVerbResponse>;
+  /** Cancel a paused unit (#1142). The handler `phoebe cancel-paused` reaches. */
+  pausedCancel?: (ask: PausedCancelAsk) => Promise<PausedVerbResponse>;
 };
 
 /**
@@ -96,6 +104,11 @@ export type RemoteApiDeps = {
    * the route would.
    */
   history?: (query: HistoryQuery) => HistoryPage;
+  /**
+   * The units waiting for an answer (#1142), as `phoebe paused` lists them.
+   * Without it `/api/paused` answers 404.
+   */
+  paused?: () => PausedListResponse;
   /** The output to serve. Without it `/api/logs` answers 404: this deployment keeps none. */
   logs?: ApiLogs;
   verbs?: RemoteVerbs;
@@ -390,6 +403,43 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
     json(response, answer.outcome === "refused" ? 400 : 200, answer);
   }
 
+  async function pausedVerb(
+    request: IncomingMessage,
+    response: ServerResponse,
+    caller: Caller,
+    questionId: string,
+    verb: "answer" | "cancel",
+  ): Promise<void> {
+    const body = await readJsonBody(request);
+    if (body === "too-large") return json(response, 413, { error: "body-too-large" });
+    let answer: PausedVerbResponse;
+    if (verb === "answer") {
+      const ask = parsePausedAnswerBody(body);
+      if (ask === null) return json(response, 400, { error: "bad-request" });
+      answer =
+        deps.verbs?.pausedAnswer === undefined
+          ? unanswerable(questionId, "answers")
+          : await deps.verbs.pausedAnswer({ questionId, text: ask.text, by: caller.by });
+    } else {
+      if (
+        typeof body !== "object" ||
+        body === null ||
+        Array.isArray(body) ||
+        Object.keys(body).length > 0
+      ) {
+        return json(response, 400, { error: "bad-request" });
+      }
+      answer =
+        deps.verbs?.pausedCancel === undefined
+          ? unanswerable(questionId, "cancels")
+          : await deps.verbs.pausedCancel({ questionId, by: caller.by });
+    }
+    log(
+      `[phoebe] remote: ${caller.by} asked to ${verb} question ${questionId} — ${answer.outcome}.`,
+    );
+    json(response, PAUSED_VERB_STATUS[answer.outcome], answer);
+  }
+
   async function configSet(
     request: IncomingMessage,
     response: ServerResponse,
@@ -612,6 +662,19 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
       if (caller === null) return;
       return wake(request, response, caller);
     }
+    if (path === REMOTE_ROUTES.paused) {
+      if (method !== "GET") return json(response, 405, { error: "method-not-allowed" });
+      if (gate(request, response, "read") === null) return;
+      if (deps.paused === undefined) return json(response, 404, { error: "not-found" });
+      return json(response, 200, deps.paused());
+    }
+    const pausedPath = pausedVerbPath(path);
+    if (pausedPath !== null) {
+      if (method !== "POST") return json(response, 405, { error: "method-not-allowed" });
+      const caller = gate(request, response, "operate");
+      if (caller === null) return;
+      return pausedVerb(request, response, caller, pausedPath.questionId, pausedPath.verb);
+    }
     if (path === REMOTE_ROUTES.fleetStop || path === REMOTE_ROUTES.fleetStart) {
       if (method !== "POST") return json(response, 405, { error: "method-not-allowed" });
       const caller = gate(request, response, "operate");
@@ -672,6 +735,31 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
       trimRejections();
       return { count: rejections.length, exhausted: lidUntil > now() };
     },
+  };
+}
+
+const PAUSED_VERB_PATH = /^\/api\/paused\/([^/]+)\/(answer|cancel)$/;
+
+/** The question and verb a `/api/paused/:id/(answer|cancel)` path names, or null. */
+export function pausedVerbPath(
+  path: string,
+): { questionId: string; verb: "answer" | "cancel" } | null {
+  const match = PAUSED_VERB_PATH.exec(path);
+  if (match === null) return null;
+  let questionId: string;
+  try {
+    questionId = decodeURIComponent(match[1]!);
+  } catch {
+    return null;
+  }
+  return { questionId, verb: match[2] as "answer" | "cancel" };
+}
+
+function unanswerable(questionId: string, verb: string): PausedVerbResponse {
+  return {
+    outcome: "unavailable",
+    questionId,
+    detail: `this deployment takes no paused-unit ${verb} over the API`,
   };
 }
 

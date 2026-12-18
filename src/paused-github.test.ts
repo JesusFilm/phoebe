@@ -3,6 +3,8 @@ import {
   answerFromReply,
   githubChannelOf,
   parsePausedMarker,
+  pausedAnsweredComment,
+  pausedCancelledComment,
   pausedMarker,
   pausedQuestionComment,
   scanPauseReplies,
@@ -209,5 +211,38 @@ describe("the answer a reply records", () => {
     expect(answerFromReply(QUESTION, comment(1, { body: "10 more minutes" })).text).toBe(
       "10 more minutes",
     );
+  });
+});
+
+describe("the comments an answer or cancel outside GitHub leaves (#1142)", () => {
+  const answer = { text: "Choice 1: REST\n\n1", answeredAt: ASKED_AT, by: "device:laptop" };
+
+  test("the audit comment quotes the question and the answer and carries its own marker", () => {
+    expect(pausedAnsweredComment({ question: QUESTION, answer })).toBe(
+      [
+        "**Answered** by device:laptop outside GitHub. Phoebe is resuming the paused work with " +
+          "this answer; later replies here are not read.",
+        "",
+        "> REST or gRPC?\n> Both would work.",
+        "",
+        "> Choice 1: REST\n> \n> 1",
+        "",
+        "<!-- phoebe-paused-answered id=9f2c4a1b -->",
+      ].join("\n"),
+    );
+    expect(pausedCancelledComment({ question: QUESTION, by: null })).toMatch(
+      /^\*\*Cancelled\*\* by an operator outside GitHub\.[\s\S]*<!-- phoebe-paused-cancelled id=9f2c4a1b -->$/,
+    );
+  });
+
+  test("neither is ever read as the question, or as an answer to it", () => {
+    const audit = pausedAnsweredComment({ question: QUESTION, answer });
+    expect(parsePausedMarker(audit)).toBeNull();
+    const found = scan([
+      asked(),
+      comment(1, { body: audit, authorLogin: "octo", authorAssociation: "OWNER" }),
+    ]);
+    expect(found.answer).toBeNull();
+    expect(found.refused.map((refused) => refused.reason)).toEqual(["it carries a Phoebe marker"]);
   });
 });

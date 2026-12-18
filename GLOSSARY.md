@@ -264,9 +264,10 @@ _Avoid_: quarantined (that is a unit that kept timing out), waiting on a blocker
 A work unit suspended mid-run on a question its agent asked a person through `ask_human`,
 holding a checkpoint of its work and a saved provider session but no slot and no claim. Its
 issue or PR wears `phoebe:paused` and carries the question as a comment. It resumes that
-session once an owner, member or collaborator replies, is dropped when its issue or PR is
-closed or the label is removed, and becomes a blocked ticket when it asks too often or waits
-too long.
+session once an owner, member or collaborator replies, or someone answers it with
+`phoebe answer` or the deployment API, whichever comes first. It is dropped when its issue
+or PR is closed, the label is removed or it is cancelled, and becomes a blocked ticket when it
+asks too often or waits too long.
 _Avoid_: blocked (that is a ticket a person must unblock by hand), waiting, suspended, parked
 
 **Quarantined commit**:

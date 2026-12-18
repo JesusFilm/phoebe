@@ -8,6 +8,8 @@ import type { StatusSnapshot } from "../src/contracts/status-snapshot.ts";
 import type { SpendField, SpendHold } from "../src/contracts/spend.ts";
 import type { AgentRunRecord, UnitRecord } from "../src/contracts/unit-record.ts";
 import type { SupervisedPipeline } from "./pipelines.ts";
+import { derivePaths } from "../src/paths.ts";
+import type { PausedUnitState } from "../src/paused-unit.ts";
 import {
   CONFIG_SECTION_BUDGET_BYTES,
   unknownConfig,
@@ -74,6 +76,7 @@ function harness(overrides: Partial<DeploymentStateDeps> = {}) {
   const dirs = new Map<string, string[]>();
   const units = new Map<string, UnitRecord[]>();
   const unitReads: string[] = [];
+  const paused = new Map<string, PausedUnitState[]>();
   const state = createDeploymentState({
     identity: () => ({ name: "acme/widget", arm: "solo" }),
     dataBase: "/data/repos",
@@ -89,11 +92,13 @@ function harness(overrides: Partial<DeploymentStateDeps> = {}) {
       unitReads.push(`${dir}/${pipeline}`);
       return units.get(`${dir}/${pipeline}`) ?? [];
     },
+    readPaused: (dir, pipeline) => paused.get(`${dir}/${pipeline}`) ?? [],
     exists: () => true,
     ...overrides,
   });
   return {
     state,
+    paused,
     written,
     snapshots,
     dirs,
@@ -485,6 +490,71 @@ describe("the fleet matrix", () => {
         arm: "pat",
       },
     ]);
+  });
+});
+
+describe("the paused units (#1142)", () => {
+  function pausedAt(askedAt: string, answered = false): PausedUnitState {
+    return {
+      v: 1,
+      pipeline: "work",
+      unit: { kind: "issues", id: `issue:${askedAt}` },
+      payload: { ref: `issue:${askedAt}` },
+      target: null,
+      baseBranch: "main",
+      baseSha: null,
+      checkpoint: null,
+      question: { id: askedAt, question: "?", context: null, choices: [], allowFreeform: true },
+      askedAt,
+      questionCount: 1,
+      provider: "claude",
+      model: "m",
+      sessionId: null,
+      priorUsageTotals: null,
+      channel: {},
+      answer: answered ? { text: "x", answeredAt: askedAt, by: null } : null,
+    };
+  }
+
+  test("each cell counts the units still waiting, and dates the oldest and newest question", () => {
+    const h = harness();
+    const stateDir = derivePaths("acme/widget", "/data/repos").stateDir;
+    h.paused.set(`${stateDir}/work`, [
+      pausedAt("2026-05-04T22:00:00.000Z"),
+      pausedAt("2026-05-04T23:00:00.000Z"),
+      pausedAt("2026-05-04T21:00:00.000Z", true),
+    ]);
+    h.state.notePipelines([pipelineOf("/t/a", "work"), pipelineOf("/t/a", "reviews")]);
+
+    const cells = h.latest()!.fleet.cells;
+    expect(cells.find((cell) => cell.pipeline === "work")!.paused).toEqual({
+      count: 2,
+      oldestAskedAt: "2026-05-04T22:00:00.000Z",
+      newestAskedAt: "2026-05-04T23:00:00.000Z",
+    });
+    expect(cells.find((cell) => cell.pipeline === "reviews")!.paused).toEqual({
+      count: 0,
+      oldestAskedAt: null,
+      newestAskedAt: null,
+    });
+  });
+
+  test("a unit pausing moves the report on the next publish", () => {
+    const h = harness();
+    h.state.notePipelines([pipelineOf("/t/a", "work")]);
+    const before = h.written.length;
+    h.paused.set(`${derivePaths("acme/widget", "/data/repos").stateDir}/work`, [
+      pausedAt("2026-05-05T00:00:00.000Z"),
+    ]);
+    h.state.publish();
+    expect(h.written.length).toBe(before + 1);
+    expect(h.latest()!.fleet.cells[0]!.paused?.count).toBe(1);
+  });
+
+  test("a tenant whose slug is unknown has no paused block", () => {
+    const h = harness();
+    h.state.notePipelines([pipelineOf("/t/a", "work", { slug: null })]);
+    expect(h.latest()!.fleet.cells[0]).not.toHaveProperty("paused");
   });
 });
 

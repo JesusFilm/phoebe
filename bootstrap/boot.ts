@@ -99,6 +99,7 @@ import { prepareRemote } from "./remote-boot.ts";
 import { createFleetHold, type FleetHold } from "./fleet-hold.ts";
 import { createObserveDispatcher, watchObserveDrop, type ObserveDispatcher } from "./observe.ts";
 import { createWakeRouter, watchWakeDrop, type WakeRouter } from "./wake.ts";
+import { createPausedRouter, watchPausedDrop, type PausedRouter } from "./paused.ts";
 import { relayEnvKeys, startConfiguredRelay } from "./github-relay.ts";
 import { createSpendHoldRelay, type SpendHoldRelay } from "./spend-hold.ts";
 import { createOutputTap, type OutputTap } from "./output-tap.ts";
@@ -842,6 +843,7 @@ function runFleet(opts: {
   hold: FleetHold;
   observer: ObserveDispatcher;
   waker: WakeRouter;
+  paused: PausedRouter;
   telemetry: TelemetryForwarder | null;
   spendHolds: SpendHoldRelay;
   credentialProxy: CredentialProxy;
@@ -900,6 +902,7 @@ function runFleet(opts: {
     });
     opts.observer.attach(pipeline, child);
     opts.waker.attach(pipeline, child);
+    opts.paused.attach(pipeline, child);
     opts.spendHolds.attach(pipeline, child);
     deployment.noteSpawn(pipeline);
     doctor.noteFleetUp();
@@ -1614,6 +1617,13 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
     settings: readWakeLeniently(rootConfig),
     log: (message) => console.log(message),
   });
+  const paused = createPausedRouter({
+    dataBase,
+    report: () => deployment.latest(),
+    wake: (ask) => waker.request(ask),
+    onChange: () => deployment.publish(),
+    log: (message) => console.log(message),
+  });
   redactor.learn(relayEnvKeys(rootConfig).map((key) => process.env[key]));
   const relay = startConfiguredRelay({
     rootConfig,
@@ -1651,6 +1661,8 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
       fleetStart: (by) => hold.start(by),
       observe: (ask) => observer.request(ask),
       wake: (ask) => waker.request(ask),
+      pausedAnswer: (ask) => paused.answer(ask),
+      pausedCancel: (ask) => paused.cancel(ask),
       configSet: (edit) => editor.apply(edit),
       doctorRun: (by) => {
         const ask = doctor.request("request", by);
@@ -1680,6 +1692,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
       lines: () => output.lines().map((line) => redactor.redact(line)),
       onLine: (listener) => output.onLine((line) => listener(redactor.redact(line))),
     },
+    () => paused.list(),
   );
   const observeDrop = watchObserveDrop({
     dataBase,
@@ -1689,6 +1702,11 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
   const wakeDrop = watchWakeDrop({
     dataBase,
     router: waker,
+    log: (message) => console.log(message),
+  });
+  const pausedDrop = watchPausedDrop({
+    dataBase,
+    router: paused,
     log: (message) => console.log(message),
   });
   if (workspace !== null) {
@@ -1728,6 +1746,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
         hold,
         observer,
         waker,
+        paused,
         telemetry,
         spendHolds,
         credentialProxy,
@@ -1755,6 +1774,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
       doctor.stop();
       observeDrop.stop();
       wakeDrop.stop();
+      pausedDrop.stop();
       relay?.stop();
       waker.stop();
       await remote.stop();
@@ -1848,6 +1868,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
     });
     observer.attach(pipeline, child);
     waker.attach(pipeline, child);
+    paused.attach(pipeline, child);
     spendHolds.attach(pipeline, child);
     deployment.noteSpawn(pipeline);
     doctor.noteFleetUp();
@@ -1934,6 +1955,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
     doctor.stop();
     observeDrop.stop();
     wakeDrop.stop();
+    pausedDrop.stop();
     relay?.stop();
     waker.stop();
     await remote.stop();

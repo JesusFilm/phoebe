@@ -6,7 +6,11 @@ import type {
   DeploymentIdentity,
   HostPlatform,
 } from "../src/contracts/deployment.ts";
-import { REMOTE_PROTOCOL, type RemoteDescriptor } from "../src/contracts/remote-protocol.ts";
+import {
+  REMOTE_PROTOCOL,
+  type PausedListResponse,
+  type RemoteDescriptor,
+} from "../src/contracts/remote-protocol.ts";
 import { readRemoteUrl } from "../src/remote-url.ts";
 import { historySourcesOf, queryHistory } from "../src/history.ts";
 import { readOrMintDeploymentId } from "./deployment-id.ts";
@@ -75,9 +79,15 @@ export type PreparedRemote = {
   /**
    * Open the listener, the drops and the URL learner. A no-op with no block.
    * `logs` is the container's output for `GET /api/logs`, already redacted;
-   * without it the route answers 404.
+   * without it the route answers 404. `paused` lists the units waiting for
+   * an answer for `GET /api/paused`; without it that route answers 404.
    */
-  start: (deployment: DeploymentState, verbs: RemoteVerbs, logs?: ApiLogs) => Promise<void>;
+  start: (
+    deployment: DeploymentState,
+    verbs: RemoteVerbs,
+    logs?: ApiLogs,
+    paused?: () => PausedListResponse,
+  ) => Promise<void>;
   /** The report moved: wake every open stream. */
   push: () => void;
   /** Close everything; the deployment is going down. */
@@ -124,7 +134,7 @@ export function prepareRemote(options: PrepareRemoteOptions): PreparedRemote {
     remote,
     api: () => api,
 
-    async start(deployment, verbs, logs) {
+    async start(deployment, verbs, logs, paused) {
       if (remote === undefined) return;
       const store =
         options.deps?.sessions ??
@@ -177,6 +187,7 @@ export function prepareRemote(options: PrepareRemoteOptions): PreparedRemote {
             history: (query) =>
               queryHistory(historySourcesOf(deployment.latest(), options.dataBase), query),
             ...(output === undefined ? {} : { logs: output }),
+            ...(paused === undefined ? {} : { paused }),
             verbs: v,
             now,
             log,

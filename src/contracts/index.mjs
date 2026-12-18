@@ -10,7 +10,7 @@ export const ALERT_SCHEMA = 1;
 /** How long after the last heartbeat silence becomes an alert (#515 §4). */
 export const ALERT_DARK_AFTER_MS = 300_000;
 
-/** The seven conditions (#515 §3, #991). Mirror of `ALERT_CONDITIONS` in alerts.ts. */
+/** The eight conditions (#515 §3, #991, #1142). Mirror of `ALERT_CONDITIONS` in alerts.ts. */
 export const ALERT_CONDITIONS = [
   "dark",
   "wedged",
@@ -19,6 +19,7 @@ export const ALERT_CONDITIONS = [
   "replaced",
   "spend-warning",
   "spend-ceiling",
+  "needs-input",
 ];
 /**
  * The config-edit closed set (#503). Mirror of `CLOSED_EDIT_BLOCKS` in
@@ -77,6 +78,9 @@ export const REMOTE_ROUTES = {
   fleetStart: "/api/fleet/start",
   observe: "/api/observe",
   wake: "/api/wake",
+  paused: "/api/paused",
+  pausedAnswer: "/api/paused/:id/answer",
+  pausedCancel: "/api/paused/:id/cancel",
 };
 
 /** The global the companion's preload exposes its bridge on — see desktop-bridge.ts. */

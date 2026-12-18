@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vite-plus/test";
@@ -20,7 +28,7 @@ function watcher(
   opts: {
     requireUid?: number;
     uidOf?: (name: string) => number;
-    onFile: (content: string) => string;
+    onFile: (content: string) => string | Promise<string>;
     log?: string[];
   },
 ) {
@@ -55,6 +63,30 @@ describe("the watcher", () => {
     w.scan();
     expect(seen).toEqual(["{}"]);
     expect(existsSync(join(ack, "n1"))).toBe(true);
+    w.stop();
+  });
+
+  test("an answer that takes a while is acknowledged once it settles, and a rejection refuses", async () => {
+    const dir = tmp();
+    const ack = join(dir, "ack");
+    let finish!: (answer: string) => void;
+    const w = watcher(dir, ack, {
+      onFile: (content) =>
+        content === "slow"
+          ? new Promise<string>((resolve) => {
+              finish = resolve;
+            })
+          : Promise.reject(new Error("no such question")),
+    });
+    writeFileSync(join(dir, "n1.json"), "slow");
+    writeFileSync(join(dir, "n2.json"), "fails");
+    w.scan();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(existsSync(join(ack, "n1"))).toBe(false);
+    expect(readFileSync(join(ack, "n2"), "utf8")).toBe("refused no such question\n");
+    finish("ok done");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(readFileSync(join(ack, "n1"), "utf8")).toBe("ok done\n");
     w.stop();
   });
 

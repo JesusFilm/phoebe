@@ -34,6 +34,9 @@ export const REMOTE_ROUTES = {
   fleetStart: "/api/fleet/start",
   observe: "/api/observe",
   wake: "/api/wake",
+  paused: "/api/paused",
+  pausedAnswer: "/api/paused/:id/answer",
+  pausedCancel: "/api/paused/:id/cancel",
 } as const;
 
 /** What a session may do: `read` sees, `operate` changes files or the store. */
@@ -153,6 +156,92 @@ export type WakeResponse = {
   outcome: "woken" | "noop" | "refused";
   targets: WakeTarget[];
   detail?: string;
+};
+
+/** The issue or PR a paused unit works, as `GET /api/paused` lists it. */
+export type PausedTarget = {
+  type: "issue" | "pr";
+  number: number;
+  /** The title as Phoebe read it when the unit paused; null when it could not. */
+  title: string | null;
+  url: string;
+};
+
+/**
+ * One unit waiting for a person's answer (#1142), as `GET /api/paused` and
+ * `phoebe paused --json` list it. `questionId` is what the answer and cancel
+ * routes name it by. A unit whose question was answered is resuming, not
+ * waiting, and is not listed.
+ */
+export type PausedUnitRow = {
+  questionId: string;
+  /** The tenant's `owner/repo`, as a wake names it. */
+  tenant: string;
+  pipeline: string;
+  kind: string;
+  /** The unit's ref within its kind, e.g. `issue:42`. */
+  unit: string;
+  target: PausedTarget | null;
+  question: string;
+  context?: string;
+  choices: string[];
+  allowFreeform: boolean;
+  askedAt: string;
+  /** When the question lapses and the paused work is dropped. */
+  expiresAt: string;
+  /** Which question this is for the unit, counting from 1. */
+  questionIndex: number;
+  maxQuestionsPerUnit: number;
+};
+
+/** `GET /api/paused`'s answer, and what `phoebe paused --json` prints. Oldest question first. */
+export type PausedListResponse = { paused: PausedUnitRow[] };
+
+/** `POST /api/paused/:id/answer`'s body. */
+export type PausedAnswerRequest = { text: string };
+
+/** The GitHub reply that answered a question first, named on a `conflict`. */
+export type PausedWinner = {
+  commentId: number;
+  url: string | null;
+  author: string | null;
+  createdAt: string;
+  body: string;
+};
+
+/**
+ * What answering or cancelling a paused unit came to, from the API and from
+ * `phoebe answer` / `phoebe cancel-paused` alike.
+ *
+ * - `answered` (200): the answer is recorded, mirrored to GitHub, and the
+ *   pipeline was woken to resume the unit.
+ * - `cancelled` (200): the paused work is dropped.
+ * - `conflict` (409): the question was answered first, on GitHub or through
+ *   another client. `winner` names the GitHub reply when that is how.
+ * - `not-found` (404): no unit waits on that question.
+ * - `refused` (400): the ask was malformed, or the answer was empty.
+ * - `unavailable` (503): the pipeline that owns the unit is not running, did
+ *   not answer, or GitHub could not be read to check for an earlier answer.
+ */
+export type PausedVerbResponse = {
+  outcome: "answered" | "cancelled" | "conflict" | "not-found" | "refused" | "unavailable";
+  questionId: string;
+  detail: string;
+  tenant?: string;
+  pipeline?: string;
+  winner?: PausedWinner;
+  /** The wake an answer sent, as `POST /api/wake` would have answered it. */
+  wake?: WakeResponse;
+};
+
+/** The HTTP status each {@link PausedVerbResponse} outcome answers with. */
+export const PAUSED_VERB_STATUS: Record<PausedVerbResponse["outcome"], number> = {
+  answered: 200,
+  cancelled: 200,
+  conflict: 409,
+  "not-found": 404,
+  refused: 400,
+  unavailable: 503,
 };
 
 /**

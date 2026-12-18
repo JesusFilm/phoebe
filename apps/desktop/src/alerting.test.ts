@@ -36,7 +36,13 @@ const HELD = {
 };
 
 function read(
-  pipelines: { id: string; wedged?: boolean; crashLooping?: boolean; spend?: unknown }[],
+  pipelines: {
+    id: string;
+    wedged?: boolean;
+    crashLooping?: boolean;
+    spend?: unknown;
+    paused?: unknown;
+  }[],
   overrides: Partial<LocalReportEvent> = {},
 ): LocalReportEvent {
   const dir = overrides.install ?? DIR;
@@ -75,6 +81,7 @@ function read(
                 ? { wedged: true, reason: "no-pass", noPassForMs: 17 * 60_000 }
                 : { wedged: false },
             ...(pipeline.spend === undefined ? {} : { spend: pipeline.spend }),
+            ...(pipeline.paused === undefined ? {} : { paused: pipeline.paused }),
           })),
         },
       },
@@ -218,6 +225,42 @@ describe("the local arm's edges", () => {
 
     expect(alerts.local(stopped())).toEqual([]);
     expect(alerts.badge()).toBe(1);
+  });
+});
+
+describe("needs-input (#1142)", () => {
+  const waiting = (count: number, newestAskedAt: string | null) => ({
+    count,
+    oldestAskedAt: newestAskedAt,
+    newestAskedAt,
+  });
+
+  test("a unit pausing notifies, and another pausing notifies again", () => {
+    const alerts = createCompanionAlerts();
+    alerts.local(read([{ id: "acme#work", paused: waiting(0, null) }]));
+
+    const first = alerts.local(
+      read([{ id: "acme#work", paused: waiting(1, "2026-09-18T09:58:00.000Z") }]),
+    );
+    expect(first.map((event) => [event.alert.condition, event.alert.state])).toEqual([
+      ["needs-input", "raised"],
+    ]);
+    expect(first[0]!.alert.text).toBe(
+      "youtube-studio: pipeline work waiting for an answer (1 unit waits for an answer)",
+    );
+
+    const second = alerts.local(
+      read([{ id: "acme#work", paused: waiting(2, "2026-09-18T09:59:00.000Z") }]),
+    );
+    expect(second.map((event) => event.alert.detail)).toEqual(["2 units wait for an answer"]);
+  });
+
+  test("is informational, so it never badges the install", () => {
+    const alerts = createCompanionAlerts();
+    alerts.local(read([{ id: "acme#work", paused: waiting(0, null) }]));
+    alerts.local(read([{ id: "acme#work", paused: waiting(1, "2026-09-18T09:58:00.000Z") }]));
+
+    expect(alerts.badge()).toBe(0);
   });
 });
 

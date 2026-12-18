@@ -86,7 +86,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
       const version = installedVersion();
       throw new Error(
         `Unknown command \`${arg}\` for \`phoebe\`${version === null ? "" : ` (phoebe-agent v${version})`}. ` +
-          `Known commands: boot, init, status, list, config, secret, purge, upgrade, doctor, migrate, stop, start, pair, sessions, remote-url, pipelines, sweep-state, bench, history, observe, wake. If \`${arg}\` was added in a newer ` +
+          `Known commands: boot, init, status, list, config, secret, purge, upgrade, doctor, migrate, stop, start, pair, sessions, remote-url, pipelines, sweep-state, bench, history, observe, wake, paused, answer, cancel-paused. If \`${arg}\` was added in a newer ` +
           `release, upgrade first: \`pnpm dlx phoebe-agent@latest upgrade\`. See \`phoebe --help\`.`,
       );
     }
@@ -253,6 +253,11 @@ Usage:
                                    Start an observer run now, outside its schedule
   phoebe wake [--tenant <owner/repo>] [--pipeline <name>]
                                    Start the next pass now instead of at the next poll
+  phoebe paused [--json]           The units waiting for a person's answer
+  phoebe answer <questionId> <text> [--json]
+                                   Answer one, and resume it now
+  phoebe cancel-paused <questionId> [--json]
+                                   Drop one's paused work without resuming it
   phoebe config [--json]           Every setting, its value, and where it came from
   phoebe secret set <KEY>          Store a tenant secret; value on stdin only
   phoebe secret clear <KEY>        Drop it again, so the .env value governs
@@ -582,6 +587,10 @@ export async function runCli(): Promise<void> {
   if (args[0] === "wake") {
     const { runWakeCli } = await import("./wake-command.ts");
     return await runWakeCli(args.slice(1));
+  }
+  if (args[0] === "paused" || args[0] === "answer" || args[0] === "cancel-paused") {
+    const { runPausedCli } = await import("./paused-command.ts");
+    return await runPausedCli(args[0], args.slice(1));
   }
   if (args[0] === "config") {
     const { runConfigCli } = await import("./config-command.ts");

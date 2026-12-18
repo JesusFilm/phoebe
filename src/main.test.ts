@@ -59,6 +59,7 @@ import type { ProxyClient, ProxyMintRequest } from "./credential-proxy-client.ts
 import type { ReportClient } from "./report-client.ts";
 import { createManualRunInbox, MANUAL_RUN, type ManualRunInbox } from "./manual-run.ts";
 import { createWakeListener, WAKE, type WakeListener } from "./wake.ts";
+import type { PausedVerbAsk, PausedVerbResult, PausedVerbServer } from "./paused-verbs.ts";
 import {
   createSpendHoldState,
   SPEND_HOLD,
@@ -3771,6 +3772,7 @@ function concurrentEngine(opts: {
   manualRuns?: ManualRunInbox;
   spendHold?: SpendHoldState;
   wakes?: WakeListener;
+  pausedVerbs?: PausedVerbServer;
   recordUnit?: RecordUnit;
   now?: () => Date;
   originHub?: OriginHub;
@@ -3835,6 +3837,7 @@ function concurrentEngine(opts: {
     manualRuns: opts.manualRuns ?? null,
     spendHold: opts.spendHold ?? null,
     wakes: opts.wakes ?? null,
+    pausedVerbs: opts.pausedVerbs ?? null,
     emitUnitEvent: createEmitUnitEvent(snapshotWriter),
     forgetInherited: createForgetInherited(snapshotWriter, (abandoned) =>
       opts.recordUnit?.(abandonedRecord(abandoned)),
@@ -6482,6 +6485,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
           threadReads.push(`${target.objectType} #${target.id} since ${since}`);
           return thread;
         },
+        unitTitle: () => "Add the widget",
         ...(opts.branchPrs !== undefined ? { branchPrs: opts.branchPrs } : {}),
       },
     });
@@ -6674,6 +6678,9 @@ describe("a pausable unit's question for a person (#1139)", () => {
       sessionId: "sess-1",
       priorUsageTotals: { costUsd: 0.1, inputTokens: 100 },
       answer: null,
+      expiresAt: "2026-08-26T00:00:00.000Z",
+      maxQuestionsPerUnit: 3,
+      targetTitle: "Add the widget",
     });
     expect(asked.endsWith(`<!-- phoebe-paused id=${saved!.question.id} -->`)).toBe(true);
     expect(saved!.channel).toEqual({
@@ -7028,6 +7035,16 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
     writeFileSync(promptFile, "Work the ticket.");
     const writes: string[] = [];
     const threadReads: string[] = [];
+    let verbHandler: ((ask: PausedVerbAsk) => PausedVerbResult) | null = null;
+    const pausedVerbs: PausedVerbServer = {
+      serve: (handle) => {
+        verbHandler = handle;
+        return () => {};
+      },
+      dispose: () => {},
+    };
+    const verb = (ask: PausedVerbAsk): PausedVerbResult => verbHandler!(ask);
+    const unreadable: { error: Error | null } = { error: null };
     const records: UnitRecordInput[] = [];
     const spawns: Array<{ args: readonly string[]; prompt: string }> = [];
     const thread: PauseThread = {
@@ -7099,6 +7116,7 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
       kinds: [{ kind }],
       concurrency: 1,
       dataBase,
+      pausedVerbs,
       recordUnit: (record) => records.push(record),
       spawnAgent,
       git: () => git.git,
@@ -7147,11 +7165,23 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
         },
         pauseThread: (target, since) => {
           threadReads.push(`${target.objectType} #${target.id} since ${since}`);
+          if (unreadable.error !== null) throw unreadable.error;
           return thread;
         },
       },
     });
-    return { engine, stateDir, writes, threadReads, records, spawns, thread, gitCalls: git.calls };
+    return {
+      engine,
+      stateDir,
+      writes,
+      unreadable,
+      threadReads,
+      records,
+      spawns,
+      thread,
+      gitCalls: git.calls,
+      verb,
+    };
   }
 
   function pausedOn(stateDir: string, overrides: Partial<PausedUnitState> = {}): void {
@@ -7290,5 +7320,125 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
 
     h.engine.drain.request();
     await loop;
+  });
+
+  describe("answering and cancelling outside GitHub (#1142)", () => {
+    const ANSWER: PausedVerbAsk = {
+      verb: "answer",
+      questionId: "q1",
+      text: "2",
+      by: "device:laptop",
+    };
+
+    test("an answer is recorded, mirrored to the issue, unlabels it, and the unit resumes with it", async () => {
+      const h = harness({ turns: [{}] });
+      pausedOn(h.stateDir);
+
+      expect(h.verb(ANSWER)).toEqual({
+        outcome: "answered",
+        detail: `answer to question q1 recorded and noted on issue #${TICKET}`,
+      });
+      expect(h.threadReads).toEqual([`issue #${TICKET} since ${POSTED_AT}`]);
+      expect(h.writes).toHaveLength(2);
+      const [audit, unlabel] = h.writes;
+      expect(audit).toContain(`comment issue #${TICKET} **Answered** by device:laptop`);
+      expect(audit).toContain("> REST or gRPC?\n\n> Choice 2: gRPC\n> \n> 2");
+      expect(audit!.endsWith("<!-- phoebe-paused-answered id=q1 -->")).toBe(true);
+      expect(unlabel).toBe(`remove-label issue #${TICKET} phoebe:paused`);
+      expect(readPausedState(h.stateDir, "work", UNIT)?.answer).toEqual({
+        text: "Choice 2: gRPC\n\n2",
+        answeredAt: "2026-08-19T00:00:00.000Z",
+        by: "device:laptop",
+      });
+
+      expect(h.verb({ ...ANSWER, text: "REST" })).toEqual({
+        outcome: "conflict",
+        detail: "question q1 was already answered by device:laptop at 2026-08-19T00:00:00.000Z",
+      });
+      expect(h.verb({ verb: "cancel", questionId: "q1", by: "shell" })).toEqual({
+        outcome: "conflict",
+        detail: `question q1 was answered and tickets issue:${TICKET} is resuming`,
+      });
+
+      const loop = h.engine.loop();
+      await waitUntil(() => h.records.length === 1, "the resumed segment to be recorded");
+      expect(h.spawns[0]!.prompt).toContain("The answer from device:laptop:\n\nChoice 2: gRPC");
+      expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
+      h.engine.drain.request();
+      await loop;
+    });
+
+    test("a reply already on GitHub wins: the answer is refused with the reply named, and the reply is recorded", () => {
+      const h = harness();
+      pausedOn(h.stateDir);
+      h.thread.comments.push(
+        reply({
+          id: 7,
+          body: "REST, please.",
+          url: "https://github.com/acme/widget/issues/12#issuecomment-7",
+        }),
+      );
+
+      expect(h.verb(ANSWER)).toEqual({
+        outcome: "conflict",
+        detail: `ada answered question q1 on issue #${TICKET} first`,
+        winner: {
+          commentId: 7,
+          url: "https://github.com/acme/widget/issues/12#issuecomment-7",
+          author: "ada",
+          createdAt: "2026-08-18T06:00:00Z",
+          body: "REST, please.",
+        },
+      });
+      expect(h.writes).toEqual([`remove-label issue #${TICKET} phoebe:paused`]);
+      expect(readPausedState(h.stateDir, "work", UNIT)?.answer).toEqual({
+        text: "REST, please.",
+        answeredAt: "2026-08-18T06:00:00Z",
+        by: "ada",
+      });
+    });
+
+    test("GitHub it cannot read leaves the question open, since an earlier reply might be there", () => {
+      const h = harness();
+      pausedOn(h.stateDir);
+      h.unreadable.error = new Error("HTTP 502");
+      expect(h.verb(ANSWER)).toEqual({
+        outcome: "unavailable",
+        detail: `issue #${TICKET} could not be read to check for an answer there first: HTTP 502`,
+      });
+      expect(readPausedState(h.stateDir, "work", UNIT)?.answer).toBeNull();
+      expect(h.writes).toEqual([]);
+    });
+
+    test("cancelling unlabels the issue, says so there, and drops the state and the checkpoint ref", () => {
+      const h = harness();
+      pausedOn(h.stateDir);
+
+      expect(h.verb({ verb: "cancel", questionId: "q1", by: "shell" })).toEqual({
+        outcome: "cancelled",
+        detail: `dropped the paused work on tickets issue:${TICKET}`,
+      });
+      expect(h.writes).toHaveLength(2);
+      expect(h.writes[0]).toContain(`comment issue #${TICKET} **Cancelled** by shell`);
+      expect(h.writes[0]!.endsWith("<!-- phoebe-paused-cancelled id=q1 -->")).toBe(true);
+      expect(h.writes[1]).toBe(`remove-label issue #${TICKET} phoebe:paused`);
+      expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
+      expect(droppedCheckpoint(h.gitCalls)).toBe(true);
+    });
+
+    test("a question no unit waits on is not found, and an empty answer is refused", () => {
+      const h = harness();
+      expect(h.verb({ ...ANSWER, questionId: "nope" })).toEqual({
+        outcome: "not-found",
+        detail: "no unit on work waits on question nope",
+      });
+      expect(h.verb({ verb: "cancel", questionId: "nope", by: "shell" }).outcome).toBe("not-found");
+      pausedOn(h.stateDir);
+      expect(h.verb({ ...ANSWER, text: "  " })).toEqual({
+        outcome: "refused",
+        detail: "the answer is empty",
+      });
+      expect(h.writes).toEqual([]);
+    });
   });
 });

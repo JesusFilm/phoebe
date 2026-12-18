@@ -436,6 +436,32 @@ A `webhook` wake comes from a GitHub event. With a `wake.githubRelay` block the
 bootstrapper dials an outbound relay and wakes the pipelines an event concerns
 ([`remote.md`](remote.md#github-webhooks-through-an-outbound-relay)).
 
+## Answering a paused unit: `phoebe paused`, `phoebe answer`, `phoebe cancel-paused`
+
+A unit pauses when its agent asks a person a question through `ask_human`.
+It frees its slot and waits for the answer.
+`phoebe paused` lists every waiting unit, oldest question first:
+
+```sh
+phoebe paused
+phoebe answer 9f2c4a1b0d3e5f67 "REST. The clients already speak it."
+phoebe cancel-paused 9f2c4a1b0d3e5f67
+```
+
+Each entry starts with the `questionId` that `phoebe answer` and
+`phoebe cancel-paused` take, then the tenant, the pipeline and the issue or PR.
+It goes on to the question, its choices, and when it lapses. `phoebe answer` records the
+answer, comments it on the issue or PR, takes `phoebe:paused` off and wakes
+the pipeline, so the unit resumes within seconds. If someone already replied
+on GitHub, their reply wins: the verb prints `conflict`, names the reply and
+exits 1. `phoebe cancel-paused` drops the paused work without resuming it.
+An answer that starts with `-` goes after `--`: `phoebe answer -- <id> "-1 is fine"`.
+[`configuration.md`](configuration.md#answering-from-the-shell-or-a-paired-device)
+has the full rules.
+
+`--json` prints the same body the deployment API returns
+([`remote.md`](remote.md)). On the host each verb runs itself in the container.
+
 ## Picking issues to benchmark: `phoebe bench select`
 
 `phoebe bench select` builds a suite of fixtures for the offline replay
@@ -1043,6 +1069,7 @@ with its value, the thing that supplied it, and whatever it beat. See
 | See which units ran, failed, or cost the most | `phoebe history`, with `--outcome failed`, `--since <date>` or `--json`.                                                                                                        |
 | Run the observer now, outside its schedule    | `phoebe observe`, with `--tenant <owner/repo>` when several tenants declare it and `--lookback <period>` for this run only.                                                     |
 | Make a pipeline look at GitHub now            | `phoebe wake`, with `--tenant <owner/repo>` and `--pipeline <name>` to narrow it.                                                                                               |
+| Answer a question a unit is waiting on        | `phoebe paused` to list them, then `phoebe answer <questionId> <text>` or `phoebe cancel-paused <questionId>`.                                                                  |
 | Pick solved issues to benchmark against       | `phoebe bench select --issues 12,34`, or `--since <date> --limit <n>`, to stdout as JSON.                                                                                       |
 
 ## Running many repos in one container

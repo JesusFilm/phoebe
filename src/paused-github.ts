@@ -1,5 +1,5 @@
 import type { PhoebeLabel } from "./labels.ts";
-import type { PausedAnswer, PausedQuestion } from "./paused-unit.ts";
+import { pausedAnswerText, type PausedAnswer, type PausedQuestion } from "./paused-unit.ts";
 
 /** The label an issue or PR wears while a unit on it waits for an answer. */
 export const PHOEBE_PAUSED_LABEL = "phoebe:paused";
@@ -82,6 +82,8 @@ export function pausedQuestionComment(opts: {
 /** One comment on a paused unit's issue or PR, as the answer scan reads it. */
 export type PauseThreadComment = {
   id: number;
+  /** The comment's page on GitHub, when the read carried it. */
+  url?: string;
   body: string;
   createdAt: string;
   authorLogin: string | null;
@@ -158,12 +160,59 @@ export function scanPauseReplies(opts: {
  * the question's choices has that choice spelled out ahead of its full text.
  */
 export function answerFromReply(question: PausedQuestion, reply: PauseThreadComment): PausedAnswer {
-  const text = reply.body.trim();
-  const number = /^#?(\d+)(?=$|[\s.):,])/.exec(text)?.[1];
-  const choice = number !== undefined ? question.choices[Number(number) - 1] : undefined;
   return {
-    text: choice !== undefined ? `Choice ${number}: ${choice}\n\n${text}` : text,
+    text: pausedAnswerText(question, reply.body),
     answeredAt: reply.createdAt,
     by: reply.authorLogin,
   };
+}
+
+/** The hidden line on the comment that mirrors an answer given outside GitHub. */
+export function pausedAnsweredMarker(questionId: string): string {
+  return `<!-- phoebe-paused-answered id=${questionId} -->`;
+}
+
+/** The hidden line on the comment that says a paused unit was cancelled outside GitHub. */
+export function pausedCancelledMarker(questionId: string): string {
+  return `<!-- phoebe-paused-cancelled id=${questionId} -->`;
+}
+
+function quoted(text: string): string {
+  return `> ${text.replace(/\n/g, "\n> ")}`;
+}
+
+/**
+ * The comment that puts an answer given through the deployment API or
+ * `phoebe answer` on the record of the issue or PR, so the thread shows who
+ * answered and that later replies no longer count.
+ */
+export function pausedAnsweredComment(opts: {
+  question: PausedQuestion;
+  answer: PausedAnswer;
+}): string {
+  return [
+    `**Answered** by ${opts.answer.by ?? "an operator"} outside GitHub. ` +
+      `Phoebe is resuming the paused work with this answer; later replies here are not read.`,
+    "",
+    quoted(opts.question.question),
+    "",
+    quoted(opts.answer.text),
+    "",
+    pausedAnsweredMarker(opts.question.id),
+  ].join("\n");
+}
+
+/** The comment that says a paused unit's question was withdrawn outside GitHub. */
+export function pausedCancelledComment(opts: {
+  question: PausedQuestion;
+  by: string | null;
+}): string {
+  return [
+    `**Cancelled** by ${opts.by ?? "an operator"} outside GitHub. Phoebe dropped the paused ` +
+      `work without resuming it, so a reply to this question is no longer read.`,
+    "",
+    quoted(opts.question.question),
+    "",
+    pausedCancelledMarker(opts.question.id),
+  ].join("\n");
 }

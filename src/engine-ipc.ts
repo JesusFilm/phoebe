@@ -1,6 +1,7 @@
 import { createCredentialClient, type CredentialClient } from "./credential-client.ts";
 import { createProxyClient, type ProxyClient } from "./credential-proxy-client.ts";
 import { createManualRunInbox, type ManualRunInbox } from "./manual-run.ts";
+import { createPausedVerbServer, type PausedVerbServer } from "./paused-verbs.ts";
 import { createReportClient, type ReportClient } from "./report-client.ts";
 import { createSlotClient, type ParentChannel, type SlotClient } from "./slot-client.ts";
 import { createSpendHoldState, type SpendHoldState } from "./spend-hold.ts";
@@ -22,6 +23,8 @@ export type EngineIpc = {
   spendHold: SpendHoldState | null;
   /** Hears the bootstrapper's wakes, or null with no channel. */
   wakes: WakeListener | null;
+  /** Answers the bootstrapper's asks to answer or cancel a paused unit, or null with no channel. */
+  pausedVerbs: PausedVerbServer | null;
   /**
    * Removes every listener the clients left on the channel. Node keeps a child's
    * IPC channel referenced while `process` has a `message` listener, so an engine
@@ -57,6 +60,7 @@ export function createEngineIpc(
   const manualRuns = createManualRunInbox(channel, opts);
   const spendHold = createSpendHoldState(channel, { log: opts.log });
   const wakes = createWakeListener(channel);
+  const pausedVerbs = createPausedVerbServer(channel, { log: opts.log });
   return {
     slotClient: createSlotClient(channel),
     credentialClient: createCredentialClient(channel),
@@ -65,10 +69,12 @@ export function createEngineIpc(
     manualRuns,
     spendHold,
     wakes,
+    pausedVerbs,
     dispose() {
       manualRuns?.dispose();
       spendHold?.dispose();
       wakes?.dispose();
+      pausedVerbs?.dispose();
     },
   };
 }
