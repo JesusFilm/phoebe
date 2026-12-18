@@ -287,9 +287,10 @@ export function submoduleWork(git: GitRunner, worktreeDir: string): string[] {
     const kind = fields[0];
     if (kind !== "1" && kind !== "2") continue;
     const sub = fields[2] ?? "";
+    const stagedGitlink = (fields[1] ?? ".")[0] !== ".";
     const path = fields.slice(kind === "1" ? 8 : 9).join(" ");
     if (kind === "2") i++;
-    if (sub.startsWith("S") && sub !== "S...") paths.push(path);
+    if (sub.startsWith("S") && (sub !== "S..." || stagedGitlink)) paths.push(path);
   }
   return paths;
 }

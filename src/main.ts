@@ -555,6 +555,7 @@ export function createEngine(options: EngineOptions): Engine {
     resumeTaken: boolean;
     restored: boolean;
     restoreFailed: boolean;
+    checkpointFailed: boolean;
     pause: PendingPause | null;
   };
 
@@ -578,6 +579,7 @@ export function createEngine(options: EngineOptions): Engine {
       resumeTaken: false,
       restored: false,
       restoreFailed: false,
+      checkpointFailed: false,
       pause: null,
     };
   }
@@ -1341,6 +1343,10 @@ export function createEngine(options: EngineOptions): Engine {
       throw new WorktreeLeasedError(worktreeDir, lease.holder);
     }
     if (lease.locked) scope.hub.unlockWorktree(worktreeDir);
+    if (scope.checkpointFailed) {
+      log.say(`Keeping ${worktreeDir}: the pause could not checkpoint its work.`);
+      return;
+    }
     scope.hub.removeWorktree(worktreeDir);
   }
 
@@ -1711,9 +1717,15 @@ export function createEngine(options: EngineOptions): Engine {
     const asked = scope.toolOutcome.paused;
     if (asked === null) return;
     const baseBranch = opts.baseBranch ?? resume?.baseBranch ?? config.defaultBranch;
-    const checkpoint = isGitWorktree(git, worktreeDir)
-      ? checkpointWorktree(git, worktreeDir, checkpointRefFor(pipeline, scope.ref))
-      : null;
+    let checkpoint: PausedCheckpoint | null = null;
+    if (isGitWorktree(git, worktreeDir)) {
+      try {
+        checkpoint = checkpointWorktree(git, worktreeDir, checkpointRefFor(pipeline, scope.ref));
+      } catch (error) {
+        scope.checkpointFailed = true;
+        throw error;
+      }
+    }
     scope.pause = {
       question: asked,
       sessionId: last.result.sessionId,
@@ -2708,12 +2720,18 @@ export function createEngine(options: EngineOptions): Engine {
     return live;
   }
 
-  function closedPausedTarget(state: PausedUnitState): boolean {
-    if (state.target?.objectType !== "issue") return false;
+  function pausedTargetState(state: PausedUnitState): "open" | "closed" | "unknown" {
+    const target = state.target;
+    if (target === null) return "open";
     try {
-      return github.issueState(state.target.id).state !== "open";
+      if (target.objectType === "issue") {
+        return github.issueState(target.id).state === "open" ? "open" : "closed";
+      }
+      const found = github.observedPrs([target.id]).find((pr) => pr.number === target.id);
+      if (found === undefined) return "unknown";
+      return found.state === "open" ? "open" : "closed";
     } catch {
-      return false;
+      return target.objectType === "issue" ? "open" : "unknown";
     }
   }
 
@@ -2735,7 +2753,9 @@ export function createEngine(options: EngineOptions): Engine {
     const picked: PausedUnitState[] = [];
     for (const state of answered) {
       if (picked.length >= room) break;
-      if (closedPausedTarget(state)) {
+      const targetState = pausedTargetState(state);
+      if (targetState === "unknown") continue;
+      if (targetState === "closed") {
         dropPausedUnit(state.unit, state.checkpoint);
         log.say(
           `Dropped paused ${state.unit.kind} ${state.unit.id} — ` +

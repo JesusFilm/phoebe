@@ -16,7 +16,7 @@ import { tenantFilesOf } from "./tenant-files.ts";
 import { workspaceBlockOf } from "./workspace-children.ts";
 
 const CARRIED = SETTINGS.filter(
-  (setting) => setting.envOnly !== true && !setting.path.includes("."),
+  (setting) => setting.envOnly !== true && setting.kindOnly !== true && !setting.path.includes("."),
 ).map((setting) => setting.path);
 
 const DEPLOYMENT_FIELDS = ["engine", "reporting"] as const;

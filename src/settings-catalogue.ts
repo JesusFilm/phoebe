@@ -59,6 +59,11 @@ export type Setting = {
    */
   envOnly?: boolean;
   /**
+   * The engine reads this setting only from a `kinds.<kind>` block, so no tenant
+   * root field takes it and a form must not offer one.
+   */
+  kindOnly?: boolean;
+  /**
    * Which env names `applyEnvOverlay` writes onto the config field at this path
    * — in other words *where* the one rule is evaluated for this setting.
    *
@@ -216,6 +221,7 @@ export const SETTINGS: readonly Setting[] = [
     reader: "engine",
     type: "boolean",
     kindField: "pausable",
+    kindOnly: true,
     overlay: "none",
   }),
   setting({
