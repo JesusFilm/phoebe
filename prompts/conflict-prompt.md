@@ -19,10 +19,12 @@ Your worktree already attempted the merge sequence below. If conflicts remain, r
 When `{{BLOCKER_PR_NUMBERS}}` is non-empty, this PR is a stacked follow-up whose blocker(s) already merged. Reconcile **blocker-first, then base** — never merge `origin/{{BASE_BRANCH}}` alone first:
 
 1. For each blocker PR number `N` in `{{BLOCKER_PR_NUMBERS}}` (comma-separated, in order):
-   `git fetch origin pull/N/head && git merge FETCH_HEAD`
-2. Then: `git fetch origin {{BASE_BRANCH}} && git merge origin/{{BASE_BRANCH}}`
+   `git merge refs/phoebe/blockers/N`
+2. Then: `git merge origin/{{BASE_BRANCH}}`
 
 When `{{BLOCKER_PR_NUMBERS}}` is empty, merge `origin/{{BASE_BRANCH}}` only (standard conflict fix).
+
+Phoebe fetched every one of these refs before your run started. Do not run `git fetch` or `git pull`: this run holds no GitHub credential, so a fetch from `origin` fails on a private repository.
 
 ## Workflow
 

@@ -75,7 +75,11 @@ describe("config seam", () => {
 
   const repoLiterals = [config.repoSlug, config.repoUrl, config.readyLabel, config.branchPrefix];
 
-  const PATH_LITERALS = ["/.well-known/phoebe/deployment", "/var/run/phoebe/api.sock"];
+  const PATH_LITERALS = [
+    "/.well-known/phoebe/deployment",
+    "/var/run/phoebe/api.sock",
+    "refs/phoebe/blockers",
+  ];
 
   test("engine body never mentions the config's repo-specific literals", () => {
     for (const file of engineBodyFiles()) {

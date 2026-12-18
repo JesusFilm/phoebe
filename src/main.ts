@@ -45,6 +45,7 @@ import type { ManualRunInbox } from "./manual-run.ts";
 import type { SpendHoldState } from "./spend-hold.ts";
 import type { WakeListener } from "./wake.ts";
 import { createEngineIpc, processChannel } from "./engine-ipc.ts";
+import { mergeOrderPlan } from "./merge-order.ts";
 import { agentCredential, type AgentCredential } from "./agent-credential.ts";
 import type { ProxyClient } from "./credential-proxy-client.ts";
 import { createFailureStreak, type FailureHold } from "./failure-hold.ts";
@@ -1460,14 +1461,7 @@ export function createEngine(options: EngineOptions): Engine {
     }
 
     try {
-      for (const blockerPrNumber of mergedBlockerPrNumbers) {
-        gitInWorktree(worktreeDir, ["fetch", "origin", `pull/${blockerPrNumber}/head`], {
-          echo: scope.echo,
-        });
-        gitInWorktree(worktreeDir, ["merge", "FETCH_HEAD"], { stdio: "pipe" });
-      }
-      gitInWorktree(worktreeDir, ["fetch", "origin", baseBranch], { echo: scope.echo });
-      gitInWorktree(worktreeDir, ["merge", `origin/${baseBranch}`], { stdio: "pipe" });
+      runMergeOrder(scope, worktreeDir, mergedBlockerPrNumbers, baseBranch);
       scope.hub.pushBranch(worktreeDir, branch);
       releaseWorktree(worktreeDir, scope);
       return "pushed";
@@ -1497,13 +1491,21 @@ export function createEngine(options: EngineOptions): Engine {
     baseBranch: string = config.defaultBranch,
   ): void {
     try {
-      for (const n of mergedBlockerPrNumbers) {
-        gitInWorktree(worktreeDir, ["fetch", "origin", `pull/${n}/head`], { echo: scope.echo });
-        gitInWorktree(worktreeDir, ["merge", "FETCH_HEAD"], { stdio: "pipe" });
-      }
-      gitInWorktree(worktreeDir, ["fetch", "origin", baseBranch], { echo: scope.echo });
-      gitInWorktree(worktreeDir, ["merge", `origin/${baseBranch}`], { stdio: "pipe" });
+      runMergeOrder(scope, worktreeDir, mergedBlockerPrNumbers, baseBranch);
     } catch {}
+  }
+
+  function runMergeOrder(
+    scope: UnitScope,
+    worktreeDir: string,
+    mergedBlockerPrNumbers: readonly PrNumber[],
+    baseBranch: string,
+  ): void {
+    const plan = mergeOrderPlan(mergedBlockerPrNumbers, baseBranch);
+    gitInWorktree(worktreeDir, plan.fetchArgs, { echo: scope.echo });
+    for (const target of plan.mergeTargets) {
+      gitInWorktree(worktreeDir, ["merge", target], { stdio: "pipe" });
+    }
   }
 
   async function runAgentWorkflow(opts: {
