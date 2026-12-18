@@ -5408,6 +5408,16 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
           postComment: async (number, body) => {
             posted.push(`#${number} ${body}`);
           },
+          editIssueBody: unused,
+          closeIssue: unused,
+          createIssue: unused,
+          addLabels: unused,
+          retitlePull: unused,
+          reviewThreads: unused,
+          replyToReviewThread: unused,
+          resolveReviewThread: unused,
+          checkJob: unused,
+          rerunFailedJobs: unused,
         },
       };
     }
@@ -5764,20 +5774,64 @@ describe("PR titles under the repository's title rule", () => {
   });
 
   describe("an issue run's PR", () => {
+    function describingAgent(description: { title: string; body: string }): SpawnAgent {
+      return (file, args, spawnOpts) => {
+        const child = quietAgent()(file, args, spawnOpts);
+        const close = child.on.bind(child);
+        const config = JSON.parse(
+          readFileSync(args[args.indexOf("--mcp-config") + 1]!, "utf8"),
+        ) as { mcpServers: { phoebe: { url: string } } };
+        let onClose: ((code: number) => void) | null = null;
+        const called = fetch(config.mcpServers.phoebe.url, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${spawnOpts.env["PHOEBE_MCP_TOKEN"]!}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "set_pr_description", arguments: description },
+          }),
+        });
+        void called.then(() => onClose?.(0));
+        return {
+          ...child,
+          on: (event: string, listener: (...a: never[]) => void) => {
+            if (event === "close") onClose = listener as (code: number) => void;
+            else close(event as never, listener as never);
+            return child;
+          },
+        } as AgentChild;
+      };
+    }
+
     async function issueRun(opts: {
       files: Record<string, string>;
       agentOpened: { number: number; title: string } | null;
       openBeforeRun?: boolean;
-    }): Promise<{ created: string[]; retitled: string[]; prompts: string[] }> {
+      description?: { title: string; body: string };
+    }): Promise<{
+      created: string[];
+      retitled: string[];
+      prompts: string[];
+      opened: Array<{ title: string; body: string; base: string }>;
+      writes: string[];
+      lines: string[];
+    }> {
       const dataBase = tenantRoot();
       const promptFile = join(dataBase, "issue-prompt.md");
       writeFileSync(promptFile, "Work #{{ISSUE_NUMBER}}.\n{{PR_TITLE_RULES}}\n");
       const created: string[] = [];
       const retitled: string[] = [];
       const prompts: string[] = [];
+      const opened: Array<{ title: string; body: string; base: string }> = [];
+      const writes: string[] = [];
       let finds = 0;
-      const agent = quietAgent();
-      await runCycle({
+      const agent =
+        opts.description === undefined ? quietAgent() : describingAgent(opts.description);
+      const result = await runCycle({
         config: {
           workOrder: ["issues"],
           installCommand: "true",
@@ -5819,6 +5873,16 @@ describe("PR titles under the repository's title rule", () => {
           createPr: (pr) => {
             created.push(pr.title);
           },
+          createPullRequest: (pr) => {
+            opened.push({ title: pr.title, body: pr.body, base: pr.base });
+            return asPrNumber(71);
+          },
+          postUnitComment: (target, body) => {
+            writes.push(`comment ${target.objectType} #${target.id} ${body}`);
+          },
+          updatePrBody: (prNumber, body) => {
+            writes.push(`body #${prNumber} ${body}`);
+          },
           prTitle: () => opts.agentOpened?.title ?? "",
           retitlePr: (prNumber, title) => {
             retitled.push(`${prNumber} ${title}`);
@@ -5832,7 +5896,7 @@ describe("PR titles under the repository's title rule", () => {
         inContainer: true,
         run: { runOnce: true, dryRun: false },
       });
-      return { created, retitled, prompts };
+      return { created, retitled, prompts, opened, writes, lines: result.lines };
     }
 
     test("is opened under a conventional title when the repository lints titles", async () => {
@@ -5870,6 +5934,47 @@ describe("PR titles under the repository's title rule", () => {
       });
       expect(created).toEqual([]);
       expect(retitled).toEqual(["70 fix: fix the widget crash on save"]);
+    });
+
+    test("set_pr_description opens the PR with the agent's words and links it from the issue", async () => {
+      const { created, opened, writes, lines } = await issueRun({
+        files: COMMITLINT,
+        agentOpened: null,
+        description: { title: "fix(widget): stop the crash on save", body: "Guarded the save." },
+      });
+      expect(created).toEqual([]);
+      expect(opened).toEqual([
+        {
+          title: "fix(widget): stop the crash on save",
+          body: "Closes #7\n\nGuarded the save.",
+          base: "main",
+        },
+      ]);
+      expect(writes).toEqual(["comment issue #7 Addressed by Phoebe: #71"]);
+      expect(lines.join("\n")).toContain("[mcp] set_pr_description");
+    });
+
+    test("an agent title that breaks the rule gives way to the engine's", async () => {
+      const { opened } = await issueRun({
+        files: COMMITLINT,
+        agentOpened: null,
+        description: { title: "Stop the crash", body: "Closes #7" },
+      });
+      expect(opened.map((pr) => [pr.title, pr.body])).toEqual([
+        ["fix: fix the widget crash on save", "Closes #7"],
+      ]);
+    });
+
+    test("set_pr_description on an issue whose PR is open rewrites that PR's body", async () => {
+      const { opened, writes, retitled } = await issueRun({
+        files: { "README.md": "# widget\n" },
+        agentOpened: { number: 70, title: "Phoebe: Fix the widget crash on save" },
+        openBeforeRun: true,
+        description: { title: "Stop the crash on save", body: "Second pass." },
+      });
+      expect(opened).toEqual([]);
+      expect(writes).toEqual(["body #70 Closes #7\n\nSecond pass."]);
+      expect(retitled).toEqual(["70 Stop the crash on save"]);
     });
 
     test("an agent-opened PR whose title passes is left alone", async () => {

@@ -1,4 +1,5 @@
 import { SHARED_UNIT_TOOL_NAMES } from "../mcp/shared-tools.ts";
+import { kindUnitToolNames } from "../mcp/kind-tools.ts";
 import { validateUnitTools } from "../mcp/unit-tool.ts";
 import { validateDeclaredEnv } from "./declared-env.ts";
 import type { AnyWorkKindDefinition, WorkspaceMode, WorkUnitKey } from "./definition.ts";
@@ -91,7 +92,10 @@ export function validateWorkKindDefinition(
   }
 
   if (def["mcpTools"] !== undefined) {
-    validateUnitTools(def["mcpTools"], at, SHARED_UNIT_TOOL_NAMES);
+    validateUnitTools(def["mcpTools"], at, [
+      ...SHARED_UNIT_TOOL_NAMES,
+      ...(typeof def["name"] === "string" ? kindUnitToolNames(def["name"]) : []),
+    ]);
   }
 
   const definition = candidate as AnyWorkKindDefinition;

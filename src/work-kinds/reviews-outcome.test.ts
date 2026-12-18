@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import { asBranchRef, asPrNumber, asSha } from "../branded.ts";
 import { REVIEWS_FAILURE_HEADING, resolveConfig } from "../config-schema.ts";
+import { emptyUnitToolOutcome, type ReviewFinish } from "../mcp/shared-tools.ts";
 import { issueBranch } from "../orchestrator.ts";
 import type { AgentHelpers, WorkKindRunCtx } from "./definition.ts";
 import { reviewsKind } from "./reviews.ts";
@@ -20,7 +21,11 @@ const AFTER_START = "2026-11-11T10:05:00Z";
 const BEFORE = asSha("a".padEnd(40, "0"));
 const AFTER = asSha("b".padEnd(40, "0"));
 
-function run(opts: { summaryBodies: string[]; pushedByAgent: boolean }): Promise<string[]> {
+function run(opts: {
+  summaryBodies: string[];
+  pushedByAgent: boolean;
+  review?: ReviewFinish;
+}): Promise<string[]> {
   const posted: string[] = [];
   const ctx = {
     kind: "reviews",
@@ -65,6 +70,7 @@ function run(opts: { summaryBodies: string[]; pushedByAgent: boolean }): Promise
           originShaAfter: opts.pushedByAgent ? AFTER : BEFORE,
           localCommitCount: 0,
           push: () => {},
+          unitTools: { ...emptyUnitToolOutcome(), review: opts.review ?? null },
         });
       },
     },
@@ -114,6 +120,24 @@ describe("reviews: the handled watermark tells a stuck run from a clean one", ()
 
   test("no summary and no push is still a failed run", async () => {
     const posted = await run({ summaryBodies: [], pushedByAgent: false });
+    expect(posted[0]).toContain(FAILURE_NOTE);
+  });
+
+  test("finish_review's handled outcome wins over a failure heading in the comments", async () => {
+    const posted = await run({
+      summaryBodies: [`${REVIEWS_FAILURE_HEADING}\n\nAn older run's note.`],
+      pushedByAgent: false,
+      review: { handled: true },
+    });
+    expect(posted[0]).not.toContain(FAILURE_NOTE);
+  });
+
+  test("finish_review's not-handled outcome records a failed run, even after a push", async () => {
+    const posted = await run({
+      summaryBodies: [`${CONFIG.reviewsSuccessHeading}\n\n**Fixed:** 1`],
+      pushedByAgent: true,
+      review: { handled: false },
+    });
     expect(posted[0]).toContain(FAILURE_NOTE);
   });
 });

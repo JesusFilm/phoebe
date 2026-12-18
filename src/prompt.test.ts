@@ -4,6 +4,9 @@ import { join, resolve } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import { BLOCKED_MARKER } from "./blocked.ts";
 import { resolveConfig, type PhoebeUserConfig } from "./config-schema.ts";
+import { kindUnitToolNames } from "./mcp/kind-tools.ts";
+import { emptyUnitToolOutcome, sharedUnitTools } from "./mcp/shared-tools.ts";
+import type { UnitToolGitHub } from "./mcp/unit-github.ts";
 import { buildRegistry } from "./work-kinds/registry.ts";
 import {
   assertPromptFilesExist as assertPromptFilesExistRaw,
@@ -179,8 +182,8 @@ describe("shipped default prompts", () => {
     const template = readFileSync(join(promptsDir, "issues-prompt.md"), "utf8");
     const rule = template
       .split("\n")
-      .find((line) => /already (done|on|resolved)/i.test(line) && line.includes(BLOCKED_MARKER));
-    expect(rule, "no already-resolved rule carrying the blocked marker").toBeDefined();
+      .find((line) => /already (done|on|resolved)/i.test(line) && line.includes("`mark_blocked`"));
+    expect(rule, "no already-resolved rule that calls mark_blocked").toBeDefined();
     expect(rule).toContain("{{DEFAULT_BRANCH}}");
     expect(rule).toMatch(/commit or PR/i);
     expect(rule).toMatch(/do not close/i);
@@ -197,7 +200,9 @@ describe("shipped default prompts", () => {
       expect(template).toContain("{{CHECK_COMMAND}}");
       expect(template).toContain("{{TEST_COMMAND}}");
       expect(template, `${file} should carry the reconciliation rule`).toMatch(/baseline-only/);
-      expect(template, `${file} should point at a tracking issue`).toMatch(/gh issue create/);
+      expect(template, `${file} should point at a tracking issue`).toMatch(
+        /file_baseline_failure_issue/,
+      );
     }
   });
 
@@ -209,10 +214,9 @@ describe("shipped default prompts", () => {
     },
   );
 
-  test("the checks prompt reruns a named run", () => {
+  test("the checks prompt reruns a named check through the unit tool", () => {
     const template = readFileSync(join(promptsDir, "checks-prompt.md"), "utf8");
-    expect(template).toContain("gh run rerun <run-id> --failed");
-    expect(template).not.toMatch(/gh run rerun --failed/);
+    expect(template).toMatch(/`rerun_failed_check` with the failing check run's id/);
   });
 
   test("the conflict prompt finishes the merge order after a blocker conflict", () => {
@@ -228,19 +232,62 @@ describe("shipped default prompts", () => {
     expect(closeStep).toBeGreaterThan(mapStep);
     expect(template).toMatch(/\*\*Do not commit yet\*\*/);
     expect(template).not.toMatch(/continue without the map update/);
+    expect(template).toContain("`resolve_research`");
+    expect(template).toContain("`committed_doc: true`");
+    expect(template).toMatch(/Never close the ticket yourself/);
   });
 
   test("reviews prompt is self-contained (no external skill dependency)", () => {
     const template = readFileSync(join(promptsDir, "reviews-prompt.md"), "utf8");
     expect(template).not.toMatch(/handle-pr-review/);
     expect(template).not.toMatch(/\.claude\/skills\//);
-    expect(template).toMatch(/reviewThreads/);
-    expect(template).toMatch(/resolveReviewThread/);
-    expect(template).toContain("{{REVIEWS_SUCCESS_HEADING}}");
-    expect(template).toContain("{{REVIEWS_FAILURE_HEADING}}");
-    expect(template).toMatch(/--paginate/);
-    expect(template).not.toMatch(/isOutdated === false/);
+    expect(template).toMatch(/every page/);
+    expect(template).toContain('`status: "handled"`');
+    expect(template).toContain('`status: "not_handled"`');
+    expect(template).toMatch(/Outdated is not addressed/);
   });
+
+  const migrated = [
+    { file: "issues-prompt.md", kind: "issues", target: "issue" },
+    { file: "research-prompt.md", kind: "research", target: "issue" },
+    { file: "reviews-prompt.md", kind: "reviews", target: "pr" },
+    { file: "checks-prompt.md", kind: "checks", target: "pr" },
+    { file: "conflict-prompt.md", kind: "conflicts", target: "pr" },
+  ] as const;
+
+  test.each(migrated)(
+    "$file names exactly the unit tools a $kind run gets",
+    ({ file, kind, target }) => {
+      const template = readFileSync(join(promptsDir, file), "utf8");
+      const section = template.slice(template.indexOf("## Unit tools"));
+      const listed = section
+        .slice(0, section.indexOf("\n## ", 1))
+        .split(" whose tools are bound to ")[1]!
+        .split(". Make every")[0]!;
+      const named = [...listed.matchAll(/`([a-z_]+)`/g)].map((m) => m[1]);
+      const shared = sharedUnitTools({
+        github: {} as UnitToolGitHub,
+        target: { objectType: target, id: 1 },
+        outcome: emptyUnitToolOutcome(),
+      }).map((tool) => tool.name);
+      expect(named.sort()).toEqual([...shared, ...kindUnitToolNames(kind)].sort());
+    },
+  );
+
+  test.each(migrated)(
+    "$file writes to GitHub through unit tools, never gh or git push",
+    ({ file }) => {
+      const template = readFileSync(join(promptsDir, file), "utf8");
+      const tools = template.indexOf("## Unit tools");
+      expect(template.slice(tools)).toMatch(/Make every GitHub write through them/);
+      const steps =
+        template.slice(template.indexOf("# Task"), tools) +
+        template.slice(template.indexOf("\n## ", tools + 1));
+      expect(steps).not.toMatch(/\bgh (pr|issue|run|api)\b/);
+      expect(steps).not.toMatch(/\bgit push\b/);
+      expect(steps).not.toContain(BLOCKED_MARKER);
+    },
+  );
 });
 
 describe("resolvePromptFile / loadPromptTemplate", () => {

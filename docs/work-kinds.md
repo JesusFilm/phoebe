@@ -229,11 +229,18 @@ issue number).
 4. With `creditIssueAuthor` (default on), stamp those commits with a
    `Co-authored-by:` trailer for the issue's author. See
    [`configuration.md`](configuration.md#issue-author-credit).
-5. Push. If no open PR exists for the branch, open one titled
-   `Phoebe: <issue title> (#<n>)`, or by the repository's title rule when it
-   has one ([PR titles](#pr-titles)), with body `Closes #<n>` (plus a "stacked
-   on" note when applicable). Otherwise post a follow-up note, and retitle the
-   open PR when its title breaks the rule.
+5. Push. If no open PR exists for the branch, open one. When the agent called
+   `set_pr_description`, the PR takes the agent's title and body, with
+   `Closes #<n>` put first if the body does not already close the issue, and the
+   engine comments `Addressed by Phoebe: #<pr>` on the issue. A title that breaks
+   the repository's title rule gives way to the engine's own. Without a
+   description, the PR is titled `Phoebe: <issue title> (#<n>)`, or by the
+   repository's title rule when it has one ([PR titles](#pr-titles)), with body
+   `Closes #<n>`. Either way a "stacked on" note follows when applicable. If a
+   PR is already open, post a follow-up note, rewrite its body and title to the
+   agent's description when there is one, and retitle it when its title breaks
+   the rule. An open PR takes a new description even from a run that made no
+   commits.
 6. For stacked work, put the PR into the blocker PR's native stack
    (`stackPrOnto`): join the blocker's stack when the blocker is its top open
    layer, found a stack when it has none. When the PR cannot be stacked — the
@@ -1838,6 +1845,46 @@ Every run gets the shared tools its target allows:
 | `get_check_log` | PR          | One check run's log, by an id `list_checks` gave                                                          |
 | `mark_blocked`  | issue       | Posts the reason with the blocked marker. The engine labels the ticket `phoebe:blocked` once the run ends |
 
+The built-in kinds add write tools of their own. Each one acts only on the unit's
+issue or PR, or on a new issue in the same repository, and the agent no longer needs
+`gh` or `git push` for these writes. The engine pushes after every run. For `issues`
+and `research` it opens the PR as well.
+
+| Kind        | Tools                                                                                                |
+| ----------- | ---------------------------------------------------------------------------------------------------- |
+| `issues`    | `set_pr_description`, `mark_blocked_by`, `comment_on_unit`                                           |
+| `research`  | `resolve_research`, `mark_blocked_by`, `comment_on_unit`                                             |
+| `reviews`   | `list_review_threads`, `reply_to_review_thread`, `resolve_review_thread`, `finish_review`            |
+| `checks`    | `retitle_pr`, `add_pr_label`, `rerun_failed_check`, `file_baseline_failure_issue`, `comment_on_unit` |
+| `conflicts` | `comment_on_unit`, `file_baseline_failure_issue`                                                     |
+
+What each tool refuses, whatever the agent asks:
+
+- `add_pr_label` refuses Phoebe's control labels: `readyLabel`, `processingLabel`,
+  `researchLabel`, `prOptOutLabel`, `mergedLabel`, `featureLabel`, and anything
+  under `phoebe:`, `wayfinder:` or `vouch:`. No tool removes a label.
+- `set_pr_description` refuses a body whose closing keywords name any issue but the
+  unit's own. It records the title and body and writes nothing. The engine uses them
+  when it opens or updates the PR.
+- `mark_blocked_by` and `resolve_research` edit an issue body by compare-and-swap.
+  They read the body, read it again just before writing, write only if nothing moved,
+  and read once more to confirm the edit stuck. A try that loses a race starts over,
+  up to three times. GitHub has no conditional write, so this narrows the race rather
+  than closing it.
+- `resolve_research` refuses a map without the `wayfinder:map` label. It posts the
+  answer, appends a pointer under the map's `## Decisions so far`, and only then closes
+  the ticket. With `committed_doc` it leaves the ticket for the PR to close. A failed
+  map write leaves the ticket open.
+- `reply_to_review_thread` and `resolve_review_thread` act only on a thread of the
+  unit's PR. `list_review_threads` fetches every page.
+- `rerun_failed_check` reruns only a workflow run on the PR's head commit, and each
+  workflow run only once per unit.
+- `file_baseline_failure_issue` opens at most one issue per unit, with no labels.
+- A comment, reply or body carrying a `<!-- phoebe… -->` marker is refused. Those
+  markers are the engine's to write.
+
+The server logs each refusal on the unit's lines as `[mcp] <tool> refused: <reason>`.
+
 A kind adds its own unit tools with `mcpTools`, on the definition for every run or on
 `ctx.agent.run({ mcpTools })` for one call. A tool is plain JSON Schema and a handler,
 with no validation library to import:
@@ -1892,6 +1939,10 @@ is experimental. Cursor runs under a temporary `HOME` that holds Phoebe's
 Typed tool outcomes win over the old markers. When `mark_blocked` ran, the engine
 parks the ticket without scanning comments. When it did not, the engine still reads
 `<!-- phoebe-blocked -->`, so a custom prompt that writes the marker keeps working.
+In the same way, `finish_review` wins over the summary headings the `reviews` kind
+otherwise looks for, and `set_pr_description` over the engine's stock PR title and
+body. A custom prompt that has the agent open its own PR keeps working too: the
+engine finds the open PR and follows up on it.
 `sentry`, `observer` and `skill-updates` keep handing their results back through
 files in `scratch/`.
 

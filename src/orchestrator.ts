@@ -978,6 +978,39 @@ export function buildInitialPrBody(opts: {
   return parts.join("\n");
 }
 
+/**
+ * The body of a PR opened or updated from the agent's `set_pr_description`:
+ * its text, with `Closes #<issue>` put first when the text does not already
+ * close the issue, then the stacked banner and the trailer the engine owns.
+ */
+export function buildDescribedPrBody(opts: {
+  issueNumber: number;
+  description: string;
+  stacked?: StackedOn;
+  trailer?: string;
+}): string {
+  const closes = new RegExp(
+    String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+#${opts.issueNumber}\b`,
+    "i",
+  );
+  const parts: string[] = [];
+  if (!closes.test(opts.description)) parts.push(`Closes #${opts.issueNumber}`, "");
+  parts.push(opts.description.trim());
+  if (opts.stacked) {
+    parts.push(
+      "",
+      `Stacked on PR #${opts.stacked.blockerPrNumber} (blocked by #${opts.stacked.blockerIssueNumber}).`,
+    );
+  }
+  if (opts.trailer !== undefined) parts.push("", opts.trailer);
+  return parts.join("\n");
+}
+
+/** The pointer the engine leaves on an issue once it opens the issue's PR. */
+export function addressedByPhoebeComment(prNumber: number): string {
+  return `Addressed by Phoebe: #${prNumber}`;
+}
+
 /** Incremental note for follow-up pushes — no stacked-PR banner. */
 export function followUpPrComment(issueNumber: number, commitCount: number): string {
   return `Phoebe update for #${issueNumber}: ${commitCount} new commit(s) pushed to this branch.`;

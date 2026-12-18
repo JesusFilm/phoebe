@@ -18,26 +18,44 @@ export const SHARED_UNIT_TOOL_NAMES = [
   "mark_blocked",
 ] as const;
 
+/** The title and body the agent asked for, which the engine uses when it opens or updates the PR. */
+export type PrDescription = { title: string; body: string };
+
+/** How a reviews run ended, as `finish_review` reported it. */
+export type ReviewFinish = { handled: boolean };
+
 /**
- * What a run's lifecycle tools reported, read by the engine once the run ends.
- * A typed outcome here wins over the legacy markers the agent may also have
- * written: the engine reads markers only when the matching field is unset.
+ * What a unit's tools reported and spent, read by the engine once the run
+ * ends. One outcome lives for the whole unit, across every agent run in it.
+ * A typed outcome here wins over the legacy markers and headings the agent may
+ * also have written: the engine reads those only when the matching field is
+ * unset. `baselineIssueFiled` and `reranWorkflowRuns` are the per-unit caps.
  */
 export type UnitToolOutcome = {
   blocked: { reason: string } | null;
+  prDescription: PrDescription | null;
+  review: ReviewFinish | null;
+  baselineIssueFiled: boolean;
+  reranWorkflowRuns: number[];
 };
 
 export function emptyUnitToolOutcome(): UnitToolOutcome {
-  return { blocked: null };
+  return {
+    blocked: null,
+    prDescription: null,
+    review: null,
+    baselineIssueFiled: false,
+    reranWorkflowRuns: [],
+  };
 }
 
 const NO_ARGS = { type: "object", properties: {}, additionalProperties: false } as const;
 
-function describeTarget(target: UnitToolTarget): string {
+export function describeTarget(target: UnitToolTarget): string {
   return target.objectType === "pr" ? `PR #${target.id}` : `issue #${target.id}`;
 }
 
-function requireTarget(ctx: UnitToolContext): UnitToolTarget {
+export function requireTarget(ctx: UnitToolContext): UnitToolTarget {
   if (ctx.target === null) throw new Error("this unit has no GitHub issue or PR");
   return ctx.target;
 }

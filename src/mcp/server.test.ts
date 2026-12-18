@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { startMcpServer, type McpHost } from "./server.ts";
-import type { ServedUnitTool, UnitToolContext } from "./unit-tool.ts";
+import { UnitToolRefusal, type ServedUnitTool, type UnitToolContext } from "./unit-tool.ts";
 
 const context = {
   repo: "acme/widgets",
@@ -206,6 +206,25 @@ describe("the engine MCP server", () => {
       .content[0]!.text;
     expect(text).toMatch(/^echo failed: gh failed with \[redacted\]$/);
     expect(lines.join("\n")).not.toContain("ghp_");
+  });
+
+  test("a guardrail refusal is logged and answered as a refusal, not a failure", async () => {
+    const { session, lines } = await open([
+      {
+        ...echo,
+        handler: () => {
+          throw new UnitToolRefusal('"processing" is one of Phoebe\'s control labels');
+        },
+      },
+    ]);
+    const result = await post(session.url, session.token, call(1, "echo", { text: "t" }));
+    expect(result.json).toMatchObject({
+      result: {
+        isError: true,
+        content: [{ text: `echo refused: "processing" is one of Phoebe's control labels` }],
+      },
+    });
+    expect(lines.at(-1)).toBe(`[mcp] echo refused: "processing" is one of Phoebe's control labels`);
   });
 
   test("a handler past its deadline fails the call and sees its signal abort", async () => {

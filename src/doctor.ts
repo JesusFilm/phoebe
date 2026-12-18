@@ -1109,7 +1109,7 @@ export function promptDriftCheck(fields: {
         `verify the file exists and is readable`,
     };
   }
-  const hasBlockerRule = /\bblocked\s+by\b/i.test(fields.promptContent);
+  const hasBlockerRule = /blocked[\s_]+by\b/i.test(fields.promptContent);
   if (hasBlockerRule) {
     return {
       id: "prompt-drift",
@@ -1123,8 +1123,8 @@ export function promptDriftCheck(fields: {
     detail:
       `vendored issues prompt at ${fields.issuePromptPath} has no blocker-recording rule — ` +
       `without it, blocked issues burn runs and quarantine instead of parking cleanly. ` +
-      `The shipped prompt says: "edit the body to include \`Blocked by #N\`" ` +
-      `(see prompts/issues-prompt.md for the current text).`,
+      `The shipped prompt has the agent call \`mark_blocked_by\`, which writes ` +
+      `\`Blocked by #N\` into the body (see prompts/issues-prompt.md for the current text).`,
   };
 }
 

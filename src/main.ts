@@ -12,6 +12,7 @@ import {
   sharedUnitTools,
   type UnitToolOutcome,
 } from "./mcp/shared-tools.ts";
+import { kindUnitToolNames, kindUnitTools, type KindToolPolicy } from "./mcp/kind-tools.ts";
 import { createAsyncGh, createUnitToolGitHub, type UnitToolGitHub } from "./mcp/unit-github.ts";
 import { validateUnitTools, type UnitToolDefinition } from "./mcp/unit-tool.ts";
 import { DEFAULT_PIPELINE_NAME, type PhoebeConfig } from "./config-schema.ts";
@@ -125,6 +126,8 @@ import {
 } from "./prompt.ts";
 import { runPromptShell } from "./prompt-shell.ts";
 import {
+  addressedByPhoebeComment,
+  buildDescribedPrBody,
   buildInitialPrBody,
   followUpPrComment,
   isLandedMember,
@@ -898,6 +901,20 @@ export function createEngine(options: EngineOptions): Engine {
     return title;
   }
 
+  function passingDescribedTitle(
+    convention: TitleConvention,
+    worktreeDir: string,
+    title: string,
+    echo: (line: string) => void,
+  ): string | null {
+    if (convention.style === "free" || titlePasses(convention, worktreeDir, title)) return title;
+    echo(
+      `The agent's PR title "${title}" breaks the title rule in ` +
+        `${convention.sources.join(", ")}; using the engine's title instead.`,
+    );
+    return null;
+  }
+
   function conformPrTitle(opts: {
     convention: TitleConvention;
     prNumber: PrNumber;
@@ -1226,6 +1243,16 @@ export function createEngine(options: EngineOptions): Engine {
   }
 
   let mcpHost: Promise<McpHost> | null = null;
+  const kindToolPolicy: KindToolPolicy = {
+    readyLabel: config.readyLabel,
+    processingLabel: config.processingLabel,
+    researchLabel: config.researchLabel,
+    prOptOutLabel: config.prOptOutLabel,
+    mergedLabel: config.mergedLabel,
+    featureLabel: config.featureLabel,
+    reviewsSuccessHeading: config.reviewsSuccessHeading,
+    blockedByPattern: config.blockedByPattern,
+  };
   const unitToolGitHub =
     options.unitToolGitHub ?? createUnitToolGitHub(config.repoSlug, createAsyncGh(env));
 
@@ -1237,6 +1264,7 @@ export function createEngine(options: EngineOptions): Engine {
     const kindTools = picked.definition.mcpTools ?? [];
     const extraTools = validateUnitTools(runTools, `${picked.kind}: ctx.agent.run`, [
       ...SHARED_UNIT_TOOL_NAMES,
+      ...kindUnitToolNames(picked.kind),
       ...kindTools.map((tool) => tool.name),
     ]);
     mcpHost ??= startMcpServer();
@@ -1245,6 +1273,13 @@ export function createEngine(options: EngineOptions): Engine {
     return host.openSession({
       tools: [
         ...sharedUnitTools({ github: unitToolGitHub, target, outcome: scope.toolOutcome }),
+        ...kindUnitTools({
+          kind: picked.kind,
+          target,
+          github: unitToolGitHub,
+          outcome: scope.toolOutcome,
+          policy: kindToolPolicy,
+        }),
         ...kindTools,
         ...extraTools,
       ],
@@ -1520,6 +1555,7 @@ export function createEngine(options: EngineOptions): Engine {
         originShaAfter,
         localCommitCount,
         push: () => scope.hub.pushBranch(worktreeDir, branch),
+        unitTools: scope.toolOutcome,
       });
     } finally {
       releaseWorktree(worktreeDir, scope);
@@ -1623,6 +1659,27 @@ export function createEngine(options: EngineOptions): Engine {
       const dependencyGroup =
         opts.prBodyTrailer === undefined ? null : dependencyGroupOf(opts.prBodyTrailer);
 
+      const described = scope.toolOutcome.prDescription;
+      const describedBody =
+        described === null
+          ? null
+          : buildDescribedPrBody({
+              issueNumber,
+              description: described.body,
+              ...(stackedOn ? { stacked: stackedOn } : {}),
+              ...(opts.prBodyTrailer !== undefined ? { trailer: opts.prBodyTrailer } : {}),
+            });
+      const describedTitle =
+        described === null || (newCommitCount === 0 && openPr === null)
+          ? null
+          : passingDescribedTitle(convention, worktreeDir, described.title, scope.echo);
+      const describeOpenPr = (prNumber: PrNumber): void => {
+        if (describedBody === null) return;
+        github.updatePrBody(prNumber, describedBody);
+        if (describedTitle !== null) github.retitlePr(prNumber, describedTitle);
+        log.say(`Updated PR #${prNumber} with the agent's description.`);
+      };
+
       if (newCommitCount > 0) {
         if (config.creditIssueAuthor) {
           stampIssueAuthorCredit({ issueNumber, worktreeDir, baseRef: startRef, scope });
@@ -1630,29 +1687,46 @@ export function createEngine(options: EngineOptions): Engine {
         scope.hub.pushBranchWithLease(worktreeDir, agentBranch);
         const existingPr = github.findIssuePr(issueNumber);
         if (existingPr === null) {
-          const title = issuePrTitle({
-            convention,
-            issueNumber,
-            issueTitle,
-            worktreeDir,
-            dependencyGroup,
-            echo: scope.echo,
-          });
-          const prBody = buildInitialPrBody({
-            issueNumber,
-            commitCount: newCommitCount,
-            ...(stackedOn ? { stacked: stackedOn } : {}),
-            ...(opts.prBodyTrailer !== undefined ? { trailer: opts.prBodyTrailer } : {}),
-          });
-          github.createPr({
-            head: agentBranch,
-            base: intendedPrBase,
-            title,
-            body: prBody,
-          });
+          const title =
+            describedTitle ??
+            issuePrTitle({
+              convention,
+              issueNumber,
+              issueTitle,
+              worktreeDir,
+              dependencyGroup,
+              echo: scope.echo,
+            });
+          if (describedBody === null) {
+            const prBody = buildInitialPrBody({
+              issueNumber,
+              commitCount: newCommitCount,
+              ...(stackedOn ? { stacked: stackedOn } : {}),
+              ...(opts.prBodyTrailer !== undefined ? { trailer: opts.prBodyTrailer } : {}),
+            });
+            github.createPr({
+              head: agentBranch,
+              base: intendedPrBase,
+              title,
+              body: prBody,
+            });
+          } else {
+            const prNumber = github.createPullRequest({
+              head: agentBranch,
+              base: intendedPrBase,
+              title,
+              body: describedBody,
+            });
+            log.say(`Opened PR #${prNumber} for #${issueNumber} with the agent's description.`);
+            github.postUnitComment(
+              { objectType: "issue", id: issueNumber },
+              addressedByPhoebeComment(prNumber),
+            );
+          }
         } else {
           log.say(`PR #${existingPr} already exists for ${agentBranch} — posting follow-up note.`);
           github.postPrComment(existingPr, followUpPrComment(issueNumber, newCommitCount));
+          describeOpenPr(existingPr);
           conformPrTitle({
             convention,
             prNumber: existingPr,
@@ -1672,6 +1746,7 @@ export function createEngine(options: EngineOptions): Engine {
       } else {
         log.say("No commits — skipping PR creation.");
         if (openPr !== null) {
+          describeOpenPr(openPr);
           conformPrTitle({
             convention,
             prNumber: openPr,

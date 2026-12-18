@@ -6,6 +6,8 @@ import { config as installedConfig, setResolvedConfig } from "./resolved-config.
 import {
   buildChecksFailWatermarkMarker,
   buildConflictFailWatermarkMarker,
+  addressedByPhoebeComment,
+  buildDescribedPrBody,
   buildInitialPrBody,
   buildReviewsHandledComment,
   buildReviewsHandledMarker,
@@ -1608,6 +1610,39 @@ describe("buildInitialPrBody", () => {
   test("ends with the trailer when one is given", () => {
     const body = buildInitialPrBody({ issueNumber: 103, commitCount: 2, trailer: "<!-- m -->" });
     expect(body.endsWith("Commits: 2\n\n<!-- m -->")).toBe(true);
+  });
+});
+
+describe("buildDescribedPrBody", () => {
+  test("puts Closes first when the agent's body does not close the issue", () => {
+    expect(buildDescribedPrBody({ issueNumber: 103, description: "Fixed it.\n" })).toBe(
+      "Closes #103\n\nFixed it.",
+    );
+  });
+
+  test("keeps the agent's own closing line and adds no second one", () => {
+    expect(buildDescribedPrBody({ issueNumber: 103, description: "Fixes #103\n\nDone." })).toBe(
+      "Fixes #103\n\nDone.",
+    );
+    expect(buildDescribedPrBody({ issueNumber: 103, description: "Closes #1030" })).toBe(
+      "Closes #103\n\nCloses #1030",
+    );
+  });
+
+  test("ends with the stacked note and then the trailer the engine owns", () => {
+    const body = buildDescribedPrBody({
+      issueNumber: 103,
+      description: "Closes #103\n\nDone.",
+      stacked: { blockerIssueNumber: 98, blockerPrNumber: asPrNumber(104) },
+      trailer: "<!-- m -->",
+    });
+    expect(body).toBe("Closes #103\n\nDone.\n\nStacked on PR #104 (blocked by #98).\n\n<!-- m -->");
+  });
+});
+
+describe("addressedByPhoebeComment", () => {
+  test("points the issue at its PR", () => {
+    expect(addressedByPhoebeComment(104)).toBe("Addressed by Phoebe: #104");
   });
 });
 

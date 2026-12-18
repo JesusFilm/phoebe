@@ -2,7 +2,7 @@
 
 ## Assigned task
 
-Phoebe's host detected that **PR #{{PR_NUMBER}}** (`{{PR_BRANCH}}`) conflicts with `{{BASE_BRANCH}}`. Your job is to reconcile this branch with `{{BASE_BRANCH}}`, resolve any conflicts, verify, and push — or abort and leave a PR comment if you cannot fix it cleanly.
+Phoebe's host detected that **PR #{{PR_NUMBER}}** (`{{PR_BRANCH}}`) conflicts with `{{BASE_BRANCH}}`. Your job is to reconcile this branch with `{{BASE_BRANCH}}`, resolve any conflicts, verify, and commit — or abort and leave a PR comment if you cannot fix it cleanly.
 
 !`gh pr view {{PR_NUMBER}} --json number,title,body,headRefName,baseRefName,mergeable,mergeStateStatus`
 
@@ -30,7 +30,7 @@ When `{{BLOCKER_PR_NUMBERS}}` is empty, merge `origin/{{BASE_BRANCH}}` only (sta
    - **A merge is in progress** — resolve it (step 2), then commit it with a message from step 4. Then **run the whole merge order above again**, from the first blocker. A merge that already landed is a no-op ("Already up to date"); a later one picks up where the host stopped. If another merge conflicts, resolve and commit it the same way, and repeat until every step of the merge order has run.
    - **No merge is in progress** — run the merge order above from scratch.
 
-   Move on to step 3 only once the final `origin/{{BASE_BRANCH}}` merge is committed. Verifying or pushing after a blocker merge alone leaves the PR still conflicting with `{{BASE_BRANCH}}`.
+   Move on to step 3 only once the final `origin/{{BASE_BRANCH}}` merge is committed. Stopping after a blocker merge alone leaves the PR still conflicting with `{{BASE_BRANCH}}`.
 
 2. **Resolve** — fix every conflicted file. Prefer preserving both sides' intent; do not drop unrelated changes from `{{BASE_BRANCH}}` or this branch.
    - **Relocated / superseded code is not a blocker.** A conflict often looks unresolvable because this PR _deletes_ code that `{{BASE_BRANCH}}` added (or vice versa). That is legitimate when the PR **moved or superseded** that code elsewhere — a refactor that lifts logic into a new module, hook, or store keeps the behaviour while removing it from the conflict site. Before assuming you must keep both sides, check whether the code you'd drop still lives elsewhere in the merged tree — **excluding the conflicted file(s) themselves**, which still hold both sides mid-merge and would match the very hunk you are about to delete:
@@ -45,31 +45,29 @@ When `{{BLOCKER_PR_NUMBERS}}` is empty, merge `origin/{{BASE_BRANCH}}` only (sta
      ```
      install (`{{INSTALL_COMMAND}}`) and run there **the targets that failed on the merged tree**, named explicitly, then `git worktree remove /tmp/baseline`.
    - **Run the failed targets, not the gate re-derived.** A test command that picks its targets from a diff (`nx affected`, `turbo run --filter=...[origin/main]`, anything with a `--base`/`--since`) selects nothing on a clean baseline and exits 0. That green proves nothing. Invoke the same projects and tests that failed after the merge, in whatever form the repo's tooling takes (`nx run-many -t test -p <projects>`, the test runner on the failing files).
-   - Failures **present on the baseline** are pre-existing and out of scope for this reconciliation — do **not** fix them here. Proceed once the merge's own gate is green (`{{CHECK_COMMAND}}` passes and the merge introduced no _new_ test failures), then note the pre-existing failures in a PR comment and, if no tracking issue covers them, open one:
-     ```
-     gh issue create --title "<baseline test failure>" --body "<what fails on {{BASE_BRANCH}}, and where you saw it>"
-     ```
-   - A green `{{CHECK_COMMAND}}` with a red `{{TEST_COMMAND}}` clears you only when every red test is baseline-only. Any failure the **merge** introduced must be fixed before you push.
-4. **Commit** — every merge is committed by now (step 1); commit any fix the gate needed on top. {{COMMIT_RULES}} Merge commits read like `{{COMMIT_PREFIX}}merge blocker PR #N into {{PR_BRANCH}}`, then `{{COMMIT_PREFIX}}merge {{BASE_BRANCH}} into {{PR_BRANCH}}`. Do **not** force-push.
-5. **Push** — `git push origin {{PR_BRANCH}}`.
+   - Failures **present on the baseline** are pre-existing and out of scope for this reconciliation — do **not** fix them here. Proceed once the merge's own gate is green (`{{CHECK_COMMAND}}` passes and the merge introduced no _new_ test failures), then note the pre-existing failures on the PR with `comment_on_unit`. If no tracking issue covers them, open one with `file_baseline_failure_issue`, giving a title and a body that says what fails on `{{BASE_BRANCH}}` and where you saw it, and link it in your comment. The tool opens one issue per unit.
+   - A green `{{CHECK_COMMAND}}` with a red `{{TEST_COMMAND}}` clears you only when every red test is baseline-only. Any failure the **merge** introduced must be fixed before you finish.
+4. **Commit** — every merge is committed by now (step 1); commit any fix the gate needed on top. {{COMMIT_RULES}} Merge commits read like `{{COMMIT_PREFIX}}merge blocker PR #N into {{PR_BRANCH}}`, then `{{COMMIT_PREFIX}}merge {{BASE_BRANCH}} into {{PR_BRANCH}}`.
+5. **Leave the push to Phoebe.** Do not push: Phoebe pushes your commits to `{{PR_BRANCH}}` once your run ends.
 6. **Comment** — only if you **cannot** resolve cleanly or tests still fail after resolving:
-   - Run `git merge --abort` if a merge is still in progress, then `git reset --hard origin/{{PR_BRANCH}}` to drop any merge you already committed in step 1.
-   - Leave a PR comment explaining what conflicts and that auto-resolution failed:
-     ```
-     gh pr comment {{PR_NUMBER}} --body "<explanation>"
-     ```
-   - Do **not** push a broken merge.
+   - Run `git merge --abort` if a merge is still in progress, then `git reset --hard origin/{{PR_BRANCH}}` to drop any merge you already committed in step 1, so Phoebe has nothing to push.
+   - Explain on the PR with `comment_on_unit` what conflicts and that auto-resolution failed.
+   - Do **not** leave a broken merge committed.
+
+## Unit tools
+
+Phoebe serves this run a `phoebe` MCP server whose tools are bound to PR #{{PR_NUMBER}}: `get_unit`, `get_thread`, `list_checks`, `get_check_log`, `comment_on_unit` and `file_baseline_failure_issue`. Make every GitHub write through them. Do not run `git push`, `gh pr comment` or `gh issue create`.
 
 ## Rules
 
 - Work on **this PR only** (#{{PR_NUMBER}}). Do not pick up issues or other PRs.
 - Only failures the **merge** introduced are yours to fix. Pre-existing failures already red on `{{BASE_BRANCH}}` are out of scope — note and track them, don't fix them here.
 - Do not leave commented-out code or TODO comments in committed code.
-- Never force-push (`git push --force`).
-- If you are blocked, abort the merge, comment on the PR, and finish — do not leave the branch in a conflicted state.
+- Never push, and never force-push. Never rewrite commits already on `{{PR_BRANCH}}`.
+- If you are blocked, abort the merge, explain on the PR with `comment_on_unit`, and finish — do not leave the branch in a conflicted state.
 
 # Done
 
-When the merge is resolved and pushed, or you have aborted and commented, output:
+When the merge is resolved and committed, or you have aborted and commented, output:
 
 <promise>COMPLETE</promise>

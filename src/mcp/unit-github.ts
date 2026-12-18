@@ -65,6 +65,21 @@ export type UnitPull = {
 
 export type UnitComment = { author: string | null; createdAt: string; body: string };
 
+export type UnitReviewComment = { author: string | null; createdAt: string; body: string };
+
+export type UnitReviewThread = {
+  id: string;
+  isResolved: boolean;
+  isOutdated: boolean;
+  path: string;
+  line: number | null;
+  originalLine: number | null;
+  comments: UnitReviewComment[];
+};
+
+/** The Actions job behind a check run: which workflow run it belongs to, on which commit. */
+export type UnitCheckJob = { runId: number; headSha: string };
+
 export type UnitCheckRun = {
   id: number;
   name: string;
@@ -86,7 +101,55 @@ export type UnitToolGitHub = {
   /** The log of the Actions job behind a check run. */
   checkRunLog(checkRunId: number, signal: AbortSignal): Promise<string>;
   postComment(number: number, body: string, signal: AbortSignal): Promise<void>;
+  editIssueBody(number: number, body: string, signal: AbortSignal): Promise<void>;
+  closeIssue(number: number, signal: AbortSignal): Promise<void>;
+  createIssue(
+    opts: { title: string; body: string },
+    signal: AbortSignal,
+  ): Promise<{ number: number; url: string }>;
+  addLabels(number: number, labels: readonly string[], signal: AbortSignal): Promise<void>;
+  retitlePull(number: number, title: string, signal: AbortSignal): Promise<void>;
+  /** Every review thread on a PR, resolved ones included, across every page. */
+  reviewThreads(prNumber: number, signal: AbortSignal): Promise<UnitReviewThread[]>;
+  replyToReviewThread(threadId: string, body: string, signal: AbortSignal): Promise<void>;
+  resolveReviewThread(threadId: string, signal: AbortSignal): Promise<void>;
+  checkJob(checkRunId: number, signal: AbortSignal): Promise<UnitCheckJob>;
+  rerunFailedJobs(workflowRunId: number, signal: AbortSignal): Promise<void>;
 };
+
+const REVIEW_THREADS_QUERY = `
+query($owner:String!,$name:String!,$pr:Int!,$endCursor:String) {
+  repository(owner:$owner,name:$name) {
+    pullRequest(number:$pr) {
+      reviewThreads(first:50, after:$endCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id isResolved isOutdated path line originalLine
+          comments(first:50) { nodes { author { login } body createdAt } }
+        }
+      }
+    }
+  }
+}`;
+
+const REVIEW_THREADS_JQ =
+  ".data.repository.pullRequest.reviewThreads" +
+  ' | if (.pageInfo.hasNextPage | type) != "boolean" then error("page without pageInfo") else . end' +
+  " | .nodes[]" +
+  " | {id, isResolved, isOutdated, path, line, originalLine," +
+  ' comments: [.comments.nodes[] | {author: .author.login, createdAt, body: (.body // "")}]}';
+
+const REPLY_MUTATION = `
+mutation($threadId:ID!,$body:String!) {
+  addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId, body:$body}) {
+    comment { id }
+  }
+}`;
+
+const RESOLVE_MUTATION = `
+mutation($threadId:ID!) {
+  resolveReviewThread(input:{threadId:$threadId}) { thread { id isResolved } }
+}`;
 
 function jsonLines<T>(text: string): T[] {
   return text
@@ -98,6 +161,17 @@ function jsonLines<T>(text: string): T[] {
 /** {@link UnitToolGitHub} over `gh api` for `repoSlug`. */
 export function createUnitToolGitHub(repoSlug: string, gh: AsyncGh): UnitToolGitHub {
   const repo = `repos/${repoSlug}`;
+  const [owner = "", name = ""] = repoSlug.split("/");
+  const send = async (
+    method: "POST" | "PATCH",
+    path: string,
+    payload: unknown,
+    signal: AbortSignal,
+  ): Promise<string> =>
+    gh(["api", "--method", method, `${repo}/${path}`, "--input", "-"], {
+      signal,
+      input: JSON.stringify(payload),
+    });
   return {
     async issue(number, signal) {
       const raw = JSON.parse(await gh(["api", `${repo}/issues/${number}`], { signal })) as {
@@ -172,6 +246,88 @@ export function createUnitToolGitHub(repoSlug: string, gh: AsyncGh): UnitToolGit
         signal,
         input: JSON.stringify({ body }),
       });
+    },
+    async editIssueBody(number, body, signal) {
+      await send("PATCH", `issues/${number}`, { body }, signal);
+    },
+    async closeIssue(number, signal) {
+      await send(
+        "PATCH",
+        `issues/${number}`,
+        { state: "closed", state_reason: "completed" },
+        signal,
+      );
+    },
+    async createIssue(opts, signal) {
+      const raw = JSON.parse(
+        await send("POST", "issues", { title: opts.title, body: opts.body }, signal),
+      ) as { number: number; html_url: string };
+      return { number: raw.number, url: raw.html_url };
+    },
+    async addLabels(number, labels, signal) {
+      await send("POST", `issues/${number}/labels`, { labels }, signal);
+    },
+    async retitlePull(number, title, signal) {
+      await send("PATCH", `pulls/${number}`, { title }, signal);
+    },
+    async reviewThreads(prNumber, signal) {
+      const out = await gh(
+        [
+          "api",
+          "graphql",
+          "--paginate",
+          "-F",
+          `owner=${owner}`,
+          "-F",
+          `name=${name}`,
+          "-F",
+          `pr=${prNumber}`,
+          "-f",
+          `query=${REVIEW_THREADS_QUERY}`,
+          "--jq",
+          REVIEW_THREADS_JQ,
+        ],
+        { signal },
+      );
+      return jsonLines<UnitReviewThread>(out);
+    },
+    async replyToReviewThread(threadId, body, signal) {
+      await gh(
+        [
+          "api",
+          "graphql",
+          "-f",
+          `threadId=${threadId}`,
+          "-f",
+          `body=${body}`,
+          "-f",
+          `query=${REPLY_MUTATION}`,
+        ],
+        { signal },
+      );
+    },
+    async resolveReviewThread(threadId, signal) {
+      await gh(
+        ["api", "graphql", "-f", `threadId=${threadId}`, "-f", `query=${RESOLVE_MUTATION}`],
+        { signal },
+      );
+    },
+    async checkJob(checkRunId, signal) {
+      const raw = JSON.parse(
+        await gh(["api", `${repo}/actions/jobs/${checkRunId}`], { signal }),
+      ) as {
+        run_id: number;
+        head_sha: string;
+      };
+      return { runId: raw.run_id, headSha: raw.head_sha };
+    },
+    async rerunFailedJobs(workflowRunId, signal) {
+      await gh(
+        ["api", "--method", "POST", `${repo}/actions/runs/${workflowRunId}/rerun-failed-jobs`],
+        {
+          signal,
+        },
+      );
     },
   };
 }
