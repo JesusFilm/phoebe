@@ -190,7 +190,8 @@ export type WorkKindCtx = {
    * it itself once answered. A pick of one is dropped like a pick of a ref in
    * {@link inFlight}. The set also holds `issue:<n>` or `pr:<n>` for the
    * GitHub target of every paused unit in the pipeline, whatever its kind,
-   * and the engine refuses to admit a new unit on a paused unit's target.
+   * and `pr:<n>` for each open PR from a paused issue's branch. The engine
+   * refuses to admit a new unit on any of those targets.
    * Absent outside the engine loop.
    */
   paused?: ReadonlySet<string>;

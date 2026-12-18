@@ -276,10 +276,10 @@ Any other kind pauses only when its definition or its config block sets
 `--run-once` never pauses.
 
 While a unit waits, no kind in the pipeline starts a new unit on its issue or
-PR. A unit parked as `phoebe:blocked`, issue or PR, stays parked until a person
+PR, or on an open PR from the paused issue's branch. A unit parked as `phoebe:blocked`, issue or PR, stays parked until a person
 takes the label off. `ask_human` refuses the call while a submodule in the
-worktree holds new commits or changed files, since the checkpoint saves only
-the parent repository.
+worktree holds changed files, or a commit no remote branch of the submodule
+has, since the checkpoint saves only the parent repository.
 
 When the agent calls `ask_human`, the engine refuses its further tool calls
 and stops the CLI if it has not exited 5 seconds later. It commits the

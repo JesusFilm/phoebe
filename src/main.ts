@@ -587,28 +587,45 @@ export function createEngine(options: EngineOptions): Engine {
   const pausingAllowed = !runOnce && !dryRun;
   const maxPauseAgeMs = parseDurationMs(config.maxPauseAge) ?? DEFAULT_MAX_PAUSE_AGE_MS;
   const hubRepoDir = inContainer ? config.paths.repoDir : process.cwd();
-  const pausedUnits = new Map<string, { unit: UnitRef; target: WorkUnitGitHubTarget | null }>();
+  const pausedUnits = new Map<string, { unit: UnitRef; targets: WorkUnitGitHubTarget[] }>();
 
-  function markPaused(unit: UnitRef, target: WorkUnitGitHubTarget | null): void {
-    pausedUnits.set(inFlightKey(unit), { unit, target });
+  function markPaused(state: Pick<PausedUnitState, "unit" | "target" | "linkedTargets">): void {
+    pausedUnits.set(inFlightKey(state.unit), {
+      unit: state.unit,
+      targets: [...(state.target !== null ? [state.target] : []), ...(state.linkedTargets ?? [])],
+    });
   }
 
   function pausedRefsOf(kind: string): string[] {
     const refs = new Set<string>();
     for (const paused of pausedUnits.values()) {
       if (paused.unit.kind === kind) refs.add(paused.unit.id);
-      if (paused.target !== null) refs.add(`${paused.target.objectType}:${paused.target.id}`);
+      for (const target of paused.targets) refs.add(`${target.objectType}:${target.id}`);
     }
     return [...refs];
   }
 
   function targetPaused(target: UnitTarget): boolean {
     for (const paused of pausedUnits.values()) {
-      if (paused.target?.objectType === target.objectType && paused.target.id === target.id) {
+      if (paused.targets.some((t) => t.objectType === target.objectType && t.id === target.id)) {
         return true;
       }
     }
     return false;
+  }
+
+  function openPrsOnBranch(branch: string): WorkUnitGitHubTarget[] {
+    try {
+      return (github.branchPrs([branch]).get(branch) ?? [])
+        .filter((pr) => pr.closedAt === null)
+        .map((pr) => ({ objectType: "pr", id: Number(pr.number) }));
+    } catch (error) {
+      log.warn(
+        `Could not list the open PRs on ${branch} to hold them while its unit waits — ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+      return [];
+    }
   }
 
   function unitPausable(picked: PickedWorkUnit): boolean {
@@ -2404,12 +2421,17 @@ export function createEngine(options: EngineOptions): Engine {
 
   function persistPause(picked: PickedWorkUnit, scope: UnitScope): PausedUnitState | null {
     const pause = scope.pause!;
+    const target = picked.unit.github ?? null;
+    const branch = pause.checkpoint?.branch ?? null;
+    const linkedTargets =
+      target?.objectType === "issue" && branch !== null ? openPrsOnBranch(branch) : [];
     const state: PausedUnitState = {
       v: 1,
       pipeline,
       unit: scope.ref,
       payload: picked.unit,
-      target: picked.unit.github ?? null,
+      target,
+      ...(linkedTargets.length > 0 ? { linkedTargets } : {}),
       baseBranch: pause.baseBranch,
       baseSha: pause.baseSha,
       checkpoint: pause.checkpoint,
@@ -2468,7 +2490,7 @@ export function createEngine(options: EngineOptions): Engine {
         scope.pause = null;
         return false;
       }
-      markPaused(ref, state.target);
+      markPaused(state);
       releasePausedClaim(picked);
       const detail = `asked: ${state.question.question.replace(/\s+/g, " ")}`;
       emitUnitEvent({ unit: ref, event: "paused", detail });
@@ -2710,7 +2732,7 @@ export function createEngine(options: EngineOptions): Engine {
     pausedUnits.clear();
     const live: PausedUnitState[] = [];
     for (const state of states) {
-      markPaused(state.unit, state.target);
+      markPaused(state);
       if (!dryRun && pauseExpired(state, clock.now(), maxPauseAgeMs)) {
         expirePausedUnit(state);
         continue;

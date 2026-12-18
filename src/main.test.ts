@@ -27,7 +27,7 @@ import { createOriginHub, type OriginHub } from "./origin-hub.ts";
 import { claudeSessionProject } from "./providers/session-store.ts";
 import { featureBranch, type IssueGraphNode } from "./feature-branch.ts";
 import { CLOSES_SECTION_START } from "./feature-closes.ts";
-import type { QuarantinedUnit } from "./github-client.ts";
+import type { GitHubClient, QuarantinedUnit } from "./github-client.ts";
 import { stubGitHub, type GitHubStubOverrides } from "./github-stub.ts";
 import {
   buildChecksFailWatermarkMarker,
@@ -6351,6 +6351,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
     originHub?: OriginHub;
     git?: GitRunner;
     siblings?: LoadedCustomKind[];
+    branchPrs?: GitHubClient["branchPrs"];
   }) {
     const dataBase = opts.dataBase ?? tenantRoot();
     const stateDir = derivePaths(minimalUser().repoSlug, dataBase).stateDir;
@@ -6467,6 +6468,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
         postUnitComment: (target, body) => {
           writes.push(`comment ${target.objectType} #${target.id} ${body}`);
         },
+        ...(opts.branchPrs !== undefined ? { branchPrs: opts.branchPrs } : {}),
       },
     });
     return { engine, stateDir, writes, posted, records, spawns, runs, sawPaused, slots };
@@ -6513,6 +6515,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
     ref: string;
     honorsPaused: boolean;
     offering: () => boolean;
+    target?: { objectType: "issue" | "pr"; id: number };
   }) {
     const saw: string[][] = [];
     const ran: unknown[] = [];
@@ -6535,7 +6538,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
             offers === 0 && opts.offering() && !(opts.honorsPaused && ctx.paused?.has(opts.ref));
           if (offered) offers += 1;
           const unit = offered
-            ? { ref: opts.ref, github: { objectType: "issue", id: TICKET } }
+            ? { ref: opts.ref, github: opts.target ?? { objectType: "issue", id: TICKET } }
             : null;
           return { unit, skipped: [], total: unit ? 1 : 0 };
         },
@@ -6774,6 +6777,89 @@ describe("a pausable unit's question for a person (#1139)", () => {
       "the closed unit to be dropped",
     );
     expect(h.spawns).toEqual([]);
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("while an issue waits, no kind starts on the open PR from its branch", async () => {
+    const realGit: GitRunner = (args, gitOpts) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@e", ...args], {
+        encoding: "utf8",
+        stdio: "pipe",
+        ...(gitOpts?.cwd ? { cwd: gitOpts.cwd } : {}),
+      }) as unknown as string;
+    const dataBase = tenantRoot();
+    const paths = derivePaths(minimalUser().repoSlug, dataBase);
+    const origin = join(dataBase, "origin.git");
+    const seed = join(dataBase, "seed");
+    realGit(["init", "--quiet", "--bare", "--initial-branch=main", origin]);
+    realGit(["clone", "--quiet", origin, seed]);
+    writeFileSync(join(seed, "README.md"), "hello\n");
+    realGit(["add", "-A"], { cwd: seed });
+    realGit(["commit", "--quiet", "-m", "base"], { cwd: seed });
+    realGit(["push", "--quiet", "origin", "HEAD:main"], { cwd: seed });
+    mkdirSync(join(dataBase, minimalUser().repoSlug), { recursive: true });
+    realGit(["clone", "--quiet", origin, paths.repoDir]);
+    const config = resolveConfig(minimalUser(), { dataBase });
+    const looked: string[][] = [];
+    let offering = false;
+    const pr = { objectType: "pr", id: 9 } as const;
+    const honoring = siblingKind({
+      name: "checks",
+      ref: "pr:9",
+      honorsPaused: true,
+      offering: () => offering,
+      target: pr,
+    });
+    const ignoring = siblingKind({
+      name: "fixes",
+      ref: "fix:9",
+      honorsPaused: false,
+      offering: () => offering,
+      target: pr,
+    });
+
+    const h = harness({
+      dataBase,
+      workspace: "worktree",
+      git: realGit,
+      originHub: createOriginHub(config, true, realGit),
+      turns: [{ writes: { "notes.txt": "draft\n" }, sessionId: "sess-1", calls: [ASK] }],
+      siblings: [honoring.kind, ignoring.kind],
+      branchPrs: (branches) => {
+        looked.push([...branches]);
+        return new Map([
+          [
+            branches[0]!,
+            [
+              { number: asPrNumber(9), createdAt: "2026-08-02T00:00:00Z", closedAt: null },
+              {
+                number: asPrNumber(8),
+                createdAt: "2026-08-01T00:00:00Z",
+                closedAt: "2026-08-01T12:00:00Z",
+              },
+            ],
+          ],
+        ]);
+      },
+    });
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the paused segment to be recorded");
+
+    expect(looked).toEqual([["phoebe/workspace"]]);
+    expect(readPausedState(h.stateDir, "work", UNIT)!.linkedTargets).toEqual([pr]);
+
+    offering = true;
+    const asked = ignoring.saw.length;
+    h.engine.drain.tick();
+    await waitUntil(() => ignoring.saw.length > asked, "the siblings to be asked again");
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(honoring.saw.at(-1)).toContain("pr:9");
+    expect(honoring.ran).toEqual([]);
+    expect(ignoring.ran).toEqual([]);
 
     h.engine.drain.request();
     await loop;

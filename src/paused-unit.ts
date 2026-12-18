@@ -70,6 +70,12 @@ export type PausedUnitState = {
   /** The unit as its kind selected it, handed back to the kind's `run` on resume. */
   payload: WorkUnitShape;
   target: WorkUnitGitHubTarget | null;
+  /**
+   * The open PRs on the checkpoint's branch when an issue's unit paused. No
+   * unit starts on one of them while this unit waits, since the resume puts
+   * the branch back where the checkpoint left it.
+   */
+  linkedTargets?: WorkUnitGitHubTarget[];
   baseBranch: string;
   /** `origin/<baseBranch>` when the unit paused, for the drift note on resume. */
   baseSha: string | null;
@@ -268,31 +274,57 @@ export function isGitWorktree(git: GitRunner, dir: string): boolean {
   }
 }
 
+function onARemote(git: GitRunner, dir: string, sha: string): boolean {
+  try {
+    const refs = ["for-each-ref", "--count=1", "--contains", sha, "refs/remotes"];
+    return inWorktree(git, dir, refs).trim() !== "";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The submodules in `worktreeDir` that hold work a checkpoint cannot save: a
- * new commit, a changed file or an untracked one. That work lives only in the
- * worktree, which a pause removes.
+ * changed or untracked file, or a commit, checked out or recorded in the
+ * parent's index, that no remote-tracking ref of the submodule contains. That
+ * work lives only in the worktree, which a pause removes.
  */
 export function submoduleWork(git: GitRunner, worktreeDir: string): string[] {
-  const status = inWorktree(git, worktreeDir, [
+  const unsaved = new Set<string>();
+  const records = inWorktree(git, worktreeDir, [
     "status",
     "--porcelain=v2",
     "--ignore-submodules=none",
     "-z",
-  ]);
-  const paths: string[] = [];
-  const records = status.split("\0");
+  ]).split("\0");
   for (let i = 0; i < records.length; i++) {
     const fields = records[i]!.split(" ");
     const kind = fields[0];
     if (kind !== "1" && kind !== "2") continue;
     const sub = fields[2] ?? "";
-    const stagedGitlink = (fields[1] ?? ".")[0] !== ".";
     const path = fields.slice(kind === "1" ? 8 : 9).join(" ");
     if (kind === "2") i++;
-    if (sub.startsWith("S") && (sub !== "S..." || stagedGitlink)) paths.push(path);
+    if (sub.startsWith("S") && (sub[2] === "M" || sub[3] === "U")) unsaved.add(path);
   }
-  return paths;
+  const initialized = new Set<string>();
+  const checkedOut = inWorktree(git, worktreeDir, ["submodule", "status", "--recursive"]);
+  for (const line of checkedOut.split("\n")) {
+    const match = /^[ +U]([0-9a-f]+) (.*?)(?: \(.*\))?$/.exec(line);
+    if (match === null) continue;
+    const [, sha, path] = match;
+    initialized.add(path!);
+    if (!onARemote(git, join(worktreeDir, path!), sha!)) unsaved.add(path!);
+  }
+  const staged = inWorktree(git, worktreeDir, ["ls-files", "--stage", "-z"]).split("\0");
+  for (const entry of staged) {
+    const match = /^160000 ([0-9a-f]+) \d\t(.*)$/s.exec(entry);
+    if (match === null) continue;
+    const [, sha, path] = match;
+    if (initialized.has(path!) && !onARemote(git, join(worktreeDir, path!), sha!)) {
+      unsaved.add(path!);
+    }
+  }
+  return [...unsaved];
 }
 
 /** Why a pause would lose the submodule work at `paths`. */

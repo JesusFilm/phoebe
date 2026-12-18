@@ -185,6 +185,16 @@ describe("the checkpoint ref", () => {
     expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
     git(["commit", "--quiet", "-am", "agent commit in the submodule"], { cwd: sub });
     expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
+    git(["add", "vendor lib"], { cwd: worktree });
+    expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
+    git(["commit", "--quiet", "-m", "point at the agent's submodule commit"], { cwd: worktree });
+    expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
+
+    git(["checkout", "--quiet", "--detach", "origin/main"], { cwd: sub });
+    expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
+    git(["reset", "--quiet", "--hard", "HEAD~1"], { cwd: worktree });
+    expect(submoduleWork(git, worktree)).toEqual([]);
+
     writeFileSync(join(sub, "y.txt"), "untracked\n");
     expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
 
