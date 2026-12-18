@@ -11,6 +11,7 @@ export type Route =
   | { page: "add" }
   | { page: "settings" }
   | { page: "stats" }
+  | { page: "paused" }
   | { page: "setup" }
   | {
       page: "remote";
@@ -49,6 +50,14 @@ export const STATS_ROUTE: Route = { page: "stats" };
 
 export const STATS_HREF = "#/stats";
 
+/**
+ * The Needs input inbox (#1143), behind the button beside the gear: every unit
+ * waiting for an answer, across every deployment this console knows.
+ */
+export const PAUSED_ROUTE: Route = { page: "paused" };
+
+export const PAUSED_HREF = "#/paused";
+
 /** The hash for one remote route, and optionally one of its tabs. */
 export function remoteHref(deploymentId: string, tab?: DeploymentTab): string {
   return `#/r/${encodeURIComponent(deploymentId)}${tab === undefined ? "" : `/${tab}`}`;
@@ -80,6 +89,7 @@ export function parseRoute(hash: string): Route {
   if (segments[0] === "add" && segments[1] === undefined) return ADD_ROUTE;
   if (segments[0] === "settings" && segments[1] === undefined) return SETTINGS_ROUTE;
   if (segments[0] === "stats" && segments[1] === undefined) return STATS_ROUTE;
+  if (segments[0] === "paused" && segments[1] === undefined) return PAUSED_ROUTE;
   if (segments[0] === "r" && segments[1] !== undefined) {
     const tab = segments[2];
     const deploymentId = decodeURIComponent(segments[1]);

@@ -27,6 +27,10 @@ import type {
   HistoryWindow,
   ObserveRequest,
   ObserveResponse,
+  PausedUnitRow,
+  PausedVerbResponse,
+  RemotePassthrough,
+  RemoteResponse,
   InstallDirectoryFacts,
   InstallRepair,
   LocalAlertEvent,
@@ -308,7 +312,12 @@ export function bridge(answers: BridgeAnswers = {}): DesktopBridge {
         Promise.resolve(
           answers.pairResult ?? { outcome: "unreachable", detail: "nothing answered" },
         ),
-      request: () => Promise.resolve({ status: 404, body: { error: "not-found" } }),
+      request: (deploymentId, passthrough) => {
+        answers.remoteRequests?.push({ deploymentId, ...passthrough });
+        return answers.remoteRequest === undefined
+          ? Promise.resolve({ status: 404, body: { error: "not-found" } })
+          : answers.remoteRequest(deploymentId, passthrough);
+      },
       signOut: () => Promise.resolve(),
       forget: () => Promise.resolve(),
       sessions: () => Promise.resolve(answers.sessions ?? []),
@@ -385,6 +394,28 @@ export function bridge(answers: BridgeAnswers = {}): DesktopBridge {
         return answers.observe === undefined
           ? Promise.reject(notAnInstall(dir))
           : Promise.resolve(answers.observe);
+      },
+      paused: (dir) => {
+        const listed = answers.paused?.[dir];
+        return listed === undefined
+          ? Promise.reject(notAnInstall(dir))
+          : Promise.resolve(listed === null ? null : { paused: listed });
+      },
+      answerPaused: (dir, questionId, text) => {
+        answers.pausedAsks?.push({ dir, verb: "answer", questionId, text });
+        return Promise.resolve(
+          answers.pausedAnswer === undefined
+            ? { outcome: "answered", questionId, detail: "answer recorded" }
+            : answers.pausedAnswer(questionId, "answer"),
+        );
+      },
+      cancelPaused: (dir, questionId) => {
+        answers.pausedAsks?.push({ dir, verb: "cancel", questionId });
+        return Promise.resolve(
+          answers.pausedAnswer === undefined
+            ? { outcome: "cancelled", questionId, detail: "paused work dropped" }
+            : answers.pausedAnswer(questionId, "cancel"),
+        );
       },
     },
     harness: {
@@ -494,6 +525,19 @@ export type BridgeAnswers = {
   /** What `installs.observe` answers; null is an engine too old to know the verb. */
   observe?: ObserveResponse | null;
   observeAsks?: { dir: string; request: ObserveRequest }[];
+  /**
+   * What `installs.paused` lists, by install. An install absent is refused;
+   * null is an engine too old to know the verb.
+   */
+  paused?: Record<string, PausedUnitRow[] | null>;
+  /** What answering or cancelling answers; unset, it succeeds. */
+  pausedAnswer?: (questionId: string, verb: "answer" | "cancel") => PausedVerbResponse | null;
+  /** Every answer and cancel the inbox sent to a local install. */
+  pausedAsks?: { dir: string; verb: "answer" | "cancel"; questionId: string; text?: string }[];
+  /** What `remotes.request` answers; unset, every request is a 404. */
+  remoteRequest?: (deploymentId: string, passthrough: RemotePassthrough) => Promise<RemoteResponse>;
+  /** Every request a page sent to a remote. */
+  remoteRequests?: ({ deploymentId: string } & RemotePassthrough)[];
   /** What a harness check answers with; unset, the check is refused. */
   harness?: HarnessReport;
   harnessChecks?: { dir: string; lookUp: boolean }[];
@@ -689,5 +733,31 @@ export function historySummary(
       ...overrides.last24h,
     }),
     last7d: historyWindow(overrides.last7d),
+  };
+}
+
+/** One unit waiting for an answer (#1142), as `phoebe paused --json` lists it. */
+export function pausedRow(overrides: Partial<PausedUnitRow> = {}): PausedUnitRow {
+  return {
+    questionId: "q_1",
+    tenant: "JesusFilm/phoebe",
+    pipeline: "work",
+    kind: "issues",
+    unit: "issue:42",
+    target: {
+      type: "issue",
+      number: 42,
+      title: "Wake every pipeline on an empty body",
+      url: "https://github.com/JesusFilm/phoebe/issues/42",
+    },
+    question: "Should an empty body wake every pipeline?",
+    context: "bootstrap/wake.ts mirrors observe.ts.",
+    choices: ["Wake every pipeline", "Require a tenant"],
+    allowFreeform: true,
+    askedAt: ago(3600),
+    expiresAt: new Date(NOW.getTime() + 6 * 86_400_000).toISOString(),
+    questionIndex: 1,
+    maxQuestionsPerUnit: 3,
+    ...overrides,
   };
 }

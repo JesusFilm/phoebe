@@ -29,6 +29,7 @@ export function routeCrumbs(input: {
   }
   if (route.page === "settings") return ["Settings"];
   if (route.page === "stats") return ["Every deployment"];
+  if (route.page === "paused") return ["Needs input"];
   if (route.page === "setup") return ["Set up this machine"];
   return ["Home"];
 }

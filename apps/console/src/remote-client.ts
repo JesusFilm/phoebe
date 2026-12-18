@@ -8,11 +8,13 @@ import type {
   HistoryPage,
   HistoryQuery,
   ObserveResponse,
+  PausedVerbResponse,
   RemoteResponse,
   SessionRow,
 } from "phoebe-agent/contracts";
 import { historyPath, type HistoryFetch } from "./history.ts";
 import type { ObserveFetch, ObserveRunner } from "./observer.ts";
+import { tooOldToAnswer, type PausedSource } from "./paused.ts";
 import { NEEDS_OPERATE } from "./remote-routes.ts";
 
 /** What `/api/secrets` answered. */
@@ -74,6 +76,13 @@ export type RemoteClient = {
    * deployment from before the route (#937): "too old", not an error.
    */
   observe: ObserveRunner;
+  /**
+   * The units waiting for an answer (#1143), and answering or cancelling one.
+   * A 404 with no outcome in its body is a deployment from before the routes:
+   * "too old", not an error. A 409 or any other outcome the routes answer
+   * with is an answer.
+   */
+  paused: PausedSource;
 };
 
 export function createRemoteClient(bridge: DesktopBridge, deploymentId: string): RemoteClient {
@@ -133,6 +142,31 @@ export function createRemoteClient(bridge: DesktopBridge, deploymentId: string):
         throw error;
       }
     },
+    paused: {
+      async list() {
+        try {
+          const response = await send("GET", REMOTE_ROUTES.paused);
+          const rows = (response.body as { paused?: unknown } | null)?.paused;
+          if (!Array.isArray(rows)) {
+            throw new Error("the deployment answered with something that is not a paused list");
+          }
+          return { kind: "list", rows };
+        } catch (error) {
+          if (error instanceof RemoteRequestError && error.status === 404) {
+            return { kind: "too-old" };
+          }
+          throw error;
+        }
+      },
+      answer: (questionId, text) =>
+        pausedVerb(questionId, () =>
+          send("POST", pausedPath(REMOTE_ROUTES.pausedAnswer, questionId), { text }),
+        ),
+      cancel: (questionId) =>
+        pausedVerb(questionId, () =>
+          send("POST", pausedPath(REMOTE_ROUTES.pausedCancel, questionId), {}),
+        ),
+    },
     async observe(request): Promise<ObserveFetch> {
       try {
         const response = await send("POST", REMOTE_ROUTES.observe, request);
@@ -143,6 +177,37 @@ export function createRemoteClient(bridge: DesktopBridge, deploymentId: string):
       }
     },
   };
+}
+
+async function pausedVerb(
+  questionId: string,
+  ask: () => Promise<RemoteResponse>,
+): Promise<PausedVerbResponse> {
+  try {
+    const response = await ask();
+    if (!isVerbResponse(response.body)) {
+      throw new Error("the deployment answered with something that is not a paused-unit answer");
+    }
+    return response.body;
+  } catch (error) {
+    if (!(error instanceof RemoteRequestError)) throw error;
+    if (isVerbResponse(error.body)) return error.body;
+    if (error.status === 404) return tooOldToAnswer(questionId);
+    throw error;
+  }
+}
+
+function pausedPath(route: string, questionId: string): string {
+  return route.replace(":id", encodeURIComponent(questionId));
+}
+
+function isVerbResponse(body: unknown): body is PausedVerbResponse {
+  return (
+    isObject(body) &&
+    typeof body["outcome"] === "string" &&
+    typeof body["questionId"] === "string" &&
+    typeof body["detail"] === "string"
+  );
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

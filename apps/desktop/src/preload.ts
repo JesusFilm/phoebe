@@ -66,6 +66,10 @@ const bridge: DesktopBridge = {
     alerts: (onAlert) => subscribe<LocalAlertEvent>(BRIDGE_CHANNELS.installsAlert, onAlert),
     history: (dir, query) => call(BRIDGE_CHANNELS.installsHistory, dir, query),
     observe: (dir, request) => call(BRIDGE_CHANNELS.installsObserve, dir, request),
+    paused: (dir) => call(BRIDGE_CHANNELS.installsPaused, dir),
+    answerPaused: (dir, questionId, text) =>
+      call(BRIDGE_CHANNELS.installsAnswerPaused, dir, questionId, text),
+    cancelPaused: (dir, questionId) => call(BRIDGE_CHANNELS.installsCancelPaused, dir, questionId),
   },
   harness: {
     check: (dir, opts) => call(BRIDGE_CHANNELS.harnessCheck, dir, opts),
