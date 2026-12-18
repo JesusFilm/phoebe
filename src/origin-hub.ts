@@ -23,6 +23,7 @@ import {
   type TrailerRewriteOutcome,
 } from "./git-model.ts";
 import { type BranchRef, type Sha } from "./branded.ts";
+import { withGitHubAuth } from "./git-auth.ts";
 import type { PhoebeConfig } from "./config-schema.ts";
 import { leasePipeline, type WorktreeEntry } from "./worktree-lease.ts";
 import type { RepoFiles } from "./pr-title.ts";
@@ -69,6 +70,19 @@ export type OriginHub = {
   }): TrailerRewriteOutcome;
 };
 
+export type OriginHubOptions = {
+  warn?: (line: string) => void;
+  /**
+   * The GitHub token the hub's `fetch`, `push` and `ls-remote` authenticate
+   * with, read on every call (#1140). Defaults to the process's `GH_TOKEN`.
+   */
+  token?: () => string | undefined;
+};
+
+function processGitHubToken(): string | undefined {
+  return process.env["GH_TOKEN"];
+}
+
 /**
  * Build the origin hub for this engine: bind the private clone directory,
  * the worktrees directory, and the git runner so every caller holds one
@@ -80,11 +94,12 @@ export type OriginHub = {
 export function createOriginHub(
   config: PhoebeConfig,
   inContainer: boolean,
-  git: GitRunner = defaultGit,
-  opts: { warn?: (line: string) => void } = {},
+  rawGit: GitRunner = defaultGit,
+  opts: OriginHubOptions = {},
 ): OriginHub {
   const repo = inContainer ? config.paths.repoDir : process.cwd();
   const worktrees = config.paths.worktreesDir;
+  const git = withGitHubAuth(rawGit, opts.token ?? processGitHubToken);
   return {
     fetch() {
       fetchOrigin(repo, git, undefined, opts.warn);
@@ -141,7 +156,7 @@ export function createOriginHub(
       return appendTrailerToCommits(opts, git);
     },
     withOutput(echo) {
-      return createOriginHub(config, inContainer, withOutputPrefix(git, echo), opts);
+      return createOriginHub(config, inContainer, withOutputPrefix(rawGit, echo), opts);
     },
   };
 }
@@ -204,17 +219,20 @@ export function branchHeadOnOrigin(hub: OriginHub, branch: BranchRef): Sha | nul
 }
 
 /**
- * Bootstrap the private clone the engine needs. A no-op once the clone
- * exists. Called from the process entry point before the engine factory,
- * so it never runs on the host (selection and `--dry-run` need no clone).
+ * Bootstrap the private clone the engine needs. Clones once; on every later
+ * start it scrubs any token embedded in the clone's remote URLs (#1140) and
+ * returns the config keys it rewrote. Called from the process entry point
+ * before the engine factory, so it never runs on the host (selection and
+ * `--dry-run` need no clone).
  */
 export function ensureOriginClone(
   config: PhoebeConfig,
   inContainer: boolean,
   git: GitRunner = defaultGit,
-): void {
+  token: () => string | undefined = processGitHubToken,
+): string[] {
   const repo = inContainer ? config.paths.repoDir : process.cwd();
-  ensureClone({ repoUrl: config.repoUrl, repoDir: repo }, git);
+  return ensureClone({ repoUrl: config.repoUrl, repoDir: repo }, withGitHubAuth(git, token));
 }
 
 /**

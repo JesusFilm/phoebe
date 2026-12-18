@@ -333,6 +333,7 @@ export function createObserverKind(
     name: OBSERVER_KIND_NAME,
     oneShotEligible: true,
     promptFile: OBSERVER_PROMPT_FILE,
+    legacyAgentGitHubToken: true,
     workspace: "readonly",
     report: {
       noun: "observer run(s)",

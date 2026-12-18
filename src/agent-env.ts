@@ -3,7 +3,6 @@ import type { PhoebeConfig, ProviderName } from "./config-schema.ts";
 const BASE_ALLOWLIST = [
   "PATH",
   "HOME",
-  "GH_TOKEN",
   "PHOEBE_GH_LOGIN",
   "COREPACK_HOME",
   "GIT_AUTHOR_NAME",
@@ -69,16 +68,36 @@ export function providerKeyNames(
   return [...names];
 }
 
+/** Env names that carry a GitHub credential. */
+export function isGitHubCredentialKey(key: string): boolean {
+  return (
+    key === "GH_TOKEN" ||
+    key === "GITHUB_TOKEN" ||
+    key === "GH_ENTERPRISE_TOKEN" ||
+    key === "GITHUB_ENTERPRISE_TOKEN" ||
+    key.startsWith("GH_APP_")
+  );
+}
+
+/**
+ * The agent child's environment: a fixed allowlist, the active provider's key,
+ * and the kind's declared `agentEnv`. No GitHub credential reaches it (#1140):
+ * the agent reaches GitHub through the engine's unit tools, and the engine
+ * fetches and pushes for it. `gitHubToken` is the legacy escape hatch
+ * (`legacyAgentGitHubToken`) that hands `GH_TOKEN` back for prompts that still
+ * shell out to `gh`.
+ */
 export function buildAgentEnv(opts: {
   parentEnv: Record<string, string | undefined>;
   provider: ProviderName;
   providerEnv: PhoebeConfig["providerEnv"];
   agentEnv?: readonly string[];
+  gitHubToken?: boolean;
 }): Record<string, string> {
-  const { parentEnv, provider, providerEnv, agentEnv = [] } = opts;
+  const { parentEnv, provider, providerEnv, agentEnv = [], gitHubToken = false } = opts;
   const env: Record<string, string> = { CI: "true" };
   for (const key of [...BASE_ALLOWLIST, ...agentEnv]) {
-    if (key.startsWith(OTEL_PREFIX)) continue;
+    if (key.startsWith(OTEL_PREFIX) || isGitHubCredentialKey(key)) continue;
     const value = parentEnv[key];
     if (value !== undefined && value !== "") {
       env[key] = value;
@@ -91,5 +110,7 @@ export function buildAgentEnv(opts: {
     const cliKey = PROVIDER_CLI_KEYS[provider];
     if (cliKey !== undefined) env[cliKey] = value;
   }
+  const token = parentEnv["GH_TOKEN"];
+  if (gitHubToken && token !== undefined && token !== "") env["GH_TOKEN"] = token;
   return env;
 }

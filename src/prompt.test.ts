@@ -224,6 +224,14 @@ describe("shipped default prompts", () => {
     expect(template).toMatch(/run the whole merge order above again/);
   });
 
+  test("the conflict prompt merges refs Phoebe fetched and never fetches itself", () => {
+    const template = readFileSync(join(promptsDir, "conflict-prompt.md"), "utf8");
+    expect(template).toContain("`git merge refs/phoebe/blockers/N`");
+    expect(template).toContain("`git merge origin/{{BASE_BRANCH}}`");
+    expect(template).not.toMatch(/`git fetch origin/);
+    expect(template).not.toContain("FETCH_HEAD");
+  });
+
   test("the research prompt indexes the answer before it closes the ticket", () => {
     const template = readFileSync(join(promptsDir, "research-prompt.md"), "utf8");
     const mapStep = template.indexOf("**Append a pointer to the map");

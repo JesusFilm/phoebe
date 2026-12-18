@@ -186,7 +186,8 @@ the engine's minus the engine's own credentials: no `GH_TOKEN`, no `GH_APP_*`,
 no provider API keys (`src/shell-env.ts`). An install that needs GitHub auth of
 its own — private git dependencies, GitHub Packages — must bring a dedicated
 token. The prompt `` !`…` `` expansions keep `GH_TOKEN` (the shipped templates
-open with `gh` calls) but likewise never see provider keys.
+open with `gh` calls) but likewise never see provider keys. The agent itself
+gets no `GH_TOKEN` ([agent GitHub access](#agent-github-access-legacyagentgithubtoken)).
 
 | Field          | Default           | Meaning                                                                            |
 | -------------- | ----------------- | ---------------------------------------------------------------------------------- |
@@ -259,6 +260,49 @@ workspace, a value in the root `.env` does not reach the tenants: the engine
 child gets only the deployment-wide settings from the supervisor's environment,
 and `clearErrorsOnStart` is not one of them. Set it in each tenant that wants
 it.
+
+## Agent GitHub access (`legacyAgentGitHubToken`)
+
+| Field                    | Default | Meaning                                                                                                                                                       |
+| ------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `legacyAgentGitHubToken` | `false` | Give every agent child `GH_TOKEN`. Turn it on only while a prompt override still runs `gh` or `git push`. `phoebe doctor` warns on every tenant that sets it. |
+
+Agent children get no GitHub credential. `GH_TOKEN` and `GITHUB_TOKEN` stay out
+of the agent's environment, even when a kind's `agentEnv` names them. The agent
+reads and writes GitHub through the unit tools on the engine's `phoebe` MCP
+server, and those tools act only on the unit the agent is working. The agent
+commits in its worktree, and the engine pushes the branch and opens the PR after
+the agent exits.
+
+The hub clone holds no credential either. Its remote URL is the bare
+`https://github.com/<owner>/<repo>.git`, so an agent that reads `.git/config`
+finds no token. The engine authenticates its own `git fetch`, `git push` and
+`git ls-remote` one command at a time. It hands each of those git processes the
+token as an `http.extraheader` through `GIT_CONFIG_*` variables, which keeps the
+token off the command line and out of git's error messages. Nothing is written
+to disk. If a clone from an earlier version has a token in a remote URL, the
+engine rewrites that URL without the token on its next start and logs which
+config keys it changed. The rewrite runs with the origin clone, so a pipeline
+whose scheduled kinds all declare `workspace: "scratch"` skips it and leaves an
+existing tokenised remote in place.
+
+The `` !`…` `` expansions in a prompt template still get `GH_TOKEN`. The engine
+runs them before it starts the agent, and the shipped templates open with
+`gh pr view` or `gh issue view`.
+
+A prompt override written for an earlier version may tell the agent to run
+`gh pr create`, `gh issue comment` or `git push`. Under the default those
+commands fail for lack of a token. Move the override to the unit tools the
+shipped prompt names. Until then, set `legacyAgentGitHubToken: true` in that
+tenant's `phoebe.config.ts`. The setting has no environment variable. A
+prompt-injected agent that holds `GH_TOKEN` can do anything the token can do
+in the repo, so remove the setting once the override is fixed.
+
+A custom kind whose own prompt still runs `gh` can set `legacyAgentGitHubToken:
+true` on its definition instead, which hands `GH_TOKEN` to that kind's agents
+only ([`work-kinds.md`](work-kinds.md#declared-keys-requiredenv-and-agentenv)).
+The `dependencies`, `sentry` and `observer` catalog kinds set it for now,
+because their prompts still read or write GitHub with `gh`.
 
 ## Pipelines
 

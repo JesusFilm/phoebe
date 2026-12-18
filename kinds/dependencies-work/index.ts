@@ -59,6 +59,7 @@ export function createDependenciesKind(options: DependenciesKindOptions): AnyWor
     unitNoun: "dependency ticket",
     verb: "Updating dependencies for",
     unitLabel: options.label,
+    legacyAgentGitHubToken: true,
     listIssues: (ctx) => ctx.github.listLabeledIssues(options.label),
     prBodyTrailer: (issue) => {
       const marker = parseMarker(issue.body);

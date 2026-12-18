@@ -45,6 +45,7 @@ import type { ManualRunInbox } from "./manual-run.ts";
 import type { SpendHoldState } from "./spend-hold.ts";
 import type { WakeListener } from "./wake.ts";
 import { createEngineIpc, processChannel } from "./engine-ipc.ts";
+import { mergeOrderPlan } from "./merge-order.ts";
 import { agentCredential, type AgentCredential } from "./agent-credential.ts";
 import type { ProxyClient } from "./credential-proxy-client.ts";
 import { createFailureStreak, type FailureHold } from "./failure-hold.ts";
@@ -85,6 +86,7 @@ import {
   isInsideContainer,
 } from "./execution-gate.ts";
 import { defaultGit, type GitRunner } from "./git-model.ts";
+import { withGitHubAuth } from "./git-auth.ts";
 import {
   branchHeadOnOrigin,
   breakOwnLeases,
@@ -209,12 +211,13 @@ const MERGED_TITLE_SAMPLE = 20;
 
 type CleanMergeOutcome = "pushed" | "conflicted" | "failed";
 
-function gitInWorktree(
+function runGitInWorktree(
+  git: GitRunner,
   worktreeDir: string,
   args: string[],
   opts?: { stdio?: "inherit" | "ignore" | "pipe"; echo?: (line: string) => void },
 ): string {
-  return defaultGit(["-C", worktreeDir, ...args], {
+  return git(["-C", worktreeDir, ...args], {
     timeout: CHILD_PROCESS_TIMEOUT_MS,
     ...(opts?.stdio ? { stdio: opts.stdio } : {}),
     ...(opts?.echo ? { echo: opts.echo } : {}),
@@ -469,9 +472,19 @@ export function createEngine(options: EngineOptions): Engine {
   const prBase = config.defaultBranch;
 
   const inContainer = options.inContainer ?? isInsideContainer();
+  const gitHubToken = (): string | undefined => env["GH_TOKEN"];
   const hub =
     options.originHub ??
-    createOriginHub(config, inContainer, git, { warn: (line) => log.warn(line) });
+    createOriginHub(config, inContainer, git, {
+      warn: (line) => log.warn(line),
+      token: gitHubToken,
+    });
+  const worktreeGit = withGitHubAuth(defaultGit, gitHubToken);
+  const gitInWorktree = (
+    worktreeDir: string,
+    args: string[],
+    opts?: { stdio?: "inherit" | "ignore" | "pipe"; echo?: (line: string) => void },
+  ): string => runGitInWorktree(worktreeGit, worktreeDir, args, opts);
 
   const titleConvention: () => TitleConvention = cachedTitleConvention({
     head: () => hub.branchHead(asBranchRef(config.defaultBranch)),
@@ -1328,6 +1341,8 @@ export function createEngine(options: EngineOptions): Engine {
       parentEnv: env,
       provider: provider.name,
       providerEnv: config.providerEnv,
+      gitHubToken:
+        config.legacyAgentGitHubToken || opts.picked.definition.legacyAgentGitHubToken === true,
       ...(opts.picked.definition.agentEnv !== undefined
         ? { agentEnv: opts.picked.definition.agentEnv }
         : {}),
@@ -1446,14 +1461,7 @@ export function createEngine(options: EngineOptions): Engine {
     }
 
     try {
-      for (const blockerPrNumber of mergedBlockerPrNumbers) {
-        gitInWorktree(worktreeDir, ["fetch", "origin", `pull/${blockerPrNumber}/head`], {
-          echo: scope.echo,
-        });
-        gitInWorktree(worktreeDir, ["merge", "FETCH_HEAD"], { stdio: "pipe" });
-      }
-      gitInWorktree(worktreeDir, ["fetch", "origin", baseBranch], { echo: scope.echo });
-      gitInWorktree(worktreeDir, ["merge", `origin/${baseBranch}`], { stdio: "pipe" });
+      runMergeOrder(scope, worktreeDir, mergedBlockerPrNumbers, baseBranch);
       scope.hub.pushBranch(worktreeDir, branch);
       releaseWorktree(worktreeDir, scope);
       return "pushed";
@@ -1483,13 +1491,21 @@ export function createEngine(options: EngineOptions): Engine {
     baseBranch: string = config.defaultBranch,
   ): void {
     try {
-      for (const n of mergedBlockerPrNumbers) {
-        gitInWorktree(worktreeDir, ["fetch", "origin", `pull/${n}/head`], { echo: scope.echo });
-        gitInWorktree(worktreeDir, ["merge", "FETCH_HEAD"], { stdio: "pipe" });
-      }
-      gitInWorktree(worktreeDir, ["fetch", "origin", baseBranch], { echo: scope.echo });
-      gitInWorktree(worktreeDir, ["merge", `origin/${baseBranch}`], { stdio: "pipe" });
+      runMergeOrder(scope, worktreeDir, mergedBlockerPrNumbers, baseBranch);
     } catch {}
+  }
+
+  function runMergeOrder(
+    scope: UnitScope,
+    worktreeDir: string,
+    mergedBlockerPrNumbers: readonly PrNumber[],
+    baseBranch: string,
+  ): void {
+    const plan = mergeOrderPlan(mergedBlockerPrNumbers, baseBranch);
+    gitInWorktree(worktreeDir, plan.fetchArgs, { echo: scope.echo });
+    for (const target of plan.mergeTargets) {
+      gitInWorktree(worktreeDir, ["merge", target], { stdio: "pipe" });
+    }
   }
 
   async function runAgentWorkflow(opts: {
@@ -2604,9 +2620,14 @@ export async function runEngine(
     const workspaceModeFor = (kind: string): string =>
       registeredKind(registry, kind).definition.workspace;
     if (requiresOriginClone(workOrder, workspaceModeFor)) {
-      withCloneLock(config.paths.stateDir, () => ensureOriginClone(config, inContainer), {
-        log: (line) => log.say(line),
-      });
+      const scrubbed = withCloneLock(
+        config.paths.stateDir,
+        () => ensureOriginClone(config, inContainer),
+        { log: (line) => log.say(line) },
+      );
+      if (scrubbed.length > 0) {
+        log.say(`Removed an embedded GitHub token from the clone's ${scrubbed.join(", ")}.`);
+      }
     } else {
       log.say("No scheduled kind needs a repo workspace — skipping the origin clone.");
     }

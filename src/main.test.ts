@@ -2533,12 +2533,14 @@ describe("what an agent's own lines carry", () => {
   function agentKind(
     promptFile: string,
     runOpts: Parameters<WorkKindRunCtx["agent"]["run"]>[0] = {},
+    legacyAgentGitHubToken?: boolean,
   ): LoadedCustomKind {
     const definition: AnyWorkKindDefinition = {
       name: "nudge",
       oneShotEligible: true,
       promptFile,
       workspace: "scratch",
+      ...(legacyAgentGitHubToken !== undefined ? { legacyAgentGitHubToken } : {}),
       report: {
         noun: "stale PR(s)",
         describe: (unit: { prNumber: number }) => `stale-PR nudge for PR #${unit.prNumber}`,
@@ -2559,14 +2561,19 @@ describe("what an agent's own lines carry", () => {
 
   async function agentLines(
     pipeline?: string,
-    opts: { spawnAgent?: SpawnAgent; runOpts?: Parameters<typeof agentKind>[1] } = {},
+    opts: {
+      spawnAgent?: SpawnAgent;
+      runOpts?: Parameters<typeof agentKind>[1];
+      kindGitHubToken?: boolean;
+      config?: Partial<PhoebeUserConfig>;
+    } = {},
   ): Promise<string[]> {
     const dataBase = tenantRoot();
     const promptFile = join(dataBase, "nudge-prompt.md");
     writeFileSync(promptFile, "Nudge PR {{DEFAULT_BRANCH}}.");
     const result = await runCycle({
-      config: { workOrder: ["nudge"] },
-      customKinds: [agentKind(promptFile, opts.runOpts)],
+      config: { workOrder: ["nudge"], ...opts.config },
+      customKinds: [agentKind(promptFile, opts.runOpts, opts.kindGitHubToken)],
       dataBase,
       spawnAgent: opts.spawnAgent ?? chattyAgent(),
       ...(pipeline !== undefined ? { pipeline } : {}),
@@ -2613,6 +2620,73 @@ describe("what an agent's own lines carry", () => {
     });
     await agentLines(undefined, { spawnAgent, runOpts: { signal: AbortSignal.abort() } });
     expect(killed).toEqual(["SIGTERM"]);
+  });
+
+  async function agentChildEnv(
+    opts: { kindGitHubToken?: boolean; config?: Partial<PhoebeUserConfig> } = {},
+  ): Promise<Record<string, string>> {
+    const envs: Record<string, string>[] = [];
+    const chatty = chattyAgent();
+    const spawnAgent: SpawnAgent = (file, args, spawnOpts) => {
+      envs.push(spawnOpts.env);
+      return chatty(file, args, spawnOpts);
+    };
+    await agentLines(undefined, { spawnAgent, ...opts });
+    expect(envs).toHaveLength(1);
+    return envs[0] ?? {};
+  }
+
+  test("the agent child gets no GH_TOKEN by default (#1140)", async () => {
+    expect(await agentChildEnv()).not.toHaveProperty("GH_TOKEN");
+  });
+
+  test("legacyAgentGitHubToken in the config hands the agent GH_TOKEN (#1140)", async () => {
+    const env = await agentChildEnv({ config: { legacyAgentGitHubToken: true } });
+    expect(env["GH_TOKEN"]).toBe("t");
+  });
+
+  test("a prompt's ! expansion still sees GH_TOKEN while the agent does not (#1140)", async () => {
+    const dataBase = tenantRoot();
+    const promptFile = join(dataBase, "nudge-prompt.md");
+    writeFileSync(promptFile, 'Token seen: !`printf "%s" "${GH_TOKEN:-none}"`.');
+    const seen: { env: Record<string, string>; input: string }[] = [];
+    const chatty = chattyAgent();
+    const spawnAgent: SpawnAgent = (file, args, spawnOpts) => {
+      const child = chatty(file, args, spawnOpts);
+      const record = { env: spawnOpts.env, input: args.join(" ") };
+      seen.push(record);
+      return {
+        ...child,
+        stdin: {
+          write: (chunk: string) => {
+            record.input += String(chunk);
+          },
+          end: () => {},
+        },
+      };
+    };
+    await runCycle({
+      config: { workOrder: ["nudge"] },
+      customKinds: [agentKind(promptFile)],
+      dataBase,
+      spawnAgent,
+      github: {
+        ...prWorld([{ number: 44, issueNumber: 4 }]),
+        resolveLogin: () => PHOEBE_LOGIN,
+        newestUnitMarkerAuthor: () => PHOEBE_LOGIN,
+      },
+      env: { GH_TOKEN: "minted-token", PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
+      inContainer: true,
+      run: { runOnce: true, dryRun: false },
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.input).toContain("Token seen: minted-token.");
+    expect(seen[0]?.env).not.toHaveProperty("GH_TOKEN");
+  });
+
+  test("a kind that declares legacyAgentGitHubToken hands its agent GH_TOKEN (#1140)", async () => {
+    expect((await agentChildEnv({ kindGitHubToken: true }))["GH_TOKEN"]).toBe("t");
+    expect(await agentChildEnv({ kindGitHubToken: false })).not.toHaveProperty("GH_TOKEN");
   });
 });
 

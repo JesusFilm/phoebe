@@ -60,8 +60,8 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function hub() {
-  const config = resolveConfig(
+function hubConfig() {
+  return resolveConfig(
     {
       repoSlug: "acme/widget",
       repoUrl: "https://github.com/acme/widget.git",
@@ -72,7 +72,10 @@ function hub() {
     },
     { dataBase: root },
   );
-  return createOriginHub(config, true, testGit);
+}
+
+function hub() {
+  return createOriginHub(hubConfig(), true, testGit);
 }
 
 describe("commitsBehind", () => {
@@ -210,5 +213,40 @@ describe("filesAt", () => {
     const files = hub().filesAt("origin/gone");
     expect(() => files.list("")).toThrow();
     expect(() => files.read("commitlint.config.js")).toThrow();
+  });
+});
+
+describe("per-command GitHub auth (#1140)", () => {
+  function recordingHub(token: () => string | undefined) {
+    const calls: Array<{ args: string[]; header: boolean }> = [];
+    const runner: GitRunner = (args, opts) => {
+      calls.push({
+        args,
+        header: Object.values(opts?.env ?? {}).includes("http.https://github.com/.extraheader"),
+      });
+      return "";
+    };
+    return { calls, hub: createOriginHub(hubConfig(), true, runner, { token }) };
+  }
+
+  test("fetch and push carry the token, a local command does not", () => {
+    const { calls, hub: h } = recordingHub(() => "ghs_fakeTokenForTests");
+    h.fetch();
+    h.pushBranch("/w", FEATURE);
+    h.pushBranchWithLease("/w", FEATURE);
+    h.listWorktrees();
+    expect(calls.map((call) => [call.args[0], call.header])).toEqual([
+      ["fetch", true],
+      ["push", true],
+      ["push", true],
+      ["worktree", false],
+    ]);
+    expect(JSON.stringify(calls.map((call) => call.args))).not.toContain("ghs_fakeTokenForTests");
+  });
+
+  test("a unit's output view keeps the auth", () => {
+    const { calls, hub: h } = recordingHub(() => "ghs_fakeTokenForTests");
+    h.withOutput(() => {}).fetch();
+    expect(calls.map((call) => call.header)).toEqual([true]);
   });
 });
