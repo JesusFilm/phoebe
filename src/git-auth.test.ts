@@ -191,6 +191,24 @@ describe("against real git", () => {
     expect(scrubRemoteCredentials(repo, defaultGit)).toEqual([]);
   });
 
+  test("scrubRemoteCredentials throws when it cannot read the clone's config", () => {
+    const repo = join(root, "corrupt");
+    execFileSync("git", ["init", "-q", repo]);
+    git(repo, "remote", "add", "origin", TOKENISED_URL);
+    writeFileSync(join(repo, ".git", "config"), '[remote "origin"\n\turl = broken\n');
+
+    expect(() => scrubRemoteCredentials(repo, defaultGit)).toThrow(
+      /Could not list the remote URLs/,
+    );
+  });
+
+  test("scrubRemoteCredentials throws when the listing fails without an exit status", () => {
+    const runner: GitRunner = () => {
+      throw new Error("spawn git ENOENT");
+    };
+    expect(() => scrubRemoteCredentials(root, runner)).toThrow(/spawn git ENOENT/);
+  });
+
   test("scrubRemoteCredentials replaces a stored value with trailing whitespace", () => {
     const repo = join(root, "spaced");
     execFileSync("git", ["init", "-q", repo]);
