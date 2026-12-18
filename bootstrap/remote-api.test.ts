@@ -835,7 +835,7 @@ describe("the console and the fleet over the API (map #690)", () => {
   }
 
   async function openLogs(h: Harness, token: string, extraDeps: Record<string, unknown> = {}) {
-    void extraDeps;
+    extraDeps;
     const controller = new AbortController();
     const response = await fetch(`${h.url}/api/logs`, {
       headers: auth(token),

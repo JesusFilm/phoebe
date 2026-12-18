@@ -7,6 +7,7 @@ import type {
   AgentRun,
   AgentRunRequest,
   AgentRunResult,
+  CredentialProxyWiring,
   Provider,
   ProviderCapabilities,
   SpawnAgent,
@@ -23,7 +24,10 @@ export type AgentCommand = {
   readonly stdin?: string;
 };
 
-export type CliCommandRequest = Pick<AgentRunRequest, "prompt" | "model" | "effort" | "cwd">;
+export type CliCommandRequest = Pick<AgentRunRequest, "prompt" | "model" | "effort" | "cwd"> & {
+  /** CLI arguments that point the run at the credential proxy, when it goes through one. */
+  readonly proxyArgs?: readonly string[];
+};
 
 /** How one agent CLI is invoked and how its JSONL stdout reads. */
 export type CliDriver = {
@@ -37,15 +41,29 @@ export type CliDriver = {
 const defaultSpawn: SpawnAgent = (file, args, opts) =>
   nodeSpawn(file, args, { ...opts, stdio: ["pipe", "pipe", "pipe"] });
 
-function commandRequest(name: ProviderName, request: AgentRunRequest): CliCommandRequest {
+type Launch = { command: CliCommandRequest; env: Record<string, string> };
+
+function launchOf(
+  name: ProviderName,
+  request: AgentRunRequest,
+  proxy: CredentialProxyWiring | undefined,
+): Launch {
   if (request.mcpServers?.length) {
     throw new Error(`The "${name}" CLI runner does not inject MCP servers yet.`);
   }
-  return {
+  const command: CliCommandRequest = {
     prompt: request.prompt,
     model: request.model,
     cwd: request.cwd,
     ...(request.effort !== undefined ? { effort: request.effort } : {}),
+  };
+  if (request.credentialProxy === undefined || proxy === undefined) {
+    return { command, env: request.env };
+  }
+  const proxied = proxy.launch(request.credentialProxy);
+  return {
+    command: { ...command, proxyArgs: proxied.args },
+    env: { ...request.env, ...proxied.env },
   };
 }
 
@@ -55,29 +73,41 @@ export function cliProvider(opts: {
   capabilities: ProviderCapabilities;
   driver: CliDriver;
   meterUsage: () => UsageMeter;
+  credentialProxy?: CredentialProxyWiring;
 }): Provider {
-  const { name, capabilities, driver, meterUsage } = opts;
+  const { name, capabilities, driver, meterUsage, credentialProxy } = opts;
   const resume = driver.buildResumeCommand;
   if (capabilities.sessionResume !== (resume !== undefined)) {
     throw new Error(
       `Provider "${name}" declares sessionResume: ${capabilities.sessionResume} but its CLI driver ${resume ? "can" : "cannot"} build a resume command.`,
     );
   }
+  if (capabilities.credentialProxy !== (credentialProxy !== undefined)) {
+    throw new Error(
+      `Provider "${name}" declares credentialProxy: ${capabilities.credentialProxy} but ${credentialProxy ? "has" : "has no"} credential proxy wiring.`,
+    );
+  }
   return {
     name,
     capabilities,
     meterUsage,
-    startRun: (request) =>
-      runCliCommand(name, driver.buildCommand(commandRequest(name, request)), request, driver),
+    ...(credentialProxy !== undefined ? { credentialProxy } : {}),
+    startRun: (request) => {
+      const { command, env } = launchOf(name, request, credentialProxy);
+      return runCliCommand(name, driver.buildCommand(command), request, env, driver);
+    },
     ...(resume !== undefined
       ? {
-          resumeRun: (request: AgentResumeRequest) =>
-            runCliCommand(
+          resumeRun: (request: AgentResumeRequest) => {
+            const { command, env } = launchOf(name, request, credentialProxy);
+            return runCliCommand(
               name,
-              resume({ ...commandRequest(name, request), sessionId: request.sessionId }),
+              resume({ ...command, sessionId: request.sessionId }),
               request,
+              env,
               driver,
-            ),
+            );
+          },
         }
       : {}),
   };
@@ -87,6 +117,7 @@ function runCliCommand(
   name: ProviderName,
   command: AgentCommand,
   request: AgentRunRequest,
+  env: Record<string, string>,
   driver: CliDriver,
 ): AgentRun {
   const [file, ...args] = command.argv;
@@ -105,7 +136,7 @@ function runCliCommand(
 
     let child: AgentChild;
     try {
-      child = spawn(file, args, { cwd: request.cwd, env: request.env });
+      child = spawn(file, args, { cwd: request.cwd, env });
     } catch (error) {
       release();
       reject(error);

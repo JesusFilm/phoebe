@@ -1,5 +1,6 @@
 import type { ProviderName } from "../config-schema.ts";
 import type { AgentRunUsage } from "../contracts/unit-record.ts";
+import type { ProxyAuthHeader, ProxyRoute } from "../credential-proxy-client.ts";
 
 /**
  * What a provider can do, declared up front so the engine gates features on
@@ -37,6 +38,46 @@ export type McpServer =
       readonly args?: readonly string[];
       readonly env?: Readonly<Record<string, string>>;
     };
+
+/** What a proxied run gets in place of its real credential (#1137). */
+export type CredentialProxyLaunch = {
+  /** `http://127.0.0.1:<port>`, without a route prefix. */
+  readonly baseUrl: string;
+  /** The per-run token the CLI presents as its key. */
+  readonly token: string;
+  /** The env var the CLI reads its key from, which the token goes in. */
+  readonly keyVar: string;
+};
+
+/** A credential a run would hold, and how the proxy should carry it upstream. */
+export type ProxiedCredential = {
+  readonly route: ProxyRoute;
+  readonly header: ProxyAuthHeader;
+  /** The env var the CLI reads the credential from. */
+  readonly keyVar: string;
+  readonly credential: string;
+  readonly upstream: string;
+};
+
+/** How a provider's CLI reaches its model API through the credential proxy. */
+export type CredentialProxyWiring = {
+  /** Whether a credential held under this env var can go through the proxy. */
+  proxies(key: string): boolean;
+  /**
+   * The credential the run would hold under `key`, read from `env`, or null
+   * when it holds none the proxy can carry: a login file, or a var the proxy
+   * does not know how to present.
+   */
+  credential(
+    key: string,
+    env: Readonly<Record<string, string | undefined>>,
+  ): ProxiedCredential | null;
+  /** The env vars and CLI arguments that point the run at the proxy. */
+  launch(grant: CredentialProxyLaunch): {
+    env: Readonly<Record<string, string>>;
+    args: readonly string[];
+  };
+};
 
 /** Events a provider reports while a run is in flight. */
 export type AgentEvent =
@@ -77,6 +118,12 @@ export type AgentRunRequest = {
   readonly env: Record<string, string>;
   /** Per-run MCP servers, wired in the way `capabilities.mcpInjection` names. */
   readonly mcpServers?: readonly McpServer[];
+  /**
+   * Route the run's model calls through the credential proxy. Read only by
+   * providers whose `capabilities.credentialProxy` is set; `env` must not
+   * hold the real credential.
+   */
+  readonly credentialProxy?: CredentialProxyLaunch;
   /** Aborting it stops the run the way {@link AgentRun.stop} does. */
   readonly signal?: AbortSignal;
   readonly spawn?: SpawnAgent;
@@ -120,6 +167,8 @@ export type Provider = {
   startRun(request: AgentRunRequest): AgentRun;
   /** Present exactly when `capabilities.sessionResume` is set. */
   resumeRun?(request: AgentResumeRequest): AgentRun;
+  /** Present exactly when `capabilities.credentialProxy` is set. */
+  readonly credentialProxy?: CredentialProxyWiring;
   /** A fresh meter for one run. */
   meterUsage(): UsageMeter;
 };

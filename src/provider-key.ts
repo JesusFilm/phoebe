@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { providerKeySource } from "./agent-env.ts";
 import type { PhoebeConfig, ProviderName } from "./config-schema.ts";
 import { selectProviderForKind } from "./provider-selection.ts";
+import { PROVIDERS } from "./providers/providers.ts";
 
 /**
  * The login file each provider CLI reads when it holds no key, relative to
@@ -12,6 +13,7 @@ import { selectProviderForKind } from "./provider-selection.ts";
  */
 export const PROVIDER_LOGIN_FILES: Partial<Record<ProviderName, string>> = {
   claude: join(".claude", ".credentials.json"),
+  codex: join(".codex", "auth.json"),
 };
 
 /**
@@ -136,6 +138,28 @@ function keyState(
   const found = loginFile(provider);
   if (found === null) return "unverifiable";
   return found ? "login-file" : "missing";
+}
+
+/**
+ * How far a provider's credential is kept from its agent (#1137):
+ * - `proxied`: the key stays in the bootstrapper and the agent holds a per-run
+ *   token for the loopback credential proxy.
+ * - `direct-file-login`: the agent signs in from a login file in its `HOME`,
+ *   which refreshes against hosts the proxy cannot sit in front of.
+ * - `direct-env`: the agent holds the key in its environment, because its
+ *   provider cannot use the proxy or the key is under a var the proxy does not
+ *   know how to present.
+ */
+export type CredentialPosture = "proxied" | "direct-file-login" | "direct-env";
+
+/** The posture a provider's runs take under a supervising bootstrapper, or null when it cannot sign in. */
+export function credentialPosture(use: ProviderKeyUse): CredentialPosture | null {
+  if (use.state === "missing") return null;
+  if (use.state !== "set") return "direct-file-login";
+  const { capabilities, credentialProxy } = PROVIDERS[use.provider];
+  return capabilities.credentialProxy && credentialProxy?.proxies(use.key) === true
+    ? "proxied"
+    : "direct-env";
 }
 
 /** One line naming a provider whose key is missing, shared by boot and doctor. */

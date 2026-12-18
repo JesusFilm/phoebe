@@ -41,6 +41,8 @@ import {
 import { lsRemoteBranchSha, materializeGithubEngine } from "./github-engine.ts";
 import { buildEngineChildEnv, envReconcileDigest, parseDotenv } from "./engine-child-env.ts";
 import { attachCredentialHandler, type CredentialCache } from "./credential-ipc.ts";
+import { createCredentialProxy, type CredentialProxy } from "./credential-proxy.ts";
+import { attachCredentialProxy } from "./credential-proxy-ipc.ts";
 import {
   fetchAppBotIdentity,
   mintInstallationToken,
@@ -840,6 +842,7 @@ function runFleet(opts: {
   waker: WakeRouter;
   telemetry: TelemetryForwarder | null;
   spendHolds: SpendHoldRelay;
+  credentialProxy: CredentialProxy;
   output: OutputTap;
   redactor: Redactor;
 }): Promise<EngineExit> {
@@ -898,6 +901,12 @@ function runFleet(opts: {
     opts.spendHolds.attach(pipeline, child);
     deployment.noteSpawn(pipeline);
     doctor.noteFleetUp();
+    attachCredentialProxy({
+      owner: pipeline.id,
+      child,
+      proxy: opts.credentialProxy,
+      log: (message) => console.warn(message),
+    });
     attachCredentialHandler({
       tenantId: pipeline.id,
       child,
@@ -1555,6 +1564,19 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
     refresh: () => deployment.refreshHistory(),
     log: (message) => console.log(message),
   });
+  const credentialProxy = createCredentialProxy({
+    held: (pipelineId) => spendHolds.holding(pipelineId),
+    log: (message) => console.warn(message),
+  });
+  try {
+    const port = await credentialProxy.listen();
+    console.log(`[phoebe] boot: credential proxy listening on 127.0.0.1:${port}.`);
+  } catch (error) {
+    console.warn(
+      `[phoebe] boot: the credential proxy could not listen — ${describe(error)}. ` +
+        `Agent runs hold their provider key in their env until the next boot.`,
+    );
+  }
   const deployment = createDeploymentState({
     identity: remote.identity,
     dataBase,
@@ -1706,6 +1728,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
         waker,
         telemetry,
         spendHolds,
+        credentialProxy,
         output,
         redactor,
         heldTenants: () => held,
@@ -1726,6 +1749,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
       stop.dispose();
       clearInterval(historyTick);
       spendHolds.stop();
+      await credentialProxy.close();
       doctor.stop();
       observeDrop.stop();
       wakeDrop.stop();
@@ -1825,6 +1849,12 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
     spendHolds.attach(pipeline, child);
     deployment.noteSpawn(pipeline);
     doctor.noteFleetUp();
+    attachCredentialProxy({
+      owner: pipeline.id,
+      child,
+      proxy: credentialProxy,
+      log: (message) => console.warn(message),
+    });
     attachCredentialHandler({
       tenantId: pipeline.id,
       child,
@@ -1898,6 +1928,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
     stop.dispose();
     clearInterval(historyTick);
     spendHolds.stop();
+    await credentialProxy.close();
     doctor.stop();
     observeDrop.stop();
     wakeDrop.stop();

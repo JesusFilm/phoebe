@@ -37,7 +37,7 @@ type MutuallyExhaustive = Listed extends HostVerb
     : never
   : never;
 const _verbsMatchTheContract: MutuallyExhaustive = true;
-void _verbsMatchTheContract;
+_verbsMatchTheContract;
 
 type Yields<F, V extends HostVerb> = Awaited<F> extends OutcomeOf<V> ? true : never;
 const _outcomes: [
@@ -51,7 +51,7 @@ const _outcomes: [
   Yields<ReturnType<typeof runPair>, "pair">,
   Yields<ReturnType<typeof runSessions>, "sessions">,
 ] = [true, true, true, true, true, true, true, true, true];
-void _outcomes;
+_outcomes;
 
 const FORBIDDEN = /\bprocess\.(argv|stdout|stderr|exit|exitCode)\b/;
 

@@ -165,7 +165,7 @@ describe("m006 verify", () => {
       dir: "/dir",
       data: { content: "", blocks: names },
       loadConfig: () => {
-        void migrated;
+        migrated;
         return Promise.resolve({
           repoSlug: "owner/repo",
           repoUrl: "https://github.com/owner/repo.git",

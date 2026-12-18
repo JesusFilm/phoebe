@@ -101,9 +101,12 @@ token is already in your environment.
 5. **Rebuild and restart** the container so the new image and env-file take
    effect.
 
-That's it. When the engine next spawns Claude, `buildAgentEnv` forwards
-`CLAUDE_CODE_OAUTH_TOKEN` (and not `ANTHROPIC_API_KEY`) to the CLI, which runs
-under your subscription.
+That's it. When the engine next spawns Claude under the bootstrapper, the CLI
+runs under your subscription without holding the token. The bootstrapper keeps
+it, and the CLI gets a per-run token in `CLAUDE_CODE_OAUTH_TOKEN` that only
+works on the bootstrapper's loopback credential proxy
+([`trust.md`](trust.md#credential-proxy)). An engine with no bootstrapper
+behind it hands the CLI the real token, as `buildAgentEnv` always has.
 
 ---
 
@@ -162,6 +165,13 @@ the file there before the engine starts.
 ---
 
 ## Security notes
+
+- **Prefer Approach A.** The credential proxy covers a `setup-token` token but
+  not an on-disk login. Claude Code refreshes `.credentials.json` against
+  `platform.claude.com` directly, so the file has to stay in the agent's
+  `HOME`, where a prompt-injected agent can read it. `phoebe doctor` reports
+  an Approach B tenant as `direct-file-login` in its `credential-isolation`
+  check.
 
 - **Per-tenant isolation still applies.** `CLAUDE_CODE_OAUTH_TOKEN` is scrubbed
   and forwarded by the same allowlist as any provider key

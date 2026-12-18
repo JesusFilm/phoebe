@@ -107,6 +107,17 @@ describe("the spend hold relay", () => {
     expect(free.sent).toEqual([]);
   });
 
+  test("answers which pipelines a hold covers, for the credential proxy", () => {
+    const h = harness();
+
+    h.relay.update(new Map([[work.id, holdUntil(NOW + HOUR)]]));
+    expect(h.relay.holding(work.id)).toBe(true);
+    expect(h.relay.holding(triage.id)).toBe(false);
+
+    h.relay.update(new Map());
+    expect(h.relay.holding(work.id)).toBe(false);
+  });
+
   test("a hold that moved is sent again", () => {
     const h = harness();
     const child = new FakeChild();

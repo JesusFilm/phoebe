@@ -29,6 +29,8 @@ import type { ManualRunInbox } from "./manual-run.ts";
 import type { SpendHoldState } from "./spend-hold.ts";
 import type { WakeListener } from "./wake.ts";
 import { createEngineIpc, processChannel } from "./engine-ipc.ts";
+import { agentCredential } from "./agent-credential.ts";
+import type { ProxyClient } from "./credential-proxy-client.ts";
 import { createFailureStreak, type FailureHold } from "./failure-hold.ts";
 import { describeSpendHold } from "./spend.ts";
 import {
@@ -323,6 +325,12 @@ export type EngineOptions = {
   /** The bootstrapper's credential lease (#211/#205), or null when unbrokered. */
   credentialClient: CredentialClient | null;
   /**
+   * The bootstrapper's loopback credential proxy (#1137), or null when nothing
+   * is supervising this engine. A run whose provider can use it holds a
+   * per-run token instead of its real key.
+   */
+  proxyClient?: ProxyClient | null;
+  /**
    * The deployment report's rail (#532), or null when nothing is supervising
    * this engine. The loop tells it about each completed pass; the unit-event
    * chokepoint tells it about each `status.json` write.
@@ -393,6 +401,7 @@ export function createEngine(options: EngineOptions): Engine {
   const reportClient = options.reportClient ?? null;
   const manualRuns = options.manualRuns ?? null;
   const spendHold = options.spendHold ?? null;
+  const proxyClient = options.proxyClient ?? null;
   const wakes = options.wakes ?? null;
   const { runOnce, dryRun, pollIntervalMs } = options.run;
   const concurrency = runOnce ? 1 : Math.max(1, Math.floor(options.run.concurrency ?? 1));
@@ -1203,6 +1212,17 @@ export function createEngine(options: EngineOptions): Engine {
         ? { agentEnv: opts.picked.definition.agentEnv }
         : {}),
     });
+    const unit = `${opts.scope.ref.kind} ${opts.scope.ref.id}`;
+    const credential = await agentCredential({
+      provider,
+      key: config.providerEnv[provider.name],
+      env,
+      agentEnv,
+      providerKeys: providerKeyNames(config.providerEnv),
+      client: proxyClient,
+      unit,
+      log: (line) => log.say(line),
+    });
     const meter = provider.meterUsage();
     const track: AgentRunTrack = {
       startedAt: clock.now(),
@@ -1221,17 +1241,21 @@ export function createEngine(options: EngineOptions): Engine {
         effort,
         prompt,
         cwd: opts.worktreeDir,
-        env: agentEnv,
+        env: credential.env,
+        ...(credential.credentialProxy !== undefined
+          ? { credentialProxy: credential.credentialProxy }
+          : {}),
         signal: opts.signal,
         deployment,
         tenant: config.repoSlug,
         pipeline,
-        unit: `${opts.scope.ref.kind} ${opts.scope.ref.id}`,
+        unit,
         meter,
         ...(options.spawnAgent !== undefined ? { spawn: options.spawnAgent } : {}),
       }));
       track.exitCode = exitCode;
     } finally {
+      credential.release();
       track.endedAt = clock.now();
     }
     opts.scope.head = readTreeHead(opts.worktreeDir);
@@ -2389,7 +2413,8 @@ export async function runEngine(
     schedules: (kind) => workOrder.includes(kind),
     log: (line) => log.say(line),
   });
-  const { slotClient, credentialClient, reportClient, manualRuns, spendHold, wakes } = ipc;
+  const { slotClient, credentialClient, proxyClient, reportClient, manualRuns, spendHold, wakes } =
+    ipc;
 
   const snapshotWriter: SnapshotWriterDeps = {
     deployment,
@@ -2423,6 +2448,7 @@ export async function runEngine(
       drain,
       slotClient,
       credentialClient,
+      proxyClient,
       reportClient,
       manualRuns,
       spendHold,

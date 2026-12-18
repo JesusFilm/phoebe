@@ -4,6 +4,7 @@ import type {
   AgentEvent,
   AgentRunRequest,
   AgentRunResult,
+  CredentialProxyLaunch,
   McpServer,
   Provider,
   SpawnAgent,
@@ -26,6 +27,8 @@ export type RunAgentOptions = {
   unit?: string;
   meter?: UsageMeter;
   mcpServers?: readonly McpServer[];
+  /** Route the run's model calls through the credential proxy (#1137). */
+  credentialProxy?: CredentialProxyLaunch;
   /** Continue this session instead of starting a fresh one. */
   resumeSessionId?: string;
   onEvent?: (event: AgentEvent) => void;
@@ -48,6 +51,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentRunResult> {
   const out = `${head}[${provider.name}]`;
   const err = `${head}[${provider.name}:stderr]`;
 
+  if (opts.credentialProxy !== undefined && !capabilities.credentialProxy) {
+    throw new Error(
+      `Provider "${provider.name}" cannot reach its model through the credential proxy.`,
+    );
+  }
+
   if (opts.mcpServers?.length && capabilities.mcpInjection === "none") {
     throw new Error(`Provider "${provider.name}" cannot take MCP servers.`);
   }
@@ -66,6 +75,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentRunResult> {
     env: opts.env,
     ...(capabilities.effortFlag && opts.effort !== undefined ? { effort: opts.effort } : {}),
     ...(opts.mcpServers !== undefined ? { mcpServers: opts.mcpServers } : {}),
+    ...(opts.credentialProxy !== undefined ? { credentialProxy: opts.credentialProxy } : {}),
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     ...(opts.spawn !== undefined ? { spawn: opts.spawn } : {}),
     ...(opts.meter !== undefined ? { meter: opts.meter } : {}),
