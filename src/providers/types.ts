@@ -79,9 +79,13 @@ export type CredentialProxyWiring = {
   };
 };
 
-/** Events a provider reports while a run is in flight. */
+/**
+ * Events a provider reports while a run is in flight. `mcp_status` lists the
+ * MCP servers the agent reports at startup and whether each connected.
+ */
 export type AgentEvent =
   | { type: "session"; sessionId: string }
+  | { type: "mcp_status"; servers: ReadonlyArray<{ name: string; status: string }> }
   | { type: "text"; text: string }
   | { type: "result"; result: string }
   | { type: "tool_call"; name: string; args: string };

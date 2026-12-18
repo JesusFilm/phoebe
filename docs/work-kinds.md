@@ -1442,6 +1442,7 @@ export default {
   unitLabel: "my-queue",        // with unitKey "issue" only: the queue label its tickets wear
   requiredEnv: ["SLACK_BOT_TOKEN"],  // env keys this kind's code reads
   agentEnv: ["SLACK_BOT_TOKEN"],     // the subset its agent children may see
+  mcpTools: [/* … */],          // unit tools its agent runs get (see Unit tools below)
   model: "…", effort: "…",      // optional agent defaults (see tuning below)
   report: {
     noun: "…(s)",               // idle-report noun
@@ -1632,7 +1633,8 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   than required.
 - `ctx.agent` — the sanctioned agent machinery: `run` (the low-level spawn:
   provider ladder, prompt render, and env allowlist are engine-fixed; you supply
-  `promptArgs` and optionally a `promptFile` override), the two skeletons the
+  `promptArgs` and optionally a `promptFile` override, and may pass `mcpTools`
+  for that one call), the two skeletons the
   built-ins share — `prWorkflow` (the PR-fix shape) and `issueWorkflow` (the
   issue-producer shape; a prompt-only producer is a kind whose `run` is one
   call to it) — and `cleanMerge` (the no-agent catch-up merge). Both merge
@@ -1817,16 +1819,91 @@ declaration move them would let one kind take the token away from a sibling
 pipeline. Naming one is a validation error, as is an `agentEnv` key your
 `requiredEnv` does not list.
 
+### Unit tools: `mcpTools`
+
+Each pipeline process hosts one MCP server on `127.0.0.1`, and every agent run
+talks to it with a bearer token of its own. The server binds each token to one run's
+unit: the repository, the issue or PR number, the kind and the pipeline. A tool never
+takes those as arguments, so an agent cannot point one at another ticket. When the run
+exits, its token stops working. See
+[ADR 0008](adr/0008-unit-tools-are-served-over-loopback-http-from-the-engine.md).
+
+Every run gets the shared tools its target allows:
+
+| Tool            | Target      | What it does                                                                                              |
+| --------------- | ----------- | --------------------------------------------------------------------------------------------------------- |
+| `get_unit`      | any         | Repository, pipeline, kind and ref, plus the issue or PR's title, state, labels and body                  |
+| `get_thread`    | issue or PR | The comments, oldest first                                                                                |
+| `list_checks`   | PR          | Check runs on the PR's head commit                                                                        |
+| `get_check_log` | PR          | One check run's log, by an id `list_checks` gave                                                          |
+| `mark_blocked`  | issue       | Posts the reason with the blocked marker. The engine labels the ticket `phoebe:blocked` once the run ends |
+
+A kind adds its own unit tools with `mcpTools`, on the definition for every run or on
+`ctx.agent.run({ mcpTools })` for one call. A tool is plain JSON Schema and a handler,
+with no validation library to import:
+
+```ts
+mcpTools: [
+  {
+    name: "post_digest",
+    description: "Post the digest to the team channel.",
+    inputSchema: {
+      type: "object",
+      properties: { text: { type: "string" } },
+      required: ["text"],
+      additionalProperties: false,
+    },
+    timeoutMs: 30_000,
+    async handler(args, ctx) {
+      await postToSlack(ctx.env.SLACK_BOT_TOKEN, String(args.text), ctx.signal);
+      return "posted";
+    },
+  },
+],
+```
+
+The handler runs in the engine, so `ctx.env` holds the kind's `requiredEnv` tokens
+and the agent never sees them. `ctx` also carries the bound `repo`, `pipeline`,
+`kind`, `ref` and `target`, a `signal` that fires at the deadline, and `log`. The
+server checks the arguments against `type`, `required`, `properties`, `items`, `enum`
+and `additionalProperties: false` before it calls the handler. It ignores any other
+keyword. The handler returns text. A thrown error reaches the agent as a failed call
+carrying the error's message.
+
+The rules the engine holds every tool to:
+
+- A name is lowercase letters, digits and `_`, starts with a letter, and cannot reuse
+  a shared tool's name or another of the kind's. A bad definition fails validation at
+  boot, and a bad `ctx.agent.run` tool fails the unit before its agent starts.
+- A response is text only and stops at 32 KiB. Logs keep their tail.
+- Shared reads time out after 30 s, check logs after 60 s, and writes after 45 s. A
+  custom tool's `timeoutMs` defaults to 45 s and cannot pass 60 s, where the CLIs
+  give up on a call.
+- Each call is logged on the unit's lines as `[mcp] <tool> <arguments>`, with
+  secret-looking keys and token-shaped values redacted.
+
+Claude Code and Codex run under strict MCP config, so a repository's own `.mcp.json`
+or `.codex/` servers do not load beside Phoebe's. If Claude reports at startup that
+the Phoebe server did not connect, the engine stops the run and treats it as a setup
+failure. The claim is released and nothing counts toward quarantine. Cursor support
+is experimental. Cursor runs under a temporary `HOME` that holds Phoebe's
+`.cursor/mcp.json`, and the run's log warns when the repository has its own.
+
+Typed tool outcomes win over the old markers. When `mark_blocked` ran, the engine
+parks the ticket without scanning comments. When it did not, the engine still reads
+`<!-- phoebe-blocked -->`, so a custom prompt that writes the marker keeps working.
+`sentry`, `observer` and `skill-updates` keep handing their results back through
+files in `scratch/`.
+
 ### The edges are edges
 
-Most of what the responder sketch named as missing has landed, and what is left
-is one capability, deliberately absent, with a designed attachment rather than an
-oversight. The design record is
+Everything the responder sketch named as missing has landed. The design record is
 [`docs/research/slack-responder-sketch.md`](research/slack-responder-sketch.md).
 
-**Still absent: a kind-extended agent tool surface.** Kind-declared MCP servers,
-so a kind could widen what its agent children may reach the way `agentEnv` widens
-what they may read. Where it attaches is known; nothing implements it.
+**Landed: kind-registered agent tools.** `mcpTools`
+[above](#unit-tools-mcptools) lets a kind give its agent runs unit tools that the
+engine serves and binds to the running unit. The handler keeps the kind's
+credentials, so the agent never sees them.
 
 **Landed: kind-declared credentials.** `requiredEnv` and `agentEnv`
 [above](#declared-keys-requiredenv-and-agentenv) are the sketch's kind-scoped

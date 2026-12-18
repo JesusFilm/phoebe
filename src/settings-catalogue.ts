@@ -287,6 +287,10 @@ export const DEPLOYMENT_FACTS: readonly { name: string; why: string }[] = [
     why: "Who this deployment is; the bootstrapper hands it to each engine for its log lines.",
   },
   { name: "PHOEBE_GH_LOGIN", why: "The minted GitHub login of the running credential." },
+  {
+    name: "PHOEBE_MCP_TOKEN",
+    why: "The bearer token the engine mints for one agent run to reach its unit tools; dead when the run exits.",
+  },
   { name: "PHOEBE_AGENT_VERSION", why: "The container build arg pinning the bootstrapper." },
   {
     name: "PHOEBE_DOCTOR_LEASES",

@@ -1,0 +1,148 @@
+import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { McpInjection, McpStage } from "./cli-runner.ts";
+import type { McpServer } from "./types.ts";
+
+/** How long a CLI waits for the MCP server to start, in seconds. */
+export const MCP_STARTUP_TIMEOUT_SEC = 30;
+
+/** How long a CLI waits on one MCP tool call, in seconds. */
+export const MCP_TOOL_TIMEOUT_SEC = 60;
+
+function bearerToken(server: McpServer & { transport: "http" }, stage: McpStage): string | null {
+  if (server.bearerTokenEnvVar === undefined) return null;
+  const token = stage.env[server.bearerTokenEnvVar];
+  if (token === undefined || token === "") {
+    throw new Error(
+      `MCP server "${server.name}" names ${server.bearerTokenEnvVar} for its token, but the run's env does not set it.`,
+    );
+  }
+  return token;
+}
+
+function jsonConfigEntry(
+  server: McpServer,
+  stage: McpStage,
+  httpType: "http" | undefined,
+): Record<string, unknown> {
+  if (server.transport === "stdio") {
+    return {
+      ...(httpType !== undefined ? { type: "stdio" } : {}),
+      command: server.command,
+      args: server.args ?? [],
+      env: server.env ?? {},
+    };
+  }
+  const token = bearerToken(server, stage);
+  return {
+    ...(httpType !== undefined ? { type: httpType } : {}),
+    url: server.url,
+    ...(token !== null ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+  };
+}
+
+function writePrivateJson(path: string, value: unknown): void {
+  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+}
+
+/**
+ * Claude Code: a config file passed with `--mcp-config`, and
+ * `--strict-mcp-config` so no `.mcp.json` or user server loads beside it. The
+ * token is written into the file rather than left as `${VAR}`: Claude expands
+ * credential-named variables to empty in a remote server's headers.
+ */
+export function injectClaudeMcp(servers: readonly McpServer[], stage: McpStage): McpInjection {
+  const file = join(stage.dir, "mcp.json");
+  writePrivateJson(file, {
+    mcpServers: Object.fromEntries(
+      servers.map((server) => [server.name, jsonConfigEntry(server, stage, "http")]),
+    ),
+  });
+  return {
+    args: ["--strict-mcp-config", "--mcp-config", file],
+    env: {
+      MCP_TIMEOUT: String(MCP_STARTUP_TIMEOUT_SEC * 1000),
+      MCP_TOOL_TIMEOUT: String(MCP_TOOL_TIMEOUT_SEC * 1000),
+    },
+  };
+}
+
+function tomlString(value: string): string {
+  return JSON.stringify(value);
+}
+
+function tomlInlineTable(record: Readonly<Record<string, string>>): string {
+  return `{${Object.entries(record)
+    .map(([key, value]) => `${tomlString(key)}=${tomlString(value)}`)
+    .join(",")}}`;
+}
+
+/**
+ * Codex: `-c mcp_servers.<name>.*` overrides with `required = true`, so a
+ * server that fails to start ends the run, and `--ignore-user-config` so no
+ * server from `$CODEX_HOME/config.toml` loads. `--trust` is never passed,
+ * which keeps a repository's own `.codex/` unloaded.
+ */
+export function injectCodexMcp(servers: readonly McpServer[]): McpInjection {
+  const args: string[] = ["--ignore-user-config"];
+  const set = (name: string, key: string, toml: string): void => {
+    args.push("-c", `mcp_servers.${name}.${key}=${toml}`);
+  };
+  for (const server of servers) {
+    if (server.transport === "http") {
+      set(server.name, "url", tomlString(server.url));
+      if (server.bearerTokenEnvVar !== undefined) {
+        set(server.name, "bearer_token_env_var", tomlString(server.bearerTokenEnvVar));
+      }
+    } else {
+      set(server.name, "command", tomlString(server.command));
+      set(server.name, "args", JSON.stringify(server.args ?? []));
+      if (server.env !== undefined) set(server.name, "env", tomlInlineTable(server.env));
+    }
+    set(server.name, "required", "true");
+    set(server.name, "startup_timeout_sec", String(MCP_STARTUP_TIMEOUT_SEC));
+    set(server.name, "tool_timeout_sec", String(MCP_TOOL_TIMEOUT_SEC));
+  }
+  return { args };
+}
+
+function linkEntries(from: string, into: string, except: string): void {
+  let entries: string[];
+  try {
+    entries = readdirSync(from);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry === except) continue;
+    symlinkSync(join(from, entry), join(into, entry));
+  }
+}
+
+/**
+ * Cursor: it has no per-run MCP flag and reads `~/.cursor/mcp.json`, so the
+ * run gets a temp `HOME`. Everything in the real `HOME` is linked into it
+ * except `.cursor/mcp.json`, which is written fresh, so git config, caches
+ * and Cursor's own settings still resolve. A repository's own
+ * `.cursor/mcp.json` is not shut out; the run is warned about it.
+ */
+export function injectCursorMcp(servers: readonly McpServer[], stage: McpStage): McpInjection {
+  const realHome = stage.env["HOME"];
+  if (realHome !== undefined && realHome !== "") linkEntries(realHome, stage.dir, ".cursor");
+  const cursorDir = join(stage.dir, ".cursor");
+  mkdirSync(cursorDir, { recursive: true });
+  if (realHome !== undefined && realHome !== "") {
+    linkEntries(join(realHome, ".cursor"), cursorDir, "mcp.json");
+  }
+  writePrivateJson(join(cursorDir, "mcp.json"), {
+    mcpServers: Object.fromEntries(
+      servers.map((server) => [server.name, jsonConfigEntry(server, stage, undefined)]),
+    ),
+  });
+  const warnings = existsSync(join(stage.cwd, ".cursor", "mcp.json"))
+    ? [
+        "This repository has its own .cursor/mcp.json. Cursor has no flag to ignore it, so its servers may load beside Phoebe's.",
+      ]
+    : [];
+  return { args: [], env: { HOME: stage.dir }, warnings };
+}

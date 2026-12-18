@@ -45,6 +45,8 @@ import {
   PHOEBE_QUARANTINE_LABEL,
 } from "./quarantine.ts";
 import { BLOCKED_MARKER, buildBlockedComment } from "./blocked.ts";
+import type { UnitToolGitHub } from "./mcp/unit-github.ts";
+import type { UnitToolDefinition } from "./mcp/unit-tool.ts";
 import { createEngine, type EngineRunOptions } from "./main.ts";
 import type { DrainSignal } from "./drain.ts";
 import { CredentialRefreshBlockedError, type CredentialClient } from "./credential-client.ts";
@@ -3686,6 +3688,7 @@ function concurrentEngine(opts: {
   now?: () => Date;
   originHub?: OriginHub;
   spawnAgent?: SpawnAgent;
+  unitToolGitHub?: UnitToolGitHub;
 }): {
   drain: ReturnType<typeof manualDrain>;
   lines: string[];
@@ -3737,6 +3740,7 @@ function concurrentEngine(opts: {
     },
     ...(opts.originHub !== undefined ? { originHub: opts.originHub } : {}),
     ...(opts.spawnAgent !== undefined ? { spawnAgent: opts.spawnAgent } : {}),
+    ...(opts.unitToolGitHub !== undefined ? { unitToolGitHub: opts.unitToolGitHub } : {}),
     drain,
     slotClient: opts.slotClient ?? null,
     credentialClient: opts.credentialClient ?? null,
@@ -5128,6 +5132,14 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
     state: "open" | "closed";
     priorMarkers: number;
     agentThenThrow?: { promptFile: string; spawnAgent: SpawnAgent; dataBase: string };
+    agent?: {
+      promptFile: string;
+      spawnAgent: SpawnAgent;
+      dataBase: string;
+      kindTools?: readonly UnitToolDefinition[];
+      runTools?: readonly UnitToolDefinition[];
+    };
+    unitToolGitHub?: UnitToolGitHub;
   }) {
     const writes: string[] = [];
     const records: UnitRecordInput[] = [];
@@ -5139,10 +5151,12 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
       definition: {
         name: "tickets",
         oneShotEligible: true,
-        promptFile: opts.agentThenThrow?.promptFile ?? "prompts/tickets.md",
+        promptFile:
+          opts.agentThenThrow?.promptFile ?? opts.agent?.promptFile ?? "prompts/tickets.md",
         workspace: "scratch",
         unitKey: "issue",
         unitLabel: "tickets",
+        ...(opts.agent?.kindTools !== undefined ? { mcpTools: opts.agent.kindTools } : {}),
         report: { noun: "ticket(s)", describe: (unit: { ref: string }) => unit.ref },
         fetch: () => Promise.resolve({}),
         select: () => ({
@@ -5155,6 +5169,12 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
         run: async (_unit: unknown, ctx: WorkKindRunCtx) => {
           offered = false;
           ctx.github.addIssueLabel(TICKET, "processing");
+          if (opts.agent !== undefined) {
+            await ctx.agent.run(
+              opts.agent.runTools !== undefined ? { mcpTools: opts.agent.runTools } : {},
+            );
+            return;
+          }
           if (opts.agentThenThrow === undefined) return;
           await ctx.agent.run();
           throw new Error("push rejected");
@@ -5168,6 +5188,10 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
       ...(opts.agentThenThrow !== undefined
         ? { spawnAgent: opts.agentThenThrow.spawnAgent, dataBase: opts.agentThenThrow.dataBase }
         : {}),
+      ...(opts.agent !== undefined
+        ? { spawnAgent: opts.agent.spawnAgent, dataBase: opts.agent.dataBase }
+        : {}),
+      ...(opts.unitToolGitHub !== undefined ? { unitToolGitHub: opts.unitToolGitHub } : {}),
       github: {
         listQuarantinedIssues: () => [],
         listNativelyStackedPrs: () => [],
@@ -5296,6 +5320,280 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
 
     engine.drain.request();
     await loop;
+  });
+
+  describe("an agent run's engine-hosted unit tools", () => {
+    const TICKET = 12;
+
+    type McpSight = { url: string; token: string; tools: string[]; replies: unknown[] };
+
+    async function rpc(url: string, token: string, id: number, method: string, params?: unknown) {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) }),
+      });
+      return {
+        status: response.status,
+        body: response.status === 200 ? await response.json() : null,
+      };
+    }
+
+    function mcpAgent(opts: {
+      calls?: ReadonlyArray<{ name: string; arguments: Record<string, unknown> }>;
+      init?: object;
+      sights: McpSight[];
+    }): SpawnAgent {
+      return (_file, args, spawnOpts) => {
+        const listeners = new Map<string, ((...a: never[]) => void)[]>();
+        const on = (key: string, l: (...a: never[]) => void): void => {
+          listeners.set(key, [...(listeners.get(key) ?? []), l]);
+        };
+        const emit = (key: string, ...a: unknown[]): void => {
+          for (const l of listeners.get(key) ?? []) (l as (...x: unknown[]) => void)(...a);
+        };
+        const config = JSON.parse(
+          readFileSync(args[args.indexOf("--mcp-config") + 1]!, "utf8"),
+        ) as {
+          mcpServers: { phoebe: { url: string } };
+        };
+        const sight: McpSight = {
+          url: config.mcpServers.phoebe.url,
+          token: spawnOpts.env["PHOEBE_MCP_TOKEN"]!,
+          tools: [],
+          replies: [],
+        };
+        opts.sights.push(sight);
+        void (async () => {
+          await Promise.resolve();
+          if (opts.init !== undefined) {
+            emit("stdout:data", Buffer.from(`${JSON.stringify(opts.init)}\n`));
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            emit("child:close", 143);
+            return;
+          }
+          const list = await rpc(sight.url, sight.token, 1, "tools/list");
+          sight.tools = (
+            list.body as { result: { tools: Array<{ name: string }> } }
+          ).result.tools.map((tool) => tool.name);
+          for (const [i, call] of (opts.calls ?? []).entries()) {
+            const reply = await rpc(sight.url, sight.token, i + 2, "tools/call", call);
+            sight.replies.push(reply.body);
+          }
+          emit("child:close", 0);
+        })();
+        return {
+          stdout: { on: (event, l) => on(`stdout:${event}`, l as never) },
+          stderr: { on: (event, l) => on(`stderr:${event}`, l as never) },
+          stdin: { write: () => {}, end: () => {} },
+          on: (event: string, l: (...a: never[]) => void) => on(`child:${event}`, l),
+          kill: () => true,
+        } as AgentChild;
+      };
+    }
+
+    function toolGitHub(): { github: UnitToolGitHub; posted: string[] } {
+      const posted: string[] = [];
+      const unused = (): never => {
+        throw new Error("not in this test");
+      };
+      return {
+        posted,
+        github: {
+          issue: unused,
+          pull: unused,
+          comments: unused,
+          checkRuns: unused,
+          checkRunLog: unused,
+          postComment: async (number, body) => {
+            posted.push(`#${number} ${body}`);
+          },
+        },
+      };
+    }
+
+    function promptIn(dataBase: string): string {
+      const promptFile = join(dataBase, "tickets-prompt.md");
+      writeFileSync(promptFile, "Work the ticket.");
+      return promptFile;
+    }
+
+    test("mark_blocked parks the ticket with no marker in its comments, and the token dies with the run", async () => {
+      const dataBase = tenantRoot();
+      const sights: McpSight[] = [];
+      const { github, posted } = toolGitHub();
+      const { engine, writes, records } = claimingEngine({
+        state: "open",
+        priorMarkers: 0,
+        unitToolGitHub: github,
+        agent: {
+          promptFile: promptIn(dataBase),
+          dataBase,
+          spawnAgent: mcpAgent({
+            sights,
+            calls: [{ name: "mark_blocked", arguments: { reason: "Pick the API." } }],
+          }),
+        },
+      });
+      const loop = engine.loop();
+      await waitUntil(() => records.length === 1, "the run to be recorded");
+
+      expect(sights[0]!.tools).toEqual(["get_unit", "get_thread", "mark_blocked"]);
+      expect(posted).toEqual([`#${TICKET} Pick the API.\n\n${BLOCKED_MARKER}`]);
+      expect(writes).toEqual([
+        `add-label issue #${TICKET} processing`,
+        `add-label issue #${TICKET} phoebe:blocked`,
+        `remove-label issue #${TICKET} processing`,
+        `comment issue #${TICKET} ${buildBlockedComment()}`,
+      ]);
+      expect(engine.lines.join("\n")).toContain(
+        `Labelled issue #${TICKET} phoebe:blocked — its run called mark_blocked.`,
+      );
+      expect(engine.lines.join("\n")).toContain('[mcp] mark_blocked {"reason":"Pick the API."}');
+      expect((await rpc(sights[0]!.url, sights[0]!.token, 9, "tools/list")).status).toBe(401);
+
+      engine.drain.request();
+      await loop;
+    });
+
+    test("a custom kind's tools and its run's tools are served beside the shared ones, bound to the unit", async () => {
+      const dataBase = tenantRoot();
+      const sights: McpSight[] = [];
+      const seen: unknown[] = [];
+      const tool = (name: string): UnitToolDefinition => ({
+        name,
+        description: `The ${name} tool.`,
+        inputSchema: { type: "object", properties: { n: { type: "integer" } }, required: ["n"] },
+        handler: (args, ctx) => {
+          seen.push({
+            name,
+            args,
+            kind: ctx.kind,
+            ref: ctx.ref,
+            target: ctx.target,
+            token: ctx.env["GH_TOKEN"],
+          });
+          return `${name} done`;
+        },
+      });
+      const { engine, records } = claimingEngine({
+        state: "closed",
+        priorMarkers: 0,
+        agent: {
+          promptFile: promptIn(dataBase),
+          dataBase,
+          kindTools: [tool("post_digest")],
+          runTools: [tool("send_page")],
+          spawnAgent: mcpAgent({
+            sights,
+            calls: [
+              { name: "post_digest", arguments: { n: 1 } },
+              { name: "send_page", arguments: { n: 2 } },
+            ],
+          }),
+        },
+      });
+      const loop = engine.loop();
+      await waitUntil(() => records.length === 1, "the run to be recorded");
+
+      expect(sights[0]!.tools).toEqual([
+        "get_unit",
+        "get_thread",
+        "mark_blocked",
+        "post_digest",
+        "send_page",
+      ]);
+      const target = { objectType: "issue", id: TICKET };
+      expect(seen).toEqual([
+        {
+          name: "post_digest",
+          args: { n: 1 },
+          kind: "tickets",
+          ref: `issue:${TICKET}`,
+          target,
+          token: "t0",
+        },
+        {
+          name: "send_page",
+          args: { n: 2 },
+          kind: "tickets",
+          ref: `issue:${TICKET}`,
+          target,
+          token: "t0",
+        },
+      ]);
+      expect(sights[0]!.replies[1]).toMatchObject({
+        result: { content: [{ type: "text", text: "send_page done" }] },
+      });
+
+      engine.drain.request();
+      await loop;
+    });
+
+    test("a run tool that shadows a shared one fails the unit before any agent starts", async () => {
+      const dataBase = tenantRoot();
+      const sights: McpSight[] = [];
+      const { engine, records } = claimingEngine({
+        state: "open",
+        priorMarkers: 0,
+        agent: {
+          promptFile: promptIn(dataBase),
+          dataBase,
+          runTools: [
+            {
+              name: "get_unit",
+              description: "Mine.",
+              inputSchema: { type: "object" },
+              handler: () => "",
+            },
+          ],
+          spawnAgent: mcpAgent({ sights }),
+        },
+      });
+      const loop = engine.loop();
+      await waitUntil(() => records.length === 1, "the run to be recorded");
+
+      expect(sights).toEqual([]);
+      expect(records[0]).toMatchObject({ outcome: "failed", agentRuns: [] });
+      expect(records[0]!.detail).toMatch(/already taken/);
+
+      engine.drain.request();
+      await loop;
+    });
+
+    test("an agent whose phoebe server failed to connect is a setup failure that releases the claim uncounted", async () => {
+      const dataBase = tenantRoot();
+      const sights: McpSight[] = [];
+      const { engine, writes, records } = claimingEngine({
+        state: "open",
+        priorMarkers: 0,
+        agent: {
+          promptFile: promptIn(dataBase),
+          dataBase,
+          spawnAgent: mcpAgent({
+            sights,
+            init: {
+              type: "system",
+              subtype: "init",
+              session_id: "s",
+              mcp_servers: [{ name: "phoebe", status: "failed" }],
+            },
+          }),
+        },
+      });
+      const loop = engine.loop();
+      await waitUntil(() => records.length === 1, "the run to be recorded");
+
+      expect(records[0]).toMatchObject({ outcome: "failed", quarantined: false, agentRuns: [] });
+      expect(records[0]!.detail).toMatch(/"phoebe" did not connect/);
+      expect(writes).toEqual([
+        `add-label issue #${TICKET} processing`,
+        `remove-label issue #${TICKET} processing`,
+      ]);
+
+      engine.drain.request();
+      await loop;
+    });
   });
 });
 

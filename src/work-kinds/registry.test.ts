@@ -199,6 +199,24 @@ describe("validateWorkKindDefinition", () => {
       /`report\.describe` must be a function/,
     );
   });
+
+  test("accepts plain JSON Schema unit tools and refuses one that shadows a shared tool", () => {
+    const tool = {
+      name: "post_digest",
+      description: "Post the digest.",
+      inputSchema: { type: "object", properties: { text: { type: "string" } } },
+      handler: () => "posted",
+    };
+    expect(() =>
+      validateWorkKindDefinition({ ...customDefinition("x"), mcpTools: [tool] }, "at"),
+    ).not.toThrow();
+    expect(() =>
+      validateWorkKindDefinition(
+        { ...customDefinition("x"), mcpTools: [{ ...tool, name: "mark_blocked" }] },
+        "workKinds.custom.x",
+      ),
+    ).toThrow(/^workKinds\.custom\.x: mcpTools\[0\]\.name "mark_blocked" is already taken/);
+  });
 });
 
 describe("declared keys reach validation through registry assembly (#425)", () => {

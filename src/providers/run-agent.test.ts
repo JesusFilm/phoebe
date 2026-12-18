@@ -1,6 +1,17 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test, vi } from "vite-plus/test";
 import { AGENT_KILL_GRACE_MS, cliProvider } from "./cli-runner.ts";
-import { runAgent } from "./run-agent.ts";
+import { McpSetupError, runAgent } from "./run-agent.ts";
 import type { AgentChild, AgentRunRequest, Provider, SpawnAgent } from "./types.ts";
 import { PROVIDERS } from "./providers.ts";
 import { meterClaudeUsage } from "./usage.ts";
@@ -581,24 +592,33 @@ describe("CLI runner lifecycle", () => {
     await run.done;
   });
 
-  test("the CLI runner refuses MCP servers rather than drop them", () => {
-    for (const provider of Object.values(PROVIDERS)) {
-      const spawned: string[] = [];
-      expect(() =>
-        provider.startRun({
-          prompt: "p",
-          model: "m",
-          cwd: "/w",
-          env: {},
-          mcpServers: [{ name: "phoebe", transport: "http", url: "http://127.0.0.1:1/mcp" }],
-          spawn: (file) => {
-            spawned.push(file);
-            return makeFakeChild().child;
-          },
-        }),
-      ).toThrow(/does not inject MCP servers/);
-      expect(spawned).toEqual([]);
-    }
+  test("a CLI driver with no MCP injection refuses MCP servers rather than drop them", () => {
+    const spawned: string[] = [];
+    const provider = cliProvider({
+      name: "claude",
+      capabilities: {
+        mcpInjection: "strict",
+        sessionResume: false,
+        credentialProxy: false,
+        effortFlag: false,
+      },
+      driver: { buildCommand: () => ({ argv: ["claude"] }), parseStreamLine: () => [] },
+      meterUsage: meterClaudeUsage,
+    });
+    expect(() =>
+      provider.startRun({
+        prompt: "p",
+        model: "m",
+        cwd: "/w",
+        env: {},
+        mcpServers: [{ name: "phoebe", transport: "http", url: "http://127.0.0.1:1/mcp" }],
+        spawn: (file) => {
+          spawned.push(file);
+          return makeFakeChild().child;
+        },
+      }),
+    ).toThrow(/cannot inject MCP servers/);
+    expect(spawned).toEqual([]);
   });
 
   test("a provider must declare sessionResume exactly when its driver can resume", () => {
@@ -615,5 +635,203 @@ describe("CLI runner lifecycle", () => {
         meterUsage: meterClaudeUsage,
       }),
     ).toThrow(/sessionResume/);
+  });
+});
+
+describe("per-run MCP injection", () => {
+  const phoebe = [
+    {
+      name: "phoebe",
+      transport: "http",
+      url: "http://127.0.0.1:4321/mcp",
+      bearerTokenEnvVar: "PHOEBE_MCP_TOKEN",
+    },
+  ] as const;
+  const env = { PHOEBE_MCP_TOKEN: "tok-1" };
+
+  function spawnCapturing(lines: readonly object[], read: (spawned: Spawned) => unknown) {
+    const fake = makeFakeChild();
+    const captured: unknown[] = [];
+    const spawned: Spawned[] = [];
+    const spawn: SpawnAgent = (file, args, opts) => {
+      const entry = { file, args, env: opts.env };
+      spawned.push(entry);
+      captured.push(read(entry));
+      queueMicrotask(() => {
+        for (const line of lines) fake.emitStdout(`${JSON.stringify(line)}\n`);
+        fake.close(0);
+      });
+      return fake.child;
+    };
+    return { spawn, spawned, captured, fake };
+  }
+
+  const connected = {
+    type: "system",
+    subtype: "init",
+    session_id: "s",
+    mcp_servers: [{ name: "phoebe", status: "connected" }],
+  };
+
+  test("claude gets --strict-mcp-config and a private config file carrying the token", async () => {
+    const { spawn, spawned, captured } = spawnCapturing([connected], ({ args }) => {
+      const file = args[args.indexOf("--mcp-config") + 1]!;
+      return { file, config: JSON.parse(readFileSync(file, "utf8")), mode: statSync(file).mode };
+    });
+    await runAgent({ ...base, env, provider: PROVIDERS.claude, mcpServers: phoebe, spawn });
+    const args = spawned[0]!.args;
+    expect(args).toContain("--strict-mcp-config");
+    expect(args.indexOf("--mcp-config")).toBeLessThan(args.indexOf("-p"));
+    const { file, config, mode } = captured[0] as {
+      file: string;
+      config: unknown;
+      mode: number;
+    };
+    expect(config).toEqual({
+      mcpServers: {
+        phoebe: {
+          type: "http",
+          url: "http://127.0.0.1:4321/mcp",
+          headers: { Authorization: "Bearer tok-1" },
+        },
+      },
+    });
+    expect(mode & 0o077).toBe(0);
+    expect(spawned[0]!.env).toMatchObject({ MCP_TIMEOUT: "30000", MCP_TOOL_TIMEOUT: "60000" });
+    expect(existsSync(file)).toBe(false);
+  });
+
+  test("a resumed claude run keeps the strict MCP flags", async () => {
+    const { spawn, spawned } = spawnCapturing([connected], () => null);
+    await runAgent({
+      ...base,
+      env,
+      provider: PROVIDERS.claude,
+      mcpServers: phoebe,
+      resumeSessionId: "s",
+      spawn,
+    });
+    const args = spawned[0]!.args;
+    expect(args.indexOf("--strict-mcp-config")).toBeLessThan(args.indexOf("--resume"));
+  });
+
+  test("claude is stopped and the run fails as setup when phoebe does not connect", async () => {
+    const { spawn, fake } = spawnCapturing(
+      [{ ...connected, mcp_servers: [{ name: "phoebe", status: "failed" }] }],
+      () => null,
+    );
+    const error = await runAgent({
+      ...base,
+      env,
+      provider: PROVIDERS.claude,
+      mcpServers: phoebe,
+      spawn,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(McpSetupError);
+    expect((error as Error).message).toMatch(/"phoebe" did not connect.*failed/);
+    expect(fake.signals).toEqual(["SIGTERM"]);
+  });
+
+  test("an init that leaves phoebe out counts as a failed connection", async () => {
+    const { spawn } = spawnCapturing([{ ...connected, mcp_servers: [] }], () => null);
+    await expect(
+      runAgent({ ...base, env, provider: PROVIDERS.claude, mcpServers: phoebe, spawn }),
+    ).rejects.toThrow(/not listed/);
+  });
+
+  test("codex ignores user config and requires the phoebe server", async () => {
+    const { spawn, spawned } = spawnCapturing([], () => null);
+    await runAgent({
+      ...base,
+      env,
+      provider: PROVIDERS.codex,
+      mcpServers: phoebe,
+      resumeSessionId: "t",
+      spawn,
+    });
+    const args = spawned[0]!.args;
+    expect(args).toContain("--ignore-user-config");
+    expect(args).not.toContain("--trust");
+    const overrides = args.filter((_, i) => args[i - 1] === "-c");
+    expect(overrides).toEqual([
+      'mcp_servers.phoebe.url="http://127.0.0.1:4321/mcp"',
+      'mcp_servers.phoebe.bearer_token_env_var="PHOEBE_MCP_TOKEN"',
+      "mcp_servers.phoebe.required=true",
+      "mcp_servers.phoebe.startup_timeout_sec=30",
+      "mcp_servers.phoebe.tool_timeout_sec=60",
+    ]);
+    expect(args.indexOf("--ignore-user-config")).toBeLessThan(args.indexOf("resume"));
+    expect(spawned[0]!.env["PHOEBE_MCP_TOKEN"]).toBe("tok-1");
+  });
+
+  test("cursor runs under a temp HOME holding .cursor/mcp.json and links the real HOME", async () => {
+    const home = mkdtempSync(join(tmpdir(), "phoebe-home-"));
+    const repo = mkdtempSync(join(tmpdir(), "phoebe-repo-"));
+    try {
+      writeFileSync(join(home, ".gitconfig"), "[user]\n");
+      mkdirSync(join(home, ".cursor"));
+      writeFileSync(join(home, ".cursor", "cli-config.json"), "{}");
+      writeFileSync(join(home, ".cursor", "mcp.json"), '{"mcpServers":{"mine":{}}}');
+      mkdirSync(join(repo, ".cursor"));
+      writeFileSync(join(repo, ".cursor", "mcp.json"), "{}");
+      const stderr: string[] = [];
+      const { spawn, spawned, captured } = spawnCapturing([], ({ env: runEnv }) => {
+        const tempHome = runEnv["HOME"]!;
+        return {
+          tempHome,
+          mcp: JSON.parse(readFileSync(join(tempHome, ".cursor", "mcp.json"), "utf8")),
+          gitconfig: readFileSync(join(tempHome, ".gitconfig"), "utf8"),
+          cliConfig: existsSync(join(tempHome, ".cursor", "cli-config.json")),
+        };
+      });
+      await runAgent({
+        ...base,
+        cwd: repo,
+        env: { ...env, HOME: home },
+        provider: PROVIDERS.cursor,
+        mcpServers: phoebe,
+        spawn,
+        log: (line) => stderr.push(line),
+      });
+      const seen = captured[0] as {
+        tempHome: string;
+        mcp: unknown;
+        gitconfig: string;
+        cliConfig: boolean;
+      };
+      expect(seen.tempHome).not.toBe(home);
+      expect(seen.mcp).toEqual({
+        mcpServers: {
+          phoebe: { url: "http://127.0.0.1:4321/mcp", headers: { Authorization: "Bearer tok-1" } },
+        },
+      });
+      expect(seen.gitconfig).toBe("[user]\n");
+      expect(seen.cliConfig).toBe(true);
+      expect(spawned[0]!.args).not.toContain("--strict-mcp-config");
+      expect(stderr.join("\n")).toMatch(/own \.cursor\/mcp\.json/);
+      expect(existsSync(seen.tempHome)).toBe(false);
+      expect(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")).toContain("mine");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("a server naming a token the run's env lacks spawns nothing", () => {
+    const spawned: string[] = [];
+    expect(() =>
+      PROVIDERS.claude.startRun({
+        prompt: "p",
+        model: "m",
+        cwd: "/w",
+        env: {},
+        mcpServers: phoebe,
+        spawn: (file) => {
+          spawned.push(file);
+          return makeFakeChild().child;
+        },
+      }),
+    ).toThrow(/PHOEBE_MCP_TOKEN/);
+    expect(spawned).toEqual([]);
   });
 });
