@@ -59,6 +59,7 @@ type Session = {
   readonly abort: AbortController;
   readonly onRunEnding: () => void;
   locked: boolean;
+  endingReserved: boolean;
 };
 
 type JsonRpcId = string | number | null;
@@ -162,7 +163,7 @@ async function callTool(session: Session, params: unknown): Promise<ToolResult |
   const args = (p.arguments ?? {}) as Record<string, unknown>;
   const { log } = session;
   log(`[mcp] ${tool.name} ${redactToolArguments(args)}`);
-  if (session.locked) {
+  if (session.locked || (tool.endsRun === true && session.endingReserved)) {
     log(`[mcp] ${tool.name} refused: the run is stopping`);
     return textResult(
       "This run is stopping to wait for a human answer and takes no more tool calls. End your turn.",
@@ -176,6 +177,8 @@ async function callTool(session: Session, params: unknown): Promise<ToolResult |
     return textResult(text, true);
   }
   const startedAt = Date.now();
+  const reserved = tool.endsRun === true;
+  if (reserved) session.endingReserved = true;
   try {
     const text = await withDeadline(
       async (signal) => tool.handler(args, { ...session.context, signal, log }),
@@ -195,6 +198,7 @@ async function callTool(session: Session, params: unknown): Promise<ToolResult |
       SECRET_TEXT_RE,
       "[redacted]",
     );
+    if (reserved) session.endingReserved = false;
     const verdict = error instanceof UnitToolRefusal ? "refused" : "failed";
     log(`[mcp] ${tool.name} ${verdict}: ${message}`);
     return textResult(capToolText(`${tool.name} ${verdict}: ${message}`), true);
@@ -348,6 +352,7 @@ export async function startMcpServer(): Promise<McpHost> {
         abort: new AbortController(),
         onRunEnding: onRunEnding ?? (() => {}),
         locked: false,
+        endingReserved: false,
       };
       sessions.set(token, session);
       return {

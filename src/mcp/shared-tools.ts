@@ -17,8 +17,9 @@ export const SHARED_UNIT_TOOL_NAMES = [
   "list_checks",
   "get_check_log",
   "mark_blocked",
-  "ask_human",
 ] as const;
+
+export const ASK_HUMAN_TOOL_NAME = "ask_human";
 
 /** The title and body the agent asked for, which the engine uses when it opens or updates the PR. */
 export type PrDescription = { title: string; body: string };

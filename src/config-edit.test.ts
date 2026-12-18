@@ -82,6 +82,7 @@ describe("editabilityOf", () => {
     expect(editabilityOf("checkCommand", {}).ok).toBe(true);
     expect(editabilityOf("pipelines.work.pollIntervalMs", {}).ok).toBe(true);
     expect(editabilityOf("pipelines.work.kinds.issues.model", {}).ok).toBe(true);
+    expect(editabilityOf("pipelines.work.kinds.issues.pausable", {}).ok).toBe(true);
   });
 
   test.each([

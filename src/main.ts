@@ -8,6 +8,7 @@ import {
 } from "./mcp/server.ts";
 import {
   emptyUnitToolOutcome,
+  ASK_HUMAN_TOOL_NAME,
   SHARED_UNIT_TOOL_NAMES,
   sharedUnitTools,
   type UnitToolOutcome,
@@ -1350,7 +1351,12 @@ export function createEngine(options: EngineOptions): Engine {
       scope.hub.addWorktreeForExisting({ worktreeDir, branch: opts.branch });
     }
     scope.hub.lockWorktree(worktreeDir, scope.leaseReason);
-    restorePausedWork(scope, worktreeDir, opts.branch);
+    try {
+      restorePausedWork(scope, worktreeDir, opts.branch);
+    } catch (error) {
+      releaseWorktree(worktreeDir, scope);
+      throw error;
+    }
     return worktreeDir;
   }
 
@@ -1389,6 +1395,7 @@ export function createEngine(options: EngineOptions): Engine {
     const kindTools = picked.definition.mcpTools ?? [];
     const extraTools = validateUnitTools(runTools, `${picked.kind}: ctx.agent.run`, [
       ...SHARED_UNIT_TOOL_NAMES,
+      ...(askHuman ? [ASK_HUMAN_TOOL_NAME] : []),
       ...kindUnitToolNames(picked.kind),
       ...kindTools.map((tool) => tool.name),
     ]);
@@ -2380,9 +2387,11 @@ export function createEngine(options: EngineOptions): Engine {
     } catch (error) {
       log.fail(
         `Could not save ${describeUnit(picked)} as paused — ` +
-          `${error instanceof Error ? error.message : String(error)}; dropping its checkpoint.`,
+          `${error instanceof Error ? error.message : String(error)}; ` +
+          (pause.checkpoint === null
+            ? "it had no checkpoint."
+            : `its work stays on ${pause.checkpoint.ref}.`),
       );
-      if (pause.checkpoint !== null) deleteCheckpointRef(git, hubRepoDir, pause.checkpoint.ref);
       return null;
     }
   }

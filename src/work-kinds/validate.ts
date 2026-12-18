@@ -1,4 +1,4 @@
-import { SHARED_UNIT_TOOL_NAMES } from "../mcp/shared-tools.ts";
+import { ASK_HUMAN_TOOL_NAME, SHARED_UNIT_TOOL_NAMES } from "../mcp/shared-tools.ts";
 import { kindUnitToolNames } from "../mcp/kind-tools.ts";
 import { validateUnitTools } from "../mcp/unit-tool.ts";
 import { validateDeclaredEnv } from "./declared-env.ts";
@@ -103,6 +103,7 @@ export function validateWorkKindDefinition(
   if (def["mcpTools"] !== undefined) {
     validateUnitTools(def["mcpTools"], at, [
       ...SHARED_UNIT_TOOL_NAMES,
+      ...(def["pausable"] === true ? [ASK_HUMAN_TOOL_NAME] : []),
       ...(typeof def["name"] === "string" ? kindUnitToolNames(def["name"]) : []),
     ]);
   }

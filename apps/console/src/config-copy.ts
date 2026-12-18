@@ -114,6 +114,11 @@ export const SETTING_COPY: Readonly<Record<string, SettingCopy>> = {
     label: "Run budget",
     description: "How long one unit of work may take, in milliseconds, before it is stopped.",
   },
+  pausable: {
+    label: "Pause to ask a person",
+    description:
+      "Whether a run of this kind may stop to ask a person a question and resume once it is answered.",
+  },
   maxUnproductiveRuns: {
     label: "Unproductive runs before quarantine",
     description: "How many runs in a row may end with nothing to show before a unit is set aside.",

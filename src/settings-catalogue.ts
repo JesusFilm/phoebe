@@ -212,6 +212,13 @@ export const SETTINGS: readonly Setting[] = [
     overlay: "none",
   }),
   setting({
+    path: "pausable",
+    reader: "engine",
+    type: "boolean",
+    kindField: "pausable",
+    overlay: "none",
+  }),
+  setting({
     path: "maxUnproductiveRuns",
     aliases: ["PHOEBE_MAX_UNIT_TIMEOUTS"],
     reader: "engine",
