@@ -35,6 +35,7 @@ import {
 import { FOLDER_ATTRIBUTE } from "./context-menu.ts";
 import { StatsButton } from "./fleet-stats-page.tsx";
 import type { StatsDeployment } from "./fleet-stats.ts";
+import { PausedButton } from "./paused-page.tsx";
 import { hostnameOf } from "./reachability.ts";
 import {
   hostSections,
@@ -88,6 +89,9 @@ export function Rail({
   selectedRemoteChild = null,
   stats,
   onStats,
+  waiting = 0,
+  pausedOpen = false,
+  onPaused,
 }: {
   surface: Surface;
   remotes?: readonly RemoteRecord[];
@@ -126,6 +130,9 @@ export function Rail({
   onRestart?: () => void;
   stats?: readonly StatsDeployment[];
   onStats?: () => void;
+  waiting?: number;
+  pausedOpen?: boolean;
+  onPaused?: () => void;
 }) {
   const companionHost = platform === undefined ? null : hostOfProcessPlatform(platform);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => defaultExpanded ?? new Set());
@@ -208,7 +215,12 @@ export function Rail({
         {...(onDownload !== undefined ? { onDownload } : {})}
         {...(onRestart !== undefined ? { onRestart } : {})}
       />
-      <RailFoot {...(onStats === undefined ? {} : { stats: stats ?? [], onStats })} />
+      <RailFoot
+        {...(onStats === undefined ? {} : { stats: stats ?? [], onStats })}
+        {...(onPaused === undefined
+          ? {}
+          : { paused: { waiting, open: pausedOpen, onOpen: onPaused } })}
+      />
     </nav>
   );
 }
@@ -517,9 +529,11 @@ function RailBrand({ surface, onHome }: { surface: Surface; onHome?: () => void 
 function RailFoot({
   stats,
   onStats,
+  paused,
 }: {
   stats?: readonly StatsDeployment[];
   onStats?: () => void;
+  paused?: { waiting: number; open: boolean; onOpen: () => void };
 }) {
   return (
     <footer className="rail-foot">
@@ -527,6 +541,9 @@ function RailFoot({
         <Settings size={16} aria-hidden="true" />
       </a>
       {onStats === undefined ? null : <StatsButton deployments={stats ?? []} onOpen={onStats} />}
+      {paused === undefined ? null : (
+        <PausedButton waiting={paused.waiting} current={paused.open} onOpen={paused.onOpen} />
+      )}
     </footer>
   );
 }

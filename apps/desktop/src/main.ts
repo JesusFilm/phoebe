@@ -41,6 +41,8 @@ import type {
   HistoryQuery,
   ObserveRequest,
   ObserveResponse,
+  PausedListResponse,
+  PausedVerbResponse,
   ToolAddOutcome,
 } from "phoebe-agent/contracts";
 import { createCompanionAlerts } from "./alerting.ts";
@@ -75,6 +77,7 @@ import { tenantFilesOf } from "./tenant-files.ts";
 import { createHarness } from "./harness.ts";
 import { readContainerHistory } from "./history-read.ts";
 import { runContainerObserve } from "./observe-run.ts";
+import { readContainerPaused, runContainerPausedVerb } from "./paused-run.ts";
 import { allInstallFacts, directoryFactsWithAccess, installFacts } from "./install-facts.ts";
 import { createLocalReads } from "./local-read.ts";
 import { createRemoteArm, type RemoteArm } from "./remote-arm.ts";
@@ -601,6 +604,34 @@ app.whenReady().then(
         answering<ObserveResponse | null>(async () => {
           const container = await runningContainer(dir, "An observer run is asked for through");
           return runContainerObserve({ ...container, request: request ?? {} });
+        }),
+    );
+
+    ipcMain.handle(BRIDGE_CHANNELS.installsPaused, (_event, dir: string) =>
+      answering<PausedListResponse | null>(async () => {
+        const container = await runningContainer(dir, "Waiting units are read from");
+        return readContainerPaused(container);
+      }),
+    );
+
+    ipcMain.handle(
+      BRIDGE_CHANNELS.installsAnswerPaused,
+      (_event, dir: string, questionId: string, text: string) =>
+        answering<PausedVerbResponse | null>(async () => {
+          const container = await runningContainer(dir, "An answer is sent through");
+          return runContainerPausedVerb({
+            ...container,
+            ask: { verb: "answer", questionId, text },
+          });
+        }),
+    );
+
+    ipcMain.handle(
+      BRIDGE_CHANNELS.installsCancelPaused,
+      (_event, dir: string, questionId: string) =>
+        answering<PausedVerbResponse | null>(async () => {
+          const container = await runningContainer(dir, "A cancel is sent through");
+          return runContainerPausedVerb({ ...container, ask: { verb: "cancel", questionId } });
         }),
     );
 

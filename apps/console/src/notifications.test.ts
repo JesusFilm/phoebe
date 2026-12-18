@@ -164,6 +164,18 @@ describe("where a click goes (#524 §6)", () => {
       "acme-site/sentry",
     );
   });
+
+  test("the condition and since ride along, so a needs-input click finds its question", () => {
+    const waiting = alert({
+      condition: "needs-input",
+      pipeline: "/repos/acme/work",
+      since: "2026-09-18T11:58:00.000Z",
+    });
+
+    const shown = notificationFor({ alert: waiting, arm: "local", ...SHOWING })!;
+    expect(shown.condition).toBe("needs-input");
+    expect(shown.since).toBe("2026-09-18T11:58:00.000Z");
+  });
 });
 
 describe("the notifier", () => {

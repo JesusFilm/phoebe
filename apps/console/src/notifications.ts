@@ -1,4 +1,4 @@
-import type { AlertBody } from "phoebe-agent/contracts";
+import type { AlertBody, AlertCondition } from "phoebe-agent/contracts";
 
 /** Which arm an alert came in on, and therefore which page a click opens. */
 export type AlertSubject =
@@ -26,6 +26,10 @@ export type Notifiable = {
   subject: AlertSubject | null;
   /** Set on a per-pipeline condition: the tab a click should land on. */
   pipeline: string | null;
+  /** The alert's condition; absent on a banner that is not an alert. */
+  condition?: AlertCondition;
+  /** The alert's `since`, which on `needs-input` is when the newest question was asked. */
+  since?: string;
 };
 
 /**
@@ -54,6 +58,8 @@ export function notificationFor(input: {
     subject:
       input.arm === "remote" ? { arm: "remote", deploymentId: id } : { arm: "local", install: id },
     pipeline,
+    condition: alert.condition,
+    since: alert.since,
   };
 }
 

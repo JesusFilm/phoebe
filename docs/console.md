@@ -371,6 +371,37 @@ deployment's history for the window when it opens, up to 1,000 units each. API
 spend and the subscription estimate sit side by side on the card, the tiles and
 every table, and are never added together.
 
+## Needs input
+
+A unit pauses when its agent asks a person a question. An inbox icon at the
+foot of the rail, beside the gear and the chart icon, collects those questions
+from every deployment the console knows. An amber number on the icon counts the
+units waiting. The number is the sum of each pipeline's `paused.count` in each
+deployment's last report, so it moves when a report arrives. A paired
+deployment that is also a folder on this machine is counted once.
+
+Clicking the icon opens the inbox, at `#/paused`. The console asks each
+deployment with a unit waiting for its list. On this machine it runs
+`phoebe paused --json` in the install's container. On a remote it calls
+`GET /api/paused`. The chips along the top filter by deployment. The queue on
+the left puts the question that lapses first at the top. A card's left edge
+turns red when its question has less than 6 hours left.
+
+The pane on the right shows the selected question. It has the agent's context,
+folded until you open it, and a link to the issue or PR on GitHub. The keys `1`
+to `5` pick a choice, except while you type in a field. Text in the box wins
+over a choice, and Ctrl+Enter or Cmd+Enter sends it. A question that takes only
+its choices has no box. **Answer and resume** sends the answer and opens the
+next waiting question. **Cancel pause** asks for a second click, **Confirm
+cancel**, before the paused work is dropped.
+
+When someone answered first on GitHub, the deployment answers 409. The inbox
+drops the card and shows a banner with a link to the reply that won. When the
+pipeline that owns the unit is not running, the card stays and the pane says
+why. A remote paired with `read` scope can be read but not answered: the pane
+says so and the buttons are off. Use the GitHub link to reply there instead.
+With nothing waiting anywhere, the inbox says you are caught up.
+
 ## Alerting
 
 Nobody watches a window. The companion raises one notification when an install
@@ -391,6 +422,10 @@ so a wedge counts twice on the badge while both routes can see it. The
 companion remembers when it last heard from each remote and what it already
 notified, so a relaunch dates darkness from real last contact and fires nothing
 twice.
+
+A remote and an install both raise `needs-input` when a unit pauses. It is
+informational and stays off the badge. Clicking it opens the Needs input inbox
+on the question it is about.
 
 One message per edge. No digest, no daily summary, no list of past alerts and
 nothing to acknowledge. The first read of an install after a launch records what

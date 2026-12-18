@@ -46,7 +46,12 @@ import type {
   RevokeOutcome,
   SessionRow,
 } from "./remote-record.ts";
-import type { ObserveRequest, ObserveResponse } from "./remote-protocol.ts";
+import type {
+  ObserveRequest,
+  ObserveResponse,
+  PausedListResponse,
+  PausedVerbResponse,
+} from "./remote-protocol.ts";
 import type { RunExit, RunLine, VerbRun, VerbRunRequest } from "./verb-run.ts";
 
 /** What was right-clicked, as much as the menu needs to know. */
@@ -192,6 +197,31 @@ export type DesktopBridge = {
      * container to ask.
      */
     observe: (dir: string, request: ObserveRequest) => Promise<ObserveResponse | null>;
+    /**
+     * The units waiting for an answer on the install (#1143): `phoebe paused
+     * --json` exec'd in its running container, the same list a remote's
+     * `GET /api/paused` answers. Null when the container's phoebe-agent
+     * predates the verb. Rejects `container-not-running` when there is no
+     * container to ask.
+     */
+    paused: (dir: string) => Promise<PausedListResponse | null>;
+    /**
+     * Answer one waiting unit: `phoebe answer --json`, which answers what
+     * `POST /api/paused/:id/answer` does. A conflict, a refusal or an
+     * unavailable pipeline is an answer, not a rejection. Null when the
+     * container's phoebe-agent predates the verb.
+     */
+    answerPaused: (
+      dir: string,
+      questionId: string,
+      text: string,
+    ) => Promise<PausedVerbResponse | null>;
+    /**
+     * Drop one waiting unit without resuming it: `phoebe cancel-paused --json`,
+     * which answers what `POST /api/paused/:id/cancel` does. Null when the
+     * container's phoebe-agent predates the verb.
+     */
+    cancelPaused: (dir: string, questionId: string) => Promise<PausedVerbResponse | null>;
   };
   /** The verb runs — see verb-run.ts for the three rules they hold to. */
   runs: {

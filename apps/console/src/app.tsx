@@ -69,6 +69,7 @@ import {
   ADD_HREF,
   HOME_HREF,
   HOME_ROUTE,
+  PAUSED_HREF,
   parseRoute,
   remoteConsoleHref,
   remoteHref,
@@ -79,6 +80,14 @@ import {
 import { FleetStatsPage } from "./fleet-stats-page.tsx";
 import { statsDeployments, type StatsArm } from "./fleet-stats.ts";
 import { localHistory } from "./history.ts";
+import {
+  deploymentKeyOf,
+  localPaused,
+  pausedDeployments,
+  waitingTotal,
+  type PausedDeployment,
+} from "./paused.ts";
+import { PausedInbox, type PausedFocus } from "./paused-page.tsx";
 import { SetupPage } from "./setup-page.tsx";
 import { readContext, textToCopy } from "./context-menu.ts";
 import { CLI_CHANNEL } from "./logs-channels.ts";
@@ -105,6 +114,7 @@ export function App({
   const [consoleTheme, setConsoleTheme] = useState<ConsoleThemeChoice>(SYSTEM_CONSOLE_THEME);
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(false);
   const [harnessReports, setHarnessReports] = useState<Record<string, HarnessReport>>({});
+  const [pausedAlert, setPausedAlert] = useState<PausedAlert | null>(null);
   const systemDark = useSystemDark();
   const chooseNotifications = (wanted: boolean): void => {
     setNotifications(wanted);
@@ -151,6 +161,17 @@ export function App({
   const openAlert = useCallback((notifiable: Notifiable) => {
     globalThis.focus();
     const subject = notifiable.subject;
+    if (notifiable.condition === "needs-input") {
+      setPausedAlert((before) => ({
+        seq: (before?.seq ?? 0) + 1,
+        subject,
+        pipeline: notifiable.pipeline,
+        since: notifiable.since ?? null,
+      }));
+      setOpenInstall(null);
+      window.location.hash = PAUSED_HREF;
+      return;
+    }
     if (subject?.arm === "local") setOpenInstall(subject.install);
     if (subject?.arm === "remote") window.location.hash = remoteHref(subject.deploymentId);
   }, []);
@@ -591,6 +612,33 @@ export function App({
     () => remoteJoins(installs, reports, remotes),
     [installs, reports, remotes],
   );
+  const paused = useMemo(
+    () => pausedDeployments(installs, reports, remotes, joinsByRemote),
+    [installs, reports, remotes, joinsByRemote],
+  );
+  const pausedFocus = useMemo(
+    (): PausedFocus | null =>
+      pausedAlert === null
+        ? null
+        : {
+            seq: pausedAlert.seq,
+            hint: {
+              deployment: deploymentKeyOf(pausedAlert.subject, joinsByRemote),
+              pipeline: pausedAlert.pipeline,
+              since: pausedAlert.since,
+            },
+          },
+    [pausedAlert, joinsByRemote],
+  );
+  const pausedSource = useCallback(
+    (deployment: PausedDeployment) =>
+      bridge === null
+        ? null
+        : deployment.arm.kind === "local"
+          ? localPaused(bridge, deployment.arm.dir)
+          : createRemoteClient(bridge, deployment.arm.deploymentId).paused,
+    [bridge],
+  );
   const stats = useMemo(
     () => statsDeployments(installs, reports, remotes, joinsByRemote),
     [installs, reports, remotes, joinsByRemote],
@@ -637,6 +685,8 @@ export function App({
         tailscale={tailscale}
         localJoins={joinsByInstall}
         remoteJoins={joinsByRemote}
+        waiting={waitingTotal(paused)}
+        pausedOpen={route.page === "paused" && open === null}
         {...(bridge === null
           ? {}
           : {
@@ -704,6 +754,10 @@ export function App({
               onStats: () => {
                 setOpenInstall(null);
                 window.location.hash = STATS_HREF;
+              },
+              onPaused: () => {
+                setOpenInstall(null);
+                window.location.hash = PAUSED_HREF;
               },
             })}
       />
@@ -841,6 +895,14 @@ export function App({
               }}
             />
           )
+        ) : route.page === "paused" && bridge !== null ? (
+          <PausedInbox
+            deployments={paused}
+            sourceOf={pausedSource}
+            now={now}
+            focus={pausedFocus}
+            onFocused={() => setPausedAlert(null)}
+          />
         ) : route.page === "stats" && bridge !== null ? (
           <FleetStatsPage deployments={stats} readerOf={statsReader} now={now} />
         ) : route.page === "setup" ? (
@@ -1027,6 +1089,13 @@ function CompanionHome({
 }
 
 function ignore(): void {}
+
+type PausedAlert = {
+  seq: number;
+  subject: AlertSubject | null;
+  pipeline: string | null;
+  since: string | null;
+};
 
 function useRoute(): Route {
   const [route, setRoute] = useState<Route>(() =>
