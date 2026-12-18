@@ -108,11 +108,19 @@ export function withGitHubAuth(git: GitRunner, token: () => string | undefined):
   };
 }
 
+const GIT_CONFIG_NO_MATCH_STATUS = 1;
+
+function exitStatusOf(error: unknown): number | null {
+  if (typeof error !== "object" || error === null || !("status" in error)) return null;
+  return typeof error.status === "number" ? error.status : null;
+}
+
 /**
  * Rewrite every `remote.<name>.url` / `remote.<name>.pushurl` in the clone at
  * `repoDir` that embeds credentials to the same URL without them. Returns the
  * config keys it rewrote. A clone with no remotes, or none tokenised, is left
- * untouched.
+ * untouched. A listing that fails for any other reason throws, so startup never
+ * takes an unread config for a clean one.
  */
 export function scrubRemoteCredentials(repoDir: string, git: GitRunner): string[] {
   let listing: string;
@@ -120,8 +128,12 @@ export function scrubRemoteCredentials(repoDir: string, git: GitRunner): string[
     listing = git(["config", "--local", "--get-regexp", String.raw`^remote\..*\.(url|pushurl)$`], {
       cwd: repoDir,
     });
-  } catch {
-    return [];
+  } catch (error) {
+    if (exitStatusOf(error) === GIT_CONFIG_NO_MATCH_STATUS) return [];
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Could not list the remote URLs in ${repoDir} to check them for credentials: ${message}`,
+    );
   }
   const scrubbed: string[] = [];
   for (const line of listing.split("\n")) {

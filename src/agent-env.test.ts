@@ -86,6 +86,35 @@ describe("buildAgentEnv", () => {
     expect(env).not.toHaveProperty("GITHUB_TOKEN");
   });
 
+  test("a provider key naming a GitHub token var never carries the token, under any name", () => {
+    for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "GH_APP_PRIVATE_KEY"]) {
+      for (const gitHubToken of [false, true]) {
+        const env = buildAgentEnv({
+          parentEnv: {
+            ...parentEnv,
+            GITHUB_TOKEN: "github-secret",
+            GH_APP_PRIVATE_KEY: "app-secret",
+          },
+          provider: "codex",
+          providerEnv: { ...providerEnv, codex: key },
+          gitHubToken,
+        });
+        expect(env).not.toHaveProperty("CODEX_API_KEY");
+        expect(env).not.toHaveProperty("GITHUB_TOKEN");
+        expect(env).not.toHaveProperty("GH_APP_PRIVATE_KEY");
+        expect(JSON.stringify(env)).not.toContain("github-secret");
+        expect(JSON.stringify(env)).not.toContain("app-secret");
+        if (!gitHubToken) expect(JSON.stringify(env)).not.toContain("gh-secret");
+      }
+    }
+  });
+
+  test("a normal provider key still reaches Codex under both names", () => {
+    const env = buildAgentEnv({ parentEnv, provider: "codex", providerEnv });
+    expect(env["OPENAI_KEY"]).toBe("openai-secret");
+    expect(env["CODEX_API_KEY"]).toBe("openai-secret");
+  });
+
   test("gitHubToken with no GH_TOKEN in the parent adds nothing", () => {
     const env = buildAgentEnv({
       parentEnv: { PATH: "/usr/bin", GH_TOKEN: "" },

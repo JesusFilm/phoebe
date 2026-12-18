@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 import {
   benchComposeArgv,
   containerSuitePath,
+  benchGitHubToken,
   ensureGhToken,
   parseBenchArgs,
   resolveBenchTenant,
@@ -15,6 +16,7 @@ import {
   runBenchSelectInContainer,
 } from "./bench-command.ts";
 import { WORK_DIR } from "./bench-run.ts";
+import { GITHUB_EXTRAHEADER_KEY } from "./git-auth.ts";
 import { asBranchRef, asPrNumber, asSha } from "./branded.ts";
 import type { BenchSuite } from "./contracts/bench.ts";
 import type { BenchReport } from "./contracts/bench-report.ts";
@@ -390,6 +392,30 @@ describe("the container arm", () => {
     expect(gates).toEqual([]);
   });
 
+  test("fetches a missing PR commit into the hub with the tenant's token", async () => {
+    const fetches: Array<Readonly<Record<string, string>> | undefined> = [];
+    const git = (args: string[], opts?: { env?: Readonly<Record<string, string>> }): string => {
+      if (args[0] === "cat-file") throw new Error("missing");
+      if (args[0] === "fetch") fetches.push(opts?.env);
+      if (args[0] === "rev-parse") return `${"e".repeat(40)}\n`;
+      if (args[0] === "merge-base") return `${"c".repeat(40)}\n`;
+      return "";
+    };
+
+    await runBenchSelectInContainer(parseBenchArgs(["select", "--issues", "12", "--no-baseline"]), {
+      cwd: root,
+      env: { PHOEBE_DATA_DIR: dataBase, GH_TOKEN: "not-a-real-token" },
+      io: { stdout: () => {}, stderr: () => {} },
+      github: () => selectGitHub(),
+      prepareClone: () => {},
+      git,
+      now: () => new Date("2026-11-25T00:00:00Z"),
+    });
+
+    expect(fetches).toHaveLength(1);
+    expect(Object.values(fetches[0] ?? {})).toContain(GITHUB_EXTRAHEADER_KEY);
+  });
+
   test("runs each fixture's baseline before pinning it, and skips one that fails", async () => {
     const stderr: string[] = [];
     const gates: Array<{ command: string; cwd: string }> = [];
@@ -760,5 +786,35 @@ describe("ensureGhToken", () => {
 
   test("names the missing credential", async () => {
     await expect(ensureGhToken({}, "acme/widget")).rejects.toThrow(/No GitHub credential/);
+  });
+});
+
+describe("benchGitHubToken", () => {
+  const mustNotMint = (): never => {
+    throw new Error("must not mint");
+  };
+
+  test("hands the hub clone a token already set", async () => {
+    const token = await benchGitHubToken({ GH_TOKEN: "set" }, "acme/widget", mustNotMint);
+    expect(token()).toBe("set");
+  });
+
+  test("mints an App token for an App deployment", async () => {
+    const env: NodeJS.ProcessEnv = { GH_APP_ID: "1", GH_APP_PRIVATE_KEY: "key" };
+    const token = await benchGitHubToken(env, "acme/widget", () =>
+      Promise.resolve({
+        ok: true,
+        token: "minted",
+        botLogin: "app[bot]",
+        botName: "app[bot]",
+        botEmail: "1+app[bot]@users.noreply.github.com",
+      }),
+    );
+    expect(token()).toBe("minted");
+  });
+
+  test("reads a public repo anonymously when the tenant has no credential", async () => {
+    const token = await benchGitHubToken({ GH_TOKEN: "" }, "acme/widget", mustNotMint);
+    expect(token()).toBeUndefined();
   });
 });

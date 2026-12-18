@@ -46,6 +46,7 @@ import { readDeploymentCommands } from "./deployment-command.ts";
 import { isInsideContainer } from "./execution-gate.ts";
 import { detectAppCredentials, mintInstallationToken } from "./gh-app.ts";
 import { defaultGit, type GitRunner } from "./git-model.ts";
+import { withGitHubAuth } from "./git-auth.ts";
 import { createGitHubClient } from "./github-client.ts";
 import { applyEnvOverlay, loadUserConfig, resolveConfigPath } from "./load-config.ts";
 import { ensureOriginClone } from "./origin-hub.ts";
@@ -500,6 +501,23 @@ export async function ensureGhToken(
   env["GH_TOKEN"] = minted.token;
 }
 
+/**
+ * The tenant's GitHub token for the hub clone's fetches, which carry no
+ * credential in the remote URL (#1140). An App deployment mints one first; a
+ * tenant with no credential at all reads a public repo anonymously.
+ */
+export async function benchGitHubToken(
+  env: NodeJS.ProcessEnv,
+  repoSlug: string,
+  mint: typeof mintInstallationToken = mintInstallationToken,
+): Promise<() => string | undefined> {
+  if (detectAppCredentials(env) !== null) await ensureGhToken(env, repoSlug, mint);
+  return () => {
+    const token = env["GH_TOKEN"];
+    return token === undefined || token === "" ? undefined : token;
+  };
+}
+
 export type BenchIo = {
   stdout: (text: string) => void;
   stderr: (line: string) => void;
@@ -553,6 +571,8 @@ export async function runBenchSelectInContainer(
     ...(parsed.tenant !== undefined ? { tenant: parsed.tenant } : {}),
   });
   const { config } = tenant;
+  const token = await benchGitHubToken(tenant.env, config.repoSlug);
+  const git = withGitHubAuth(deps.git ?? defaultGit, token);
   const github =
     deps.github?.(tenant) ??
     (await (async () => {
@@ -562,7 +582,7 @@ export async function runBenchSelectInContainer(
   const prepare =
     deps.prepareClone ??
     ((c: PhoebeConfig) =>
-      withCloneLock(c.paths.stateDir, () => ensureOriginClone(c, true), {
+      withCloneLock(c.paths.stateDir, () => ensureOriginClone(c, true, defaultGit, token), {
         log: (line) => io.stderr(line),
       }));
   prepare(config);
@@ -579,7 +599,7 @@ export async function runBenchSelectInContainer(
             fixture,
             dir: join(workRoot, `issue-${fixture.issue.number}`),
             signal: new AbortController().signal,
-            git: deps.git ?? defaultGit,
+            git,
             runGate: deps.run?.runGate ?? defaultRunGate,
             ghShimPath: deps.run?.ghShimPath ?? DEFAULT_GH_SHIM_PATH,
             log: (line) => io.stderr(line),
@@ -598,7 +618,7 @@ export async function runBenchSelectInContainer(
           headSha: pr.headRefOid,
           mergeSha: pr.mergeCommitOid!,
           defaultBranch: config.defaultBranch,
-          ...(deps.git !== undefined ? { git: deps.git } : {}),
+          git,
         }),
       ...(deps.now !== undefined ? { now: deps.now } : {}),
     });
@@ -651,6 +671,7 @@ export async function runBenchRunInContainer(
     ...(parsed.tenant !== undefined ? { tenant: parsed.tenant } : {}),
   });
   const { config } = tenant;
+  const token = await benchGitHubToken(tenant.env, config.repoSlug);
   const suite = parseSuite(readOperatorFile(cwd, parsed.suitePath!, "suite"), config.repoSlug);
   const benchConfig: BenchConfig | null =
     parsed.benchConfigPath === undefined
@@ -662,7 +683,7 @@ export async function runBenchRunInContainer(
   const prepare =
     deps.prepareClone ??
     ((c: PhoebeConfig) =>
-      withCloneLock(c.paths.stateDir, () => ensureOriginClone(c, true), {
+      withCloneLock(c.paths.stateDir, () => ensureOriginClone(c, true, defaultGit, token), {
         log: (line) => io.stderr(line),
       }));
   prepare(config);
@@ -698,7 +719,11 @@ export async function runBenchRunInContainer(
       benchConfigPath: parsed.benchConfigPath ?? null,
       concurrency: parsed.concurrency ?? 1,
       signal,
-      deps: { log: (line) => io.stderr(line), ...deps.run },
+      deps: {
+        log: (line) => io.stderr(line),
+        ...deps.run,
+        git: withGitHubAuth(deps.run?.git ?? defaultGit, token),
+      },
     });
   } finally {
     release();

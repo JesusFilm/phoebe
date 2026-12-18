@@ -104,8 +104,15 @@ export function buildAgentEnv(opts: {
     }
   }
   const providerKey = providerEnv[provider];
-  const value = parentEnv[providerKeySource(providerKey, parentEnv)];
-  if (!providerKey.startsWith(OTEL_PREFIX) && value !== undefined && value !== "") {
+  const source = providerKeySource(providerKey, parentEnv);
+  const value = parentEnv[source];
+  if (
+    !providerKey.startsWith(OTEL_PREFIX) &&
+    !isGitHubCredentialKey(providerKey) &&
+    !isGitHubCredentialKey(source) &&
+    value !== undefined &&
+    value !== ""
+  ) {
     env[providerKey] = value;
     const cliKey = PROVIDER_CLI_KEYS[provider];
     if (cliKey !== undefined) env[cliKey] = value;
