@@ -282,7 +282,9 @@ token as an `http.extraheader` through `GIT_CONFIG_*` variables, which keeps the
 token off the command line and out of git's error messages. Nothing is written
 to disk. If a clone from an earlier version has a token in a remote URL, the
 engine rewrites that URL without the token on its next start and logs which
-config keys it changed.
+config keys it changed. The rewrite runs with the origin clone, so a pipeline
+whose scheduled kinds all declare `workspace: "scratch"` skips it and leaves an
+existing tokenised remote in place.
 
 The `` !`…` `` expansions in a prompt template still get `GH_TOKEN`. The engine
 runs them before it starts the agent, and the shipped templates open with

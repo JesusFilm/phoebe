@@ -191,6 +191,32 @@ describe("against real git", () => {
     expect(scrubRemoteCredentials(repo, defaultGit)).toEqual([]);
   });
 
+  test("scrubRemoteCredentials replaces a stored value with trailing whitespace", () => {
+    const repo = join(root, "spaced");
+    execFileSync("git", ["init", "-q", repo]);
+    git(repo, "remote", "add", "origin", BARE_URL);
+    git(repo, "config", "remote.origin.url", `${TOKENISED_URL} `);
+
+    expect(scrubRemoteCredentials(repo, defaultGit)).toEqual(["remote.origin.url"]);
+    expect(readFileSync(join(repo, ".git", "config"), "utf8")).not.toContain(FAKE_TOKEN);
+  });
+
+  test("scrubRemoteCredentials keeps the token out of the error when the write fails", () => {
+    const repo = join(root, "locked");
+    execFileSync("git", ["init", "-q", repo]);
+    git(repo, "remote", "add", "origin", TOKENISED_URL);
+    writeFileSync(join(repo, ".git", "config.lock"), "");
+
+    let message = "";
+    try {
+      scrubRemoteCredentials(repo, defaultGit);
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).not.toBe("");
+    expect(message).not.toContain(FAKE_TOKEN);
+  });
+
   test("scrubRemoteCredentials on a clone with no remotes changes nothing", () => {
     const repo = join(root, "bare-init");
     execFileSync("git", ["init", "-q", repo]);

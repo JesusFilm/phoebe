@@ -128,20 +128,32 @@ export function scrubRemoteCredentials(repoDir: string, git: GitRunner): string[
     const space = line.indexOf(" ");
     if (space === -1) continue;
     const key = line.slice(0, space);
-    const value = line.slice(space + 1).trim();
+    const stored = line.slice(space + 1);
+    const value = stored.trim();
     if (!hasUrlCredentials(value)) continue;
-    git(
-      [
-        "config",
-        "--local",
-        "--fixed-value",
-        "--replace-all",
-        key,
-        stripUrlCredentials(value),
-        value,
-      ],
-      { cwd: repoDir },
-    );
+    try {
+      git(
+        [
+          "config",
+          "--local",
+          "--fixed-value",
+          "--replace-all",
+          key,
+          stripUrlCredentials(value),
+          stored,
+        ],
+        { cwd: repoDir },
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        message
+          .split(stored)
+          .join(stripUrlCredentials(value))
+          .split(value)
+          .join(stripUrlCredentials(value)),
+      );
+    }
     scrubbed.push(key);
   }
   return scrubbed;
