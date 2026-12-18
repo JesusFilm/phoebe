@@ -29,6 +29,8 @@ import {
   newQuestionId,
   pauseExpired,
   pauseExpiredComment,
+  recordPausedAnswer,
+  readPausedState,
   restoreCheckpoint,
   resumePrompt,
   sessionsDirFor,
@@ -40,6 +42,15 @@ import {
   type PausedCheckpoint,
   type PausedUnitState,
 } from "./paused-unit.ts";
+import {
+  answerFromReply,
+  githubChannelOf,
+  pausedQuestionComment,
+  PHOEBE_PAUSED,
+  PHOEBE_PAUSED_LABEL,
+  scanPauseReplies,
+  type PausedGitHubChannel,
+} from "./paused-github.ts";
 import { parseDurationMs } from "./duration.ts";
 import type { AgentRunUsage } from "./contracts/unit-record.ts";
 import { DEFAULT_PIPELINE_NAME, workKindOverride, type PhoebeConfig } from "./config-schema.ts";
@@ -53,6 +64,7 @@ import {
   type FeatureIntegrationPr,
   type GitHubClient,
   type OwnOpenPr,
+  type PauseThread,
   type QuarantinedUnit,
   type StackedPhoebePr,
   type UnitTarget,
@@ -2492,6 +2504,7 @@ export function createEngine(options: EngineOptions): Engine {
       }
       markPaused(state);
       releasePausedClaim(picked);
+      announcePause(state);
       const detail = `asked: ${state.question.question.replace(/\s+/g, " ")}`;
       emitUnitEvent({ unit: ref, event: "paused", detail });
       record("paused", detail, false);
@@ -2704,6 +2717,7 @@ export function createEngine(options: EngineOptions): Engine {
       }
     }
     dropPausedUnit(state.unit, state.checkpoint);
+    if (target !== null) unlabelPaused(target);
     log.say(
       `${label} waited past maxPauseAge (${config.maxPauseAge}) for an answer to question ` +
         `${state.question.id} — dropped its paused work` +
@@ -2711,6 +2725,152 @@ export function createEngine(options: EngineOptions): Engine {
           ? ` and labelled ${describeUnitTarget(target)} ${PHOEBE_BLOCKED_LABEL}.`
           : "."),
     );
+  }
+
+  function unlabelPaused(target: UnitTarget): void {
+    try {
+      github.removeUnitLabel(target, PHOEBE_PAUSED_LABEL);
+    } catch (error) {
+      log.warn(
+        `Could not remove ${PHOEBE_PAUSED_LABEL} from ${describeUnitTarget(target)} — ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  function announcePause(state: PausedUnitState): PausedUnitState {
+    const target = state.target;
+    if (target === null || githubChannelOf(state.channel, state.question.id) !== null) {
+      return state;
+    }
+    const where = describeUnitTarget(target);
+    const posted: PausedGitHubChannel = {
+      questionId: state.question.id,
+      postedAt: clock.now().toISOString(),
+    };
+    try {
+      addUnitLabelCreatingIfMissing(github, target, PHOEBE_PAUSED, (line) => log.say(line));
+      github.postUnitComment(
+        target,
+        pausedQuestionComment({
+          question: state.question,
+          questionCount: state.questionCount,
+          maxQuestions: config.maxQuestionsPerUnit,
+          maxPauseAge: config.maxPauseAge,
+          expiresAt: new Date(Date.parse(state.askedAt) + maxPauseAgeMs).toISOString(),
+        }),
+      );
+    } catch (error) {
+      log.fail(
+        `Could not ask question ${state.question.id} on ${where} — ` +
+          `${error instanceof Error ? error.message : String(error)}; trying again next pass.`,
+      );
+      return state;
+    }
+    const announced: PausedUnitState = {
+      ...state,
+      channel: { ...state.channel, github: posted },
+    };
+    try {
+      writePausedState(config.paths.stateDir, announced);
+    } catch (error) {
+      log.warn(
+        `Could not note on ${state.unit.kind} ${state.unit.id}'s paused state that its question ` +
+          `is on ${where} — ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    log.say(
+      `Asked question ${state.question.id} on ${where} and labelled it ${PHOEBE_PAUSED_LABEL}.`,
+    );
+    return announced;
+  }
+
+  function cancelPausedUnit(state: PausedUnitState, because: string): void {
+    dropPausedUnit(state.unit, state.checkpoint);
+    log.say(
+      `Dropped paused ${state.unit.kind} ${state.unit.id} without resuming — ${because} ` +
+        `before question ${state.question.id} was answered.`,
+    );
+  }
+
+  const refusedReplies = new Set<number>();
+
+  function pollGitHubAnswer(
+    state: PausedUnitState,
+    phoebeLogin: () => string | null,
+  ): PausedUnitState | null {
+    const target = state.target;
+    if (target === null || state.answer !== null) return state;
+    const announced = githubChannelOf(state.channel, state.question.id);
+    if (announced === null) {
+      return pauseExpired(state, clock.now(), maxPauseAgeMs) ? state : announcePause(state);
+    }
+    const login = phoebeLogin();
+    if (login === null) return state;
+    const where = describeUnitTarget(target);
+    let thread: PauseThread;
+    try {
+      thread = github.pauseThread(target, state.askedAt);
+    } catch (error) {
+      log.warn(
+        `Could not read ${where} for an answer to question ${state.question.id} — ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+      return state;
+    }
+    if (thread.state !== "open") {
+      unlabelPaused(target);
+      cancelPausedUnit(state, `${where} was closed`);
+      return null;
+    }
+    const scan = scanPauseReplies({
+      comments: thread.comments,
+      questionId: state.question.id,
+      postedAt: announced.postedAt,
+      policy: { phoebeLogin: login, extraAuthors: config.pauseAnswerAuthors },
+    });
+    for (const { comment, reason } of scan.refused) {
+      if (refusedReplies.has(comment.id)) continue;
+      refusedReplies.add(comment.id);
+      log.say(
+        `Ignored comment ${comment.id} on ${where} as an answer to question ` +
+          `${state.question.id} — ${reason}.`,
+      );
+    }
+    if (scan.answer !== null) {
+      const answer = answerFromReply(state.question, scan.answer);
+      if (!recordPausedAnswer(config.paths.stateDir, pipeline, state.unit, answer)) {
+        return readPausedState(config.paths.stateDir, pipeline, state.unit);
+      }
+      unlabelPaused(target);
+      log.say(
+        `${answer.by ?? "Someone"} answered question ${state.question.id} on ${where} ` +
+          `(comment ${scan.answer.id}) — resuming ${state.unit.kind} ${state.unit.id} first.`,
+      );
+      return { ...state, answer };
+    }
+    if (!thread.labels.includes(PHOEBE_PAUSED_LABEL)) {
+      cancelPausedUnit(state, `${PHOEBE_PAUSED_LABEL} was removed from ${where}`);
+      return null;
+    }
+    return state;
+  }
+
+  function lazyPhoebeLogin(): () => string | null {
+    let resolved: string | null | undefined;
+    return () => {
+      if (resolved !== undefined) return resolved;
+      try {
+        resolved = github.resolveLogin(env["PHOEBE_GH_LOGIN"]);
+      } catch (error) {
+        log.warn(
+          `Could not resolve Phoebe's GitHub login, so paused units are not checked for ` +
+            `answers this pass — ${error instanceof Error ? error.message : String(error)}`,
+        );
+        resolved = null;
+      }
+      return resolved;
+    };
   }
 
   function syncPausedUnits(): PausedUnitState[] {
@@ -2731,13 +2891,29 @@ export function createEngine(options: EngineOptions): Engine {
     }
     pausedUnits.clear();
     const live: PausedUnitState[] = [];
+    const phoebeLogin = lazyPhoebeLogin();
     for (const state of states) {
       markPaused(state);
-      if (!dryRun && pauseExpired(state, clock.now(), maxPauseAgeMs)) {
-        expirePausedUnit(state);
+      if (dryRun) {
+        live.push(state);
         continue;
       }
-      live.push(state);
+      let polled: PausedUnitState | null;
+      try {
+        polled = pollGitHubAnswer(state, phoebeLogin);
+      } catch (error) {
+        log.warn(
+          `Could not check ${state.unit.kind} ${state.unit.id} for an answer — ` +
+            `${error instanceof Error ? error.message : String(error)}`,
+        );
+        polled = state;
+      }
+      if (polled === null) continue;
+      if (pauseExpired(polled, clock.now(), maxPauseAgeMs)) {
+        expirePausedUnit(polled);
+        continue;
+      }
+      live.push(polled);
     }
     return live;
   }

@@ -27,7 +27,8 @@ import { createOriginHub, type OriginHub } from "./origin-hub.ts";
 import { claudeSessionProject } from "./providers/session-store.ts";
 import { featureBranch, type IssueGraphNode } from "./feature-branch.ts";
 import { CLOSES_SECTION_START } from "./feature-closes.ts";
-import type { GitHubClient, QuarantinedUnit } from "./github-client.ts";
+import type { GitHubClient, PauseThread, QuarantinedUnit } from "./github-client.ts";
+import type { PauseThreadComment } from "./paused-github.ts";
 import { stubGitHub, type GitHubStubOverrides } from "./github-stub.ts";
 import {
   buildChecksFailWatermarkMarker,
@@ -6367,6 +6368,12 @@ describe("a pausable unit's question for a person (#1139)", () => {
     const notInThisTest = (): never => {
       throw new Error("not in this test");
     };
+    const thread: PauseThread = {
+      state: "open",
+      labels: ["tickets", "phoebe:paused"],
+      comments: [],
+    };
+    const threadReads: string[] = [];
     let offered = opts.offered ?? true;
     let claimed = false;
     const kind: LoadedCustomKind = {
@@ -6468,10 +6475,29 @@ describe("a pausable unit's question for a person (#1139)", () => {
         postUnitComment: (target, body) => {
           writes.push(`comment ${target.objectType} #${target.id} ${body}`);
         },
+        removeUnitLabel: (target, label) => {
+          writes.push(`remove-label ${target.objectType} #${target.id} ${label}`);
+        },
+        pauseThread: (target, since) => {
+          threadReads.push(`${target.objectType} #${target.id} since ${since}`);
+          return thread;
+        },
         ...(opts.branchPrs !== undefined ? { branchPrs: opts.branchPrs } : {}),
       },
     });
-    return { engine, stateDir, writes, posted, records, spawns, runs, sawPaused, slots };
+    return {
+      engine,
+      stateDir,
+      writes,
+      posted,
+      records,
+      spawns,
+      runs,
+      sawPaused,
+      slots,
+      thread,
+      threadReads,
+    };
   }
 
   function pausedOn(stateDir: string, overrides: Partial<PausedUnitState> = {}): PausedUnitState {
@@ -6621,10 +6647,18 @@ describe("a pausable unit's question for a person (#1139)", () => {
       detail: "asked: REST or gRPC?",
     });
     expect(h.records[0]!.agentRuns).toHaveLength(1);
-    expect(h.writes).toEqual([
+    expect(h.writes.slice(0, 3)).toEqual([
       `add-label issue #${TICKET} processing`,
       `remove-label issue #${TICKET} processing`,
+      `add-label issue #${TICKET} phoebe:paused`,
     ]);
+    expect(h.writes).toHaveLength(4);
+    const asked = h.writes[3]!;
+    expect(asked.startsWith(`comment issue #${TICKET} **Phoebe has a question** (1 of 3).`)).toBe(
+      true,
+    );
+    expect(asked).toContain("> REST or gRPC?\n\n1. REST\n2. gRPC");
+    expect(asked).toContain("within 7d (by 2026-08-26T00:00:00.000Z)");
     expect(h.slots).toEqual({ acquired: 1, released: 1 });
     expect(h.engine.status()?.currentUnits).toEqual([]);
 
@@ -6640,6 +6674,10 @@ describe("a pausable unit's question for a person (#1139)", () => {
       sessionId: "sess-1",
       priorUsageTotals: { costUsd: 0.1, inputTokens: 100 },
       answer: null,
+    });
+    expect(asked.endsWith(`<!-- phoebe-paused id=${saved!.question.id} -->`)).toBe(true);
+    expect(saved!.channel).toEqual({
+      github: { questionId: saved!.question.id, postedAt: "2026-08-19T00:00:00.000Z" },
     });
 
     h.engine.drain.tick();
@@ -6951,5 +6989,306 @@ describe("a pausable unit's question for a person (#1139)", () => {
     expect(cursor.spawns[0]!.tools).toEqual(["get_unit", "get_thread", "mark_blocked"]);
     cursor.engine.drain.request();
     await cursorLoop;
+  });
+});
+
+describe("answering a paused unit over GitHub comments (#1141)", () => {
+  const TICKET = 12;
+  const UNIT = { kind: "tickets", id: `issue:${TICKET}` };
+  const POSTED_AT = "2026-08-18T00:00:00.000Z";
+  const CHECKPOINT_REF = "refs/phoebe/paused/work/tickets/issue%3A12";
+
+  type Reply = Partial<PauseThreadComment> & { id: number };
+
+  function reply(overrides: Reply): PauseThreadComment {
+    return {
+      body: `reply ${overrides.id}`,
+      createdAt: "2026-08-18T06:00:00Z",
+      authorLogin: "ada",
+      authorAssociation: "COLLABORATOR",
+      authorIsBot: false,
+      ...overrides,
+    };
+  }
+
+  const QUESTION_COMMENT = reply({
+    id: 100,
+    body: `**Phoebe has a question**\n\n<!-- phoebe-paused id=q1 -->`,
+    createdAt: "2026-08-18T00:00:05Z",
+    authorLogin: PHOEBE_LOGIN,
+    authorAssociation: "OWNER",
+  });
+
+  type Turn = { exitCode?: number };
+
+  function harness(opts: { offered?: boolean; turns?: Turn[] } = {}) {
+    const dataBase = tenantRoot();
+    const stateDir = derivePaths(minimalUser().repoSlug, dataBase).stateDir;
+    const promptFile = join(dataBase, "tickets-prompt.md");
+    writeFileSync(promptFile, "Work the ticket.");
+    const writes: string[] = [];
+    const threadReads: string[] = [];
+    const records: UnitRecordInput[] = [];
+    const spawns: Array<{ args: readonly string[]; prompt: string }> = [];
+    const thread: PauseThread = {
+      state: "open",
+      labels: ["tickets", "phoebe:paused"],
+      comments: [QUESTION_COMMENT],
+    };
+    let offered = opts.offered ?? false;
+    const kind: LoadedCustomKind = {
+      name: "tickets",
+      options: undefined,
+      definition: {
+        name: "tickets",
+        oneShotEligible: true,
+        pausable: true,
+        promptFile,
+        workspace: "scratch",
+        unitKey: "issue",
+        unitLabel: "tickets",
+        report: { noun: "ticket(s)", describe: (unit: { ref: string }) => unit.ref },
+        fetch: () => Promise.resolve({}),
+        select: (_gathered: unknown, ctx: WorkKindCtx) => {
+          const ref = `issue:${TICKET}`;
+          const unit =
+            offered && !ctx.paused?.has(ref)
+              ? { ref, github: { objectType: "issue", id: TICKET } }
+              : null;
+          return { unit, skipped: [], total: unit ? 1 : 0 };
+        },
+        run: async (_unit: unknown, ctx: WorkKindRunCtx) => {
+          offered = false;
+          await ctx.agent.run();
+        },
+      } as AnyWorkKindDefinition,
+    };
+    const notInThisTest = (): never => {
+      throw new Error("not in this test");
+    };
+    const git = stubGit({});
+    const spawnAgent: SpawnAgent = (_file, args) => {
+      const turn = opts.turns?.[spawns.length] ?? {};
+      const spawn = { args, prompt: "" };
+      spawns.push(spawn);
+      const events = new EventEmitter();
+      setTimeout(() => {
+        events.emit(
+          "stdout",
+          Buffer.from(
+            `${JSON.stringify({ type: "system", subtype: "init", session_id: "sess-1" })}\n` +
+              `${JSON.stringify({ type: "result", result: "done", total_cost_usd: 0 })}\n`,
+          ),
+        );
+        events.emit("close", turn.exitCode ?? 0);
+      }, 1);
+      return {
+        stdout: { on: (_event, listener) => events.on("stdout", listener) },
+        stderr: { on: () => {} },
+        stdin: {
+          write: (data: string) => {
+            spawn.prompt += data;
+          },
+          end: () => {},
+        },
+        on: (event: string, listener: (...a: unknown[]) => void) => events.on(event, listener),
+        kill: () => true,
+      } as AgentChild;
+    };
+    const engine = concurrentEngine({
+      kinds: [{ kind }],
+      concurrency: 1,
+      dataBase,
+      recordUnit: (record) => records.push(record),
+      spawnAgent,
+      git: () => git.git,
+      unitToolGitHub: {
+        issue: async () => {
+          throw new Error("not in this test");
+        },
+        pull: async () => {
+          throw new Error("not in this test");
+        },
+        comments: async () => [],
+        checkRuns: async () => [],
+        checkRunLog: async () => "",
+        postComment: async () => {},
+        editIssueBody: notInThisTest,
+        closeIssue: notInThisTest,
+        createIssue: notInThisTest,
+        addLabels: notInThisTest,
+        retitlePull: notInThisTest,
+        reviewThreads: notInThisTest,
+        replyToReviewThread: notInThisTest,
+        resolveReviewThread: notInThisTest,
+        checkJob: notInThisTest,
+        rerunFailedJobs: notInThisTest,
+      },
+      github: {
+        listQuarantinedIssues: () => [],
+        listNativelyStackedPrs: () => [],
+        listFeatureIntegrationPrs: () => [],
+        listLabeledIssues: () => [],
+        createLabel: () => {},
+        addIssueLabel: () => {},
+        removeIssueLabel: () => {},
+        issueLabels: () => ["tickets"],
+        issueState: () => ({ state: "open", stateReason: null, closedAt: null }),
+        blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: true }),
+        issueTimeoutInputs: () => ({ comments: [], extraActivityAt: null, baseline: "b" }),
+        addUnitLabel: (target, label) => {
+          writes.push(`add-label ${target.objectType} #${target.id} ${label}`);
+        },
+        removeUnitLabel: (target, label) => {
+          writes.push(`remove-label ${target.objectType} #${target.id} ${label}`);
+        },
+        postUnitComment: (target, body) => {
+          writes.push(`comment ${target.objectType} #${target.id} ${body}`);
+        },
+        pauseThread: (target, since) => {
+          threadReads.push(`${target.objectType} #${target.id} since ${since}`);
+          return thread;
+        },
+      },
+    });
+    return { engine, stateDir, writes, threadReads, records, spawns, thread, gitCalls: git.calls };
+  }
+
+  function pausedOn(stateDir: string, overrides: Partial<PausedUnitState> = {}): void {
+    writePausedState(stateDir, {
+      v: 1,
+      pipeline: "work",
+      unit: UNIT,
+      payload: { ref: `issue:${TICKET}`, github: { objectType: "issue", id: TICKET } },
+      target: { objectType: "issue", id: TICKET },
+      baseBranch: "main",
+      baseSha: null,
+      checkpoint: {
+        ref: CHECKPOINT_REF,
+        sha: "c0ffee",
+        head: "c0ffee",
+        wip: false,
+        branch: null,
+      },
+      question: {
+        id: "q1",
+        question: "REST or gRPC?",
+        context: null,
+        choices: ["REST", "gRPC"],
+        allowFreeform: true,
+      },
+      askedAt: POSTED_AT,
+      questionCount: 1,
+      provider: "claude",
+      model: "claude-sonnet-5-5",
+      sessionId: "sess-1",
+      priorUsageTotals: null,
+      channel: { github: { questionId: "q1", postedAt: POSTED_AT } },
+      answer: null,
+      ...overrides,
+    });
+  }
+
+  function droppedCheckpoint(gitCalls: readonly string[][]): boolean {
+    return gitCalls.some(
+      (args) => args[0] === "update-ref" && args[1] === "-d" && args[2] === CHECKPOINT_REF,
+    );
+  }
+
+  test("a collaborator's reply after the question comment takes the label off and resumes the session with it on the same pass", async () => {
+    const h = harness();
+    pausedOn(h.stateDir);
+    h.thread.comments.push(reply({ id: 1, body: "1 — the clients already speak it." }));
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the resumed segment to be recorded");
+
+    expect(h.threadReads[0]).toBe(`issue #${TICKET} since ${POSTED_AT}`);
+    expect(h.writes).toEqual([`remove-label issue #${TICKET} phoebe:paused`]);
+    expect(h.spawns).toHaveLength(1);
+    expect(h.spawns[0]!.args[h.spawns[0]!.args.indexOf("--resume") + 1]).toBe("sess-1");
+    expect(h.spawns[0]!.prompt).toContain(
+      "The answer from ada:\n\nChoice 1: REST\n\n1 — the clients already speak it.",
+    );
+    expect(h.records[0]).toMatchObject({ outcome: "completed" });
+    expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
+    expect(h.engine.lines.join("\n")).toContain(
+      "ada answered question q1 on issue #12 (comment 1)",
+    );
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("strangers, bots, Phoebe itself and comments older than the question leave the unit paused, and each is logged once", async () => {
+    const h = harness();
+    pausedOn(h.stateDir);
+    h.thread.comments.unshift(
+      reply({ id: 1, createdAt: "2026-08-17T23:00:00Z", body: "Edited after the question." }),
+    );
+    h.thread.comments.push(
+      reply({ id: 2, authorLogin: "drive-by", authorAssociation: "NONE", body: "1" }),
+      reply({ id: 3, authorLogin: "renovate[bot]", authorAssociation: "NONE" }),
+      reply({ id: 4, authorLogin: "helper", authorIsBot: true }),
+      reply({ id: 5, authorLogin: PHOEBE_LOGIN, authorAssociation: "OWNER" }),
+    );
+    const loop = h.engine.loop();
+    await waitUntil(() => h.threadReads.length >= 1, "the first answer scan");
+    await waitUntil(() => {
+      h.engine.drain.tick();
+      return h.threadReads.length >= 2;
+    }, "a second answer scan");
+
+    expect(h.spawns).toEqual([]);
+    expect(h.writes).toEqual([]);
+    expect(readPausedState(h.stateDir, "work", UNIT)).toMatchObject({ answer: null });
+    expect(droppedCheckpoint(h.gitCalls)).toBe(false);
+    const ignored = h.engine.lines.filter((line) => line.includes("Ignored comment"));
+    expect(ignored.map((line) => /Ignored comment (\d+)/.exec(line)![1])).toEqual([
+      "2",
+      "3",
+      "4",
+      "5",
+    ]);
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("closing the issue before an answer drops the paused state and the checkpoint ref without resuming", async () => {
+    const h = harness();
+    pausedOn(h.stateDir);
+    h.thread.state = "closed";
+    const loop = h.engine.loop();
+    await waitUntil(
+      () => readPausedState(h.stateDir, "work", UNIT) === null,
+      "the closed unit to be dropped",
+    );
+
+    expect(droppedCheckpoint(h.gitCalls)).toBe(true);
+    expect(h.spawns).toEqual([]);
+    expect(h.writes).toEqual([`remove-label issue #${TICKET} phoebe:paused`]);
+    expect(h.engine.lines.join("\n")).toContain("issue #12 was closed before question q1");
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("taking phoebe:paused off by hand drops the paused work, and the ticket goes back to selection as a fresh run", async () => {
+    const h = harness({ offered: true, turns: [{}] });
+    pausedOn(h.stateDir);
+    h.thread.labels = ["tickets"];
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the fresh run to be recorded");
+
+    expect(droppedCheckpoint(h.gitCalls)).toBe(true);
+    expect(h.spawns).toHaveLength(1);
+    expect(h.spawns[0]!.args).not.toContain("--resume");
+    expect(h.spawns[0]!.prompt).not.toContain("REST or gRPC?");
+    expect(h.engine.lines.join("\n")).toContain(
+      "phoebe:paused was removed from issue #12 before question q1",
+    );
+
+    h.engine.drain.request();
+    await loop;
   });
 });

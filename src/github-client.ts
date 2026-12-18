@@ -29,6 +29,7 @@ import {
   type ReviewThread,
   type WorkflowRunItem,
 } from "./orchestrator.ts";
+import type { PauseThreadComment } from "./paused-github.ts";
 import {
   issueContentBaseline,
   parseUnitTimeoutMarker,
@@ -56,6 +57,14 @@ function chunksOf<T>(items: readonly T[], size: number): T[][] {
  * `conflicts` unit and a `checks` unit are both a `pr` here.
  */
 export type UnitTarget = { objectType: "issue" | "pr"; id: number };
+
+/** An issue or PR as a paused unit's answer scan reads it. */
+export type PauseThread = {
+  state: "open" | "closed";
+  labels: string[];
+  /** Comments created or edited at or after the `since` the read was given, oldest first. */
+  comments: PauseThreadComment[];
+};
 
 /**
  * An open PR inside this tenant's configured scope. `authorLogin` is `null` when
@@ -451,6 +460,12 @@ export type GitHubClient = {
   issueState(issueNumber: number): IssueStateInfo;
   /** Every comment body on an issue, oldest first. */
   issueCommentBodies(issueNumber: number): string[];
+  /**
+   * An issue or PR's state, labels, and the comments touched since `since`,
+   * with each author's association to the repository: what a paused unit's
+   * GitHub answer scan reads each pass.
+   */
+  pauseThread(target: UnitTarget, since: string): PauseThread;
   /**
    * Every issue (never a PR) of this repository whose body mentions `text`,
    * across all states, newest first — the one read a body-marker watermark
@@ -1695,6 +1710,41 @@ export function createGitHubClient({
         "comments",
       ]);
       return comments.map((comment) => comment.body);
+    },
+
+    pauseThread: (target, since) => {
+      type RestThread = { state: "open" | "closed"; labels: Array<{ name: string } | string> };
+      type RestComment = {
+        id: number;
+        body: string | null;
+        created_at: string;
+        author_association: string;
+        user: { login: string; type: string } | null;
+      };
+      const base = `repos/${config.repoSlug}/issues/${target.id}`;
+      const thread = ghApiJson<RestThread>(base);
+      const comments: PauseThreadComment[] = [];
+      for (let page = 1; page <= 10; page += 1) {
+        const rows = ghApiJson<RestComment[]>(
+          `${base}/comments?since=${encodeURIComponent(since)}&per_page=100&page=${page}`,
+        );
+        comments.push(
+          ...rows.map((row) => ({
+            id: row.id,
+            body: row.body ?? "",
+            createdAt: row.created_at,
+            authorLogin: row.user?.login ?? null,
+            authorAssociation: row.author_association,
+            authorIsBot: row.user?.type === "Bot",
+          })),
+        );
+        if (rows.length < 100) break;
+      }
+      return {
+        state: thread.state,
+        labels: thread.labels.map((label) => (typeof label === "string" ? label : label.name)),
+        comments,
+      };
     },
 
     listIssuesMentioning: (text) =>

@@ -96,6 +96,19 @@ describe("validateUserConfig", () => {
     ).toThrow(/capture group 1/);
   });
 
+  test("pauseAnswerAuthors takes a list of handles and refuses anything else", () => {
+    expect(() =>
+      validateUserConfig(minimalUserConfig({ pauseAnswerAuthors: ["octocat", "@hubot"] })),
+    ).not.toThrow();
+    for (const bad of ["octocat", [""], [42]]) {
+      expect(() =>
+        validateUserConfig(
+          minimalUserConfig({ pauseAnswerAuthors: bad as unknown as readonly string[] }),
+        ),
+      ).toThrow(/pauseAnswerAuthors/);
+    }
+  });
+
   test("accepts a pattern that uses non-capturing groups plus a real capture group", () => {
     expect(() =>
       validateUserConfig(
