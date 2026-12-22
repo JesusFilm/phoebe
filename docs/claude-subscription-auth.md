@@ -94,7 +94,7 @@ token is already in your environment.
    The version has to be new enough for the model you run. The CLI rejects a
    model released after it with a `does not support this model` error, and the
    unit ends with `Agent exited with code 1`. The current models
-   (`claude-opus-5-5`, `claude-sonnet-5-5`) need 2.1.280 or newer. An unpinned
+   (`claude-opus-5-6`, `claude-sonnet-5-6`) need 2.1.280 or newer. An unpinned
    install is frozen at whatever was current when the image was built, so after
    a model bump rebuild with `docker compose build --no-cache`.
 
@@ -201,7 +201,7 @@ After rebuild + restart, trigger a Claude unit and confirm the run authenticates
 A quick isolated check of the token itself, outside Phoebe:
 
 ```
-CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-… claude -p "say hi" --model claude-sonnet-5-5
+CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-… claude -p "say hi" --model claude-sonnet-5-6
 ```
 
 If that returns a completion, the container will authenticate the same way.

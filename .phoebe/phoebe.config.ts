@@ -10,7 +10,7 @@ export const config = defineConfig({
   readyCommand: "pnpm run ready",
 
   defaultProvider: "claude",
-  defaultModels: { claude: "claude-opus-5-5" },
+  defaultModels: { claude: "claude-opus-5-6" },
   defaultEfforts: { claude: "low" },
 
   engine: { source: "local" },
@@ -25,12 +25,12 @@ export const config = defineConfig({
       kinds: {
         "dependency-updates": {
           path: "phoebe-agent/kinds/dependency-updates",
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-5-6",
           effort: "medium",
         },
         "dependency-security": {
           path: "phoebe-agent/kinds/dependency-security",
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-5-6",
           effort: "medium",
         },
         dependencies: { path: "phoebe-agent/kinds/dependencies-work", effort: "high" },
@@ -64,13 +64,13 @@ export const config = defineConfig({
       kinds: {
         conflicts: { effort: "high", promptFile: "../prompts/conflict-prompt.md" },
         checks: {
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-5-6",
           effort: "medium",
           promptFile: "../prompts/checks-prompt.md",
           prScope: ["phoebe/", "renovate/"],
         },
         reviews: {
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-5-6",
           effort: "medium",
           promptFile: "../prompts/reviews-prompt.md",
         },

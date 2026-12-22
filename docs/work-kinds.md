@@ -1140,7 +1140,7 @@ observer: {
   path: "phoebe-agent/kinds/observer",
   every: "7d",
   provider: "claude",
-  model: "claude-opus-5-5",
+  model: "claude-opus-5-6",
   effort: "low",
 },
 ```
@@ -1296,7 +1296,7 @@ pipelines: {
       bench: {
         path: "phoebe-agent/kinds/bench",
         suite: "bench/suite.json",
-        // maxFixtures: 10, repeat: 1, judge: { provider: "claude", model: "claude-opus-5-5" },
+        // maxFixtures: 10, repeat: 1, judge: { provider: "claude", model: "claude-opus-5-6" },
       },
     },
   },

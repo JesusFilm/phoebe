@@ -262,7 +262,7 @@ Set:
 
   | Provider | `PHOEBE_AGENT` | Key env var (`providerEnv`) | Example `PHOEBE_MODEL` (`defaultModels`) |
   | -------- | -------------- | --------------------------- | ---------------------------------------- |
-  | Claude   | `claude`       | `ANTHROPIC_API_KEY`         | `claude-sonnet-5-5`                      |
+  | Claude   | `claude`       | `ANTHROPIC_API_KEY`         | `claude-sonnet-5-6`                      |
   | Cursor   | `cursor`       | `CURSOR_API_KEY`            | `composer-2.5`                           |
   | Codex    | `codex`        | `CODEX_API_KEY`             | `gpt-5.4-mini`                           |
 

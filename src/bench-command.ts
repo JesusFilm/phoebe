@@ -114,11 +114,11 @@ config is a JSON file in the deployment directory:
   {
     "contenders": [
       { "name": "current" },
-      { "name": "opus-high", "model": "claude-opus-5-5", "effort": "high" },
+      { "name": "opus-high", "model": "claude-opus-5-6", "effort": "high" },
       { "name": "new-prompt", "promptFile": "bench/issue-candidate.md" }
     ],
     "repeat": 3,
-    "judge": { "provider": "claude", "model": "claude-opus-5-5" }
+    "judge": { "provider": "claude", "model": "claude-opus-5-6" }
   }
 
 Each contender sets any of provider, model, effort and promptFile; the tenant's

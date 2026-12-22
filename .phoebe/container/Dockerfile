@@ -117,8 +117,8 @@ RUN ln -s ../lib/node_modules/renovate/dist/renovate.js /usr/local/bin/renovate
 # claude` scaffolds the same install. Its ARG and RUN must match the
 # template's byte for byte (asserted in src/container-image.test.ts).
 #
-# The pin is also a floor set by the model policy: claude-opus-5-5 and
-# claude-sonnet-5-5 (phoebe.config.ts) need 2.1.280 or newer. Move this pin in
+# The pin is also a floor set by the model policy: claude-opus-5-6 and
+# claude-sonnet-5-6 (phoebe.config.ts) need 2.1.280 or newer. Move this pin in
 # the same change as any model bump there, and the template's with it.
 
 # phoebe:provider claude
