@@ -118,7 +118,7 @@ RUN ln -s ../lib/node_modules/renovate/dist/renovate.js /usr/local/bin/renovate
 # template's byte for byte (asserted in src/container-image.test.ts).
 #
 # The pin is also a floor set by the model policy: claude-opus-5-6 and
-# claude-sonnet-5-6 (phoebe.config.ts) need 2.1.280 or newer. Move this pin in
+# claude-sonnet-5-6 (phoebe.config.ts) need 2.1.354 or newer. Move this pin in
 # the same change as any model bump there, and the template's with it.
 
 # phoebe:provider claude
@@ -130,7 +130,7 @@ RUN ln -s ../lib/node_modules/renovate/dist/renovate.js /usr/local/bin/renovate
 # it is made execute-only for the same reason as Cursor's `node` (#61): a
 # same-uid sibling tenant cannot read its /proc/<pid>/environ. The `test`
 # fails the build if a release moves the binary.
-ARG CLAUDE_CODE_VERSION=2.1.337
+ARG CLAUDE_CODE_VERSION=2.1.355
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
  && claude_bin="$(npm root -g)/@anthropic-ai/claude-code/bin/claude.exe" \
  && test -f "$claude_bin" \

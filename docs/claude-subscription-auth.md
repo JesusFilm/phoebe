@@ -94,7 +94,7 @@ token is already in your environment.
    The version has to be new enough for the model you run. The CLI rejects a
    model released after it with a `does not support this model` error, and the
    unit ends with `Agent exited with code 1`. The current models
-   (`claude-opus-5-6`, `claude-sonnet-5-6`) need 2.1.280 or newer. An unpinned
+   (`claude-opus-5-6`, `claude-sonnet-5-6`) need 2.1.354 or newer. An unpinned
    install is frozen at whatever was current when the image was built, so after
    a model bump rebuild with `docker compose build --no-cache`.
 
