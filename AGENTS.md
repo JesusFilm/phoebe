@@ -68,6 +68,20 @@ Three things it does not touch:
 - Quoted material — log output, error text, upstream wording, anything you are
   reproducing rather than writing.
 
+## Agent skills
+
+### Issue tracker
+
+Issues, specs and wayfinder maps live in this repo's GitHub Issues, driven with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default triage labels. `ready-for-agent` is also Phoebe's `readyLabel`, so applying it queues the issue. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` at the root and ADRs under `docs/adr/`. See `docs/agents/domain.md`.
+
 ## No comments
 
 Source carries no comments. Agents copy what they find, so a comment that
