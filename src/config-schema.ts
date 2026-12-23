@@ -1271,7 +1271,7 @@ export const CONFIG_DEFAULTS = {
   workOrder: ["conflicts", "checks", "reviews", "issues", "research"] as readonly string[],
   defaultProvider: "claude" as ProviderName,
   defaultModels: {
-    claude: "claude-sonnet-5-5",
+    claude: "claude-sonnet-5-6",
     cursor: "composer-2.5",
     codex: "gpt-5.4-mini",
   } satisfies Record<ProviderName, string>,

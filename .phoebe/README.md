@@ -62,7 +62,7 @@ one edit, made here. See
   mount of `phoebe.config.ts`. A file bind mount pins the host _inode_, so an
   editor that saves by rename would be invisible to `boot`'s config watch.
 - **Claude provider through a gateway.** `defaultProvider: "claude"` with
-  `claude-opus-5-5` at `low` effort, talking to a CLIProxyAPI gateway that
+  `claude-opus-5-6` at `low` effort, talking to a CLIProxyAPI gateway that
   fronts a Pro/Max subscription rather than to Anthropic directly. The
   gateway's access key is `ANTHROPIC_AUTH_TOKEN` in `.env`, and its URL is
   `ANTHROPIC_BASE_URL` in `claude-home/settings.json` (copy
