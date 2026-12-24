@@ -85,7 +85,7 @@ const ORIGIN_FILES: Record<string, string> = {
 
 const GOVERNING_CONFIG = 'export default { installCommand: "npm ci" };\n';
 
-function fixture() {
+function fixture(originFiles: Record<string, string> = {}) {
   const base = mkdtempSync(join(root, "fx-"));
   const seed = join(base, "seed");
   const origin = join(base, "origin.git");
@@ -93,7 +93,7 @@ function fixture() {
   const runtimeRoot = join(base, "runtime");
   mkdirSync(seed);
   git(seed, ["init", "--quiet", "-b", "main"]);
-  write(seed, ORIGIN_FILES);
+  write(seed, { ...ORIGIN_FILES, ...originFiles });
   git(seed, ["add", "--all"]);
   git(seed, ["commit", "--quiet", "-m", "init"]);
   git(base, ["clone", "--quiet", "--bare", seed, origin]);
@@ -135,6 +135,10 @@ const RECORDS = ["issue:1", "issue:2", "issue:3", "issue:4", "issue:5", "issue:6
   unitRecord(id, 6 - i),
 );
 
+const BENCH_PIPELINE = {
+  bench: { kinds: { bench: { path: "phoebe-agent/kinds/bench", suite: "bench/suite.json" } } },
+};
+
 type FindingSpec = { category: string; target: string; title: string; units: string[] };
 
 type Edits = Record<string, Record<string, string>>;
@@ -146,8 +150,12 @@ function harness(opts: {
   prProposals?: MentioningPr[];
   prComments?: Record<number, string[]>;
   titles?: TitleConvention;
+  repoLabels?: string[];
+  failAdding?: string;
+  failCommenting?: boolean;
+  originFiles?: Record<string, string>;
 }) {
-  const fx = fixture();
+  const fx = fixture(opts.originFiles);
   const scratch = mkdtempSync(join(root, "scratch-"));
   const config = selectPipeline(
     resolveConfig(
@@ -161,6 +169,7 @@ function harness(opts: {
         pipelines: {
           intake: { kinds: { triage: { path: "./triage.ts" } } },
           observe: { kinds: { observer: { path: "phoebe-agent/kinds/observer" } } },
+          ...(opts.options?.["bench"] === true ? BENCH_PIPELINE : {}),
         },
       },
       { dataBase: fx.dataBase },
@@ -174,6 +183,8 @@ function harness(opts: {
   const labels: Array<{ target: string; label: string }> = [];
   const comments: Array<{ target: UnitTarget; body: string }> = [];
   const agentCalls: Array<{ promptFile: string | undefined; args: Record<string, string> }> = [];
+  const repoLabels = new Set(opts.repoLabels ?? ["phoebe:observer", "phoebe:bench"]);
+  const createdLabels: string[] = [];
   let nextIssue = 41;
   let nextPr = 57;
   const github = stubGitHub({
@@ -189,9 +200,18 @@ function harness(opts: {
       labels.push({ target: `issue #${number}`, label });
     },
     addUnitLabel: (target, label) => {
+      if (label === opts.failAdding) throw new Error("GitHub 403: permission not granted");
+      if (!repoLabels.has(label)) {
+        throw Object.assign(new Error("gh failed"), { stderr: `'${label}' not found` });
+      }
       labels.push({ target: `${target.objectType} #${target.id}`, label });
     },
+    createLabel: (name) => {
+      repoLabels.add(name);
+      createdLabels.push(name);
+    },
     postUnitComment: (target, body) => {
+      if (opts.failCommenting) throw new Error("GitHub 502: bad gateway");
       comments.push({ target, body });
     },
     createPullRequest: (pr) => {
@@ -261,7 +281,7 @@ function harness(opts: {
   };
   const kind = createObserverKind(
     config,
-    resolveObserverOptions(opts.options ?? {}, "kinds.observer"),
+    resolveObserverOptions(opts.options ?? {}, "kinds.observer", config),
     {
       readHistory: (dir) => (basename(dir) === "intake" ? RECORDS : []),
       runtimeRoot: fx.runtimeRoot,
@@ -274,6 +294,7 @@ function harness(opts: {
     issues,
     prs,
     labels,
+    createdLabels,
     comments,
     agentCalls,
     changedOn: (branch: string) =>
@@ -533,6 +554,140 @@ describe("PR mode", () => {
     expect(h.prs[0]!.body).toContain("**Regression of #50.**");
     expect(h.logged).toContain(
       "factory:prompts/issues-prompt.md: skipped, turned down within 90 days (#51).",
+    );
+  });
+});
+
+describe("PR mode with `bench: true`", () => {
+  const benchTargets = (h: ReturnType<typeof harness>): string[] =>
+    h.labels.filter((entry) => entry.label === "phoebe:bench").map((entry) => entry.target);
+
+  test("each PR it opens wears the bench label and says a bench was requested", async () => {
+    const h = harness({ findings: THREE, edits: THREE_EDITS, options: { bench: true } });
+    expect(await h.run()).toEqual({
+      summary: "3 proposals filed (#57, #58, #59); coverage work none, intake 6d, bench none",
+    });
+    expect(benchTargets(h)).toEqual(["pr #57", "pr #58", "pr #59"]);
+    for (const pr of h.prs) {
+      expect(pr.body).toContain("The observer requested a bench of this change");
+      expect(pr.body).toContain("posts the comparison here as a comment");
+      expect(pr.body).toContain("Adding the `phoebe:bench` label again runs another bench.");
+      expect(pr.body).not.toContain(BENCH_HINT);
+      expect(pr.body).not.toContain("add the `phoebe:bench` label");
+    }
+    expect(h.createdLabels).toEqual([]);
+    expect(h.comments).toEqual([]);
+  });
+
+  test("a PR that edits the governing config wears the bench label", async () => {
+    const h = harness({
+      findings: [
+        {
+          category: "factory",
+          target: "phoebe.config.ts",
+          title: "Installs need a frozen lockfile",
+          units: ["issue:1", "issue:2"],
+        },
+      ],
+      edits: {
+        "phoebe.config.ts": { "phoebe.config.ts": "export default { defaultEffort: 'high' };\n" },
+      },
+      options: { bench: true },
+      originFiles: { "phoebe.config.ts": GOVERNING_CONFIG },
+    });
+    await h.run();
+    expect(h.changedOn(h.prs[0]!.head)).toEqual(["phoebe.config.ts"]);
+    expect(benchTargets(h)).toEqual(["pr #57"]);
+  });
+
+  test("a proposal filed as an issue gets no bench label", async () => {
+    const h = harness({
+      findings: [
+        THREE[0]!,
+        { category: "ticket", target: "criteria", title: "T", units: ["issue:4", "issue:5"] },
+      ],
+      edits: {},
+      options: { bench: true },
+    });
+    await h.run();
+    expect(h.issues).toHaveLength(2);
+    expect(h.prs).toEqual([]);
+    expect(benchTargets(h)).toEqual([]);
+    for (const issue of h.issues) expect(issue.body).not.toContain("requested a bench");
+  });
+
+  test("new evidence on an open proposal adds no label", async () => {
+    const h = harness({
+      findings: [THREE[0]!],
+      edits: THREE_EDITS,
+      options: { bench: true },
+      prProposals: [
+        {
+          number: 50,
+          title: "",
+          body: renderFindingMarker("convention:AGENTS.md"),
+          state: "open",
+          merged: false,
+          closedAt: null,
+        },
+      ],
+    });
+    await h.run();
+    expect(h.comments).toHaveLength(1);
+    expect(h.prs).toEqual([]);
+    expect(h.labels).toEqual([]);
+  });
+
+  test("a repository without the label gets it created, then added", async () => {
+    const h = harness({
+      findings: [THREE[1]!],
+      edits: THREE_EDITS,
+      options: { bench: true },
+      repoLabels: ["phoebe:observer"],
+    });
+    await h.run();
+    expect(h.createdLabels).toEqual(["phoebe:bench"]);
+    expect(benchTargets(h)).toEqual(["pr #57"]);
+    expect(h.comments).toEqual([]);
+  });
+
+  test("a failed add is logged and asked for on the PR, and the proposal is still filed", async () => {
+    const h = harness({
+      findings: [THREE[1]!],
+      edits: THREE_EDITS,
+      options: { bench: true },
+      failAdding: "phoebe:bench",
+    });
+    expect(await h.run()).toMatchObject({
+      summary: expect.stringContaining("1 proposal filed (#57)"),
+    });
+    expect(benchTargets(h)).toEqual([]);
+    expect(h.logged).toContain(
+      'factory:prompts/issues-prompt.md: filed #57 but could not add "phoebe:bench". ' +
+        "GitHub 403: permission not granted",
+    );
+    expect(h.comments).toHaveLength(1);
+    expect(h.comments[0]!.target).toEqual({ objectType: "pr", id: 57 });
+    expect(h.comments[0]!.body).toBe(
+      "This PR's description says the observer requested a bench, but it could not add the " +
+        "`phoebe:bench` label. To run the bench, add the `phoebe:bench` label by hand.\n",
+    );
+  });
+
+  test("a comment that fails too leaves the proposal filed and the next one opened", async () => {
+    const h = harness({
+      findings: THREE.slice(0, 2),
+      edits: THREE_EDITS,
+      options: { bench: true },
+      failAdding: "phoebe:bench",
+      failCommenting: true,
+    });
+    expect(await h.run()).toMatchObject({
+      summary: expect.stringContaining("2 proposals filed (#57, #58)"),
+    });
+    expect(h.logged).toContain(
+      "convention:AGENTS.md: could not comment on #57 to ask for the label. " +
+        "GitHub 502: bad gateway",
     );
   });
 });

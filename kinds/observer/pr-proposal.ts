@@ -30,15 +30,22 @@ export type EditOutcome =
   | { action: "issue"; attempt: EditAttemptNote };
 
 /**
- * What every PR adds to its body (#989): the allowlist holds only prompts, the
- * governing config, `AGENTS.md` and skills, and a bench measures all of them.
- * A suggestion only: the observer never adds the label, because a bench spends
- * tokens and a person decides that.
+ * What every PR the observer does not label adds to its body (#989): the
+ * allowlist holds only prompts, the governing config, `AGENTS.md` and skills,
+ * and a bench measures all of them. A bench spends tokens, so without the
+ * `bench` option a person decides whether to add the label.
  */
 export const BENCH_HINT =
   `To measure this change before merging, add the \`${BENCH_LABEL}\` label. A deployment ` +
   "that runs the `bench` kind then replays its suite with this PR's prompts, settings, " +
   "`AGENTS.md` and skills beside the default branch's, and comments the comparison here.\n";
+
+/** What a PR says in place of {@link BENCH_HINT} when the observer adds the label itself (#1171). */
+export const BENCH_REQUESTED =
+  "The observer requested a bench of this change. The `bench` kind replays its suite with " +
+  "this PR's prompts, settings, `AGENTS.md` and skills beside the default branch's, and " +
+  `posts the comparison here as a comment. Adding the \`${BENCH_LABEL}\` label again ` +
+  "runs another bench.\n";
 
 function filesUnder(dir: string): string[] {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
@@ -104,6 +111,7 @@ export async function proposeByPr(opts: {
   body: string;
   runtimeRoot: string;
   evidence: string;
+  requestsBench: boolean;
 }): Promise<EditOutcome> {
   const { ctx, finding } = opts;
   const repoDir = ctx.config.paths.repoDir;
@@ -193,7 +201,7 @@ export async function proposeByPr(opts: {
       head: opts.branch,
       base: defaultBranch,
       title: opts.title,
-      body: `${opts.body}\n${BENCH_HINT}`,
+      body: `${opts.body}\n${opts.requestsBench ? BENCH_REQUESTED : BENCH_HINT}`,
     });
     return { action: "pr", number, branch: opts.branch };
   } finally {

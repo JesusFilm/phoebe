@@ -1111,7 +1111,7 @@ pipelines: {
       observer: {
         path: "phoebe-agent/kinds/observer",
         every: "7d",
-        // lookback: "14d", mode: "pr", maxProposals: 3,
+        // lookback: "14d", mode: "pr", maxProposals: 3, bench: false,
       },
     },
   },
@@ -1124,12 +1124,15 @@ pipelines: {
 | `lookback`     | `"14d"` | How far back a run reads the other pipelines' history.                                                   |
 | `mode`         | `"pr"`  | Where proposals go. `"pr"` opens a PR for a convention or factory finding; `"issues"` files only issues. |
 | `maxProposals` | `3`     | The most new proposals one run files. New evidence added to an open proposal does not count.             |
+| `bench`        | `false` | Whether it labels its PR proposals `phoebe:bench`. See [Benching proposals](#benching-proposals).        |
 
 An unknown option fails registration. So does declaring the observer in a
 pipeline that runs any other kind, `work` included, because the observer never
-reads its own pipeline's history. The tuning knobs and `PHOEBE_OBSERVER_*` apply
-as for any kind. The prompt is `kinds/observer/prompt.md` in the engine
-checkout. It needs no credential beyond the container's `gh` one.
+reads its own pipeline's history. `bench: true` also fails registration when no
+pipeline declares the `bench` kind, and when `mode` is `"issues"`. The tuning
+knobs and `PHOEBE_OBSERVER_*` apply as for any kind. The prompt is
+`kinds/observer/prompt.md` in the engine checkout. It needs no credential beyond
+the container's `gh` one.
 
 **The model.** The observer has no model default of its own. Its grouping run
 and its edit runs use the tenant's default provider, model and effort unless
@@ -1260,9 +1263,39 @@ is an ordinary Phoebe PR, so `reviews`, `checks` and `conflicts` work it, and
 Phoebe never merges it. The PR body ends with a line saying that the
 `phoebe:bench` label measures the change, whichever allowlisted path it edits,
 with the [`bench`](#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in)
-kind. The observer never adds that label itself. A run that opens three PRs makes four agent runs: the
-grouping run and one edit run each. With `mode: "issues"` every finding is an
-issue and a run makes one agent run.
+kind. The observer adds that label itself only with
+[`bench: true`](#benching-proposals). A run that opens three PRs makes four
+agent runs: the grouping run and one edit run each. With `mode: "issues"` every
+finding is an issue and a run makes one agent run.
+
+<a id="benching-proposals"></a>
+
+**Benching proposals.** With `bench: true` the observer adds `phoebe:bench` to
+each PR proposal when it opens it. The body then says that the observer
+requested a bench, and does not ask the reader to add the label. Proposals filed
+as issues get no label. The observer creates the label when the repository has
+none. It adds the label once, so new evidence on an open proposal does not start
+another bench. If it cannot add the label, it logs the failure and comments on
+the PR asking a person to add it. The proposal still counts as filed. The
+observer does nothing with the comparison, which the `bench` kind comments on
+the PR for a person to read.
+
+One observer run can start up to `maxProposals` benches, and the `bench` kind's
+`maxFixtures` and `repeat` set the size of each. Nothing else limits them, so set
+a [spend ceiling](configuration.md#spend-limits-spend) on the bench pipeline
+before you turn this on:
+
+```ts
+pipelines: {
+  observe: {
+    kinds: { observer: { path: "phoebe-agent/kinds/observer", every: "7d", bench: true } },
+  },
+  bench: {
+    kinds: { bench: { path: "phoebe-agent/kinds/bench", suite: "bench/suite.json" } },
+    spend: { ceiling: { usd7d: 50 } },
+  },
+},
+```
 
 The run's summary is the `detail` of its unit record, so `phoebe history` shows
 what it did:
@@ -1284,12 +1317,13 @@ rotated out.
 
 ## `bench`, measure a PR's prompt and model against the default branch (opt-in)
 
-When a person adds the `phoebe:bench` label to an open PR, the kind replays the
-deployment's bench suite twice: once with the default branch's `issues` prompt,
-settings and guidance, and once with the PR head's. Guidance is every
-`AGENTS.md`, everything under `.agents/skills/` and `.claude/skills/`, and
-`skills-lock.json`. `CLAUDE.md` is not guidance. The kind then comments the two
-sets of figures on the PR. It runs in a pipeline of its own:
+When an open PR gets the `phoebe:bench` label, from a person or from an observer
+with [`bench: true`](#benching-proposals), the kind replays the deployment's
+bench suite twice: once with the default branch's `issues` prompt, settings and
+guidance, and once with the PR head's. Guidance is every `AGENTS.md`, everything
+under `.agents/skills/` and `.claude/skills/`, and `skills-lock.json`.
+`CLAUDE.md` is not guidance. The kind then comments the two sets of figures on
+the PR. It runs in a pipeline of its own:
 
 ```ts
 pipelines: {

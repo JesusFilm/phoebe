@@ -18,7 +18,9 @@ import {
   type WorkKindRunCtx,
   type WorkKindRunResult,
 } from "../../src/work-kinds/definition.ts";
+import { BENCH_LABEL } from "../bench/label.ts";
 import {
+  BENCH_LABEL_COMMENT,
   evidenceLine,
   problemParagraph,
   renderBody,
@@ -71,6 +73,11 @@ export const OBSERVER_PROMPT_FILE = join(import.meta.dirname, "prompt.md");
 export const OBSERVER_LABEL: PhoebeLabel = {
   name: PROPOSAL_LABEL,
   description: "Proposed by Phoebe's observer; a person decides whether it becomes work",
+};
+
+const BENCH_REQUEST_LABEL: PhoebeLabel = {
+  name: BENCH_LABEL,
+  description: "Asks Phoebe's bench kind to measure this PR against the default branch",
 };
 
 /**
@@ -272,6 +279,27 @@ export function createObserverKind(
     }
   }
 
+  function requestBench(ctx: WorkKindCtx, finding: Finding, number: number): void {
+    const target = { objectType: "pr", id: number } as const;
+    try {
+      addUnitLabelCreatingIfMissing(ctx.github, target, BENCH_REQUEST_LABEL, (line) =>
+        ctx.log(line),
+      );
+      return;
+    } catch (error) {
+      ctx.log(
+        `${finding.key}: filed #${number} but could not add "${BENCH_LABEL}". ${message(error)}`,
+      );
+    }
+    try {
+      ctx.github.postUnitComment(target, BENCH_LABEL_COMMENT);
+    } catch (error) {
+      ctx.log(
+        `${finding.key}: could not comment on #${number} to ask for the label. ${message(error)}`,
+      );
+    }
+  }
+
   function fileIssue(
     ctx: WorkKindCtx,
     finding: Finding,
@@ -320,9 +348,11 @@ export function createObserverKind(
       body: renderBody({ finding, units, lookback, regressionOf, as: "pr" }),
       runtimeRoot,
       evidence: units.map(evidenceLine).join("\n"),
+      requestsBench: options.bench,
     });
     if (outcome.action === "pr") {
       label(ctx, finding, outcome.number, true);
+      if (options.bench) requestBench(ctx, finding, outcome.number);
       return { number: outcome.number, pr: true, note: ` as a PR on ${outcome.branch}` };
     }
     const number = fileIssue(ctx, finding, units, lookback, regressionOf, outcome.attempt);
@@ -555,5 +585,5 @@ export default function observerKind(
   options: unknown,
 ): WorkKindDefinition<ObserverGathered, ObserverUnit> {
   const at = `kinds.${OBSERVER_KIND_NAME}`;
-  return createObserverKind(config, resolveObserverOptions(options, at));
+  return createObserverKind(config, resolveObserverOptions(options, at, config));
 }
