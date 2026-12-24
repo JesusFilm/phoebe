@@ -64,13 +64,11 @@ export function buildRegistry(
   const registry = new Map<string, RegisteredWorkKind>();
   const providerKeys = providerKeyNames(config.providerEnv);
 
-  const withDeclaredKnobs = (
+  const withDeclaredPrompt = (
     name: string,
     definition: AnyWorkKindDefinition,
   ): AnyWorkKindDefinition => {
-    const block = workKindOverride(config.workKinds, name);
-    if (block?.preReview !== undefined) assertTakesPreReview(definition, `kinds.${name}`);
-    const declared = block?.promptFile;
+    const declared = workKindOverride(config.workKinds, name)?.promptFile;
     return declared === undefined ? definition : { ...definition, promptFile: declared };
   };
 
@@ -87,7 +85,7 @@ export function buildRegistry(
     if (definition.name !== name) {
       throw new Error(`${at}: its definition names itself "${definition.name}", not "${name}".`);
     }
-    return { definition: withDeclaredKnobs(name, definition), options: replacement?.options };
+    return { definition: withDeclaredPrompt(name, definition), options: replacement?.options };
   };
 
   const registerCustom = (custom: LoadedCustomKind): RegisteredWorkKind => {
@@ -98,7 +96,12 @@ export function buildRegistry(
         `${at}: the definition's \`name\` ("${definition.name}") must match its declaration key.`,
       );
     }
-    return { definition: withDeclaredKnobs(custom.name, definition), options: custom.options };
+    return { definition: withDeclaredPrompt(custom.name, definition), options: custom.options };
+  };
+
+  const assertBlockFits = (name: string, definition: AnyWorkKindDefinition): void => {
+    if (workKindOverride(config.workKinds, name)?.preReview === undefined) return;
+    assertTakesPreReview(definition, `kinds.${name}`);
   };
 
   const loaded = new Map(customs.map((custom) => [custom.name, custom]));
@@ -108,6 +111,7 @@ export function buildRegistry(
     else if (custom !== undefined) registry.set(name, registerCustom(custom));
   }
 
+  for (const [name, { definition }] of registry) assertBlockFits(name, definition);
   assertNoEnvNameCollisions([...registry.keys()]);
 
   return registry;

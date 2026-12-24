@@ -9,7 +9,7 @@ import {
   type Sha,
 } from "./branded.ts";
 import type { GitHubUser } from "./co-author.ts";
-import type { PhoebeConfig } from "./config-schema.ts";
+import { PR_SCOPED_KINDS, type PhoebeConfig } from "./config-schema.ts";
 import {
   featureBranch,
   parseFeatureIssueNumber,
@@ -18,7 +18,7 @@ import {
 } from "./feature-branch.ts";
 import type { MergedMemberPr } from "./feature-closes.ts";
 import { classifyGhError, describeGhError, isTransientGhError } from "./gh-error.ts";
-import { PR_SCOPED_KINDS, resolvePrScopeForKind, widestPrScope } from "./pr-scope.ts";
+import { resolvePrScopeForKind, widestPrScope } from "./pr-scope.ts";
 import {
   isCompletedBlockerIssue,
   isPrInScope,

@@ -30,7 +30,7 @@ describe("report_objections", () => {
 
   test("takes every objection in one call, and only one call", () => {
     const { tool, reports } = reporter();
-    call(tool, { objections: [one, { ...one, line: 2 }] });
+    void call(tool, { objections: [one, { ...one, line: 2 }] });
     expect(reports).toEqual([[one, { ...one, line: 2 }]]);
     expect(() => call(tool, { objections: [] })).toThrow("already reported");
   });
@@ -48,7 +48,7 @@ describe("report_objections", () => {
     expect(bad({ line: 0 })).toThrow("objections[0].line must be 1 or more");
     expect(bad({ description: " " })).toThrow("objections[0].description must not be empty");
     expect(bad({ description: "This fixes #9 badly." })).toThrow("would close another ticket");
-    call(tool, { objections: [one] });
+    void call(tool, { objections: [one] });
     expect(reports).toHaveLength(1);
   });
 
@@ -76,7 +76,7 @@ describe("answer_objections", () => {
 
   test("puts the answers in the objections' order", () => {
     const { tool, answers } = answerer();
-    call(tool, {
+    void call(tool, {
       answers: [{ objection: 2, disposition: "rejected", reason: "It holds." }, fixed],
     });
     expect(answers).toEqual([

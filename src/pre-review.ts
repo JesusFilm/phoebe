@@ -100,7 +100,7 @@ function summaryLine(report: PreReviewReport): string {
   if (state === "unfinished") {
     return `The pre-review by ${reviewer} did not finish, so it checked nothing here.`;
   }
-  if (state === "clean") return `The pre-review by ${reviewer} was clean: no objections.`;
+  if (state === "clean") return `The pre-review by ${reviewer} was clean and raised no objections.`;
   const total = report.objections!.length;
   return (
     `The pre-review by ${reviewer} raised ${total} objection${total === 1 ? "" : "s"}: ` +

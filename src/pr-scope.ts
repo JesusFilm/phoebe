@@ -3,13 +3,6 @@ import { kindEnvNames, readEnv, settingAt } from "./settings-catalogue.ts";
 
 const PR_SCOPE_SETTING = settingAt("prScope");
 
-/**
- * The kinds that read `prScope`: the three janitors, whose shared
- * scan (src/work-kinds/pr-stack.ts) is where the field is applied. A custom kind
- * keyed by PRs reads no scope, since it lists its own PRs however it likes.
- */
-export const PR_SCOPED_KINDS = ["conflicts", "checks", "reviews"] as const;
-
 const PR_SCOPE_ENV_VALUES: readonly string[] = PR_SCOPE_SETTING.values ?? [];
 
 /**

@@ -1903,7 +1903,12 @@ function runSettingsProblem(settings: Record<string, unknown>, at: string): stri
   return null;
 }
 
-const JANITOR_KINDS = ["conflicts", "checks", "reviews"] as const satisfies readonly WorkKindName[];
+/**
+ * The kinds that read `prScope`: the three janitors, whose shared
+ * scan (src/work-kinds/pr-stack.ts) is where the field is applied. A custom kind
+ * keyed by PRs reads no scope, since it lists its own PRs however it likes.
+ */
+export const PR_SCOPED_KINDS = ["conflicts", "checks", "reviews"] as const;
 
 const PRE_REVIEW_FIELDS = [
   "provider",
@@ -2046,7 +2051,7 @@ function validateWorkKindsField(
     }
     validateKnobValues(block as Record<string, unknown>, `${at}.${kind}`);
     if (
-      (JANITOR_KINDS as readonly string[]).includes(kind) &&
+      (PR_SCOPED_KINDS as readonly string[]).includes(kind) &&
       (block as WorkKindOverride).preReview !== undefined
     ) {
       throw new Error(

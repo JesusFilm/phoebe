@@ -2140,13 +2140,19 @@ export function createEngine(options: EngineOptions): Engine {
           },
         }),
       );
-      if (restoreWorktree(git, worktreeDir, committed)) {
+      const putBack = restoreWorktree(git, worktreeDir, committed);
+      if (putBack === "restored") {
         scope.echo("The pre-review changed the worktree or its branch; put both back.");
+      } else if (putBack === "partial") {
+        scope.echo("The pre-review left files that could not be removed; not running a fix.");
       }
       const raised = objections as Objection[] | null;
       if (raised === null) return reported(null);
-      if (raised.length === 0 || signal.aborted) return reported(answered(raised, null));
+      if (raised.length === 0 || signal.aborted || putBack === "partial") {
+        return reported(answered(raised, null));
+      }
 
+      const { prDescription } = scope.toolOutcome;
       let answers: ObjectionAnswer[] | null = null;
       await attempt("The run that answers the pre-review", () =>
         runObjectionFix({
@@ -2160,6 +2166,7 @@ export function createEngine(options: EngineOptions): Engine {
       );
       if (signal.aborted || commitsMade() === 0) {
         restoreWorktree(git, worktreeDir, committed);
+        scope.toolOutcome.prDescription = prDescription;
         scope.echo("Dropped what the run that answers the pre-review left.");
         answers = null;
       }
@@ -2429,16 +2436,17 @@ export function createEngine(options: EngineOptions): Engine {
         opts.prBodyTrailer === undefined ? null : dependencyGroupOf(opts.prBodyTrailer);
 
       const described = scope.toolOutcome.prDescription;
-      const describedBody = (section: PreReviewReport | string | null): string | null =>
-        described === null
-          ? null
-          : buildDescribedPrBody({
-              issueNumber,
-              description: described.body,
-              ...(stackedOn ? { stacked: stackedOn } : {}),
-              ...(opts.prBodyTrailer !== undefined ? { trailer: opts.prBodyTrailer } : {}),
-              ...(section !== null ? { preReview: section } : {}),
-            });
+      const describedBody = (
+        description: string,
+        section: PreReviewReport | string | null,
+      ): string =>
+        buildDescribedPrBody({
+          issueNumber,
+          description,
+          ...(stackedOn ? { stacked: stackedOn } : {}),
+          ...(opts.prBodyTrailer !== undefined ? { trailer: opts.prBodyTrailer } : {}),
+          ...(section !== null ? { preReview: section } : {}),
+        });
       const describedTitle =
         described === null || (newCommitCount === 0 && openPr === null)
           ? null
@@ -2454,8 +2462,8 @@ export function createEngine(options: EngineOptions): Engine {
       };
       const describeOpenPr = (prNumber: PrNumber): void => {
         if (described === null) return showPreReview(prNumber);
-        const body = describedBody(preReview ?? preReviewSectionOf(github.prBody(prNumber)));
-        github.updatePrBody(prNumber, body!);
+        const section = preReview ?? preReviewSectionOf(github.prBody(prNumber));
+        github.updatePrBody(prNumber, describedBody(described.body, section));
         if (describedTitle !== null) github.retitlePr(prNumber, describedTitle);
         log.say(`Updated PR #${prNumber} with the agent's description.`);
       };
@@ -2477,8 +2485,7 @@ export function createEngine(options: EngineOptions): Engine {
               dependencyGroup,
               echo: scope.echo,
             });
-          const body = describedBody(preReview);
-          if (body === null) {
+          if (described === null) {
             const prBody = buildInitialPrBody({
               issueNumber,
               commitCount: newCommitCount,
@@ -2497,7 +2504,7 @@ export function createEngine(options: EngineOptions): Engine {
               head: agentBranch,
               base: intendedPrBase,
               title,
-              body,
+              body: describedBody(described.body, preReview),
             });
             log.say(`Opened PR #${prNumber} for #${issueNumber} with the agent's description.`);
             github.postUnitComment(

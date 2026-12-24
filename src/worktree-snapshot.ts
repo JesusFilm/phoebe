@@ -62,29 +62,37 @@ function matches(git: GitRunner, worktreeDir: string, snapshot: WorktreeSnapshot
 }
 
 /**
- * Put a worktree and its branch back to `snapshot`, and answer whether anything
- * had changed. Uncommitted files come back uncommitted. Files git ignores are
- * left alone. Call it only once the run that had the worktree is over: a lock
- * that run left on the index is removed. Throws when git cannot put it back.
+ * Put a worktree and its branch back to `snapshot`. Uncommitted files come back
+ * uncommitted, and files git ignores are left alone. Answers `unchanged` when
+ * there was nothing to do, and `partial` when the branch is back but git could
+ * not put every file back, such as one in a directory it may not write. Call it
+ * only once the run that had the worktree is over: a lock that run left on the
+ * index is removed. Throws when the branch itself cannot be put back.
  */
 export function restoreWorktree(
   git: GitRunner,
   worktreeDir: string,
   snapshot: WorktreeSnapshot,
-): boolean {
+): "unchanged" | "restored" | "partial" {
   const run = runner(git, worktreeDir);
+  const tryRun = (args: string[]): void => {
+    try {
+      run(args);
+    } catch {}
+  };
   rmSync(resolve(worktreeDir, run(["rev-parse", "--git-path", "index.lock"])), { force: true });
-  if (matches(git, worktreeDir, snapshot)) return false;
-  try {
-    run(["rebase", "--quit"]);
-  } catch {}
-  if (snapshot.branch !== null) run(["symbolic-ref", "HEAD", `refs/heads/${snapshot.branch}`]);
-  else run(["update-ref", "--no-deref", "HEAD", snapshot.head]);
-  run(["reset", "--hard", "--quiet", snapshot.head]);
-  run(["clean", "-ffdq"]);
-  if (run(["rev-parse", "HEAD^{tree}"]) !== snapshot.tree) {
-    run(["read-tree", "--reset", "-u", snapshot.tree]);
-    run(["reset", "--mixed", "--quiet", snapshot.head]);
+  if (matches(git, worktreeDir, snapshot)) return "unchanged";
+  tryRun(["rebase", "--quit"]);
+  if (snapshot.branch !== null) {
+    run(["symbolic-ref", "HEAD", `refs/heads/${snapshot.branch}`]);
+    run(["update-ref", "HEAD", snapshot.head]);
+  } else {
+    run(["update-ref", "--no-deref", "HEAD", snapshot.head]);
   }
-  return true;
+  tryRun(["reset", "--hard", "--quiet", snapshot.head]);
+  tryRun(["clean", "-ffdq"]);
+  tryRun(["read-tree", "--reset", "-u", snapshot.tree]);
+  tryRun(["submodule", "--quiet", "update", "--force", "--recursive"]);
+  tryRun(["reset", "--mixed", "--quiet", snapshot.head]);
+  return matches(git, worktreeDir, snapshot) ? "restored" : "partial";
 }

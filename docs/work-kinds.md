@@ -268,7 +268,7 @@ calls `ctx.agent.issueWorkflow`.
    holds the issue and the diff of the whole branch against the pull request's
    base. It gets the read tools and `report_objections`, no GitHub token, and no
    way to ask a person. If it changes a file or moves the branch, the engine puts
-   both back.
+   both back. When a file cannot be put back, there is no fix run.
 3. It reports every objection in one call, each with a file, a line and a
    description. An objection is a bug, something the issue asks for that the
    change misses, or a broken rule from `AGENTS.md`.
@@ -287,7 +287,7 @@ one line. A later `set_pr_description` keeps the section. A later run that adds
 commits gets a new pass over the whole branch, and its result replaces the
 section.
 
-The pass never costs the unit its work:
+A pre-review that fails never stops the pull request from opening:
 
 - A reviewer that crashes, cannot start or never reports leaves a section saying
   the pre-review did not finish.

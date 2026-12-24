@@ -648,6 +648,7 @@ describe("a unit's pre-review (#1182)", () => {
         report(objection(1), objection(2)),
         async (run) => {
           await fixBoth(run);
+          await run.call("set_pr_description", { title: "Fixed", body: "Describes the fix." });
           const lock = resolve(run.cwd, git(run.cwd, "rev-parse", "--git-path", "index.lock"));
           writeFileSync(lock, "");
           timers[0]!();
@@ -664,6 +665,7 @@ describe("a unit's pre-review (#1182)", () => {
       preReview: { state: "objected", fixed: 0, rejected: 0, unanswered: 2 },
     });
     expect(w.pr.body).toContain("2 unanswered");
+    expect(w.pr.body).not.toContain("Describes the fix.");
   });
 
   test("runs again over the whole branch when a later run adds commits, and replaces the section", async () => {
