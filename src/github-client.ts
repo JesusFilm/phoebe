@@ -256,6 +256,7 @@ export type LabeledPr = {
   title: string;
   headRefName: BranchRef;
   headSha: Sha;
+  labels: string[];
 };
 
 /** A PR a branch has had, as the observer matches a unit record to one (#935). */
@@ -372,8 +373,11 @@ export type GitHubClient = {
    * of them through the same `isPrInScope` filter.
    */
   listOpenPhoebePrs(): OpenPhoebePr[];
-  /** Open PRs carrying `label`, oldest first, whatever `prScope` says. */
-  listLabeledPrs(label: string): LabeledPr[];
+  /**
+   * Open PRs carrying `label` and none of `without`, oldest first, whatever
+   * `prScope` says. The 100-PR limit applies after `without` is filtered out.
+   */
+  listLabeledPrs(label: string, without?: readonly string[]): LabeledPr[];
   /**
    * A PR's merge state, read fresh every call. The cycle client's `mergeInfo` is
    * the one to use during discovery; this is for the re-check after an agent has
@@ -1334,8 +1338,14 @@ export function createGitHubClient({
       return prs;
     },
 
-    listLabeledPrs: (label) => {
-      type GhLabeledPr = { number: number; title: string; headRefName: string; headRefOid: string };
+    listLabeledPrs: (label, without = []) => {
+      type GhLabeledPr = {
+        number: number;
+        title: string;
+        headRefName: string;
+        headRefOid: string;
+        labels: { name: string }[];
+      };
       return ghJson<GhLabeledPr[]>([
         "pr",
         "list",
@@ -1346,14 +1356,15 @@ export function createGitHubClient({
         "--limit",
         "100",
         "--search",
-        "sort:created-asc",
+        ["sort:created-asc", ...without.map((name) => `-label:"${name}"`)].join(" "),
         "--json",
-        "number,title,headRefName,headRefOid",
+        "number,title,headRefName,headRefOid,labels",
       ]).map((pr) => ({
         number: asPrNumber(pr.number),
         title: pr.title,
         headRefName: asBranchRef(pr.headRefName),
         headSha: asSha(pr.headRefOid),
+        labels: pr.labels.map((label) => label.name),
       }));
     },
 

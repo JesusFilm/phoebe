@@ -17,7 +17,6 @@ import {
   ALLOWLIST_TEXT,
   checkEdit,
   GOVERNING_CONFIG,
-  isFactoryPath,
   PROMPTS_DIR,
   vendoredSkills,
 } from "./edit.ts";
@@ -31,14 +30,15 @@ export type EditOutcome =
   | { action: "issue"; attempt: EditAttemptNote };
 
 /**
- * What a PR that edits a prompt or the governing config adds to its body
- * (#989). A suggestion only: the observer never adds the label, because a
- * bench spends tokens and a person decides that.
+ * What every PR adds to its body (#989): the allowlist holds only prompts, the
+ * governing config, `AGENTS.md` and skills, and a bench measures all of them.
+ * A suggestion only: the observer never adds the label, because a bench spends
+ * tokens and a person decides that.
  */
 export const BENCH_HINT =
   `To measure this change before merging, add the \`${BENCH_LABEL}\` label. A deployment ` +
-  "that runs the `bench` kind then replays its suite with this PR's prompts and settings " +
-  "beside the default branch's, and comments the comparison here.\n";
+  "that runs the `bench` kind then replays its suite with this PR's prompts, settings, " +
+  "`AGENTS.md` and skills beside the default branch's, and comments the comparison here.\n";
 
 function filesUnder(dir: string): string[] {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
@@ -193,7 +193,7 @@ export async function proposeByPr(opts: {
       head: opts.branch,
       base: defaultBranch,
       title: opts.title,
-      body: verdict.changed.some(isFactoryPath) ? `${opts.body}\n${BENCH_HINT}` : opts.body,
+      body: `${opts.body}\n${BENCH_HINT}`,
     });
     return { action: "pr", number, branch: opts.branch };
   } finally {

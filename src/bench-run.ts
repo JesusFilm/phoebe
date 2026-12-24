@@ -52,6 +52,7 @@ import type {
 import type { BenchReport, BenchUnstableFixture } from "./contracts/bench-report.ts";
 import { UNIT_RECORD_VERSION, type UnitRecordOutcome } from "./contracts/unit-record.ts";
 import { defaultGit, type GitRunner } from "./git-model.ts";
+import { carryGuidance } from "./guidance.ts";
 import { pipelineOwnedKinds, selectPipeline } from "./pipeline.ts";
 import { outputLines } from "./prefixed-output.ts";
 import { buildDefaultPromptArgs, loadPromptTemplate, renderPrompt } from "./prompt.ts";
@@ -291,6 +292,12 @@ type RunPlan = {
   judge: BenchJudge | null;
 };
 
+/**
+ * The commits a bench reads guidance from: one per contender, by name, for its
+ * trials, and one for every fixture's baseline.
+ */
+export type BenchGuidance = { contenders: Record<string, string>; baselines: string };
+
 /** A contender with the prompt template it renders. */
 export type ResolvedContender = { contender: BenchContender; template: string };
 
@@ -381,9 +388,10 @@ function gitIdentity(git: GitRunner, repoDir: string): { name: string; email: st
   };
 }
 
-function ensureInHub(
+/** Fetch a fixture's commit into the hub clone when it is not there yet. */
+export function ensureInHub(
   git: GitRunner,
-  config: PhoebeConfig,
+  config: Pick<PhoebeConfig, "paths" | "defaultBranch">,
   fixture: BenchFixture,
   sha: string,
 ): void {
@@ -411,17 +419,29 @@ function freshRepo(opts: {
   dir: string;
   sha: string;
   branch?: string;
-}): void {
+  guidanceSha?: string;
+}): string {
   const { git, config, dir, sha } = opts;
   git(["init", "--quiet", "-b", config.defaultBranch, dir], { stdio: "pipe" });
   git(["fetch", "--quiet", "--no-tags", config.paths.repoDir, sha], { cwd: dir, stdio: "pipe" });
-  if (opts.branch === undefined) {
-    git(["checkout", "--quiet", "--detach", sha], { cwd: dir, stdio: "pipe" });
-  } else {
-    git(["branch", config.defaultBranch, sha], { cwd: dir, stdio: "pipe" });
-    git(["checkout", "--quiet", "-b", opts.branch, sha], { cwd: dir, stdio: "pipe" });
+  git(["checkout", "--quiet", "--detach", sha], { cwd: dir, stdio: "pipe" });
+  const startSha =
+    opts.guidanceSha === undefined
+      ? sha
+      : carryGuidance({
+          git,
+          hub: config.paths.repoDir,
+          repo: dir,
+          base: sha,
+          source: opts.guidanceSha,
+          identity: gitIdentity(git, config.paths.repoDir),
+        });
+  if (opts.branch !== undefined) {
+    git(["branch", config.defaultBranch, startSha], { cwd: dir, stdio: "pipe" });
+    git(["checkout", "--quiet", "-b", opts.branch, startSha], { cwd: dir, stdio: "pipe" });
   }
   rmSync(join(dir, ".git", "FETCH_HEAD"), { force: true });
+  return startSha;
 }
 
 function sandboxDirs(root: string): TrialDirs {
@@ -440,21 +460,23 @@ function prepareTrial(opts: {
   trialId: string;
   git: GitRunner;
   ghShimPath: string;
-}): TrialDirs {
+}): { dirs: TrialDirs; startSha: string } {
   const { plan, fixture, git } = opts;
   const { config } = plan;
   const dirs = sandboxDirs(join(plan.runDir, WORK_DIR, opts.trialId));
   rmSync(dirs.root, { recursive: true, force: true });
   ensureInHub(git, config, fixture, fixture.baseSha);
-  freshRepo({
+  const { guidanceSha } = plan.contender;
+  const startSha = freshRepo({
     git,
     config,
     dir: dirs.repo,
     sha: fixture.baseSha,
     branch: `${config.branchPrefix}issue-${fixture.issue.number}`,
+    ...(guidanceSha !== undefined ? { guidanceSha } : {}),
   });
   prepareSandbox({ config, fixture, dirs, git, ghShimPath: opts.ghShimPath });
-  return dirs;
+  return { dirs, startSha };
 }
 
 function prepareSandbox(opts: {
@@ -489,7 +511,8 @@ function prepareSandbox(opts: {
  * hub clone into a fresh tree under `dir`, and run `installCommand`,
  * `checkCommand` and `testCommand` there with no agent. The gates get the
  * trial gates' env, ceiling and shared package store. The first failure stops
- * them. The tree is gone when this returns.
+ * them. The tree is gone when this returns. With a `guidanceSha`, that
+ * commit's guidance replaces the head's before the gates run.
  *
  * The tree is its own repository, so nothing in it reaches a trial's, which
  * still holds the history only up to `baseSha`.
@@ -502,6 +525,7 @@ export async function runBaseline(opts: {
   env: NodeJS.ProcessEnv;
   fixture: BenchFixture;
   dir: string;
+  guidanceSha?: string;
   signal: AbortSignal;
   git: GitRunner;
   runGate: RunGate;
@@ -517,7 +541,13 @@ export async function runBaseline(opts: {
   try {
     try {
       ensureInHub(git, config, fixture, fixture.pr.headSha);
-      freshRepo({ git, config, dir: dirs.repo, sha: fixture.pr.headSha });
+      freshRepo({
+        git,
+        config,
+        dir: dirs.repo,
+        sha: fixture.pr.headSha,
+        ...(opts.guidanceSha !== undefined ? { guidanceSha: opts.guidanceSha } : {}),
+      });
       prepareSandbox({ config, fixture, dirs, git, ghShimPath: opts.ghShimPath });
     } catch (error) {
       throw new Error(
@@ -575,11 +605,11 @@ function readWouldHave(ghDir: string): BenchWouldHave[] {
     });
 }
 
-function commitCount(git: GitRunner, repo: string, baseSha: string, ref: string): number {
+function commitCount(git: GitRunner, repo: string, startSha: string, ref: string): number {
   try {
     return (
       Number(
-        git(["rev-list", "--count", `${baseSha}..${ref}`], { cwd: repo, stdio: "pipe" }).trim(),
+        git(["rev-list", "--count", `${startSha}..${ref}`], { cwd: repo, stdio: "pipe" }).trim(),
       ) || 0
     );
   } catch {
@@ -637,6 +667,7 @@ async function runTrial(opts: {
   let outcome: UnitRecordOutcome = "completed";
   let detail: string | null = null;
   let dirs: TrialDirs | null = null;
+  let startSha = fixture.baseSha;
   let commits = 0;
   let diff: BenchDiffStats | null = null;
   let patch: string | null = null;
@@ -650,7 +681,13 @@ async function runTrial(opts: {
   try {
     echo(`starting at ${fixture.baseSha.slice(0, 7)} (PR #${fixture.pr.number}).`);
     try {
-      dirs = prepareTrial({ plan, fixture, trialId, git, ghShimPath: deps.ghShimPath });
+      ({ dirs, startSha } = prepareTrial({
+        plan,
+        fixture,
+        trialId,
+        git,
+        ghShimPath: deps.ghShimPath,
+      }));
     } catch (error) {
       checkInterrupt();
       outcome = "failed";
@@ -758,7 +795,7 @@ async function runTrial(opts: {
         checkInterrupt();
 
         head = headOf(git, trialDirs.repo);
-        commits = commitCount(git, trialDirs.repo, fixture.baseSha, head.sha ?? "HEAD");
+        commits = commitCount(git, trialDirs.repo, startSha, head.sha ?? "HEAD");
         if (outcome === "completed" && run.exitCode !== null && run.exitCode !== 0) {
           outcome = "failed";
           detail = `the agent exited ${run.exitCode}`;
@@ -785,26 +822,17 @@ async function runTrial(opts: {
       if (head.sha === null) head = headOf(git, trialDirs.repo);
       if (commits > 0 && head.sha !== null) {
         diff = parseShortstat(
-          git(["diff", "--shortstat", fixture.baseSha, head.sha], {
+          git(["diff", "--shortstat", startSha, head.sha], {
             cwd: trialDirs.repo,
             stdio: "pipe",
           }),
           commits,
         );
         const patchPath = join(PATCHES_DIR, `${trialId}.patch`);
-        git(
-          [
-            "diff",
-            "--binary",
-            `--output=${join(plan.runDir, patchPath)}`,
-            fixture.baseSha,
-            head.sha,
-          ],
-          {
-            cwd: trialDirs.repo,
-            stdio: "pipe",
-          },
-        );
+        git(["diff", "--binary", `--output=${join(plan.runDir, patchPath)}`, startSha, head.sha], {
+          cwd: trialDirs.repo,
+          stdio: "pipe",
+        });
         patch = patchPath;
         if (plan.judge !== null) {
           patchText = readFileSync(join(plan.runDir, patchPath), "utf8");
@@ -1085,6 +1113,7 @@ async function runBaselines(opts: {
   fixtures: readonly BenchFixture[];
   runDir: string;
   concurrency: number;
+  guidanceSha?: string;
   signal: AbortSignal;
   deps: Required<Omit<BenchRunDeps, "engineCommit">>;
 }): Promise<{ baselines: Record<string, BenchGates>; unstable: BenchUnstableFixture[] }> {
@@ -1110,6 +1139,7 @@ async function runBaselines(opts: {
           env: opts.env,
           fixture,
           dir: join(opts.runDir, WORK_DIR, `f${index}-issue-${fixture.issue.number}-baseline`),
+          ...(opts.guidanceSha !== undefined ? { guidanceSha: opts.guidanceSha } : {}),
           signal,
           git: deps.git,
           runGate: deps.runGate,
@@ -1162,6 +1192,13 @@ export type BenchRunResult = {
  * the trials in flight are dropped and `report.json` is written with
  * `interrupted: true`.
  *
+ * With `guidance`, every trial and baseline runs with the guidance of the
+ * commit named for it, which the hub clone must hold. Without it, each reads
+ * the guidance in its own tree.
+ *
+ * `onTrial` is handed each trial as it is recorded, so a caller cut off before
+ * this returns, or one this throws at, still has the trials up to that point.
+ *
  * Throws, before any trial, on what would make every trial meaningless: a
  * contender whose prompt file is missing, or a contender or judge whose
  * provider has no key.
@@ -1175,8 +1212,10 @@ export async function runBench(opts: {
   deploymentDir?: string;
   benchConfig?: BenchConfig | null;
   benchConfigPath?: string | null;
+  guidance?: BenchGuidance;
   concurrency?: number;
   signal?: AbortSignal;
+  onTrial?: (trial: BenchTrial) => void;
   deps?: BenchRunDeps;
 }): Promise<BenchRunResult> {
   const { env, suite } = opts;
@@ -1206,6 +1245,11 @@ export async function runBench(opts: {
     benchConfig,
     runtimeRoot: opts.runtimeRoot,
     deploymentDir: opts.deploymentDir ?? opts.runtimeRoot,
+  }).map((resolved): ResolvedContender => {
+    const guidanceSha = opts.guidance?.contenders[resolved.contender.name];
+    return guidanceSha === undefined
+      ? resolved
+      : { ...resolved, contender: { ...resolved.contender, guidanceSha } };
   });
   const judge = benchConfig?.judge ?? null;
   assertContenderKeys({
@@ -1261,7 +1305,8 @@ export async function runBench(opts: {
   for (const { contender } of contenders) {
     deps.log(
       `[phoebe] bench:   ${contender.name}: ${contender.provider} ${contender.model}` +
-        `${contender.effort === null ? "" : ` (${contender.effort})`}, ${contender.promptFile}`,
+        `${contender.effort === null ? "" : ` (${contender.effort})`}, ${contender.promptFile}` +
+        `${contender.guidanceSha === undefined ? "" : `, guidance from ${contender.guidanceSha.slice(0, 12)}`}`,
     );
   }
   if (judge !== null) {
@@ -1276,6 +1321,7 @@ export async function runBench(opts: {
     fixtures: suite.fixtures,
     runDir,
     concurrency,
+    ...(opts.guidance !== undefined ? { guidanceSha: opts.guidance.baselines } : {}),
     signal,
     deps,
   });
@@ -1309,6 +1355,7 @@ export async function runBench(opts: {
       });
       if (trial === null) return;
       trials.push(trial);
+      opts.onTrial?.(trial);
       appendFileSync(join(runDir, TRIALS_FILE), `${JSON.stringify(trial)}\n`);
     }
   };

@@ -1,11 +1,19 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { issuesPipelineConfig, parseSuite, runBench } from "../../src/bench-run.ts";
+import { ensureInHub, issuesPipelineConfig, parseSuite, runBench } from "../../src/bench-run.ts";
 import type { PhoebeConfig } from "../../src/config-schema.ts";
-import type { BenchContenderSpec, BenchSuite } from "../../src/contracts/bench.ts";
+import type {
+  BenchContenderSpec,
+  BenchFixture,
+  BenchSuite,
+  BenchTrial,
+} from "../../src/contracts/bench.ts";
+import type { AgentRunRecord } from "../../src/contracts/unit-record.ts";
 import { defaultGit, type GitRunner } from "../../src/git-model.ts";
+import { changedGuidance } from "../../src/guidance.ts";
 import { pipelineOwnedKinds } from "../../src/pipeline.ts";
 import { selectProviderForKind } from "../../src/provider-selection.ts";
+import { PHOEBE_QUARANTINE_LABEL } from "../../src/quarantine.ts";
 import {
   defineWorkKind,
   type WorkKindDefinition,
@@ -18,6 +26,7 @@ import {
   PR_CONTENDER,
   renderBadSuiteComment,
   renderBenchComment,
+  renderNoFixturesComment,
   renderNoSuiteComment,
   renderNothingToMeasureComment,
 } from "./comment.ts";
@@ -26,7 +35,6 @@ import { resolveBenchOptions, type BenchKindOptions } from "./options.ts";
 import {
   resolveSides,
   settingsDiffer,
-  unmeasuredPaths,
   type IssuesSettings,
   type RunSettingsChild,
   type Side,
@@ -44,7 +52,7 @@ export type BenchUnit = {
   ref: string;
   github: { objectType: "pr"; id: number };
   revision: string;
-  pr: { number: number; title: string; headSha: string; headRefName: string };
+  pr: { number: number; title: string; headSha: string; headRefName: string; labels: string[] };
 };
 
 export type BenchGathered = { units: BenchUnit[] };
@@ -110,6 +118,12 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Every agent run a trial made, its judge's last. */
+export function trialAgentRuns(trial: BenchTrial): AgentRunRecord[] {
+  const judged = trial.judgement?.run ?? null;
+  return judged === null ? trial.agentRuns : [...trial.agentRuns, judged];
+}
+
 function contenderOf(name: string, side: Side, promptFile: string): BenchContenderSpec {
   return {
     name,
@@ -167,24 +181,21 @@ export function createBenchKind(
     }
   }
 
-  function changedPaths(
-    ctx: WorkKindRunCtx,
-    hub: string,
-    mainSha: string,
-    headSha: string,
-  ): string[] {
+  function mergedPrChangedGuidance(ctx: WorkKindRunCtx, fixture: BenchFixture): boolean {
+    const hub = ctx.config.paths.repoDir;
     try {
-      return git(["diff", "--name-only", "--no-renames", "-z", `${mainSha}...${headSha}`], {
-        cwd: hub,
-        stdio: "pipe",
-      })
-        .split("\0")
-        .filter((path) => path !== "");
+      for (const sha of [fixture.baseSha, fixture.pr.headSha]) {
+        ensureInHub(git, ctx.config, fixture, sha);
+      }
+      return (
+        changedGuidance({ git, repoDir: hub, from: fixture.baseSha, to: fixture.pr.headSha })
+          .length > 0
+      );
     } catch (error) {
       ctx.log(
-        `could not list the PR's changed paths, so no unmeasured paths are noted. ${message(error)}`,
+        `could not read what PR #${fixture.pr.number} changed, so its fixture stays in. ${message(error)}`,
       );
-      return [];
+      return false;
     }
   }
 
@@ -199,38 +210,51 @@ export function createBenchKind(
     },
 
     async fetch(ctx) {
-      const units = ctx.github.listLabeledPrs(BENCH_LABEL).map((pr): BenchUnit => ({
-        ref: `pr:${pr.number}`,
-        github: { objectType: "pr", id: pr.number },
-        revision: pr.headSha,
-        pr: {
-          number: pr.number,
-          title: pr.title,
-          headSha: pr.headSha,
-          headRefName: pr.headRefName,
-        },
-      }));
+      const units = ctx.github
+        .listLabeledPrs(BENCH_LABEL, [PHOEBE_QUARANTINE_LABEL])
+        .map((pr): BenchUnit => ({
+          ref: `pr:${pr.number}`,
+          github: { objectType: "pr", id: pr.number },
+          revision: pr.headSha,
+          pr: {
+            number: pr.number,
+            title: pr.title,
+            headSha: pr.headSha,
+            headRefName: pr.headRefName,
+            labels: pr.labels,
+          },
+        }));
       return { units };
     },
 
     select(gathered, ctx) {
       const total = gathered.units.length;
       let inFlight = 0;
-      let quarantined = 0;
+      let quarantinedInMemory = 0;
+      let quarantineLabelled = 0;
       for (const unit of gathered.units) {
         if (ctx.inFlight.has(unit.ref)) {
           inFlight += 1;
           continue;
         }
         if (ctx.quarantined.has(unit.ref)) {
-          quarantined += 1;
+          quarantinedInMemory += 1;
+          continue;
+        }
+        if (unit.pr.labels.includes(PHOEBE_QUARANTINE_LABEL)) {
+          quarantineLabelled += 1;
           continue;
         }
         return { unit, skipped: [], total };
       }
       const skipped = [
         ...(inFlight > 0 ? [{ reason: "in flight", count: inFlight }] : []),
-        ...(quarantined > 0 ? [{ reason: "quarantined in memory", count: quarantined }] : []),
+        ...(quarantineLabelled > 0
+          ? [{ reason: PHOEBE_QUARANTINE_LABEL, count: quarantineLabelled }]
+          : []),
+        ...(quarantinedInMemory > 0
+          ? [{ reason: "quarantined in memory", count: quarantinedInMemory }]
+          : []),
       ];
       return { unit: null, skipped, total };
     },
@@ -273,16 +297,25 @@ export function createBenchKind(
         ...(deps.runSettingsChild !== undefined ? { runChild: deps.runSettingsChild } : {}),
         log: (line) => ctx.log(line),
       });
-      const unmeasured = unmeasuredPaths(changedPaths(ctx, hub, mainSha, unit.pr.headSha));
 
       const promptChanged = sides.pr.prompt.text !== sides.main.prompt.text;
       const deployment = deploymentSettings(ctx.config);
       if (
         !promptChanged &&
+        sides.guidance.differs.length === 0 &&
         !settingsDiffer(sides.main.settings ?? deployment, sides.pr.settings ?? deployment)
       ) {
-        finish(ctx, unit, renderNothingToMeasureComment(unit.pr.headSha, unmeasured));
+        finish(ctx, unit, renderNothingToMeasureComment(unit.pr.headSha));
         const summary = `${prName}: nothing to measure, nothing ran`;
+        ctx.log(summary);
+        return { summary };
+      }
+
+      const notReplayed = suite.fixtures.filter((entry) => mergedPrChangedGuidance(ctx, entry));
+      const replayable = suite.fixtures.filter((entry) => !notReplayed.includes(entry));
+      if (replayable.length === 0) {
+        finish(ctx, unit, renderNoFixturesComment(options.suite, notReplayed));
+        const summary = `${prName}: every fixture's PR changed guidance, nothing ran`;
         ctx.log(summary);
         return { summary };
       }
@@ -294,10 +327,10 @@ export function createBenchKind(
       writeFileSync(mainPrompt, sides.main.prompt.text);
       writeFileSync(prPrompt, sides.pr.prompt.text);
 
-      const trimmed = trimSuite(suite, options.maxFixtures);
+      const trimmed = trimSuite({ ...suite, fixtures: replayable }, options.maxFixtures);
       ctx.log(
         `${prName} at ${unit.pr.headSha.slice(0, 12)} against ${ctx.config.defaultBranch} at ` +
-          `${mainSha.slice(0, 12)}: ${trimmed.fixtures.length} of ${suite.fixtures.length} ` +
+          `${mainSha.slice(0, 12)}: ${trimmed.fixtures.length} of ${replayable.length} replayable ` +
           `fixture(s), ${options.repeat} repeat(s)` +
           `${options.judge === null ? "" : `, judged by ${options.judge.provider} ${options.judge.model}`}.`,
       );
@@ -317,8 +350,15 @@ export function createBenchKind(
           ...(options.judge === null ? {} : { judge: options.judge }),
         },
         benchConfigPath: null,
+        guidance: {
+          contenders: { [MAIN_CONTENDER]: mainSha, [PR_CONTENDER]: unit.pr.headSha },
+          baselines: mainSha,
+        },
         concurrency: 1,
         signal: ctx.signal,
+        onTrial: (trial) => {
+          for (const run of trialAgentRuns(trial)) ctx.agent.recordRun(run);
+        },
         deps: { log: (line) => ctx.log(line) },
       });
       if (result.report.interrupted) {
@@ -338,8 +378,8 @@ export function createBenchKind(
           report: result.report,
           trials: result.trials,
           sides,
-          suiteSize: suite.fixtures.length,
-          unmeasured,
+          replayable: replayable.length,
+          notReplayed,
         }),
       );
       const rate = (name: string): string => {

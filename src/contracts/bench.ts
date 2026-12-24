@@ -95,7 +95,7 @@ export type BenchGates = {
  */
 export type BenchBaselineGate = "checkout" | keyof BenchGates;
 
-/** What the trial's commits changed, measured from `baseSha`. */
+/** What the agent's commits changed. Guidance the bench carried in is not counted. */
 export type BenchDiffStats = {
   commits: number;
   filesChanged: number;
@@ -188,6 +188,11 @@ export type BenchContender = {
   promptFile: string;
   /** SHA-256 of the prompt template before rendering, as unit records carry it. */
   promptSha: string;
+  /**
+   * The commit the contender's `AGENTS.md` files and skills came from. Absent
+   * when it carried none, so its trials read each fixture's own.
+   */
+  guidanceSha?: string;
 };
 
 /**

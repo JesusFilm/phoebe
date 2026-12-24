@@ -65,6 +65,7 @@ function harness(opts: { writes?: string; throws?: Error } = {}): Harness {
       issueWorkflow: async () => {
         throw new Error("unused");
       },
+      recordRun: () => {},
       cleanMerge: () => "failed",
     },
   };

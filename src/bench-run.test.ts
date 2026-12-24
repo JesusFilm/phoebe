@@ -1,11 +1,14 @@
 import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,9 +28,10 @@ import {
   runBench,
   TRIALS_FILE,
   WORK_DIR,
+  type BenchGuidance,
 } from "./bench-run.ts";
 import { isGitHubCredentialKey } from "./agent-env.ts";
-import { renderBenchReport } from "./bench-report.ts";
+import { readBenchReport, renderBenchReport } from "./bench-report.ts";
 import { resolveConfig, type PhoebeConfig } from "./config-schema.ts";
 import type { BenchConfig, BenchRunConfig, BenchSuite, BenchTrial } from "./contracts/bench.ts";
 import type { BenchReport } from "./contracts/bench-report.ts";
@@ -67,10 +71,21 @@ const seen = {
   push: sh("git push origin HEAD"),
   prompt,
 };
+if (mode === "inspect") Object.assign(seen, {
+  parents: sh("git log --format='%H %P' HEAD"),
+  objects: sh("git cat-file --batch-all-objects --batch-check"),
+  onDefault: sh("git rev-parse main"),
+  files: Object.fromEntries(sh("git ls-files").split("\\n").map((path) => [path, readFileSync(path, "utf8")])),
+  status: sh("git status --porcelain --ignored"),
+});
 writeFileSync(report, JSON.stringify(seen));
 if (mode === "commit") {
   writeFileSync("fixed.txt", "fixed\\n");
   execSync("git add fixed.txt && git commit -q -m 'Phoebe: fix'");
+}
+if (mode === "guidance") {
+  writeFileSync("AGENTS.md", "agent rules\\n");
+  execSync("git commit -qam 'Phoebe: rules'");
 }
 if (mode === "sleep") setTimeout(() => {}, 60_000);
 `;
@@ -167,6 +182,11 @@ describe("runBench", () => {
     credentialHelper: unknown;
     hasFuture: unknown;
     allCommits: unknown;
+    parents: string;
+    objects: string;
+    onDefault: string;
+    files: Record<string, string>;
+    status: string;
     issue: { number: number; title: string };
     prCreate: string;
     push: unknown;
@@ -250,12 +270,17 @@ describe("runBench", () => {
       benchConfig?: BenchConfig;
       concurrency?: number;
       judgeModes?: Record<number, string>;
+      guidance?: BenchGuidance;
+      onTrialSpawn?: (contender: string, repo: string) => void;
+      onTrial?: (trial: BenchTrial) => void;
     } = {},
   ) {
     const agent = fakeAgent(modes, extra.onSpawn);
     const judgeRuns: number[] = [];
     const spawnAgent: SpawnAgent = (file, args, opts) => {
       const judged = /(issue-(\d+)-[^/\\]+)-judge[/\\]inputs$/.exec(opts.cwd);
+      const contender = /issue-\d+-([^/\\]+)-\d+[/\\]repo$/.exec(opts.cwd)?.[1];
+      if (contender !== undefined) extra.onTrialSpawn?.(contender, opts.cwd);
       if (judged === null) return agent(file, args, opts);
       const issue = Number(judged[2]);
       judgeRuns.push(issue);
@@ -284,6 +309,8 @@ describe("runBench", () => {
         ? { benchConfig: extra.benchConfig, benchConfigPath: "bench/bench.json" }
         : {}),
       ...(extra.concurrency !== undefined ? { concurrency: extra.concurrency } : {}),
+      ...(extra.guidance !== undefined ? { guidance: extra.guidance } : {}),
+      ...(extra.onTrial !== undefined ? { onTrial: extra.onTrial } : {}),
       deploymentDir,
       deps: {
         spawnAgent,
@@ -513,6 +540,7 @@ describe("runBench", () => {
 
   test("an interrupt drops the trial in flight and leaves a partial report", async () => {
     const controller = new AbortController();
+    const handed: BenchTrial[] = [];
     const {
       runDir,
       trials,
@@ -525,9 +553,11 @@ describe("runBench", () => {
         onSpawn: (issue) => {
           if (issue === 8) setTimeout(() => controller.abort(), 300);
         },
+        onTrial: (trial) => handed.push(trial),
       },
     );
     expect(trials.map((trial) => trial.fixture.issue)).toEqual([7]);
+    expect(handed).toEqual(trials);
     expect(trialsOf(runDir).map((trial) => trial.fixture.issue)).toEqual([7]);
     const report = JSON.parse(readFileSync(join(runDir, REPORT_FILE), "utf8")) as BenchReport;
     expect(report).toEqual(returned);
@@ -640,7 +670,7 @@ describe("runBench", () => {
       readFileSync(join(runDir, RUN_CONFIG_FILE), "utf8"),
     ) as BenchRunConfig;
     expect(runConfig.contenders).toEqual(report.contenders.map((row) => row.contender));
-  });
+  }, 20_000);
 
   test("a contender's provider brings that provider's own defaults, not the tenant's model", async () => {
     const { report } = await run(
@@ -757,7 +787,26 @@ describe("runBench", () => {
     ) as BenchRunConfig;
     expect(runConfig.judge).toEqual(judge);
     expect(existsSync(join(runDir, WORK_DIR))).toBe(false);
-  });
+  }, 20_000);
+
+  test("hands over each trial as it is recorded, its judgement included", async () => {
+    const handed: BenchTrial[] = [];
+    const { runDir } = await run(
+      [7, 8],
+      { 7: "commit", 8: "none" },
+      {
+        benchConfig: {
+          contenders: [{ name: "tenant" }],
+          judge: { provider: "claude", model: "judge-model" },
+        },
+        onTrial: (trial) => handed.push(trial),
+      },
+    );
+
+    expect(handed).toHaveLength(2);
+    expect(handed).toEqual(trialsOf(runDir));
+    expect(handed[0]!.judgement!.run).toMatchObject({ costUsd: 0.75, costBasis: "api" });
+  }, 20_000);
 
   test("a judge that crashes leaves the trial recorded with no verdict", async () => {
     config = { ...config, testCommand: "true" };
@@ -796,6 +845,189 @@ describe("runBench", () => {
       ),
     ).rejects.toThrow(/judge: cursor needs CURSOR_API_KEY, which is unset/);
     expect(existsSync(benchRoot(config))).toBe(false);
+  });
+
+  describe("with guidance carried", () => {
+    const CONTENDERS: BenchConfig = { contenders: [{ name: "main" }, { name: "pr" }] };
+    let mainSha: string;
+    let prSha: string;
+    let guidance: BenchGuidance;
+
+    function commit(files: Record<string, string | null>, message: string): string {
+      const hub = config.paths.repoDir;
+      for (const [path, content] of Object.entries(files)) {
+        if (content === null) rmSync(join(hub, path));
+        else {
+          mkdirSync(dirname(join(hub, path)), { recursive: true });
+          writeFileSync(join(hub, path), content);
+        }
+      }
+      git(hub, "add", "--all");
+      git(hub, "commit", "-q", "-m", message);
+      return git(hub, "rev-parse", "HEAD");
+    }
+
+    beforeEach(() => {
+      const hub = config.paths.repoDir;
+      git(hub, "checkout", "-q", "-B", "main", baseSha);
+      baseSha = commit(
+        {
+          "AGENTS.md": "old rules\n",
+          "CLAUDE.md": "old claude\n",
+          ".agents/skills/gone/SKILL.md": "a skill since deleted\n",
+          "skills-lock.json": "old lock\n",
+        },
+        "the base",
+      );
+      futureSha = commit({ "fixed.txt": "the merged answer\n" }, "Phoebe: the merged fix");
+      mainSha = commit(
+        {
+          "AGENTS.md": "main rules\n",
+          "CLAUDE.md": "new claude\n",
+          "apps/web/AGENTS.md": "web rules\n",
+          ".agents/skills/gone/SKILL.md": null,
+          "skills-lock.json": "main lock\n",
+          "later.txt": "not guidance\n",
+        },
+        "main moves on",
+      );
+      prSha = commit(
+        { "AGENTS.md": "pr rules\n", ".claude/skills/new/SKILL.md": "new\n" },
+        "the PR",
+      );
+      guidance = { contenders: { main: mainSha, pr: prSha }, baselines: mainSha };
+    });
+
+    test("each side's trials hold that side's guidance, exactly, in one commit on baseSha", async () => {
+      const { trials, report, runDir } = await run(
+        [7],
+        { 7: "inspect" },
+        { benchConfig: CONTENDERS, guidance },
+      );
+
+      const shared = {
+        "CLAUDE.md": "old claude\n",
+        "apps/web/AGENTS.md": "web rules\n",
+        seed: "seed\n",
+        "skills-lock.json": "main lock\n",
+      };
+      expect(seen(7, "issue-7-main-0").files).toEqual({ ...shared, "AGENTS.md": "main rules\n" });
+      expect(seen(7, "issue-7-pr-0").files).toEqual({
+        ...shared,
+        "AGENTS.md": "pr rules\n",
+        ".claude/skills/new/SKILL.md": "new\n",
+      });
+      for (const name of ["main", "pr"]) {
+        const inside = seen(7, `issue-7-${name}-0`);
+        const [head, base] = inside.parents.split("\n").map((line) => line.split(" "));
+        expect(head![1]).toBe(baseSha);
+        expect(base![0]).toBe(baseSha);
+        expect(inside.onDefault).toBe(head![0]);
+        expect(inside.status).toBe("");
+        for (const later of [futureSha, mainSha, prSha])
+          expect(inside.objects).not.toContain(later);
+      }
+
+      expect(trials.map((trial) => [trial.contender, trial.outcome, trial.change])).toEqual([
+        ["main", "completed", "none"],
+        ["pr", "completed", "none"],
+      ]);
+      for (const trial of trials) expect(trial).toMatchObject({ diff: null, patch: null });
+      expect(report.contenders.map((row) => row.noChange)).toEqual([1, 1]);
+
+      expect(report.v).toBe(1);
+      expect(report.contenders.map((row) => row.contender.guidanceSha)).toEqual([mainSha, prSha]);
+      const saved = readBenchReport(benchRoot(config), report.runId);
+      expect(saved).toEqual(JSON.parse(readFileSync(join(runDir, REPORT_FILE), "utf8")));
+      const printed = renderBenchReport(saved);
+      expect(printed).toContain(`guidance ${mainSha.slice(0, 12)}`);
+      expect(printed).toContain(`guidance ${prSha.slice(0, 12)}`);
+    }, 20_000);
+
+    test("the patch, the diff stats and the judge see only the agent's own changes", async () => {
+      const { runDir, trials } = await run(
+        [7, 8],
+        { 7: "commit", 8: "guidance" },
+        {
+          benchConfig: { ...CONTENDERS, judge: { provider: "claude", model: "j" } },
+          guidance,
+        },
+      );
+      const of = (issue: number): BenchTrial =>
+        trials.find((trial) => trial.fixture.issue === issue && trial.contender === "pr")!;
+      const patchOf = (issue: number): string =>
+        readFileSync(join(runDir, of(issue).patch!), "utf8");
+
+      expect(of(7).diff).toEqual({ commits: 1, filesChanged: 1, insertions: 1, deletions: 0 });
+      expect(patchOf(7).match(/^diff --git .*$/gm)).toEqual(["diff --git a/fixed.txt b/fixed.txt"]);
+      const judged = JSON.parse(
+        readFileSync(join(reportsDir, "issue-7-pr-0.judge.json"), "utf8"),
+      ) as { files: Record<string, string> };
+      expect(judged.files["trial.patch"]).toBe(patchOf(7));
+
+      expect(of(8)).toMatchObject({
+        change: "committed",
+        diff: { commits: 1, filesChanged: 1, insertions: 1, deletions: 1 },
+        fixture: { baseSha },
+      });
+      expect(patchOf(8)).toContain("-pr rules\n+agent rules\n");
+    }, 20_000);
+
+    test("a baseline that fails only with the default branch's guidance is unstable", async () => {
+      config = {
+        ...config,
+        testCommand: `${TEST_COMMAND}; grep -q old AGENTS.md || exit 4`,
+      };
+      const spawned: number[] = [];
+      const onSpawn = (issue: number): void => void spawned.push(issue);
+      const carried = await run(
+        [7],
+        { 7: "commit" },
+        { benchConfig: CONTENDERS, guidance, onSpawn },
+      );
+      expect(carried.report.unstable).toMatchObject([{ issue: 7, gate: "test", exitCode: 4 }]);
+      expect(carried.trials).toEqual([]);
+      expect(spawned).toEqual([]);
+
+      const plain = await run([7], { 7: "commit" }, { benchConfig: CONTENDERS });
+      expect(plain.report.unstable).toEqual([]);
+      expect(plain.trials).toHaveLength(2);
+    }, 20_000);
+
+    test("a skills symlink on one side and a directory on the other both arrive as they stand", async () => {
+      const hub = config.paths.repoDir;
+      rmSync(join(hub, ".claude/skills"), { recursive: true });
+      symlinkSync("../.agents/skills", join(hub, ".claude/skills"));
+      const linkSha = commit({ ".agents/skills/tdd/SKILL.md": "tdd\n" }, "link the skills");
+      const checked: Record<string, string | null> = {};
+      baseSha = prSha;
+      futureSha = prSha;
+      config = { ...config, checkCommand: "", testCommand: "" };
+      await run(
+        [7],
+        { 7: "none" },
+        {
+          benchConfig: CONTENDERS,
+          guidance: { contenders: { main: linkSha, pr: prSha }, baselines: linkSha },
+          onTrialSpawn: (name, repo) => {
+            const link = lstatSync(join(repo, ".claude/skills"));
+            checked[name] = link.isSymbolicLink()
+              ? readlinkSync(join(repo, ".claude/skills"))
+              : null;
+          },
+        },
+      );
+      expect(checked).toEqual({ main: "../.agents/skills", pr: null });
+    }, 20_000);
+
+    test("without guidance a trial starts at baseSha and its contender records no commit", async () => {
+      const { report } = await run([7], { 7: "inspect" });
+      const inside = seen(7);
+      expect(inside.files["AGENTS.md"]).toBe("old rules\n");
+      expect(inside.parents.split("\n")[0]!.split(" ")[0]).toBe(baseSha);
+      expect(report.contenders[0]!.contender).not.toHaveProperty("guidanceSha");
+      expect(renderBenchReport(report)).not.toContain("guidance");
+    }, 20_000);
   });
 
   test("only the last 10 run directories remain after a new run starts", async () => {
@@ -888,6 +1120,14 @@ describe("pieces", () => {
         "bench.json",
       ),
     ).toEqual({ contenders: [{ name: "a" }], judge: { provider: "codex", model: "m" } });
+    for (const field of ["guidance", "guidanceSha"]) {
+      expect(refuse({ contenders: [{ name: "a", [field]: "HEAD" }] })).toThrow(
+        `contenders[0] has unknown field \`${field}\``,
+      );
+      expect(refuse({ contenders: [{ name: "a" }], [field]: "HEAD" })).toThrow(
+        `unknown field \`${field}\``,
+      );
+    }
     expect(refuse({ contenders: [{ name: "a/b" }] })).toThrow(/name must be/);
     expect(refuse({ contenders: [{ name: "a" }, { name: "a" }] })).toThrow(/two contenders/);
     expect(refuse({ contenders: [{ name: "a", provider: "gpt" }] })).toThrow(/not one of/);

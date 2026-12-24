@@ -621,7 +621,21 @@ edit relaunches nothing. There is no resume command.
 
 The report also lists, on each cell, the warning limits it has reached and
 every limit that covers it beside what its window holds now.
-`phoebe bench` runs are neither counted nor limited: they write no unit history.
+
+**What a bench counts.** A bench the
+[`bench`](work-kinds.md#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in)
+kind runs counts in full. Its unit record holds every agent run of its trials
+and its judge. `phoebe bench run` from the shell writes no unit record, so it is
+neither counted nor limited. The limits are weighed when a unit record is
+written. A bench in flight therefore finishes, and one bench can take the spend
+past a ceiling. A held pipeline admits no bench, so a PR labelled `phoebe:bench`
+keeps its label and is benched once the hold lifts.
+
+Some of a cut-off bench's spend is not counted. When the run budget cuts a bench
+off, its record holds the runs of the trials that had finished. It leaves out the
+trial still in flight, along with that trial's judge run. When the engine process ends mid-bench, the
+unit is abandoned. An abandoned unit's record has no agent runs, so none of that
+bench's spend counts.
 
 **Where a limit shows.** A warning limit reached puts a warning badge on the
 console rail and a `spend warning:` line under the pipeline in `phoebe status`,

@@ -307,6 +307,7 @@ function harness(
         },
         prWorkflow: async () => {},
         issueWorkflow: async () => {},
+        recordRun: () => {},
         cleanMerge: () => "pushed",
       },
     };

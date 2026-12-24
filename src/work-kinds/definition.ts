@@ -1,5 +1,6 @@
 import type { BranchRef, PrNumber, Sha } from "../branded.ts";
 import type { PhoebeConfig } from "../config-schema.ts";
+import type { AgentRunRecord } from "../contracts/unit-record.ts";
 import type { Feature } from "../feature-branch.ts";
 import type { CycleGitHubClient, GitHubClient } from "../github-client.ts";
 import type { ManualRun } from "../manual-run.ts";
@@ -328,6 +329,14 @@ export type AgentHelpers = {
     signal?: AbortSignal;
     mcpTools?: readonly UnitToolDefinition[];
   }): Promise<void>;
+  /**
+   * Add an agent run this kind started itself to the unit's record, so unit
+   * history and spend limits count it. The helpers here add their own runs;
+   * never pass one of those. Call it as each run ends rather than when `run`
+   * returns: a unit that throws or runs out of budget is recorded with the runs
+   * added by then, and a failure with at least one counts toward quarantine.
+   */
+  recordRun(run: AgentRunRecord): void;
   /**
    * The PR-fix skeleton (the three janitors' shared shape): snapshot origin,
    * prepare a worktree on the PR branch, install, optionally prime the tree,

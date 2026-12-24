@@ -211,7 +211,13 @@ export function formatUsd(usd: number | null): string {
 }
 
 function settingsOf(contender: BenchContender): string {
-  return [contender.provider, contender.model, contender.effort ?? "", contender.promptFile]
+  return [
+    contender.provider,
+    contender.model,
+    contender.effort ?? "",
+    contender.promptFile,
+    contender.guidanceSha === undefined ? "" : `guidance ${contender.guidanceSha.slice(0, 12)}`,
+  ]
     .filter((part) => part !== "")
     .join(" · ");
 }

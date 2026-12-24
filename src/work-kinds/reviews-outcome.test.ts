@@ -61,6 +61,7 @@ function run(opts: {
     agent: {
       run: () => Promise.resolve(),
       issueWorkflow: () => Promise.resolve(),
+      recordRun: () => {},
       cleanMerge: () => "pushed",
       prWorkflow: async (opts2: Parameters<AgentHelpers["prWorkflow"]>[0]) => {
         await opts2.onResult({

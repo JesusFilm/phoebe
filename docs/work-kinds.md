@@ -29,7 +29,7 @@ which opens PRs for newer upstream skills, and
 [`observer`](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in), which
 reads unit history and files proposals for what keeps going wrong, and
 [`bench`](#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in),
-which benches a labelled PR's prompt and model against the default branch's. A tenant may
+which benches a labelled PR's prompt, model, `AGENTS.md` and skills against the default branch's. A tenant may
 register more directly under
 [`pipelines.<pipeline>.kinds`](configuration.md#custom-work-kinds)
 (see [Writing your own kind](#writing-your-own-kind)). Field references point at
@@ -1257,9 +1257,9 @@ the real files, and the diff in the issue applies where they live.
 
 A PR carries one commit with the edit alone, based on the default branch. It
 is an ordinary Phoebe PR, so `reviews`, `checks` and `conflicts` work it, and
-Phoebe never merges it. When the edit changes `prompts/**` or the governing
-config, the PR body ends with a line saying that the `phoebe:bench` label
-measures the change with the [`bench`](#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in)
+Phoebe never merges it. The PR body ends with a line saying that the
+`phoebe:bench` label measures the change, whichever allowlisted path it edits,
+with the [`bench`](#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in)
 kind. The observer never adds that label itself. A run that opens three PRs makes four agent runs: the
 grouping run and one edit run each. With `mode: "issues"` every finding is an
 issue and a run makes one agent run.
@@ -1285,9 +1285,11 @@ rotated out.
 ## `bench`, measure a PR's prompt and model against the default branch (opt-in)
 
 When a person adds the `phoebe:bench` label to an open PR, the kind replays the
-deployment's bench suite twice: once with the default branch's `issues` prompt
-and settings, and once with the PR head's. It then comments the two sets of
-figures on the PR. It runs in a pipeline of its own:
+deployment's bench suite twice: once with the default branch's `issues` prompt,
+settings and guidance, and once with the PR head's. Guidance is every
+`AGENTS.md`, everything under `.agents/skills/` and `.claude/skills/`, and
+`skills-lock.json`. `CLAUDE.md` is not guidance. The kind then comments the two
+sets of figures on the PR. It runs in a pipeline of its own:
 
 ```ts
 pipelines: {
@@ -1320,25 +1322,28 @@ pipeline wanted. The kind sets no run budget of its own, so the 45-minute defaul
 applies until you raise it with `PHOEBE_BENCH_RUN_TIMEOUT_MS` or
 `workKinds.bench.runTimeoutMs`. Set it high enough for a whole bench, since the
 deadline covers the bench, not one trial. A bench that outruns it is aborted and
-the label stays, so every retry fails the same way. Each trial still uses
-the tenant's `issues` run budget.
+the label stays, so every retry fails the same way until the PR is quarantined.
+Each trial still uses the tenant's `issues` run budget.
 
-**Fetch and select.** Each poll lists the open PRs that carry the label. Each
-one is a unit, ref `pr:<n>`, whose revision is the PR's head. A PR already in
-flight is skipped.
+**Fetch and select.** Each poll lists the 100 oldest open PRs that carry the
+label and not `phoebe:quarantined`. Quarantined PRs are left out before the
+limit applies, so they never crowd out a PR bench could run. Each PR listed is a
+unit, ref `pr:<n>`, whose revision is the PR's head. A PR already in flight is
+skipped.
 
-**A run** does one of four things:
+**A run** does one of five things:
 
-| What the run finds                                                                       | What it does                                                                       |
-| ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| no file at `suite`                                                                       | comments `phoebe bench select > bench/suite.json`, removes the label, runs nothing |
-| a suite that does not parse                                                              | comments the error, removes the label, runs nothing                                |
-| the PR head's `issues` prompt, provider, model and effort all match the default branch's | comments that there is nothing to measure, removes the label, runs nothing         |
-| anything else                                                                            | runs the bench, posts a new comment, removes the label                             |
+| What the run finds                                                                                 | What it does                                                                       |
+| -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| no file at `suite`                                                                                 | comments `phoebe bench select > bench/suite.json`, removes the label, runs nothing |
+| a suite that does not parse                                                                        | comments the error, removes the label, runs nothing                                |
+| the PR head's `issues` prompt, provider, model, effort and guidance all match the default branch's | comments that there is nothing to measure, removes the label, runs nothing         |
+| a suite where every fixture's merged PR changed guidance                                           | comments that no fixture is left to replay, removes the label, runs nothing        |
+| anything else                                                                                      | runs the bench, posts a new comment, removes the label                             |
 
 The bench has two contenders. `main` uses the default branch's `issues`
-prompt, provider, model and effort. `pr` uses the PR head's. Bench reads each
-prompt as text through `git show` in the hub clone. It gets each side's
+prompt, provider, model, effort and guidance. `pr` uses the PR head's. Bench
+reads each prompt as text through `git show` in the hub clone. It gets each side's
 settings by evaluating that commit's governing config in a child process. The
 child's environment is the agent allowlist with every GitHub credential and
 every provider key taken out, and a HOME of its own. Only the resolved
@@ -1353,21 +1358,42 @@ a git work tree, bench tries the path relative to that tree's root first. Then
 it tries the path relative to the repository root, the layout the observer's
 PR proposals assume.
 
+**Guidance is carried into every trial**, whether or not the PR changes it. A
+trial's repository starts at the fixture's `baseSha`. Before the agent starts,
+bench makes the guidance there match its contender's commit exactly, and
+removes any guidance file that commit lacks. This goes in as one commit on top
+of `baseSha`. The trial is measured from that commit, so its commit count, its
+diff stats, its patch and what the judge reads hold only the agent's own work.
+An agent's own edit to `AGENTS.md` still counts. Bench copies the files in from
+the hub clone, and no later commit comes with them.
+
+Each fixture's baseline carries the default branch's guidance over the merged
+PR's head before its gates run. A repository whose checks read those files can
+fail there. That fixture is then unstable for the run,
+and none of its trials run.
+
+A fixture whose merged PR itself changed guidance is not replayed, because
+carrying guidance in would undo that change or show it to the agent. The
+kind leaves these fixtures out first, then takes the newest `maxFixtures` of
+the rest.
+
+Bench reads each side's guidance as it stands, as it does the prompts. When the
+default branch changed a guidance file after the PR branched and the PR's head
+lacks that change, the comment says the PR is behind and names the files.
+
 The run then calls `runBench`, the same function `phoebe bench run` uses. It
-passes the newest `maxFixtures` fixtures, both contenders, `repeat` and the
+passes those fixtures, both contenders, `repeat` and the
 judge, and records the run under `bench/<runId>/` like any bench run.
 Baselines and unstable fixtures work as described in
 [Baselines and unstable fixtures](operating.md#baselines-and-unstable-fixtures).
 Bench stores no reference report between runs.
 
 **The comment** is a new one for every bench. It names the head SHA and the
-`runId`, and puts `main` and `pr` side by side: settings, prompt, trials, test
-pass rate, no-change count, median tokens, median cost per trial, and judge
-verdicts when the judge is on. Under the table it lists the unstable fixtures,
-which no score counts, and gives the bench's total cost. When the PR also
-changes `AGENTS.md` or a skill, the comment says that bench does not measure
-those yet. Trials read both from the fixture's own tree at `baseSha`, so the
-PR's version never reaches a trial. The comment sets no check status and fails
+`runId`, and puts `main` and `pr` side by side: settings, prompt, guidance,
+trials, test pass rate, no-change count, median tokens, median cost per trial,
+and judge verdicts when the judge is on. Under the table it names the guidance files that
+differ, the fixtures it did not replay and the unstable fixtures, which no
+score counts, and gives the bench's total cost. The comment sets no check status and fails
 nothing.
 
 **The label.** Bench removes the label after it posts the comment, so adding
@@ -1375,10 +1401,24 @@ the label again runs a new bench. A new push does not start one. When the deploy
 restarts or the run deadline expires mid-bench, the label stays on, and the
 next poll runs the bench again.
 
-**Spend.** The kind never starts an agent of its own, so its unit record in
-`units.jsonl` carries no agent runs. The trials and the judge's runs go to
-`bench/<runId>/trials.jsonl`, which nothing that totals unit history reads, so
-no spend figure counts them.
+**Spend.** The bench's unit record in `units.jsonl` holds every agent run its
+trials and its judge made, with the same usage and cost as
+`bench/<runId>/trials.jsonl`. Unit history, `phoebe history`, the console and
+[spend limits](configuration.md#spend-limits-spend) count them like any other
+unit's. The trials themselves stay in the run directory, so a trial's outcome
+never counts as work. A baseline starts no agent and costs nothing. Limits are
+weighed when the record is written, so a bench in flight finishes and can take
+the spend past a ceiling. A bench that fails or is cut off is recorded with the
+runs of the trials that had finished. If the engine process ends mid-bench, the
+unit is abandoned and its record has no agent runs, so that spend is not counted.
+
+**Quarantine.** A bench that fails after a trial is recorded, with at least one
+agent run in it, counts toward `maxUnproductiveRuns`, like any PR unit that fails
+after its agent ran. At the limit the engine labels the PR `phoebe:quarantined`.
+A bench that fails before any trial is recorded does not count, even when the
+failing trial's agent ran. A bench that outruns its budget always
+counts, as any PR unit's timeout does. A pipeline that runs a PR janitor lifts the
+label once a push moves the PR's head. Without one, remove the label by hand.
 
 ## Watermarks
 
@@ -1658,7 +1698,7 @@ resolve. Everything arrives on `ctx` (types via `import type` from
 - `ctx.agent` — the sanctioned agent machinery: `run` (the low-level spawn:
   provider ladder, prompt render, and env allowlist are engine-fixed; you supply
   `promptArgs` and optionally a `promptFile` override, and may pass `mcpTools`
-  for that one call), the two skeletons the
+  for that one call), `recordRun` (below), the two skeletons the
   built-ins share — `prWorkflow` (the PR-fix shape) and `issueWorkflow` (the
   issue-producer shape; a prompt-only producer is a kind whose `run` is one
   call to it) — and `cleanMerge` (the no-agent catch-up merge). Both merge
@@ -1666,6 +1706,17 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   `prWorkflow`'s `baseBranch`, each defaulting to `defaultBranch`. Pass the
   PR's own base. Each helper passes `ctx.signal` to the agent subprocess
   automatically.
+
+  `recordRun(run)` is for a kind that starts an agent without these helpers. It
+  adds an `AgentRunRecord` (from `phoebe-agent/contracts`) to the unit's record,
+  so unit history and spend limits count that run. The helpers add their own
+  runs, so never pass one of those. Call it as each run ends, not once at the end
+  of `run`. A unit that throws or outruns its budget is recorded with the runs
+  added by then. A failure with at least one run counts toward quarantine. On a
+  PR target it counts on the PR. On an issue target it counts only while the unit
+  holds the issue's claim: the issue is open and carries `processingLabel`, and
+  this kind owns it. Without that claim the failure is recorded and nothing is
+  counted.
 
 ### The don't-push contract
 
