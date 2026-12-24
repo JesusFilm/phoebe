@@ -209,6 +209,7 @@ import {
   type StackedOn,
 } from "./orchestrator.ts";
 import { featureBranch, resolveFeature, type Feature } from "./feature-branch.ts";
+import { checkTourStops, type ReviewTour, type TourStop } from "./review-tour.ts";
 import {
   cachedTitleConvention,
   commitlintTitle,
@@ -2087,6 +2088,33 @@ export function createEngine(options: EngineOptions): Engine {
     github.retargetPr(prNumber, prBase);
   }
 
+  function reviewTourAtHead(opts: {
+    stops: readonly TourStop[];
+    branch: BranchRef;
+    existingPr: PrNumber | null;
+    intendedPrBase: string;
+    scope: UnitScope;
+  }): ReviewTour | null {
+    const { stops, branch, existingPr, intendedPrBase, scope } = opts;
+    const commit = branchHeadOnOrigin(scope.hub, branch);
+    if (commit === null) {
+      log.say(`Left the review tour out: origin has no ${branch} to link it at.`);
+      return null;
+    }
+    const { kept, dropped } = checkTourStops(stops, {
+      changedFiles: () => {
+        const base =
+          existingPr === null ? intendedPrBase : github.currentMergeInfo(existingPr).baseRefName;
+        return scope.hub.changedFiles(`origin/${base}`, commit);
+      },
+      files: scope.hub.filesAt(commit),
+    });
+    for (const { stop, reason } of dropped) {
+      log.say(`Dropped review tour stop ${stop.path}:${stop.line}: ${reason}.`);
+    }
+    return { stops: kept, commit, repoSlug: config.repoSlug };
+  }
+
   async function runOneIssue(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
@@ -2152,20 +2180,32 @@ export function createEngine(options: EngineOptions): Engine {
         opts.prBodyTrailer === undefined ? null : dependencyGroupOf(opts.prBodyTrailer);
 
       const described = scope.toolOutcome.prDescription;
-      const describedBody =
-        described === null
-          ? null
-          : buildDescribedPrBody({
-              issueNumber,
-              description: described.body,
-              ...(stackedOn ? { stacked: stackedOn } : {}),
-              ...(opts.prBodyTrailer !== undefined ? { trailer: opts.prBodyTrailer } : {}),
-            });
+      const describedBodyAtHead = (existingPr: PrNumber | null): string | null => {
+        if (described === null) return null;
+        const tour =
+          described.tour === undefined
+            ? null
+            : reviewTourAtHead({
+                stops: described.tour,
+                branch: agentBranch,
+                existingPr,
+                intendedPrBase,
+                scope,
+              });
+        return buildDescribedPrBody({
+          issueNumber,
+          description: described.body,
+          ...(stackedOn ? { stacked: stackedOn } : {}),
+          ...(tour !== null ? { tour } : {}),
+          ...(opts.prBodyTrailer !== undefined ? { trailer: opts.prBodyTrailer } : {}),
+        });
+      };
       const describedTitle =
         described === null || (newCommitCount === 0 && openPr === null)
           ? null
           : passingDescribedTitle(convention, worktreeDir, described.title, scope.echo);
       const describeOpenPr = (prNumber: PrNumber): void => {
+        const describedBody = describedBodyAtHead(prNumber);
         if (describedBody === null) return;
         github.updatePrBody(prNumber, describedBody);
         if (describedTitle !== null) github.retitlePr(prNumber, describedTitle);
@@ -2189,6 +2229,7 @@ export function createEngine(options: EngineOptions): Engine {
               dependencyGroup,
               echo: scope.echo,
             });
+          const describedBody = describedBodyAtHead(null);
           if (describedBody === null) {
             const prBody = buildInitialPrBody({
               issueNumber,

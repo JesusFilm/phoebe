@@ -92,6 +92,16 @@ describe("commitsBehind", () => {
   });
 });
 
+describe("changedFiles", () => {
+  test("lists what the head changed since it diverged, not what the base gained", () => {
+    expect(hub().changedFiles(`origin/${FEATURE}`, "origin/main").sort()).toEqual([
+      "one.txt",
+      "two.txt",
+    ]);
+    expect(hub().changedFiles("origin/main", `origin/${FEATURE}`)).toEqual([]);
+  });
+});
+
 describe("branchHeadOnOrigin", () => {
   test("reads the head of a branch origin has", () => {
     const h = hub();

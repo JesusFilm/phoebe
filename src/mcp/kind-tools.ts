@@ -1,4 +1,5 @@
 import { REVIEWS_FAILURE_HEADING } from "../config-schema.ts";
+import { MAX_TOUR_STOPS, type TourStop } from "../review-tour.ts";
 import { describeTarget, requireTarget, type UnitToolOutcome } from "./shared-tools.ts";
 import type { UnitReviewThread, UnitToolGitHub } from "./unit-github.ts";
 import {
@@ -21,6 +22,8 @@ export const COMPARE_AND_SWAP_ATTEMPTS = 3;
 
 const TITLE_MAX = 256;
 const BODY_MAX = 60_000;
+const TOUR_PATH_MAX = 1_024;
+const TOUR_NOTE_MAX = 500;
 const CONTROL_LABEL_PREFIXES = ["phoebe:", "wayfinder:", "vouch:"] as const;
 const ENGINE_MARKER_RE = /<!--\s*phoebe[-:]/i;
 const CLOSING_REFERENCE_RE =
@@ -70,6 +73,14 @@ function text(args: Record<string, unknown>, key: string, max: number): string {
   return value;
 }
 
+function refuseEngineMarker(value: string, name: string): void {
+  if (ENGINE_MARKER_RE.test(value)) {
+    throw new UnitToolRefusal(
+      `${name} carries a <!-- phoebe… --> marker. Those are written by the engine; leave them out.`,
+    );
+  }
+}
+
 function line(args: Record<string, unknown>, key: string, max = TITLE_MAX): string {
   const value = text(args, key, max);
   if (/[\r\n]/.test(value)) throw new UnitToolRefusal(`${key} must be one line`);
@@ -78,11 +89,7 @@ function line(args: Record<string, unknown>, key: string, max = TITLE_MAX): stri
 
 function prose(args: Record<string, unknown>, key: string): string {
   const value = text(args, key, BODY_MAX);
-  if (ENGINE_MARKER_RE.test(value)) {
-    throw new UnitToolRefusal(
-      `${key} carries a <!-- phoebe… --> marker. Those are written by the engine; leave them out.`,
-    );
-  }
+  refuseEngineMarker(value, key);
   return value;
 }
 
@@ -184,16 +191,57 @@ function readsBlocker(body: string, pattern: string, blockerNumber: number): boo
   );
 }
 
+function tourStops(tour: unknown, repo: string, issueNumber: number): TourStop[] {
+  const stops = tour as readonly TourStop[];
+  if (stops.length > MAX_TOUR_STOPS) {
+    throw new UnitToolRefusal(
+      `tour has ${stops.length} stops. The limit is ${MAX_TOUR_STOPS}: keep the ones a reviewer should read first.`,
+    );
+  }
+  return stops.map((stop, i) => {
+    const pathKey = `tour[${i}].path`;
+    const noteKey = `tour[${i}].note`;
+    const path = line({ [pathKey]: stop.path }, pathKey, TOUR_PATH_MAX);
+    const note = line({ [noteKey]: stop.note }, noteKey, TOUR_NOTE_MAX);
+    refuseEngineMarker(note, noteKey);
+    checkClosingReferences(note, repo, issueNumber);
+    return { path, line: stop.line, note };
+  });
+}
+
 function setPrDescription({ outcome }: KindToolDeps): ServedUnitTool {
   return {
     name: "set_pr_description",
     description:
-      "Give the title and body for this issue's pull request. Do not push and do not open the PR yourself: once the run ends, the engine pushes your local commits and opens the PR (or updates the one already open) with this title and body, adds `Closes #<issue>` if the body lacks it, and links the PR from the issue. A later call replaces an earlier one. With no commits, no PR is opened.",
+      "Give the title and body for this issue's pull request. Do not push and do not open the PR yourself: once the run ends, the engine pushes your local commits and opens the PR (or updates the one already open) with this title and body, adds `Closes #<issue>` if the body lacks it, and links the PR from the issue. An optional tour becomes the body's Review tour section, with each stop linked at the commit the engine pushed. A later call replaces an earlier one. With no commits, no PR is opened.",
     inputSchema: {
       type: "object",
       properties: {
         title: { type: "string", description: "One line saying what the PR does." },
         body: { type: "string", description: "Markdown: what changed and why." },
+        tour: {
+          type: "array",
+          description: `Up to ${MAX_TOUR_STOPS} places a reviewer should read first, in reading order. A stop on a file the PR does not change, or on a line the file does not have, is left out.`,
+          items: {
+            type: "object",
+            properties: {
+              path: {
+                type: "string",
+                description: "A file the PR changes, relative to the repository root.",
+              },
+              line: {
+                type: "integer",
+                description: "The line to open, counted from 1 in the file as committed.",
+              },
+              note: {
+                type: "string",
+                description: `One line of Markdown, at most ${TOUR_NOTE_MAX} characters: what was decided there and why.`,
+              },
+            },
+            required: ["path", "line", "note"],
+            additionalProperties: false,
+          },
+        },
       },
       required: ["title", "body"],
       additionalProperties: false,
@@ -204,7 +252,9 @@ function setPrDescription({ outcome }: KindToolDeps): ServedUnitTool {
       const title = line(args, "title");
       const body = prose(args, "body");
       checkClosingReferences(body, ctx.repo, target.id);
-      outcome.prDescription = { title, body };
+      const tour =
+        args["tour"] === undefined ? undefined : tourStops(args["tour"], ctx.repo, target.id);
+      outcome.prDescription = { title, body, ...(tour !== undefined ? { tour } : {}) };
       return `Recorded the PR description for ${describeTarget(target)}. The engine pushes and opens or updates the PR once this run ends.`;
     },
   };

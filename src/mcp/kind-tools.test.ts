@@ -12,7 +12,12 @@ import {
 } from "./kind-tools.ts";
 import { emptyUnitToolOutcome, SHARED_UNIT_TOOL_NAMES } from "./shared-tools.ts";
 import type { UnitIssue, UnitReviewThread, UnitToolGitHub } from "./unit-github.ts";
-import { UnitToolRefusal, type UnitToolContext, type UnitToolTarget } from "./unit-tool.ts";
+import {
+  UnitToolRefusal,
+  type UnitToolContext,
+  type UnitToolTarget,
+  checkToolArguments,
+} from "./unit-tool.ts";
 
 const POLICY: KindToolPolicy = {
   readyLabel: "ready-for-agent",
@@ -251,7 +256,64 @@ describe("issues: set_pr_description", () => {
     expect(outcome.prDescription).toEqual({ title: "Two", body: "b" });
   });
 
+  const stop = (over: Record<string, unknown> = {}) => ({
+    path: "src/widget.ts",
+    line: 12,
+    note: "Retries stop at three, since the API locks out after four.",
+    ...over,
+  });
+
+  test("records a tour's stops in the order given", async () => {
+    const { github } = fakeGitHub({});
+    const { outcome, run } = toolsFor("issues", ISSUE, github);
+    await run("set_pr_description", {
+      title: "One",
+      body: "a",
+      tour: [stop({ path: "src/b.ts", line: 3 }), stop({ path: "src/a.ts", line: 90 })],
+    });
+    expect(outcome.prDescription?.tour?.map(({ path, line }) => [path, line])).toEqual([
+      ["src/b.ts", 3],
+      ["src/a.ts", 90],
+    ]);
+  });
+
+  test("takes eight stops and refuses nine, naming the limit", async () => {
+    const { github } = fakeGitHub({});
+    const { outcome, run } = toolsFor("issues", ISSUE, github);
+    const call = run("set_pr_description", {
+      title: "t",
+      body: "b",
+      tour: Array.from({ length: 9 }, () => stop()),
+    });
+    await expect(call).rejects.toThrow("9 stops. The limit is 8");
+    await expect(call).rejects.toBeInstanceOf(UnitToolRefusal);
+    expect(outcome.prDescription).toBeNull();
+    await run("set_pr_description", {
+      title: "t",
+      body: "b",
+      tour: Array.from({ length: 8 }, () => stop()),
+    });
+    expect(outcome.prDescription).toMatchObject({ tour: { length: 8 } });
+  });
+
+  test("the schema takes a stop only with a path, a whole line number and a note", () => {
+    const { github } = fakeGitHub({});
+    const schema = toolsFor("issues", ISSUE, github).tools.get("set_pr_description")!.inputSchema;
+    const problems = (tour: unknown) => checkToolArguments({ title: "t", body: "b", tour }, schema);
+    expect(problems([stop()])).toEqual([]);
+    expect(problems([{ path: "a.ts", line: 1 }])).toEqual(["arguments.tour[0].note is required"]);
+    expect(problems([stop({ line: 1.5 })])[0]).toMatch(/line must be integer/);
+    expect(problems([stop({ end_line: 3 })])[0]).toMatch(/end_line is not a known argument/);
+  });
+
   test.each([
+    [{ title: "t", body: "b", tour: [stop({ path: " " })] }, /tour\[0\]\.path must not be empty/],
+    [
+      { title: "t", body: "b", tour: [stop(), stop({ note: "a\nb" })] },
+      /tour\[1\]\.note must be one/,
+    ],
+    [{ title: "t", body: "b", tour: [stop({ note: "Fixes #8" })] }, /would close another ticket/],
+    [{ title: "t", body: "b", tour: [stop({ note: "<!-- phoebe-blocked -->" })] }, /marker/],
     [{ title: "two\nlines", body: "b" }, /one line/],
     [{ title: " ", body: "b" }, /title must not be empty/],
     [{ title: "t", body: "Fixes #8" }, /would close another ticket/],

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import { config as sampleUserConfig } from "../.phoebe/phoebe.config.ts";
 import { asBranchRef, asPrNumber, asSha, type Sha } from "./branded.ts";
+import type { ReviewTour, TourStop } from "./review-tour.ts";
 import { REVIEWS_FAILURE_HEADING, resolveConfig } from "./config-schema.ts";
 import { config as installedConfig, setResolvedConfig } from "./resolved-config.ts";
 import {
@@ -1649,6 +1650,37 @@ describe("buildDescribedPrBody", () => {
       trailer: "<!-- m -->",
     });
     expect(body).toBe("Closes #103\n\nDone.\n\nStacked on PR #104 (blocked by #98).\n\n<!-- m -->");
+  });
+
+  const tour = (stops: readonly TourStop[]): ReviewTour => ({
+    stops,
+    commit: asSha("c".repeat(40)),
+    repoSlug: "acme/widget",
+  });
+
+  test("puts the review tour after the agent's text and before the trailer", () => {
+    const body = buildDescribedPrBody({
+      issueNumber: 103,
+      description: "Closes #103\n\nDone.",
+      stacked: { blockerIssueNumber: 98, blockerPrNumber: asPrNumber(104) },
+      tour: tour([{ path: "a.ts", line: 3, note: "Why." }]),
+      trailer: "<!-- m -->",
+    });
+    expect(body.split("\n\n").map((part) => part.slice(0, 14))).toEqual([
+      "Closes #103",
+      "Done.",
+      "Stacked on PR ",
+      "## Review tour",
+      "Places to read",
+      "1. [`a.ts:3`](",
+      "<!-- m -->",
+    ]);
+  });
+
+  test("writes no section for a tour with no stops left", () => {
+    expect(
+      buildDescribedPrBody({ issueNumber: 103, description: "Fixes #103", tour: tour([]) }),
+    ).toBe("Fixes #103");
   });
 });
 
