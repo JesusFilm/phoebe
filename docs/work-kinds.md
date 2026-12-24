@@ -29,7 +29,8 @@ which opens PRs for newer upstream skills, and
 [`observer`](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in), which
 reads unit history and files proposals for what keeps going wrong, and
 [`bench`](#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in),
-which benches a labelled PR's prompt, model, `AGENTS.md` and skills against the default branch's. A tenant may
+which benches a labelled PR's prompt, model, `AGENTS.md` and skills against the default branch's, and the
+engine's new default model when `benchNewDefault` is on. A tenant may
 register more directly under
 [`pipelines.<pipeline>.kinds`](configuration.md#custom-work-kinds)
 (see [Writing your own kind](#writing-your-own-kind)). Field references point at
@@ -1299,6 +1300,7 @@ pipelines: {
         path: "phoebe-agent/kinds/bench",
         suite: "bench/suite.json",
         // maxFixtures: 10, repeat: 1, judge: { provider: "claude", model: "claude-opus-5-6" },
+        // benchNewDefault: true,
       },
     },
   },
@@ -1307,12 +1309,13 @@ pipelines: {
 workKinds: { bench: { runTimeoutMs: 12 * 60 * 60 * 1000 } },
 ```
 
-| Option        | Default | Env                                                       | Meaning                                                                                             |
-| ------------- | ------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `suite`       | none    | `PHOEBE_BENCH_SUITE`                                      | The suite file, relative to the deployment directory. Required.                                     |
-| `maxFixtures` | `10`    | `PHOEBE_BENCH_MAX_FIXTURES`                               | How many fixtures a bench replays. It takes the newest, by PR number.                               |
-| `repeat`      | `1`     | `PHOEBE_BENCH_REPEAT`                                     | How many times each fixture and contender pair is replayed.                                         |
-| `judge`       | off     | `PHOEBE_BENCH_JUDGE_PROVIDER`, `PHOEBE_BENCH_JUDGE_MODEL` | A provider and a model that judge each trial with commits. See [The judge](operating.md#the-judge). |
+| Option            | Default | Env                                                       | Meaning                                                                                                      |
+| ----------------- | ------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `suite`           | none    | `PHOEBE_BENCH_SUITE`                                      | The suite file, relative to the deployment directory. Required.                                              |
+| `maxFixtures`     | `10`    | `PHOEBE_BENCH_MAX_FIXTURES`                               | How many fixtures a bench replays. It takes the newest, by PR number.                                        |
+| `repeat`          | `1`     | `PHOEBE_BENCH_REPEAT`                                     | How many times each fixture and contender pair is replayed.                                                  |
+| `judge`           | off     | `PHOEBE_BENCH_JUDGE_PROVIDER`, `PHOEBE_BENCH_JUDGE_MODEL` | A provider and a model that judge each trial with commits. See [The judge](operating.md#the-judge).          |
+| `benchNewDefault` | `false` | `PHOEBE_BENCH_BENCH_NEW_DEFAULT`                          | Bench the engine's default model when a release changes it. See [Default-model bench](#default-model-bench). |
 
 An env name beats the file, as for every catalogued setting. A judge needs both
 its provider and its model, from either place. An unknown option fails
@@ -1419,6 +1422,58 @@ A bench that fails before any trial is recorded does not count, even when the
 failing trial's agent ran. A bench that outruns its budget always
 counts, as any PR unit's timeout does. A pipeline that runs a PR janitor lifts the
 label once a push moves the PR's head. Without one, remove the label by hand.
+
+### Default-model bench
+
+The engine ships a default model for each provider, and a release can change one.
+With `benchNewDefault: true`, the kind then benches the new default against the
+model `issues` ran on before, and files the comparison as an issue. No PR or
+label is involved. The option is off by default.
+
+**What starts one.** Each poll reads two values: the model `issues` resolves to in
+this deployment, and the engine's own default for the `issues` provider. A
+`defaultModels` override in the config changes the first and never the second.
+The kind keeps both in `default-model.json` in its pipeline's state directory, so
+they survive a restart at a new engine ref.
+
+| What the poll finds                                 | What it does                                                                                    |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| no state file, on the first scan with the option on | records both values, starts nothing                                                             |
+| the same engine default                             | records the current `issues` model, starts nothing, so changing your own model never starts one |
+| another `issues` provider                           | records the new values, drops any pending change, starts nothing                                |
+| a new engine default                                | the change is pending: the recorded `issues` model against the new default                      |
+
+A deployment on the defaults gets the old default against the new one. A deployment that
+names a model gets that model against the new default. When the two are the same
+model, or that pair was benched before in either order, nothing runs and no issue is
+filed. A newer change replaces a pending one.
+
+**The run.** The two contenders are `before` and `new-default`. Both use the
+`issues` provider, effort and prompt file as the deployment resolves them now,
+its `PHOEBE_*` names included, and differ only in model. The kind carries no
+guidance into these trials: each reads the `AGENTS.md` and skills in its
+fixture's own tree, as under `phoebe bench run`. So a fixture whose merged PR
+changed guidance is replayed too. `suite`, `maxFixtures`, `repeat` and `judge`
+apply as they do to a PR. A labelled PR is always benched first.
+
+**The issue** names both models, both engine defaults and the `runId`, and shows
+the table a PR comment shows, with the unstable fixtures and the total cost. It
+says how to name a model for `issues`. It wears no label, so nothing picks it up
+as work. When every trial of one contender failed or timed out, the issue opens
+with a warning. The provider CLI in your image may be too old for that model, or
+the model may no longer be offered.
+
+With no suite file, or one that does not parse, the kind files an issue that says
+nothing ran and how to pin a suite. That change is then done. It is not benched
+once you add a suite.
+
+**Until the issue is filed**, the change stays pending through a restart, a spend
+hold or a failed bench. When the bench finished but GitHub refused the issue, the
+next poll files it without benching again. A bench that fails after a trial's
+agent ran, or outruns its budget, counts toward `maxUnproductiveRuns`. It has no
+PR to label, so at the limit the engine stops offering it until the process
+restarts. Its trials count toward unit history and spend limits as a PR
+bench's do.
 
 ## Watermarks
 

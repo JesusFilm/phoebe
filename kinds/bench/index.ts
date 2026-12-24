@@ -1,7 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { ensureInHub, issuesPipelineConfig, parseSuite, runBench } from "../../src/bench-run.ts";
-import type { PhoebeConfig } from "../../src/config-schema.ts";
+import {
+  ensureInHub,
+  issuesPipelineConfig,
+  parseSuite,
+  runBench,
+  type BenchGuidance,
+  type BenchRunResult,
+} from "../../src/bench-run.ts";
+import { CONFIG_DEFAULTS, type PhoebeConfig, type ProviderName } from "../../src/config-schema.ts";
 import type {
   BenchContenderSpec,
   BenchFixture,
@@ -23,6 +30,7 @@ import {
 import { GOVERNING_CONFIG } from "../observer/edit.ts";
 import {
   MAIN_CONTENDER,
+  passRate,
   PR_CONTENDER,
   renderBadSuiteComment,
   renderBenchComment,
@@ -30,6 +38,8 @@ import {
   renderNoSuiteComment,
   renderNothingToMeasureComment,
 } from "./comment.ts";
+import { createDefaultModelBench, type DefaultModelUnit, type SuiteRead } from "./default-model.ts";
+import { defaultModelStatePath } from "./default-model-state.ts";
 import { BENCH_LABEL } from "./label.ts";
 import { resolveBenchOptions, type BenchKindOptions } from "./options.ts";
 import {
@@ -55,7 +65,8 @@ export type BenchUnit = {
   pr: { number: number; title: string; headSha: string; headRefName: string; labels: string[] };
 };
 
-export type BenchGathered = { units: BenchUnit[] };
+/** The labelled PRs, and the pending change of the engine's default model, if any. */
+export type BenchGathered = { units: BenchUnit[]; defaultModel?: DefaultModelUnit | null };
 
 /** Test seams: the bench itself, git in the hub clone, the config read, the runtime root. */
 export type BenchKindDeps = {
@@ -64,6 +75,8 @@ export type BenchKindDeps = {
   runSettingsChild?: RunSettingsChild;
   /** Where the suite and the deployment's prompts resolve: the process cwd. */
   runtimeRoot?: string;
+  /** The default model the engine ships for each provider. */
+  builtInModels?: Readonly<Record<ProviderName, string>>;
 };
 
 /**
@@ -95,10 +108,10 @@ export function benchPipelineOf(config: PhoebeConfig, at: string): string {
   throw new Error(`${at}: no pipeline declares the bench kind.`);
 }
 
-function deploymentSettings(config: PhoebeConfig): IssuesSettings {
+function deploymentSettings(config: PhoebeConfig, env: NodeJS.ProcessEnv = {}): IssuesSettings {
   const selection = selectProviderForKind({
     kind: "issues",
-    env: {},
+    env,
     config: issuesPipelineConfig(config),
   });
   return {
@@ -142,8 +155,8 @@ export function createBenchKind(
   config: PhoebeConfig,
   options: BenchKindOptions,
   deps: BenchKindDeps = {},
-): WorkKindDefinition<BenchGathered, BenchUnit> {
-  benchPipelineOf(config, `kinds.${BENCH_KIND_NAME}`);
+): WorkKindDefinition<BenchGathered, BenchUnit | DefaultModelUnit> {
+  const pipeline = benchPipelineOf(config, `kinds.${BENCH_KIND_NAME}`);
   const bench = deps.runBench ?? runBench;
   const git = deps.git ?? defaultGit;
   const runtimeRoot = deps.runtimeRoot ?? process.cwd();
@@ -199,14 +212,66 @@ export function createBenchKind(
     }
   }
 
-  return defineWorkKind<BenchGathered, BenchUnit>({
+  function readSuite(ctx: WorkKindRunCtx): SuiteRead {
+    const suiteFile = resolve(runtimeRoot, options.suite);
+    if (!existsSync(suiteFile)) return { suite: null, error: null };
+    try {
+      return { suite: parseSuite(readFileSync(suiteFile, "utf8"), ctx.config.repoSlug) };
+    } catch (error) {
+      return { suite: null, error: message(error) };
+    }
+  }
+
+  function benchContenders(
+    ctx: WorkKindRunCtx,
+    suite: BenchSuite,
+    contenders: BenchContenderSpec[],
+    guidance?: BenchGuidance,
+  ): Promise<BenchRunResult> {
+    return bench({
+      config: ctx.config,
+      env: ctx.env,
+      suite,
+      suitePath: options.suite,
+      runtimeRoot,
+      deploymentDir: runtimeRoot,
+      benchConfig: {
+        contenders,
+        repeat: options.repeat,
+        ...(options.judge === null ? {} : { judge: options.judge }),
+      },
+      benchConfigPath: null,
+      ...(guidance !== undefined ? { guidance } : {}),
+      concurrency: 1,
+      signal: ctx.signal,
+      onTrial: (trial) => {
+        for (const run of trialAgentRuns(trial)) ctx.agent.recordRun(run);
+      },
+      deps: { log: (line) => ctx.log(line) },
+    });
+  }
+
+  const defaultModel = createDefaultModelBench({
+    statePath: defaultModelStatePath(config.paths.stateDir, pipeline),
+    suitePath: options.suite,
+    builtInModels: deps.builtInModels ?? CONFIG_DEFAULTS.defaultModels,
+    issuesSettings: (ctx) => deploymentSettings(ctx.config, ctx.env),
+    readSuite,
+    trim: (suite) => trimSuite(suite, options.maxFixtures),
+    bench: benchContenders,
+  });
+
+  return defineWorkKind<BenchGathered, BenchUnit | DefaultModelUnit>({
     name: BENCH_KIND_NAME,
     oneShotEligible: true,
     promptFile: BENCH_PROMPT_FILE,
     workspace: "scratch",
     report: {
-      noun: "PR(s) labelled for bench",
-      describe: (unit) => `bench of PR #${unit.pr.number} at ${unit.pr.headSha.slice(0, 12)}`,
+      noun: options.benchNewDefault ? "bench(es) waiting" : "PR(s) labelled for bench",
+      describe: (unit) =>
+        "change" in unit
+          ? `bench of ${unit.change.before} against the new default model ${unit.change.after}`
+          : `bench of PR #${unit.pr.number} at ${unit.pr.headSha.slice(0, 12)}`,
     },
 
     async fetch(ctx) {
@@ -224,15 +289,16 @@ export function createBenchKind(
             labels: pr.labels,
           },
         }));
-      return { units };
+      return options.benchNewDefault ? { units, defaultModel: defaultModel.watch(ctx) } : { units };
     },
 
     select(gathered, ctx) {
-      const total = gathered.units.length;
+      const units = [...gathered.units, ...(gathered.defaultModel ? [gathered.defaultModel] : [])];
+      const total = units.length;
       let inFlight = 0;
       let quarantinedInMemory = 0;
       let quarantineLabelled = 0;
-      for (const unit of gathered.units) {
+      for (const unit of units) {
         if (ctx.inFlight.has(unit.ref)) {
           inFlight += 1;
           continue;
@@ -241,7 +307,7 @@ export function createBenchKind(
           quarantinedInMemory += 1;
           continue;
         }
-        if (unit.pr.labels.includes(PHOEBE_QUARANTINE_LABEL)) {
+        if ("pr" in unit && unit.pr.labels.includes(PHOEBE_QUARANTINE_LABEL)) {
           quarantineLabelled += 1;
           continue;
         }
@@ -260,23 +326,26 @@ export function createBenchKind(
     },
 
     async run(unit, ctx): Promise<WorkKindRunResult> {
+      if ("change" in unit) return defaultModel.run(unit, ctx);
       const prName = `PR #${unit.pr.number}`;
-      const suiteFile = resolve(runtimeRoot, options.suite);
-      if (!existsSync(suiteFile)) {
-        finish(ctx, unit, renderNoSuiteComment(options.suite));
-        const summary = `${prName}: no suite at ${options.suite}, nothing ran`;
-        ctx.log(summary);
+      const read = readSuite(ctx);
+      if (read.suite === null) {
+        const { error } = read;
+        finish(
+          ctx,
+          unit,
+          error === null
+            ? renderNoSuiteComment(options.suite)
+            : renderBadSuiteComment(options.suite, error),
+        );
+        const summary =
+          error === null
+            ? `${prName}: no suite at ${options.suite}, nothing ran`
+            : `${prName}: the suite at ${options.suite} did not read, nothing ran`;
+        ctx.log(error === null ? summary : `${summary}. ${error}`);
         return { summary };
       }
-      let suite: BenchSuite;
-      try {
-        suite = parseSuite(readFileSync(suiteFile, "utf8"), ctx.config.repoSlug);
-      } catch (error) {
-        finish(ctx, unit, renderBadSuiteComment(options.suite, message(error)));
-        const summary = `${prName}: the suite at ${options.suite} did not read, nothing ran`;
-        ctx.log(`${summary}. ${message(error)}`);
-        return { summary };
-      }
+      const { suite } = read;
 
       const hub = ctx.config.paths.repoDir;
       ctx.origin.fetch();
@@ -334,33 +403,18 @@ export function createBenchKind(
           `fixture(s), ${options.repeat} repeat(s)` +
           `${options.judge === null ? "" : `, judged by ${options.judge.provider} ${options.judge.model}`}.`,
       );
-      const result = await bench({
-        config: ctx.config,
-        env: ctx.env,
-        suite: trimmed,
-        suitePath: options.suite,
-        runtimeRoot,
-        deploymentDir: runtimeRoot,
-        benchConfig: {
-          contenders: [
-            contenderOf(MAIN_CONTENDER, sides.main, mainPrompt),
-            contenderOf(PR_CONTENDER, sides.pr, prPrompt),
-          ],
-          repeat: options.repeat,
-          ...(options.judge === null ? {} : { judge: options.judge }),
-        },
-        benchConfigPath: null,
-        guidance: {
+      const result = await benchContenders(
+        ctx,
+        trimmed,
+        [
+          contenderOf(MAIN_CONTENDER, sides.main, mainPrompt),
+          contenderOf(PR_CONTENDER, sides.pr, prPrompt),
+        ],
+        {
           contenders: { [MAIN_CONTENDER]: mainSha, [PR_CONTENDER]: unit.pr.headSha },
           baselines: mainSha,
         },
-        concurrency: 1,
-        signal: ctx.signal,
-        onTrial: (trial) => {
-          for (const run of trialAgentRuns(trial)) ctx.agent.recordRun(run);
-        },
-        deps: { log: (line) => ctx.log(line) },
-      });
+      );
       if (result.report.interrupted) {
         throw new Error(
           `the bench of ${prName} (run ${result.runId}) was interrupted after ` +
@@ -382,15 +436,9 @@ export function createBenchKind(
           notReplayed,
         }),
       );
-      const rate = (name: string): string => {
-        const test = result.report.contenders.find((row) => row.contender.name === name)?.test;
-        return test === null || test === undefined || test.rate === null
-          ? "—"
-          : `${Math.round(test.rate * 100)}%`;
-      };
       const summary =
-        `${prName}: run ${result.runId}, test pass ${MAIN_CONTENDER} ${rate(MAIN_CONTENDER)}, ` +
-        `${PR_CONTENDER} ${rate(PR_CONTENDER)}, over ${trimmed.fixtures.length} fixture(s)`;
+        `${prName}: run ${result.runId}, test pass ${MAIN_CONTENDER} ${passRate(result.report, MAIN_CONTENDER)}, ` +
+        `${PR_CONTENDER} ${passRate(result.report, PR_CONTENDER)}, over ${trimmed.fixtures.length} fixture(s)`;
       ctx.log(summary);
       return { summary };
     },
@@ -405,7 +453,7 @@ export function createBenchKind(
 export default function benchKind(
   config: PhoebeConfig,
   options: unknown,
-): WorkKindDefinition<BenchGathered, BenchUnit> {
+): WorkKindDefinition<BenchGathered, BenchUnit | DefaultModelUnit> {
   const at = `kinds.${BENCH_KIND_NAME}`;
   return createBenchKind(config, resolveBenchOptions(options, at, process.env));
 }

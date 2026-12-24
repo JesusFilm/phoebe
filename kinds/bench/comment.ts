@@ -92,7 +92,11 @@ function verdicts(row: BenchReportRow): string {
   return parts.join(", ");
 }
 
-function settingsCell(settings: IssuesSettings | null, row: BenchReportRow | undefined): string {
+/** A contender's provider, model and effort, from the settings read for it or its own row. */
+export function settingsCell(
+  settings: IssuesSettings | null,
+  row: BenchReportRow | undefined,
+): string {
   const contender = row?.contender;
   const provider = settings?.provider ?? contender?.provider;
   const model = settings?.model ?? contender?.model;
@@ -104,6 +108,81 @@ function settingsCell(settings: IssuesSettings | null, row: BenchReportRow | und
 function cell(text: string): string {
   return text.replaceAll("|", "\\|").replaceAll("\n", " ");
 }
+
+/** One row of the comparison: its label, then a cell per contender. */
+export type ComparisonRow = [label: string, left: string, right: string];
+
+function reportRow(report: BenchReport, name: string): BenchReportRow | undefined {
+  return report.contenders.find((candidate) => candidate.contender.name === name);
+}
+
+/** A contender's test pass rate as a whole percentage. */
+export function passRate(report: BenchReport, name: string): string {
+  const rated = reportRow(report, name)?.test?.rate ?? null;
+  return rated === null ? NONE : `${Math.round(rated * 100)}%`;
+}
+
+/** The two contenders' figures, a row each, from `Trials` down. */
+export function figureRows(
+  report: BenchReport,
+  trials: readonly BenchTrial[],
+  names: readonly [string, string],
+): ComparisonRow[] {
+  const [left, right] = names;
+  const both = (label: string, render: (r: BenchReportRow) => string): ComparisonRow => {
+    const cellOf = (name: string): string => {
+      const found = reportRow(report, name);
+      return found === undefined ? NONE : render(found);
+    };
+    return [label, cellOf(left), cellOf(right)];
+  };
+  const costOf = (name: string): string =>
+    medianTrialCost(trials.filter((trial) => trial.contender === name));
+  return [
+    both("Trials", (r) => String(r.trials)),
+    both("Test pass rate", rate),
+    both("No change", (r) => String(r.noChange)),
+    both("Median tokens", (r) => formatTokens(r.medianTokens)),
+    ["Median cost", costOf(left), costOf(right)],
+    ...(report.judge === null ? [] : [both("Judge verdicts", verdicts)]),
+  ];
+}
+
+/** The comparison as a Markdown table, one column per contender. */
+export function comparisonTable(
+  names: readonly [string, string],
+  rows: readonly ComparisonRow[],
+): string[] {
+  return [
+    `| | \`${names[0]}\` | \`${names[1]}\` |`,
+    "| --- | --- | --- |",
+    ...rows.map(([label, left, right]) => `| ${label} | ${cell(left)} | ${cell(right)} |`),
+  ];
+}
+
+/** `10 fixture(s) (the newest 10 of 24), 1 repeat(s) each`, where `available` is before `maxFixtures`. */
+export function scopeText(report: BenchReport, available: number): string {
+  const fixtures = report.suite.fixtures.length;
+  return (
+    `${fixtures} fixture(s)` +
+    `${fixtures < available ? ` (the newest ${fixtures} of ${available})` : ""}` +
+    `, ${report.repeat} repeat(s) each`
+  );
+}
+
+/** The unstable fixtures, when there are any, and what the bench cost. */
+export function closingLines(report: BenchReport, trials: readonly BenchTrial[]): string[] {
+  return [
+    ...(report.unstable.length > 0 ? [`${unstableLine(report.unstable)}.`, ""] : []),
+    `Total cost: ${totalCost(trials)}` +
+      `${report.judge === null ? "" : `, the judge's ${report.judge.runs} run(s) included`}.`,
+    "",
+  ];
+}
+
+/** The caution every comparison ends on. */
+export const SMALL_SUITE_NOTE =
+  "On a suite this small, a gap of one or two fixtures can be chance.";
 
 export type BenchCommentInput = {
   pr: { number: number; headSha: string };
@@ -137,19 +216,11 @@ function notReplayedLine(fixtures: readonly BenchFixture[]): string {
 /** The comment one bench posts. */
 export function renderBenchComment(input: BenchCommentInput): string {
   const { report, sides } = input;
-  const row = (name: string): BenchReportRow | undefined =>
-    report.contenders.find((candidate) => candidate.contender.name === name);
-  const main = row(MAIN_CONTENDER);
-  const pr = row(PR_CONTENDER);
-  const trialsOf = (name: string): BenchTrial[] =>
-    input.trials.filter((trial) => trial.contender === name);
-  const both = (render: (r: BenchReportRow) => string): [string, string] => [
-    main === undefined ? NONE : render(main),
-    pr === undefined ? NONE : render(pr),
-  ];
+  const names = [MAIN_CONTENDER, PR_CONTENDER] as const;
+  const main = reportRow(report, MAIN_CONTENDER);
+  const pr = reportRow(report, PR_CONTENDER);
 
-  const fixtures = report.suite.fixtures.length;
-  const rows: Array<[string, string, string]> = [
+  const rows: ComparisonRow[] = [
     ["Settings", settingsCell(sides.main.settings, main), settingsCell(sides.pr.settings, pr)],
     [
       "Prompt",
@@ -165,30 +236,17 @@ export function renderBenchComment(input: BenchCommentInput): string {
         ? "same as main"
         : `at \`${short(sides.pr.sha)}\`, ${sides.guidance.differs.length} path(s) differ`,
     ],
-    ["Trials", ...both((r) => String(r.trials))],
-    ["Test pass rate", ...both(rate)],
-    ["No change", ...both((r) => String(r.noChange))],
-    ["Median tokens", ...both((r) => formatTokens(r.medianTokens))],
-    [
-      "Median cost",
-      medianTrialCost(trialsOf(MAIN_CONTENDER)),
-      medianTrialCost(trialsOf(PR_CONTENDER)),
-    ],
+    ...figureRows(report, input.trials, names),
   ];
-  if (report.judge !== null) rows.push(["Judge verdicts", ...both(verdicts)]);
 
   const lines: string[] = [
     benchMarker(input.runId, input.pr.headSha),
     `### Bench: \`${MAIN_CONTENDER}\` against this PR`,
     "",
     `Head \`${short(input.pr.headSha)}\`, run \`${input.runId}\`, against \`${MAIN_CONTENDER}\` at ` +
-      `\`${short(sides.main.sha)}\`. ${fixtures} fixture(s)` +
-      `${fixtures < input.replayable ? ` (the newest ${fixtures} of ${input.replayable})` : ""}` +
-      `, ${report.repeat} repeat(s) each.`,
+      `\`${short(sides.main.sha)}\`. ${scopeText(report, input.replayable)}.`,
     "",
-    `| | \`${MAIN_CONTENDER}\` | \`${PR_CONTENDER}\` |`,
-    "| --- | --- | --- |",
-    ...rows.map(([label, left, right]) => `| ${label} | ${cell(left)} | ${cell(right)} |`),
+    ...comparisonTable(names, rows),
     "",
   ];
   const { differs, behind } = sides.guidance;
@@ -207,15 +265,10 @@ export function renderBenchComment(input: BenchCommentInput): string {
     );
   }
   if (input.notReplayed.length > 0) lines.push(notReplayedLine(input.notReplayed), "");
-  if (report.unstable.length > 0) lines.push(`${unstableLine(report.unstable)}.`, "");
   lines.push(
-    `Total cost: ${totalCost(input.trials)}` +
-      `${report.judge === null ? "" : `, the judge's ${report.judge.runs} run(s) included`}.`,
-    "",
-  );
-  lines.push(
-    "On a suite this small, a gap of one or two fixtures can be chance. This comment sets " +
-      "no check status. Add the `phoebe:bench` label again to run another bench.",
+    ...closingLines(report, input.trials),
+    `${SMALL_SUITE_NOTE} This comment sets no check status. ` +
+      "Add the `phoebe:bench` label again to run another bench.",
   );
   return `${lines.join("\n")}\n`;
 }
