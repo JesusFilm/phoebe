@@ -207,7 +207,7 @@ export function assertProviderKeysPresent(opts: {
   throw new Error(
     `Tenant ${opts.repoSlug} pipeline ${opts.pipeline} has no provider key:\n` +
       `${missing.map((use) => `  ${describeMissingKey(use, "this tenant's env")}`).join("\n")}\n` +
-      `Every agent run on it would fail on "Not logged in". Set the key in this tenant's .env, ` +
+      `An agent run without its key fails on "Not logged in". Set the key in this tenant's .env, ` +
       `or point providerEnv at the var that holds the credential.`,
   );
 }

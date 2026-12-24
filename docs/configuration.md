@@ -791,7 +791,8 @@ list uses the last entry.
   effort.
 - An entry stands in for the block in the order above, so it outranks
   `PHOEBE_MODEL` and the config's `model`. When its provider is not the one the
-  block speaks for, the block's `model` and `effort` do not carry over.
+  block speaks for, the block's `model` and `effort` do not carry over. Set the
+  entry's `model` too in that case, since a config-wide `model` still applies.
 - The count is the one that leads to [quarantine](operating.md#running-many-repos-in-one-container).
   A comment from someone else, a new commit or a cleared quarantine resets it, and
   the next run is back on the block's settings. A kind with `stepUps` reads the
@@ -803,7 +804,9 @@ list uses the last entry.
   pipeline from booting and fails doctor's `provider-key` check.
 - Step-ups have no environment names. `PHOEBE_<KIND>_MODEL`,
   `PHOEBE_<KIND>_EFFORT` and `PHOEBE_<KIND>_PROVIDER` pin their field on every run
-  of the kind, step-up runs included. Doctor names the fields they silence.
+  of the kind, step-up runs included. With the provider pinned, an entry for
+  another provider does nothing and the run uses the block's settings. Doctor
+  names the fields these names silence.
 - On `conflicts`, `checks` and `reviews`, only runs that timed out or failed count.
   A run that finished without fixing the PR writes its watermark as before and
   does not step up the next one.

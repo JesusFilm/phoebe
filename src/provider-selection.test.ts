@@ -558,6 +558,30 @@ describe("step-ups after bad runs", () => {
     expect(after(2, EXAMPLE, { PHOEBE_MODEL: "global" }).model).toBe("claude-opus-5-6");
   });
 
+  test("an entry for a provider the env pins the kind away from leaves the block in charge", () => {
+    const config = selectionConfig({
+      workKinds: {
+        issues: {
+          model: "block-model",
+          effort: "high",
+          stepUps: [{ provider: "codex", model: "gpt-big" }, { model: "stronger" }],
+        },
+      },
+    });
+    const pinned = { PHOEBE_ISSUES_PROVIDER: "claude" };
+    expect(after(1, config, pinned)).toEqual({
+      provider: "claude",
+      model: "block-model",
+      effort: "high",
+    });
+    expect(after(2, config, pinned)).toMatchObject({ model: "stronger", stepUp: 2 });
+    expect(after(2, config, { PHOEBE_ISSUES_PROVIDER: "codex" })).toEqual({
+      provider: "codex",
+      model: config.defaultModels.codex,
+      effort: undefined,
+    });
+  });
+
   test("a definition with no block brings its own step-ups, and a block's list replaces them", () => {
     const definitionDefaults = {
       model: "definition-model",

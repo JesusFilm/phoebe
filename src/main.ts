@@ -861,7 +861,7 @@ export function createEngine(options: EngineOptions): Engine {
 
   function recordQuarantineStrike(
     picked: PickedWorkUnit,
-    unit: UnitScope,
+    scope: UnitScope,
     emit: EmitUnitEvent,
     cause: "timeout" | "failed",
   ): boolean {
@@ -909,7 +909,7 @@ export function createEngine(options: EngineOptions): Engine {
           cause,
           ...(quarantine
             ? {}
-            : settingsChange(unit.settings, () =>
+            : settingsChange(scope.settings, () =>
                 settingsAfter(picked.kind, picked.definition, count),
               )),
         }),
@@ -1323,7 +1323,7 @@ export function createEngine(options: EngineOptions): Engine {
     issueNumber: number,
     kind: string,
     where: string,
-    unit?: UnitScope,
+    scope?: UnitScope,
   ): ClaimSettlement {
     const label = `issue #${issueNumber}`;
     let hasPr: boolean;
@@ -1349,7 +1349,7 @@ export function createEngine(options: EngineOptions): Engine {
         log.say(`Labelled ${label} ${PHOEBE_BLOCKED_LABEL} — ${why}.`);
         return settled;
       };
-      if (unit?.toolOutcome.blocked != null) return markBlocked("its run called mark_blocked");
+      if (scope?.toolOutcome.blocked != null) return markBlocked("its run called mark_blocked");
       const login = github.resolveLogin(env["PHOEBE_GH_LOGIN"]);
       const inputs = github.issueTimeoutInputs(issueNumber);
       if (hasLiveBlockedMarker(inputs.comments, login)) {
@@ -1374,7 +1374,7 @@ export function createEngine(options: EngineOptions): Engine {
           cause: "unproductive",
           ...(quarantine
             ? {}
-            : settingsChange(unit?.settings ?? (() => settingsAt(count - 1)), () =>
+            : settingsChange(scope?.settings ?? (() => settingsAt(count - 1)), () =>
                 settingsAt(count),
               )),
         }),

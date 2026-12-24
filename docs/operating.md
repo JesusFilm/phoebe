@@ -835,7 +835,7 @@ supervises with, checking each tenant's `GH_TOKEN` is present the way its
 engine child reads it, and that its repo answers to that token. Held tenants
 surface as failures with their hold reason. `--json` for scripts.
 
-The other five run per tenant:
+The other six run per tenant:
 
 - **labels.** The five workflow labels — `readyLabel`, `processingLabel`,
   `mergedLabel`, `prOptOutLabel` and `phoebe:quarantined` — exist in the

@@ -79,7 +79,11 @@ import {
   providerKeyUses,
   type ProviderKeyUse,
 } from "./provider-key.ts";
-import { silencedStepUpFields, stepUpsOf, type SilencedStepUpField } from "./provider-selection.ts";
+import {
+  silencedStepUpFields,
+  stepUpsOf,
+  type SilencedStepUpFields,
+} from "./provider-selection.ts";
 import { resolveMaxUnproductiveRuns } from "./quarantine.ts";
 import {
   createWorktreeInspector,
@@ -133,7 +137,7 @@ export type KindStepUps = {
   label: string;
   count: number;
   maxUnproductiveRuns: number;
-  silenced: SilencedStepUpField[];
+  silenced: SilencedStepUpFields[];
 };
 
 /** What {@link scanStepUps} answers, or the first line of the error that stopped the scan. */
@@ -1400,14 +1404,15 @@ export async function scanStepUps(opts: {
     const maxUnproductiveRuns = resolveMaxUnproductiveRuns(opts.env, config.maxUnproductiveRuns);
     const kinds = await enumerateScheduledKinds(config, configDir);
     return kinds.flatMap(({ pipeline, kind, definition, config: rowConfig }) => {
-      const stepUps = stepUpsOf({ kind, config: rowConfig, definitionDefaults: definition });
+      const declared = { kind, config: rowConfig, definitionDefaults: definition };
+      const stepUps = stepUpsOf(declared);
       if (stepUps.length === 0) return [];
       return [
         {
           label: `${pipeline}/${kind}`,
           count: stepUps.length,
           maxUnproductiveRuns,
-          silenced: silencedStepUpFields({ kind, env: opts.env, stepUps }),
+          silenced: silencedStepUpFields({ ...declared, env: opts.env }),
         },
       ];
     });
@@ -1436,7 +1441,8 @@ export function stepUpsCheck(scan: StepUpScan | null): DoctorCheck | null {
           ]
         : []),
       ...silenced.map(
-        ({ field, via }) => `${label}: ${via} silences the \`${field}\` its step-ups set`,
+        ({ via, fields }) =>
+          `${label}: ${via} silences ${fields.map((field) => `\`${field}\``).join(", ")}`,
       ),
     ];
   });

@@ -57,26 +57,48 @@ export function stepUpsOf(opts: {
   );
 }
 
-/** A step-up field a set per-kind env name keeps from ever applying. */
-export type SilencedStepUpField = { field: keyof StepUp; via: string };
+/** The step-up fields one set per-kind env name keeps from ever applying. */
+export type SilencedStepUpFields = { via: string; fields: string[] };
 
-/** The fields `stepUps` sets that a per-kind env name of `kind` pins on every run. */
+/**
+ * What the per-kind env names of `kind` silence in its step-ups, as paths such as
+ * `stepUps[0].model`. Each name pins its own field on every run. A pinned
+ * provider also silences the rest of an entry that speaks for another one.
+ */
 export function silencedStepUpFields(opts: {
   kind: string;
   env: NodeJS.ProcessEnv;
-  stepUps: readonly StepUp[];
-}): SilencedStepUpField[] {
-  return (
-    [
-      ["provider", PROVIDER_SETTING],
-      ["model", MODEL_SETTING],
-      ["effort", EFFORT_SETTING],
-    ] as const
-  ).flatMap(([field, setting]) => {
-    const pinned = readKindSetting(opts.env, setting, opts.kind);
-    const isSet = opts.stepUps.some((entry) => entry[field] !== undefined);
-    return pinned !== undefined && isSet ? [{ field, via: pinned.via }] : [];
-  });
+  config: Pick<PhoebeConfig, "workKinds" | "defaultProvider">;
+  definitionDefaults?: KindDefinitionDefaults;
+}): SilencedStepUpFields[] {
+  const { kind, env, config } = opts;
+  const block = workKindOverride(config.workKinds, kind);
+  const pinned = {
+    provider: readKindSetting(env, PROVIDER_SETTING, kind),
+    model: readKindSetting(env, MODEL_SETTING, kind),
+    effort: readKindSetting(env, EFFORT_SETTING, kind),
+  };
+  const silenced = new Map<string, string[]>();
+  for (const [index, entry] of stepUpsOf(opts).entries()) {
+    const providerPin =
+      pinned.provider?.value === providerSpokenFor(entry, block, config.defaultProvider)
+        ? undefined
+        : pinned.provider;
+    for (const field of ["provider", "model", "effort"] as const) {
+      const via = (pinned[field] ?? providerPin)?.via;
+      if (entry[field] === undefined || via === undefined) continue;
+      silenced.set(via, [...(silenced.get(via) ?? []), `stepUps[${index}].${field}`]);
+    }
+  }
+  return [...silenced].map(([via, fields]) => ({ via, fields }));
+}
+
+function providerSpokenFor(
+  entry: StepUp | undefined,
+  block: StepUp | undefined,
+  defaultProvider: ProviderName,
+): ProviderName {
+  return entry?.provider ?? block?.provider ?? defaultProvider;
 }
 
 function steppedUp(
@@ -84,9 +106,10 @@ function steppedUp(
   entry: StepUp,
   defaultProvider: ProviderName,
 ): StepUp {
-  const switchesProvider =
-    entry.provider !== undefined && entry.provider !== (block?.provider ?? defaultProvider);
-  return switchesProvider ? entry : { ...block, ...definedFields(entry) };
+  const keepsProvider =
+    providerSpokenFor(entry, block, defaultProvider) ===
+    providerSpokenFor(undefined, block, defaultProvider);
+  return keepsProvider ? { ...block, ...definedFields(entry) } : entry;
 }
 
 function definedFields(entry: StepUp): StepUp {
@@ -102,7 +125,8 @@ function definedFields(entry: StepUp): StepUp {
  *
  * `badRuns` is how many unproductive, failed or timed-out runs in a row the unit
  * has behind it. With any, the kind's step-up for that count stands in for its
- * block. Left out, the answer is the kind's first-run settings.
+ * block, unless the env moves the run off the provider that step-up speaks for.
+ * Left out, the answer is the kind's first-run settings.
  */
 export function selectProviderForKind(opts: {
   kind: string;
@@ -119,8 +143,6 @@ export function selectProviderForKind(opts: {
   const stepUps = stepUpsOf(opts);
   const stepUp = Math.min(opts.badRuns ?? 0, stepUps.length);
   const entry = stepUp > 0 ? stepUps[stepUp - 1] : undefined;
-  const block: StepUp | undefined =
-    entry === undefined ? declaredBlock : steppedUp(declaredBlock, entry, config.defaultProvider);
 
   const assertProvider = (name: string, source: string): ProviderName => {
     if (!(PROVIDER_NAMES as readonly string[]).includes(name)) {
@@ -134,11 +156,21 @@ export function selectProviderForKind(opts: {
   const provider =
     perKindProvider !== undefined
       ? assertProvider(perKindProvider.value, perKindProvider.via)
-      : (block?.provider ??
+      : (entry?.provider ??
+        declaredBlock?.provider ??
         (globalProvider !== undefined
           ? assertProvider(globalProvider.value, globalProvider.via)
           : config.defaultProvider));
 
+  const usedEntry =
+    entry !== undefined &&
+    providerSpokenFor(entry, declaredBlock, config.defaultProvider) === provider
+      ? entry
+      : undefined;
+  const block: StepUp | undefined =
+    usedEntry === undefined
+      ? declaredBlock
+      : steppedUp(declaredBlock, usedEntry, config.defaultProvider);
   const blockSpeaks =
     block !== undefined && (block.provider ?? config.defaultProvider) === provider;
 
@@ -167,5 +199,5 @@ export function selectProviderForKind(opts: {
           (definitionSpeaks ? opts.definitionDefaults?.effort : undefined) ??
           config.defaultEfforts[provider]);
 
-  return { provider, model, effort, ...(entry !== undefined ? { stepUp } : {}) };
+  return { provider, model, effort, ...(usedEntry !== undefined ? { stepUp } : {}) };
 }

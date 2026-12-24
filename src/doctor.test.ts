@@ -1162,9 +1162,19 @@ describe("the step-ups check (#1170)", () => {
     });
     expect(silenced?.state).toBe("warn");
     expect(silenced?.detail).toContain(
-      "work/issues: PHOEBE_ISSUES_MODEL silences the `model` its step-ups set",
+      "work/issues: PHOEBE_ISSUES_MODEL silences `stepUps[0].model`",
     );
     expect(silenced?.detail).not.toContain("PHOEBE_ISSUES_PROVIDER");
+  });
+
+  test("a pinned provider silences every field of an entry for another provider", async () => {
+    const silenced = await check(
+      `stepUps: [{ provider: "codex", model: "gpt-big" }, { model: "a" }]`,
+      { PHOEBE_ISSUES_PROVIDER: "claude" },
+    );
+    expect(silenced?.detail).toBe(
+      "work/issues: PHOEBE_ISSUES_PROVIDER silences `stepUps[0].provider`, `stepUps[0].model`.",
+    );
   });
 
   test("a scan that could not read the config leaves the finding to provider-key", () => {
