@@ -97,6 +97,22 @@ function findingText(finding: Finding): string {
   ].join("\n");
 }
 
+function removeEditTree(tree: string, repoDir: string, log: (line: string) => void): void {
+  try {
+    git(["worktree", "remove", "--force", tree], repoDir);
+    return;
+  } catch {
+    log(`\`git worktree remove\` failed on ${tree}, so its directory is deleted instead.`);
+  }
+  try {
+    rmSync(tree, { recursive: true, force: true });
+    git(["worktree", "prune"], repoDir);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    log(`could not clean up the edit worktree at ${tree}. ${reason}`);
+  }
+}
+
 /**
  * Make one proposal's edit and turn it into a PR or an issue's account of the
  * attempt. The worktree is detached at the default branch and always removed.
@@ -205,11 +221,6 @@ export async function proposeByPr(opts: {
     });
     return { action: "pr", number, branch: opts.branch };
   } finally {
-    try {
-      git(["worktree", "remove", "--force", tree], repoDir);
-    } catch {
-      rmSync(tree, { recursive: true, force: true });
-      git(["worktree", "prune"], repoDir);
-    }
+    removeEditTree(tree, repoDir, (line) => ctx.log(line));
   }
 }

@@ -1297,6 +1297,10 @@ pipelines: {
 },
 ```
 
+A bench evaluates the PR head's `phoebe.config.ts` as code, without GitHub
+credentials or provider keys in its environment. With `bench: true` that happens
+before a person has read the PR.
+
 The run's summary is the `detail` of its unit record, so `phoebe history` shows
 what it did:
 

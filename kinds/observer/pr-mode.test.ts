@@ -154,6 +154,7 @@ function harness(opts: {
   failAdding?: string;
   failCommenting?: boolean;
   originFiles?: Record<string, string>;
+  loseCloneOncePrOpens?: boolean;
 }) {
   const fx = fixture(opts.originFiles);
   const scratch = mkdtempSync(join(root, "scratch-"));
@@ -217,6 +218,7 @@ function harness(opts: {
     createPullRequest: (pr) => {
       const number = nextPr++;
       prs.push({ number, ...pr });
+      if (opts.loseCloneOncePrOpens) rmSync(fx.repoDir, { recursive: true, force: true });
       return number as never;
     },
   }).forCycle() as unknown as WorkKindRunCtx["github"];
@@ -671,6 +673,22 @@ describe("PR mode with `bench: true`", () => {
     expect(h.comments[0]!.body).toBe(
       "This PR's description says the observer requested a bench, but it could not add the " +
         "`phoebe:bench` label. To run the bench, add the `phoebe:bench` label by hand.\n",
+    );
+  });
+
+  test("a worktree that cannot be cleaned up does not stop the bench label", async () => {
+    const h = harness({
+      findings: [THREE[1]!],
+      edits: THREE_EDITS,
+      options: { bench: true },
+      loseCloneOncePrOpens: true,
+    });
+    expect(await h.run()).toMatchObject({
+      summary: expect.stringContaining("1 proposal filed (#57)"),
+    });
+    expect(benchTargets(h)).toEqual(["pr #57"]);
+    expect(h.logged.some((line) => line.includes("could not clean up the edit worktree"))).toBe(
+      true,
     );
   });
 
