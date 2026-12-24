@@ -1459,17 +1459,17 @@ Do not leave the `readyLabel` on a spec. The `issues` kind would work the spec i
 
 **Fetch and select.** Each poll lists the open issues with the label and takes the oldest. It
 skips one that wears `phoebe:blocked`, `phoebe:quarantined` or the `processingLabel`, and one
-that is waiting for an answer.
+that is paused on a question.
 
 **The run.** The agent works in a read-only checkout of the default branch and commits
 nothing. It reads `AGENTS.md`, the glossary and the ADRs, then the spec, its comments, and the
 spec's sub-issues, open and closed. If the repository has a `to-tickets` skill, the agent
-slices by its rules, and otherwise by the prompt's: each ticket is one pull request, cuts
-through every layer it needs, and names its blockers. The prompt is
+slices by its rules, and otherwise by the prompt's: each ticket is one pull request, covers
+every layer it needs, and names its blockers. The prompt is
 [`kinds/plan/prompt.md`](../kinds/plan/prompt.md). Copy it and point `promptFile` at the copy
 to change it.
 
-**The proposal.** The agent hands every ticket to one unit tool, `propose_plan`. Each ticket
+**The plan.** The agent hands every ticket to one unit tool, `propose_plan`. Each ticket
 has a title, what to build, acceptance criteria, what is out of scope, and its blockers. A
 blocker is another ticket of the plan or an issue already in the repository. The tool refuses a
 plan and tells the agent why when it:
@@ -1492,8 +1492,8 @@ full body folded below. It offers `1. Approve` and `2. Revise`.
   engine creates nothing, resumes the agent's session with the reply, and the agent proposes
   again.
 
-Proposals and `ask_human` questions share `maxQuestionsPerUnit`. When the budget is used up,
-the next proposal is posted and the spec is parked as `phoebe:blocked`.
+Plans and `ask_human` questions share `maxQuestionsPerUnit`. When the budget is used up,
+the next plan is posted and the spec is parked as `phoebe:blocked`.
 
 **What approval creates.** The engine creates the tickets in blocking order. For each one it:
 

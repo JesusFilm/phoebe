@@ -4,7 +4,13 @@ import { setImmediate } from "node:timers/promises";
 import { addLabelCreatingIfMissing } from "../../src/labels.ts";
 import type { WorkKindAnswerCtx } from "../../src/work-kinds/definition.ts";
 import type { PlanOptions } from "./options.ts";
-import { blockerNames, ticketBody, type Plan, type PlannedTicket } from "./proposal.ts";
+import {
+  blockerNames,
+  ticketBody,
+  titleWithBlockers,
+  type Plan,
+  type PlannedTicket,
+} from "./tickets.ts";
 
 const LISTED_TITLE_MAX = 80;
 
@@ -56,7 +62,10 @@ function recordTicketsFoundByMarker(
   ctx: WorkKindAnswerCtx,
 ): void {
   if (!progress.tickets.includes(null)) return;
-  const issues = ctx.github.listIssuesMentioning(`phoebe-plan id=${plan.id}`);
+  const issues = [
+    ...ctx.github.listNewestIssues(),
+    ...ctx.github.listIssuesMentioning(`phoebe-plan id=${plan.id}`),
+  ];
   for (const position of plan.tickets.keys()) {
     if (progress.tickets[position] !== null) continue;
     const found = issues.find((issue) => issue.body.includes(ticketMarker(plan, position)));
@@ -97,9 +106,8 @@ function closingComment(
   readyLabel: string,
 ): string {
   const lines = plan.tickets.map((ticket, i) => {
-    const blockers = blockerNames(ticket, (position) => `#${numbers[position]}`);
-    const after = blockers.length > 0 ? `, blocked by ${blockers.join(", ")}` : "";
-    return `${i + 1}. #${numbers[i]} ${ticket.title}${after}`;
+    const title = titleWithBlockers(ticket, (position) => `#${numbers[position]}`);
+    return `${i + 1}. #${numbers[i]} ${title}`;
   });
   return [
     "Phoebe created the tickets of the approved plan, in the order they can be worked:",
@@ -178,7 +186,10 @@ export async function createPlannedTickets(opts: {
     }
     const numbers = plan.tickets.map((_ticket, position) => numberOf(position));
     if (!progress.specTakenOffQueue) {
-      github.removeIssueLabel(specNumber, options.label);
+      const worn = github.issueLabels(specNumber);
+      for (const label of [options.label, config.processingLabel]) {
+        if (worn.includes(label)) github.removeIssueLabel(specNumber, label);
+      }
       github.postUnitComment(
         { objectType: "issue", id: specNumber },
         closingComment(plan, numbers, options, config.readyLabel),

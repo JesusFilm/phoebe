@@ -1083,6 +1083,32 @@ describe("unitTitle", () => {
   });
 });
 
+test("the newest issues come from the issue list, not search, without its pull requests", () => {
+  const { github, calls } = clientWith([
+    JSON.stringify([
+      { number: 9, body: "<!-- marker -->" },
+      { number: 8, body: "a PR", pull_request: {} },
+      { number: 7, body: null },
+    ]),
+  ]);
+  expect(github.listNewestIssues()).toEqual([
+    { number: 9, body: "<!-- marker -->" },
+    { number: 7, body: "" },
+  ]);
+  expect(calls[0]!.args).toEqual([
+    "api",
+    "repos/acme/widget/issues?state=all&sort=created&direction=desc&per_page=100",
+  ]);
+});
+
+test("a unit comment longer than one argument may be goes to gh on stdin", () => {
+  const { github, calls } = clientWith([""]);
+  const body = "計".repeat(60_000);
+  github.postUnitComment({ objectType: "issue", id: 1 }, body);
+  expect(calls[0]!.args.join(" ")).not.toContain("計");
+  expect(calls[0]!.input).toBe(body);
+});
+
 describe("issueGraphNode", () => {
   function restIssue(overrides: Record<string, unknown> = {}): string {
     return JSON.stringify({

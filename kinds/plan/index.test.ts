@@ -110,12 +110,15 @@ function fakeTracker(issues: Record<number, FakeIssue>) {
     },
     addIssueLabel: addLabel,
     addUnitLabel: (target, label) => addLabel(target.id, label),
-    removeIssueLabel: removeLabel,
+    removeIssueLabel: (number, label) => {
+      failIfAsked(`removeIssueLabel ${label}`);
+      removeLabel(number, label);
+    },
     removeUnitLabel: (target, label) => removeLabel(target.id, label),
     postUnitComment: (target, body) => {
       failIfAsked("postUnitComment");
       comments.push(`#${target.id} ${body}`);
-      thread.comments.length = 0;
+      if (body.includes("<!-- phoebe-paused id=")) thread.comments.length = 0;
     },
     createIssue: ({ title, body }) => {
       failIfAsked("createIssue");
@@ -135,6 +138,7 @@ function fakeTracker(issues: Record<number, FakeIssue>) {
     addBlockedBy: (number, blocker) => {
       if (!get(number).blockedBy.includes(blocker)) get(number).blockedBy.push(blocker);
     },
+    listNewestIssues: () => [...all].map(([number, value]) => ({ number, body: value.body })),
     listIssuesMentioning: (text) =>
       [...all]
         .filter(([, value]) => value.body.includes(text))
@@ -610,6 +614,24 @@ describe("answering a plan", () => {
     expect(tracker.comments[1]).not.toContain("Title of form");
   });
 
+  test("a claim label the engine failed to take off neither drops a reply nor stays on a planned spec", async () => {
+    const tracker = fakeTracker({ [SPEC]: spec() });
+    tracker.fail("removeIssueLabel processing", 2);
+    const run = await planning(tracker, { turns: [[THREE], [propose(ticket("store"))]] });
+    await run.recorded(1);
+    expect(tracker.get(SPEC).labels).toContain("processing");
+    tracker.reply("Drop all but T1");
+    await run.recorded(2);
+    expect(run.runs[1]!.prompt).toContain("Drop all but T1");
+    expect(tracker.get(SPEC).labels).toContain("processing");
+    tracker.reply("1");
+    await run.recorded(3);
+    await run.stop();
+    expect(run.records.map((record) => record.outcome)).toEqual(["paused", "paused", "completed"]);
+    expect(tracker.created()).toHaveLength(1);
+    expect(tracker.get(SPEC).labels).toEqual([]);
+  });
+
   test("a plan sent back past the question budget is posted whole and parks the spec", async () => {
     const tracker = fakeTracker({ [SPEC]: spec() });
     const dataBase = tempDir();
@@ -645,12 +667,24 @@ async function failedOnce(
 }
 
 describe("creation that fails", () => {
-  test.each([
-    ["linking the first ticket", "addSubIssue"],
-    ["a create that GitHub made but did not answer", "createIssue answered"],
-    ["the closing comment", "postUnitComment"],
-  ])("a retry after %s ends with each ticket created once", async (_name, on) => {
+  const never = (): [] => [];
+
+  test.each<[string, string, GitHubStubOverrides]>([
+    ["linking the first ticket", "addSubIssue", {}],
+    [
+      "a create GitHub made but did not answer, before search shows it",
+      "createIssue answered",
+      { listIssuesMentioning: never },
+    ],
+    [
+      "a create GitHub made but did not answer, once it is no longer among the newest",
+      "createIssue answered",
+      { listNewestIssues: never },
+    ],
+    ["the closing comment", "postUnitComment", {}],
+  ])("a retry after %s ends with each ticket created once", async (_name, on, reads) => {
     const tracker = fakeTracker({ [SPEC]: spec() });
+    Object.assign(tracker.github, reads);
     const dataBase = await proposed(tracker);
     tracker.reply("1");
     const first = await failedOnce(tracker, dataBase, on);
@@ -737,6 +771,21 @@ describe("planning twice", () => {
 });
 
 describe("the queue", () => {
+  test("a planned spec that search still lists under the label is not planned again", async () => {
+    const tracker = fakeTracker({ [SPEC]: spec() });
+    const dataBase = await proposed(tracker);
+    const stale = tracker.github.listLabeledIssues!("phoebe:plan");
+    tracker.github.listLabeledIssues = (label) => (label === "phoebe:plan" ? stale : []);
+    tracker.reply("1");
+    const run = await planning(tracker, { dataBase });
+    await run.recorded(1);
+    await run.nextPass();
+    await run.nextPass();
+    await run.stop();
+    expect(run.records).toHaveLength(1);
+    expect(run.runs).toEqual([]);
+  });
+
   test.each(["phoebe:blocked", "phoebe:quarantined"])(
     "a spec wearing %s is not planned",
     async (label) => {

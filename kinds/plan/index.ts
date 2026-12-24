@@ -3,6 +3,7 @@ import { PHOEBE_BLOCKED_LABEL } from "../../src/blocked.ts";
 import type { PhoebeConfig } from "../../src/config-schema.ts";
 import { isLabelAlreadyExistsError } from "../../src/gh-error.ts";
 import type { Issue } from "../../src/orchestrator.ts";
+import { addLabelCreatingIfMissing, processingLabelOf } from "../../src/labels.ts";
 import { PHOEBE_QUARANTINE_LABEL } from "../../src/quarantine.ts";
 import {
   defineWorkKind,
@@ -11,12 +12,14 @@ import {
   type WorkKindRunCtx,
   type WorkKindSkip,
 } from "../../src/work-kinds/definition.ts";
-import { claimIssue } from "../../src/work-kinds/issue-producer.ts";
 import { createPlannedTickets } from "./create.ts";
-import { assertPlanCanPause, resolvePlanOptions, type PlanOptions } from "./options.ts";
-import { APPROVE, PROPOSE_PLAN_TOOL, proposePlanTool, type Plan } from "./proposal.ts";
-
-export const PLAN_KIND_NAME = "plan";
+import {
+  assertPlanCanPause,
+  PLAN_KIND_NAME,
+  resolvePlanOptions,
+  type PlanOptions,
+} from "./options.ts";
+import { APPROVE, PROPOSE_PLAN_TOOL, proposePlanTool, type Plan } from "./tickets.ts";
 
 /** The kind's own prompt, an absolute path into the engine checkout. */
 export const PLAN_PROMPT_FILE = join(import.meta.dirname, "prompt.md");
@@ -37,7 +40,7 @@ export type PlanGathered = { specs: readonly Issue[] };
 function whySkipped(issue: Issue, ctx: WorkKindCtx): string | null {
   const ref = `issue:${issue.number}`;
   if (ctx.inFlight.has(ref)) return "in flight";
-  if (ctx.paused?.has(ref) === true) return "waiting on an answer";
+  if (ctx.paused?.has(ref) === true) return "paused on a question";
   for (const label of [PHOEBE_BLOCKED_LABEL, PHOEBE_QUARANTINE_LABEL, ctx.config.processingLabel]) {
     if (issue.labels.includes(label)) return label;
   }
@@ -78,6 +81,20 @@ export function createPlanKind(
     }
   }
 
+  function withLiveLabels(spec: Issue, ctx: WorkKindCtx): Issue[] {
+    if (whySkipped(spec, ctx) !== null) return [spec];
+    try {
+      const labels = ctx.github.issueLabels(spec.number);
+      return labels.includes(options.label) ? [{ ...spec, labels }] : [];
+    } catch (error) {
+      ctx.log(
+        `Skipping spec #${spec.number} this cycle, its labels could not be read: ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+      return [];
+    }
+  }
+
   return defineWorkKind<PlanGathered, PlanUnit>({
     name: PLAN_KIND_NAME,
     oneShotEligible: false,
@@ -97,7 +114,7 @@ export function createPlanKind(
     async fetch(ctx) {
       const specs = ctx.github.listLabeledIssues(options.label);
       if (specs.length === 0) ensureLabel(ctx);
-      return { specs };
+      return { specs: specs.flatMap((spec) => withLiveLabels(spec, ctx)) };
     },
 
     select(gathered, ctx) {
@@ -121,12 +138,7 @@ export function createPlanKind(
 
     async run(unit, ctx) {
       const specNumber = unit.github.id;
-      if (!claimIssue(specNumber, ctx)) {
-        ctx.log(
-          `Spec #${specNumber} already carries ${ctx.config.processingLabel}: another run has it.`,
-        );
-        return;
-      }
+      addLabelCreatingIfMissing(ctx.github, specNumber, processingLabelOf(ctx.config), ctx.log);
       await ctx.agent.run({
         promptArgs: {
           ISSUE_NUMBER: String(specNumber),
@@ -166,6 +178,6 @@ export default function planKind(
 ): WorkKindDefinition<PlanGathered, PlanUnit> {
   const at = `kinds.${PLAN_KIND_NAME}`;
   const resolved = resolvePlanOptions(options, at);
-  assertPlanCanPause(config, PLAN_KIND_NAME, at, process.env);
+  assertPlanCanPause(config, at, process.env);
   return createPlanKind(config, resolved);
 }

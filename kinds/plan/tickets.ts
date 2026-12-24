@@ -33,7 +33,7 @@ export type PlannedTicket = {
   blockedByIssues: number[];
 };
 
-/** A validated proposal, as the paused unit keeps it until a person answers. */
+/** A validated plan, as the paused unit keeps it until a person answers. */
 export type Plan = {
   /** Random, and written into every ticket the plan creates. */
   id: string;
@@ -287,6 +287,15 @@ export function blockerNames(ticket: PlannedTicket, nameOf: (position: number) =
   ];
 }
 
+/** A ticket's title, followed by its blockers when it has any. */
+export function titleWithBlockers(
+  ticket: PlannedTicket,
+  nameOf: (position: number) => string,
+): string {
+  const blockers = blockerNames(ticket, nameOf);
+  return blockers.length > 0 ? `${ticket.title}, blocked by ${blockers.join(", ")}` : ticket.title;
+}
+
 function proposedName(position: number): string {
   return `T${position + 1}`;
 }
@@ -295,14 +304,11 @@ function escapeHtml(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-function planQuestion(
-  tickets: readonly PlannedTicket[],
-  specNumber: number,
-): { question: string; context: string; choices: string[] } {
+type PlanQuestion = { question: string; context: string; choices: string[] };
+
+function planQuestion(tickets: readonly PlannedTicket[], specNumber: number): PlanQuestion {
   const lines = tickets.map((ticket, i) => {
-    const blockers = blockerNames(ticket, proposedName);
-    const after = blockers.length > 0 ? `, blocked by ${blockers.join(", ")}` : "";
-    return `- **${proposedName(i)}** ${ticket.title}${after}`;
+    return `- **${proposedName(i)}** ${titleWithBlockers(ticket, proposedName)}`;
   });
   const bodies = tickets.flatMap((ticket, i) => [
     "",
@@ -329,10 +335,7 @@ function planQuestion(
   };
 }
 
-function longestComment(
-  asked: { question: string; context: string; choices: string[] },
-  maxPauseAge: string,
-): number {
+function commentLength(asked: PlanQuestion, maxPauseAge: string): number {
   return pausedQuestionComment({
     question: { ...asked, id: "0".repeat(16), allowFreeform: true },
     questionCount: 999,
@@ -361,7 +364,7 @@ export function proposePlanTool(opts: {
         github: ctx.github,
       });
       const asked = planQuestion(tickets, specNumber);
-      const length = longestComment(asked, opts.maxPauseAge);
+      const length = commentLength(asked, opts.maxPauseAge);
       if (length > GITHUB_BODY_MAX) {
         refuse(
           `the plan makes a comment of ${length} characters and GitHub takes ` +

@@ -68,8 +68,7 @@ function idleBlockerReason(issues: readonly Issue[], ctx: WorkKindCtx): string {
   return "(blocked or waiting on blocker PR)";
 }
 
-/** Put the processing label on an issue, or return `false` when another run already holds it. */
-export function claimIssue(issueNumber: number, ctx: WorkKindRunCtx): boolean {
+function claimIssue(issueNumber: number, ctx: WorkKindRunCtx): boolean {
   const label = processingLabelOf(ctx.config);
   if (ctx.github.issueLabels(issueNumber).includes(label.name)) return false;
   addLabelCreatingIfMissing(ctx.github, issueNumber, label, ctx.log);

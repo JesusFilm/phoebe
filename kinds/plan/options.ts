@@ -3,6 +3,8 @@ import { selectProviderForKind, stepUpsOf } from "../../src/provider-selection.t
 import { PROVIDERS } from "../../src/providers/providers.ts";
 import { fail, isRecord, nonEmptyString, onlyKeys } from "../dependencies/options.ts";
 
+export const PLAN_KIND_NAME = "plan";
+
 export type PlanOptions = {
   /** The label a person puts on a spec issue to have it planned. */
   label: string;
@@ -57,12 +59,8 @@ export function resolvePlanOptions(raw: unknown, at: string): PlanOptions {
  * pausing off, or resolves it, on a first run or on any step-up, to a provider
  * that cannot resume a session.
  */
-export function assertPlanCanPause(
-  config: PhoebeConfig,
-  kind: string,
-  at: string,
-  env: NodeJS.ProcessEnv,
-): void {
+export function assertPlanCanPause(config: PhoebeConfig, at: string, env: NodeJS.ProcessEnv): void {
+  const kind = PLAN_KIND_NAME;
   if (workKindOverride(config.workKinds, kind)?.pausable === false) {
     fail(at, "`pausable: false` leaves the plan kind no way to ask for approval. Remove it.");
   }
