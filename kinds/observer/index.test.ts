@@ -321,6 +321,7 @@ describe("a run in issue mode", () => {
         issueWorkflow: async () => {
           throw new Error("unused");
         },
+        recordRun: () => {},
         cleanMerge: () => "failed",
       },
     };

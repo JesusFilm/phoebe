@@ -1322,12 +1322,14 @@ pipeline wanted. The kind sets no run budget of its own, so the 45-minute defaul
 applies until you raise it with `PHOEBE_BENCH_RUN_TIMEOUT_MS` or
 `workKinds.bench.runTimeoutMs`. Set it high enough for a whole bench, since the
 deadline covers the bench, not one trial. A bench that outruns it is aborted and
-the label stays, so every retry fails the same way. Each trial still uses
-the tenant's `issues` run budget.
+the label stays, so every retry fails the same way until the PR is quarantined.
+Each trial still uses the tenant's `issues` run budget.
 
-**Fetch and select.** Each poll lists the open PRs that carry the label. Each
-one is a unit, ref `pr:<n>`, whose revision is the PR's head. A PR already in
-flight is skipped.
+**Fetch and select.** Each poll lists the 100 oldest open PRs that carry the
+label and not `phoebe:quarantined`. Quarantined PRs are left out before the
+limit applies, so they never crowd out a PR bench could run. Each PR listed is a
+unit, ref `pr:<n>`, whose revision is the PR's head. A PR already in flight is
+skipped.
 
 **A run** does one of five things:
 
@@ -1399,10 +1401,24 @@ the label again runs a new bench. A new push does not start one. When the deploy
 restarts or the run deadline expires mid-bench, the label stays on, and the
 next poll runs the bench again.
 
-**Spend.** The kind never starts an agent of its own, so its unit record in
-`units.jsonl` carries no agent runs. The trials and the judge's runs go to
-`bench/<runId>/trials.jsonl`, which nothing that totals unit history reads, so
-no spend figure counts them.
+**Spend.** The bench's unit record in `units.jsonl` holds every agent run its
+trials and its judge made, with the same usage and cost as
+`bench/<runId>/trials.jsonl`. Unit history, `phoebe history`, the console and
+[spend limits](configuration.md#spend-limits-spend) count them like any other
+unit's. The trials themselves stay in the run directory, so a trial's outcome
+never counts as work. A baseline starts no agent and costs nothing. Limits are
+weighed when the record is written, so a bench in flight finishes and can take
+the spend past a ceiling. A bench that fails or is cut off is recorded with the
+runs of the trials that had finished. If the engine process ends mid-bench, the
+unit is abandoned and its record has no agent runs, so that spend is not counted.
+
+**Quarantine.** A bench that fails after a trial is recorded, with at least one
+agent run in it, counts toward `maxUnproductiveRuns`, like any PR unit that fails
+after its agent ran. At the limit the engine labels the PR `phoebe:quarantined`.
+A bench that fails before any trial is recorded does not count, even when the
+failing trial's agent ran. A bench that outruns its budget always
+counts, as any PR unit's timeout does. A pipeline that runs a PR janitor lifts the
+label once a push moves the PR's head. Without one, remove the label by hand.
 
 ## Watermarks
 
@@ -1665,7 +1681,7 @@ resolve. Everything arrives on `ctx` (types via `import type` from
 - `ctx.agent` — the sanctioned agent machinery: `run` (the low-level spawn:
   provider ladder, prompt render, and env allowlist are engine-fixed; you supply
   `promptArgs` and optionally a `promptFile` override, and may pass `mcpTools`
-  for that one call), the two skeletons the
+  for that one call), `recordRun` (below), the two skeletons the
   built-ins share — `prWorkflow` (the PR-fix shape) and `issueWorkflow` (the
   issue-producer shape; a prompt-only producer is a kind whose `run` is one
   call to it) — and `cleanMerge` (the no-agent catch-up merge). Both merge
@@ -1673,6 +1689,17 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   `prWorkflow`'s `baseBranch`, each defaulting to `defaultBranch`. Pass the
   PR's own base. Each helper passes `ctx.signal` to the agent subprocess
   automatically.
+
+  `recordRun(run)` is for a kind that starts an agent without these helpers. It
+  adds an `AgentRunRecord` (from `phoebe-agent/contracts`) to the unit's record,
+  so unit history and spend limits count that run. The helpers add their own
+  runs, so never pass one of those. Call it as each run ends, not once at the end
+  of `run`. A unit that throws or outruns its budget is recorded with the runs
+  added by then. A failure with at least one run counts toward quarantine. On a
+  PR target it counts on the PR. On an issue target it counts only while the unit
+  holds the issue's claim: the issue is open and carries `processingLabel`, and
+  this kind owns it. Without that claim the failure is recorded and nothing is
+  counted.
 
 ### The don't-push contract
 

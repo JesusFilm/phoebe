@@ -1196,6 +1196,9 @@ export type BenchRunResult = {
  * commit named for it, which the hub clone must hold. Without it, each reads
  * the guidance in its own tree.
  *
+ * `onTrial` is handed each trial as it is recorded, so a caller cut off before
+ * this returns, or one this throws at, still has the trials up to that point.
+ *
  * Throws, before any trial, on what would make every trial meaningless: a
  * contender whose prompt file is missing, or a contender or judge whose
  * provider has no key.
@@ -1212,6 +1215,7 @@ export async function runBench(opts: {
   guidance?: BenchGuidance;
   concurrency?: number;
   signal?: AbortSignal;
+  onTrial?: (trial: BenchTrial) => void;
   deps?: BenchRunDeps;
 }): Promise<BenchRunResult> {
   const { env, suite } = opts;
@@ -1351,6 +1355,7 @@ export async function runBench(opts: {
       });
       if (trial === null) return;
       trials.push(trial);
+      opts.onTrial?.(trial);
       appendFileSync(join(runDir, TRIALS_FILE), `${JSON.stringify(trial)}\n`);
     }
   };

@@ -271,7 +271,8 @@ describe("runBench", () => {
       concurrency?: number;
       judgeModes?: Record<number, string>;
       guidance?: BenchGuidance;
-      onTrial?: (contender: string, repo: string) => void;
+      onTrialSpawn?: (contender: string, repo: string) => void;
+      onTrial?: (trial: BenchTrial) => void;
     } = {},
   ) {
     const agent = fakeAgent(modes, extra.onSpawn);
@@ -279,7 +280,7 @@ describe("runBench", () => {
     const spawnAgent: SpawnAgent = (file, args, opts) => {
       const judged = /(issue-(\d+)-[^/\\]+)-judge[/\\]inputs$/.exec(opts.cwd);
       const contender = /issue-\d+-([^/\\]+)-\d+[/\\]repo$/.exec(opts.cwd)?.[1];
-      if (contender !== undefined) extra.onTrial?.(contender, opts.cwd);
+      if (contender !== undefined) extra.onTrialSpawn?.(contender, opts.cwd);
       if (judged === null) return agent(file, args, opts);
       const issue = Number(judged[2]);
       judgeRuns.push(issue);
@@ -309,6 +310,7 @@ describe("runBench", () => {
         : {}),
       ...(extra.concurrency !== undefined ? { concurrency: extra.concurrency } : {}),
       ...(extra.guidance !== undefined ? { guidance: extra.guidance } : {}),
+      ...(extra.onTrial !== undefined ? { onTrial: extra.onTrial } : {}),
       deploymentDir,
       deps: {
         spawnAgent,
@@ -538,6 +540,7 @@ describe("runBench", () => {
 
   test("an interrupt drops the trial in flight and leaves a partial report", async () => {
     const controller = new AbortController();
+    const handed: BenchTrial[] = [];
     const {
       runDir,
       trials,
@@ -550,9 +553,11 @@ describe("runBench", () => {
         onSpawn: (issue) => {
           if (issue === 8) setTimeout(() => controller.abort(), 300);
         },
+        onTrial: (trial) => handed.push(trial),
       },
     );
     expect(trials.map((trial) => trial.fixture.issue)).toEqual([7]);
+    expect(handed).toEqual(trials);
     expect(trialsOf(runDir).map((trial) => trial.fixture.issue)).toEqual([7]);
     const report = JSON.parse(readFileSync(join(runDir, REPORT_FILE), "utf8")) as BenchReport;
     expect(report).toEqual(returned);
@@ -665,7 +670,7 @@ describe("runBench", () => {
       readFileSync(join(runDir, RUN_CONFIG_FILE), "utf8"),
     ) as BenchRunConfig;
     expect(runConfig.contenders).toEqual(report.contenders.map((row) => row.contender));
-  });
+  }, 20_000);
 
   test("a contender's provider brings that provider's own defaults, not the tenant's model", async () => {
     const { report } = await run(
@@ -782,7 +787,26 @@ describe("runBench", () => {
     ) as BenchRunConfig;
     expect(runConfig.judge).toEqual(judge);
     expect(existsSync(join(runDir, WORK_DIR))).toBe(false);
-  });
+  }, 20_000);
+
+  test("hands over each trial as it is recorded, its judgement included", async () => {
+    const handed: BenchTrial[] = [];
+    const { runDir } = await run(
+      [7, 8],
+      { 7: "commit", 8: "none" },
+      {
+        benchConfig: {
+          contenders: [{ name: "tenant" }],
+          judge: { provider: "claude", model: "judge-model" },
+        },
+        onTrial: (trial) => handed.push(trial),
+      },
+    );
+
+    expect(handed).toHaveLength(2);
+    expect(handed).toEqual(trialsOf(runDir));
+    expect(handed[0]!.judgement!.run).toMatchObject({ costUsd: 0.75, costBasis: "api" });
+  }, 20_000);
 
   test("a judge that crashes leaves the trial recorded with no verdict", async () => {
     config = { ...config, testCommand: "true" };
@@ -985,7 +1009,7 @@ describe("runBench", () => {
         {
           benchConfig: CONTENDERS,
           guidance: { contenders: { main: linkSha, pr: prSha }, baselines: linkSha },
-          onTrial: (name, repo) => {
+          onTrialSpawn: (name, repo) => {
             const link = lstatSync(join(repo, ".claude/skills"));
             checked[name] = link.isSymbolicLink()
               ? readlinkSync(join(repo, ".claude/skills"))

@@ -60,7 +60,7 @@ import {
   type PausedGitHubChannel,
 } from "./paused-github.ts";
 import { parseDurationMs } from "./duration.ts";
-import type { AgentRunUsage } from "./contracts/unit-record.ts";
+import type { AgentRunRecord, AgentRunUsage } from "./contracts/unit-record.ts";
 import { DEFAULT_PIPELINE_NAME, workKindOverride, type PhoebeConfig } from "./config-schema.ts";
 import { selectProviderForKind } from "./provider-selection.ts";
 import { assertProviderKeysPresent, loginFileProbe } from "./provider-key.ts";
@@ -577,7 +577,7 @@ export function createEngine(options: EngineOptions): Engine {
     leaseReason: string;
     echo: (line: string) => void;
     hub: OriginHub;
-    agentRuns: AgentRunTrack[];
+    agentRuns: (AgentRunTrack | AgentRunRecord)[];
     head: { branch: string | null; sha: string | null } | null;
     toolOutcome: UnitToolOutcome;
     pausable: boolean;
@@ -2150,6 +2150,9 @@ export function createEngine(options: EngineOptions): Engine {
           signal: opts.signal !== undefined ? AbortSignal.any([signal, opts.signal]) : signal,
           ...(opts.mcpTools !== undefined ? { mcpTools: opts.mcpTools } : {}),
         }),
+      recordRun: (run) => {
+        scope.agentRuns.push(run);
+      },
       prWorkflow: (opts) =>
         runAgentWorkflow({
           picked,
@@ -2408,7 +2411,9 @@ export function createEngine(options: EngineOptions): Engine {
         branch: scope.head?.branch ?? null,
         headSha: scope.head?.sha ?? null,
         prNumber: target?.objectType === "pr" ? target.id : null,
-        agentRuns: scope.agentRuns.map((track) => agentRunRecord(track, settledAt)),
+        agentRuns: scope.agentRuns.map((run) =>
+          "meter" in run ? agentRunRecord(run, settledAt) : run,
+        ),
       });
     } catch (error) {
       log.warn(
