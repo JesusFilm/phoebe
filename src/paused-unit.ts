@@ -40,8 +40,9 @@ const PAUSED_DIR = "paused";
 const SESSIONS_DIR = "sessions";
 const CHECKPOINT_REF_ROOT = "refs/phoebe/paused";
 const DIFF_SUMMARY_MAX_CHARS = 8_000;
+const ANSWER_ERROR_MAX_CHARS = 4_000;
 
-/** The question an agent asked through `ask_human`. */
+/** The question a unit paused on, asked through `ask_human` or a kind's own tool. */
 export type PausedQuestion = {
   /** Random and stable for this question: what an answer channel names it by. */
   id: string;
@@ -49,6 +50,16 @@ export type PausedQuestion = {
   context: string | null;
   choices: string[];
   allowFreeform: boolean;
+};
+
+/** What a pause asked for by a kind's own tool keeps, beyond what `ask_human` does. */
+export type KindPause = {
+  /** The unit tool that paused. */
+  tool: string;
+  /** What the tool kept for the kind's `onAnswer`. */
+  data?: unknown;
+  /** How many times in a row the kind's `onAnswer` has thrown on this answer. */
+  failures?: number;
 };
 
 /** A person's answer to a {@link PausedQuestion}. */
@@ -92,6 +103,8 @@ export type PausedUnitState = {
   baseSha: string | null;
   checkpoint: PausedCheckpoint | null;
   question: PausedQuestion;
+  /** Set when a kind's own tool asked the question. Without it, `ask_human` did. */
+  kindPause?: KindPause;
   askedAt: string;
   /** Questions this unit has asked, this one included. */
   questionCount: number;
@@ -192,6 +205,7 @@ function isPausedState(value: unknown): value is PausedUnitState {
     typeof v.askedAt === "string" &&
     typeof v.questionCount === "number" &&
     isAnswerOrNull(v.answer) &&
+    (v.kindPause === undefined || typeof v.kindPause?.tool === "string") &&
     (v.consumedAt === undefined || typeof v.consumedAt === "string")
   );
 }
@@ -260,6 +274,17 @@ export function pausedAnswerText(question: PausedQuestion, reply: string): strin
   return choice !== undefined ? `Choice ${number}: ${choice}\n\n${text}` : text;
 }
 
+/** The choice a recorded answer picked, by its number or its exact text, or `null` when it picked none. */
+export function chosenChoice(question: PausedQuestion, answer: PausedAnswer): string | null {
+  const text = answer.text.trim();
+  const picked = question.choices.find(
+    (choice, i) =>
+      text.startsWith(`Choice ${i + 1}: ${choice}\n\n`) ||
+      text.toLowerCase() === choice.toLowerCase(),
+  );
+  return picked ?? null;
+}
+
 /**
  * Record a person's answer on a paused unit, which makes it eligible to
  * resume on the pipeline's next pass. Returns `false` when the unit is not
@@ -296,6 +321,13 @@ export function consumePausedState(
 export function unconsumePausedState(stateDir: string, state: PausedUnitState): void {
   const { consumedAt, ...waiting } = state;
   if (consumedAt !== undefined) writePausedState(stateDir, waiting);
+}
+
+/** A kind's paused state with its `onAnswer` failed `failures` times in a row. */
+export function withAnswerFailures(state: PausedUnitState, failures: number): PausedUnitState {
+  return state.kindPause === undefined
+    ? state
+    : { ...state, kindPause: { ...state.kindPause, failures } };
 }
 
 /** Whether an unanswered question has waited longer than `maxAgeMs`. */
@@ -510,14 +542,18 @@ function answerLines(question: PausedQuestion, answer: PausedAnswer): string[] {
   ];
 }
 
-/** What a resumed session is sent: the answer, and the drift note when there is one. */
+/**
+ * What a resumed session is sent: the answer, and the drift note when there is
+ * one. `tool` is the tool the question was asked with.
+ */
 export function resumePrompt(opts: {
+  tool: string;
   question: PausedQuestion;
   answer: PausedAnswer;
   driftNote: string;
 }): string {
   return [
-    "A person has answered the question you asked with ask_human.",
+    `A person has answered the question you asked with ${opts.tool}.`,
     "",
     ...answerLines(opts.question, opts.answer),
     "",
@@ -564,6 +600,36 @@ export function pauseExpiredComment(opts: {
       `it dropped the paused work and parked the unit.`,
     "",
     `> ${opts.question.question.replace(/\n/g, "\n> ")}`,
+    "",
+    opts.marker,
+  ].join("\n");
+}
+
+/** The comment a unit gets when its kind kept failing to act on the answer. */
+export function answerFailedComment(opts: {
+  question: PausedQuestion;
+  answer: PausedAnswer;
+  failures: number;
+  error: string;
+  marker: string;
+}): string {
+  return [
+    `Phoebe could not act on the answer to its question: it failed ${opts.failures} ` +
+      `time${opts.failures === 1 ? "" : "s"} in a row, so it dropped the paused work and ` +
+      `parked the unit.`,
+    "",
+    `> ${opts.question.question.replace(/\n/g, "\n> ")}`,
+    "",
+    `The answer${opts.answer.by !== null ? ` from ${opts.answer.by}` : ""}:`,
+    "",
+    `> ${opts.answer.text.replace(/\n/g, "\n> ")}`,
+    "",
+    "The last error:",
+    "",
+    ...opts.error
+      .slice(0, ANSWER_ERROR_MAX_CHARS)
+      .split("\n")
+      .map((line) => `    ${line}`),
     "",
     opts.marker,
   ].join("\n");

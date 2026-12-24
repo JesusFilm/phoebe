@@ -2,6 +2,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import {
   MCP_SERVER_NAME,
   MCP_TOKEN_ENV,
+  redactSecretText,
   startMcpServer,
   type McpHost,
   type McpSession,
@@ -10,7 +11,9 @@ import {
   emptyUnitToolOutcome,
   ASK_HUMAN_TOOL_NAME,
   SHARED_UNIT_TOOL_NAMES,
+  kindPauseRecorder,
   sharedUnitTools,
+  type AskHumanAllowance,
   type UnitToolOutcome,
 } from "./mcp/shared-tools.ts";
 import { kindUnitToolNames, kindUnitTools, type KindToolPolicy } from "./mcp/kind-tools.ts";
@@ -21,6 +24,8 @@ import {
   baseDriftNote,
   checkpointRefFor,
   checkpointWorktree,
+  answerFailedComment,
+  chosenChoice,
   consumePausedState,
   continuationPrompt,
   deleteCheckpointRef,
@@ -41,9 +46,11 @@ import {
   submoduleWork,
   submoduleWorkMessage,
   unconsumePausedState,
+  withAnswerFailures,
   worktreeDiffSummary,
   writePausedState,
   type AskedQuestion,
+  type KindPause,
   type PausedAnswer,
   type PausedCheckpoint,
   type PausedUnitState,
@@ -224,6 +231,7 @@ import {
 } from "./blocked.ts";
 import {
   createWorkSource,
+  withFreshMergeInfo,
   type Clock,
   type GatheredCycle,
   type WorkSource,
@@ -234,6 +242,7 @@ import type {
   WorkKindCtx,
   WorkKindRunCtx,
   WorkKindRunResult,
+  WorkKindAnswerVerdict,
   WorkspaceHandle,
   WorkUnitGitHubTarget,
   WorkUnitShape,
@@ -325,6 +334,7 @@ class UnitPausedError extends Error {
 
 type PendingPause = {
   question: AskedQuestion;
+  kindPause: KindPause | null;
   sessionId: string | null;
   checkpoint: PausedCheckpoint | null;
   priorUsageTotals: AgentRunUsage | null;
@@ -662,6 +672,14 @@ export function createEngine(options: EngineOptions): Engine {
     if (!pausingAllowed) return false;
     const declared = workKindOverride(config.workKinds, picked.kind)?.pausable;
     return declared ?? picked.definition.pausable === true;
+  }
+
+  function whyNoAskHuman(scope: UnitScope, provider: Provider): string | null {
+    if (!pausingAllowed) return "a --run-once engine never keeps paused units";
+    if (!scope.pausable) return `the ${scope.ref.kind} kind is not pausable`;
+    if (!provider.capabilities.sessionResume) return `${provider.name} cannot resume a session`;
+    if (provider.capabilities.mcpInjection === "none") return `${provider.name} has no unit tools`;
+    return null;
   }
 
   function baseShaOf(branch: string): string | null {
@@ -1450,11 +1468,12 @@ export function createEngine(options: EngineOptions): Engine {
     picked: PickedWorkUnit,
     scope: UnitScope,
     runTools: readonly UnitToolDefinition[],
-    askHuman: boolean,
+    askHumanOff: string | null,
     worktreeDir: string,
     onRunEnding: () => void,
   ): Promise<McpSession> {
     const kindTools = picked.definition.mcpTools ?? [];
+    const askHuman = askHumanOff === null;
     if (askHuman && kindTools.some((tool) => tool.name === ASK_HUMAN_TOOL_NAME)) {
       throw new Error(
         `${picked.kind}: the definition's \`mcpTools\` declares \`${ASK_HUMAN_TOOL_NAME}\`, which ` +
@@ -1470,23 +1489,22 @@ export function createEngine(options: EngineOptions): Engine {
     mcpHost ??= startMcpServer();
     const host = await mcpHost;
     const target = picked.unit.github ?? null;
+    const allowance: AskHumanAllowance = {
+      asked: scope.resume?.questionCount ?? 0,
+      max: config.maxQuestionsPerUnit,
+      unsavable: () => {
+        if (!isGitWorktree(git, worktreeDir)) return null;
+        const paths = submoduleWork(git, worktreeDir);
+        return paths.length > 0 ? submoduleWorkMessage(paths) : null;
+      },
+    };
     return host.openSession({
       tools: [
         ...sharedUnitTools({
           github: unitToolGitHub,
           target,
           outcome: scope.toolOutcome,
-          askHuman: askHuman
-            ? {
-                asked: scope.resume?.questionCount ?? 0,
-                max: config.maxQuestionsPerUnit,
-                unsavable: () => {
-                  if (!isGitWorktree(git, worktreeDir)) return null;
-                  const paths = submoduleWork(git, worktreeDir);
-                  return paths.length > 0 ? submoduleWorkMessage(paths) : null;
-                },
-              }
-            : null,
+          askHuman: askHuman ? allowance : null,
         }),
         ...kindUnitTools({
           kind: picked.kind,
@@ -1505,8 +1523,14 @@ export function createEngine(options: EngineOptions): Engine {
         ref: picked.unit.ref,
         target,
         env,
+        github: withFreshMergeInfo(github.forCycle(), github),
       },
       log: scope.echo,
+      pause: kindPauseRecorder({
+        github: unitToolGitHub,
+        outcome: scope.toolOutcome,
+        allowance: askHumanOff === null ? allowance : { notOffered: askHumanOff },
+      }),
       onRunEnding,
     });
   }
@@ -1537,7 +1561,7 @@ export function createEngine(options: EngineOptions): Engine {
     agentEnv: Record<string, string>;
     signal: AbortSignal;
     mcpTools: readonly UnitToolDefinition[];
-    askHuman: boolean;
+    askHumanOff: string | null;
     resumeSessionId?: string;
     priorUsage?: AgentRunUsage | null;
   }): Promise<AgentPass> {
@@ -1550,7 +1574,7 @@ export function createEngine(options: EngineOptions): Engine {
             opts.picked,
             scope,
             opts.mcpTools,
-            opts.askHuman,
+            opts.askHumanOff,
             opts.worktreeDir,
             () => {
               void clock.sleep(ASK_HUMAN_STOP_GRACE_MS).then(() => stopper.abort());
@@ -1660,10 +1684,7 @@ export function createEngine(options: EngineOptions): Engine {
       );
     const resume = scope.resume !== null && !scope.resumeTaken ? scope.resume : null;
     scope.resumeTaken = true;
-    const askHuman =
-      scope.pausable &&
-      provider.capabilities.sessionResume &&
-      provider.capabilities.mcpInjection !== "none";
+    const askHumanOff = whyNoAskHuman(scope, provider);
     const baseAgentEnv = buildAgentEnv({
       parentEnv: env,
       provider: provider.name,
@@ -1676,7 +1697,7 @@ export function createEngine(options: EngineOptions): Engine {
     });
     const agentEnv = {
       ...baseAgentEnv,
-      ...((askHuman || resume !== null) && provider.persistSessions !== undefined
+      ...((askHumanOff === null || resume !== null) && provider.persistSessions !== undefined
         ? provider.persistSessions(
             sessionsDirFor(config.paths.stateDir, pipeline, provider.name),
             baseAgentEnv,
@@ -1699,7 +1720,7 @@ export function createEngine(options: EngineOptions): Engine {
         agentEnv,
         signal: opts.signal,
         mcpTools: opts.mcpTools ?? [],
-        askHuman,
+        askHumanOff,
         ...overrides,
       });
 
@@ -1722,7 +1743,12 @@ export function createEngine(options: EngineOptions): Engine {
       ) {
         scope.echo(`Resuming ${provider.name} session ${resume.sessionId} with the answer.`);
         resumed = await pass({
-          prompt: resumePrompt({ question, answer, driftNote }),
+          prompt: resumePrompt({
+            tool: resume.kindPause?.tool ?? ASK_HUMAN_TOOL_NAME,
+            question,
+            answer,
+            driftNote,
+          }),
           resumeSessionId: resume.sessionId,
           priorUsage: resume.priorUsageTotals,
         });
@@ -1775,6 +1801,7 @@ export function createEngine(options: EngineOptions): Engine {
     }
     scope.pause = {
       question: asked,
+      kindPause: scope.toolOutcome.kindPause,
       sessionId: last.result.sessionId,
       checkpoint,
       priorUsageTotals: last.track.meter.read(),
@@ -2270,6 +2297,10 @@ export function createEngine(options: EngineOptions): Engine {
     };
   }
 
+  function unitLog(picked: PickedWorkUnit): (message: string) => void {
+    return (message) => console.log(`${log.tag}[${picked.kind} ${picked.unit.ref}] ${message}`);
+  }
+
   async function runPickedUnit(
     picked: PickedWorkUnit,
     ctx: WorkKindCtx,
@@ -2291,8 +2322,7 @@ export function createEngine(options: EngineOptions): Engine {
         work: (signal) => {
           const runCtx: WorkKindRunCtx = {
             ...ctx,
-            log: (message) =>
-              console.log(`${log.tag}[${picked.kind} ${picked.unit.ref}] ${message}`),
+            log: unitLog(picked),
             workspace: workspace.handle,
             signal,
             agent: createAgentHelpers(picked, scope, workspace.dir, signal),
@@ -2489,6 +2519,7 @@ export function createEngine(options: EngineOptions): Engine {
       baseSha: pause.baseSha,
       checkpoint: pause.checkpoint,
       question: { id: newQuestionId(), ...pause.question },
+      ...(pause.kindPause !== null ? { kindPause: pause.kindPause } : {}),
       askedAt: clock.now().toISOString(),
       questionCount: (scope.resume?.questionCount ?? 0) + 1,
       provider: pause.provider,
@@ -2620,6 +2651,125 @@ export function createEngine(options: EngineOptions): Engine {
     return outcome;
   }
 
+  function kindHearsAnswer(picked: PickedWorkUnit, resume: PausedUnitState): boolean {
+    return resume.kindPause !== undefined && picked.definition.onAnswer !== undefined;
+  }
+
+  async function askKindAboutAnswer(
+    picked: PickedWorkUnit,
+    ctx: WorkKindCtx,
+    state: PausedUnitState,
+  ): Promise<WorkKindAnswerVerdict> {
+    const { payload, answer, kindPause, question } = structuredClone(state);
+    const { tool, data } = kindPause!;
+    const verdict: unknown = await runWithDeadline({
+      ms: runTimeoutMsFor(picked.kind),
+      ...(options.deadlineTimers !== undefined ? { timers: options.deadlineTimers } : {}),
+      work: async (signal) =>
+        picked.definition.onAnswer!(
+          payload,
+          { tool, data, answer: answer!, choice: chosenChoice(question, answer!) },
+          { ...ctx, log: unitLog(picked), signal },
+        ),
+    });
+    const outcome = (verdict as Partial<WorkKindAnswerVerdict> | null | undefined)?.outcome;
+    if (outcome !== "settled" && outcome !== "resume") {
+      throw new Error(
+        `${picked.kind}: \`onAnswer\` must return { outcome: "settled" } or { outcome: "resume" }`,
+      );
+    }
+    return verdict as WorkKindAnswerVerdict;
+  }
+
+  async function workAnsweredUnit(
+    picked: PickedWorkUnit,
+    ctx: WorkKindCtx,
+    startedAt: Date,
+    state: PausedUnitState,
+  ): Promise<UnitOutcome> {
+    const ref = unitRefOf(picked);
+    const settle = (outcome: "completed" | "failed", detail: string | null): void => {
+      emitUnitEvent(
+        outcome === "failed"
+          ? { unit: ref, event: "failed", ...(detail !== null ? { detail } : {}) }
+          : { unit: ref, event: "completed" },
+      );
+      recordSettledUnit({ picked, scope: unitScope(ref), startedAt, outcome, detail });
+      countTowardFailureHold(picked, outcome);
+      slotClient?.release();
+    };
+    let verdict: WorkKindAnswerVerdict;
+    let consumed: PausedUnitState;
+    try {
+      verdict = await askKindAboutAnswer(picked, ctx, state);
+      consumed = consumePausedState(
+        config.paths.stateDir,
+        withAnswerFailures(state, 0),
+        clock.now(),
+      );
+    } catch (error) {
+      const detail = errorText(error);
+      countAnswerFailure(picked, state, detail);
+      settle("failed", detail);
+      return "released";
+    }
+    if (verdict.outcome === "resume") return workUnit(picked, ctx, startedAt, consumed);
+    dropPausedUnit(ref, state.checkpoint);
+    settle("completed", completedDetail(verdict));
+    log.say(
+      `Settled ${describeUnit(picked)} on the answer to question ${state.question.id} without ` +
+        `resuming its agent.`,
+    );
+    return "worked";
+  }
+
+  function countAnswerFailure(picked: PickedWorkUnit, state: PausedUnitState, error: string): void {
+    const failures = (state.kindPause?.failures ?? 0) + 1;
+    const k = maxUnproductiveRuns();
+    log.fail(
+      `${describeUnit(picked)} failed on the answer to question ${state.question.id} ` +
+        `(${failures} of ${k} in a row) — ${error}`,
+    );
+    try {
+      writePausedState(config.paths.stateDir, withAnswerFailures(state, failures));
+    } catch (writeError) {
+      log.warn(
+        `Could not count that failure on ${describeUnit(picked)}'s paused state — ` +
+          `${errorText(writeError)}`,
+      );
+    }
+    if (failures < k) return;
+    const target = state.target;
+    if (target !== null) {
+      try {
+        addUnitLabelCreatingIfMissing(github, target, PHOEBE_BLOCKED, (line) => log.say(line));
+        github.postUnitComment(
+          target,
+          answerFailedComment({
+            question: state.question,
+            answer: state.answer!,
+            failures,
+            error: redactSecretText(error),
+            marker: BLOCKED_MARKER,
+          }),
+        );
+      } catch (parkError) {
+        log.fail(
+          `Could not park ${describeUnit(picked)} after its answer kept failing — ` +
+            `${errorText(parkError)}; trying again next pass.`,
+        );
+        return;
+      }
+    }
+    dropPausedUnit(state.unit, state.checkpoint);
+    log.say(
+      `Dropped the paused work on ${describeUnit(picked)}` +
+        (target !== null
+          ? ` and labelled ${describeUnitTarget(target)} ${PHOEBE_BLOCKED_LABEL}.`
+          : "."),
+    );
+  }
+
   const failureStreak = createFailureStreak();
 
   function countTowardFailureHold(picked: PickedWorkUnit, outcome: UnitRecordOutcome): void {
@@ -2701,7 +2851,8 @@ export function createEngine(options: EngineOptions): Engine {
     }
 
     let resumed = resume;
-    if (resume !== null) {
+    const kindHears = resume !== null && kindHearsAnswer(picked, resume);
+    if (resume !== null && !kindHears) {
       try {
         resumed = consumePausedState(config.paths.stateDir, resume, clock.now());
       } catch (error) {
@@ -2725,7 +2876,10 @@ export function createEngine(options: EngineOptions): Engine {
     refsInFlight(ref.kind).add(ref.id);
     const key = inFlightKey(ref);
     let outcome: UnitOutcome = "worked";
-    const settled = workUnit(picked, ctx, startedAt, resumed)
+    const working = kindHears
+      ? workAnsweredUnit(picked, ctx, startedAt, resume)
+      : workUnit(picked, ctx, startedAt, resumed);
+    const settled = working
       .then((result) => {
         outcome = result;
       })

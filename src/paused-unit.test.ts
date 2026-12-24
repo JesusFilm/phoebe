@@ -359,7 +359,12 @@ describe("the prompts a resumed unit gets", () => {
   });
 
   test("the resume prompt carries the answer and the drift note", () => {
-    const prompt = resumePrompt({ question, answer, driftNote: "Note: drift." });
+    const prompt = resumePrompt({
+      tool: "ask_human",
+      question,
+      answer,
+      driftNote: "Note: drift.",
+    });
     expect(prompt).toContain("You asked: Which API?");
     expect(prompt).toContain("The answer from octo:\n\nUse REST.");
     expect(prompt.endsWith("Note: drift.")).toBe(true);

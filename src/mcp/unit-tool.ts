@@ -1,3 +1,5 @@
+import type { WorkKindGitHub } from "../work-kinds/definition.ts";
+
 /** The most text one unit tool hands back: 32 KiB, measured in UTF-8 bytes. */
 export const UNIT_TOOL_TEXT_CAP_BYTES = 32 * 1024;
 
@@ -47,11 +49,44 @@ export type UnitToolContext = {
   readonly target: UnitToolTarget | null;
   /** The engine's environment, credentials included: a handler runs in the engine, not the agent. */
   readonly env: Readonly<NodeJS.ProcessEnv>;
+  /** The GitHub helpers a kind's `run` has on `ctx.github`, with a fresh cycle cache per agent run. */
+  readonly github: WorkKindGitHub;
   /** Fires at the tool's deadline or when the unit's run ends. */
   readonly signal: AbortSignal;
   /** Log a line under the unit's prefix. */
   log(message: string): void;
 };
+
+/**
+ * What a handler returns to end its call by pausing the unit on a question for
+ * a person, as `ask_human` does. It works only where `ask_human` is offered: a
+ * pausable kind, on a provider that can resume a session. Anywhere else the
+ * call fails and the agent reads why.
+ */
+export type UnitToolPause = {
+  readonly pause: {
+    /** The question, written for a person. */
+    readonly question: string;
+    /** What the person needs to know to answer. */
+    readonly context?: string;
+    /** Up to five answers to pick from. */
+    readonly choices?: readonly string[];
+    /** Whether an answer outside the choices is accepted. Defaults to true. */
+    readonly allowFreeform?: boolean;
+    /**
+     * Anything the kind's `onAnswer` needs back, kept with the paused unit
+     * across a restart. It must be plain JSON, or the call fails.
+     */
+    readonly data?: unknown;
+  };
+};
+
+/** Whether a handler's return value asks to pause the unit. */
+export function isUnitToolPause(result: unknown): result is UnitToolPause {
+  if (typeof result !== "object" || result === null) return false;
+  const pause = (result as Partial<UnitToolPause>).pause;
+  return typeof pause === "object" && pause !== null;
+}
 
 /**
  * One unit tool: an MCP tool the engine serves to a single agent run, bound to
@@ -68,9 +103,13 @@ export type UnitToolDefinition = {
   readonly timeoutMs?: number;
   /**
    * The text the agent reads back. A thrown error reaches the agent as a
-   * failed call carrying the error's message. Text over 32 KiB is cut.
+   * failed call carrying the error's message. Text over 32 KiB is cut. A
+   * {@link UnitToolPause} pauses the unit instead.
    */
-  handler(args: Record<string, unknown>, ctx: UnitToolContext): string | Promise<string>;
+  handler(
+    args: Record<string, unknown>,
+    ctx: UnitToolContext,
+  ): string | UnitToolPause | Promise<string | UnitToolPause>;
 };
 
 /**
@@ -177,9 +216,13 @@ function checkValue(value: unknown, schema: JsonSchema, at: string, problems: st
  * the problems found, empty when the arguments pass. Keywords outside that
  * set are not enforced.
  */
-export function checkToolArguments(args: unknown, schema: UnitToolInputSchema): string[] {
+export function checkToolArguments(
+  args: unknown,
+  schema: UnitToolInputSchema,
+  at = "arguments",
+): string[] {
   const problems: string[] = [];
-  checkValue(args ?? {}, schema, "arguments", problems);
+  checkValue(args ?? {}, schema, at, problems);
   return problems;
 }
 

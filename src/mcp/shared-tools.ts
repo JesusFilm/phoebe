@@ -1,13 +1,22 @@
+import { isDeepStrictEqual } from "node:util";
 import { BLOCKED_MARKER } from "../blocked.ts";
-import { ASK_HUMAN_MAX_CHOICES, questionLimitComment, type AskedQuestion } from "../paused-unit.ts";
+import {
+  ASK_HUMAN_MAX_CHOICES,
+  questionLimitComment,
+  type AskedQuestion,
+  type KindPause,
+} from "../paused-unit.ts";
+import type { PauseRecorder } from "./server.ts";
 import type { UnitToolGitHub } from "./unit-github.ts";
 import {
   UNIT_TOOL_LOG_TIMEOUT_MS,
   UNIT_TOOL_READ_TIMEOUT_MS,
   UNIT_TOOL_WRITE_TIMEOUT_MS,
+  checkToolArguments,
   UnitToolRefusal,
   type ServedUnitTool,
   type UnitToolContext,
+  type UnitToolInputSchema,
   type UnitToolTarget,
 } from "./unit-tool.ts";
 
@@ -37,8 +46,10 @@ export type ReviewFinish = { handled: boolean };
  */
 export type UnitToolOutcome = {
   blocked: { reason: string } | null;
-  /** The question `ask_human` recorded, which pauses the unit once the run ends. */
+  /** The question recorded by `ask_human` or a kind's own tool, which pauses the unit once the run ends. */
   paused: AskedQuestion | null;
+  /** What the kind's tool kept with {@link UnitToolOutcome.paused}. `null` when `ask_human` asked. */
+  kindPause: KindPause | null;
   prDescription: PrDescription | null;
   review: ReviewFinish | null;
   baselineIssueFiled: boolean;
@@ -49,6 +60,7 @@ export function emptyUnitToolOutcome(): UnitToolOutcome {
   return {
     blocked: null,
     paused: null,
+    kindPause: null,
     prDescription: null,
     review: null,
     baselineIssueFiled: false,
@@ -233,6 +245,101 @@ function askedQuestionOf(args: Record<string, unknown>): AskedQuestion {
   return { question, context: context === "" ? null : context, choices, allowFreeform };
 }
 
+const ASK_HUMAN_INPUT: UnitToolInputSchema = {
+  type: "object",
+  properties: {
+    question: { type: "string", description: "The question, written for a person." },
+    context: {
+      type: "string",
+      description: "What the person needs to know to answer: what you found and why it matters.",
+    },
+    choices: {
+      type: "array",
+      items: { type: "string" },
+      description: `Up to ${ASK_HUMAN_MAX_CHOICES} answers to pick from.`,
+    },
+    allowFreeform: {
+      type: "boolean",
+      description: "Whether an answer outside the choices is accepted. Defaults to true.",
+    },
+  },
+  required: ["question"],
+  additionalProperties: false,
+};
+
+type PauseDeps = {
+  github: UnitToolGitHub;
+  outcome: UnitToolOutcome;
+  allowance: AskHumanAllowance;
+};
+
+async function recordPause(
+  { github, outcome, allowance }: PauseDeps,
+  asked: AskedQuestion,
+  kindPause: KindPause | null,
+  ctx: UnitToolContext,
+): Promise<string> {
+  if (allowance.asked >= allowance.max) {
+    const reason = questionLimitComment({
+      question: asked,
+      maxQuestions: allowance.max,
+      marker: BLOCKED_MARKER,
+    });
+    if (ctx.target !== null) await github.postComment(ctx.target.id, reason, ctx.signal);
+    outcome.blocked = { reason };
+    return `This unit has already asked ${allowance.max} question${allowance.max === 1 ? "" : "s"}, the most it may. The engine parks it as blocked once this run ends. End your turn now.`;
+  }
+  const unsavable = allowance.unsavable?.() ?? null;
+  if (unsavable !== null) {
+    throw new UnitToolRefusal(
+      `${unsavable}. Finish without asking, or undo that work and ask again.`,
+    );
+  }
+  outcome.paused = asked;
+  outcome.kindPause = kindPause;
+  return "Question recorded; stopping run to wait for human answer.";
+}
+
+function plainJson(value: unknown): unknown {
+  let copy: unknown;
+  try {
+    copy = JSON.parse(JSON.stringify(value));
+  } catch {
+    copy = undefined;
+  }
+  if (!isDeepStrictEqual(copy, value)) {
+    throw new Error("the pause's `data` must be plain JSON, so it survives a restart unchanged");
+  }
+  return copy;
+}
+
+/**
+ * Records the pauses a kind's own tools ask for, as `ask_human` records its
+ * own. `allowance` is `ask_human`'s, or the reason this run is not offered it.
+ */
+export function kindPauseRecorder(opts: {
+  github: UnitToolGitHub;
+  outcome: UnitToolOutcome;
+  allowance: AskHumanAllowance | { readonly notOffered: string };
+}): PauseRecorder {
+  const { github, outcome, allowance } = opts;
+  return async ({ data, ...question }, tool, ctx) => {
+    if ("notOffered" in allowance) {
+      throw new UnitToolRefusal(`the unit cannot pause: ${allowance.notOffered}`);
+    }
+    const given = Object.fromEntries(
+      Object.entries(question).filter(([, value]) => value !== undefined),
+    );
+    const problems = checkToolArguments(given, ASK_HUMAN_INPUT, "pause");
+    if (problems.length > 0) throw new Error(problems.join("; "));
+    const kindPause: KindPause = {
+      tool,
+      ...(data !== undefined ? { data: plainJson(data) } : {}),
+    };
+    return recordPause({ github, outcome, allowance }, askedQuestionOf(given), kindPause, ctx);
+  };
+}
+
 function askHuman(
   github: UnitToolGitHub,
   outcome: UnitToolOutcome,
@@ -242,51 +349,11 @@ function askHuman(
     name: "ask_human",
     description:
       "Ask a person one question you cannot answer yourself and must not guess at: a product decision, an ambiguous requirement, a choice between designs with real trade-offs. The engine saves your work and session, stops this run, and resumes it with the answer once a person replies, which may take hours. End your turn as soon as it returns. Ask only what blocks you, and offer choices when the answer is one of a few.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        question: { type: "string", description: "The question, written for a person." },
-        context: {
-          type: "string",
-          description:
-            "What the person needs to know to answer: what you found and why it matters.",
-        },
-        choices: {
-          type: "array",
-          items: { type: "string" },
-          description: `Up to ${ASK_HUMAN_MAX_CHOICES} answers to pick from.`,
-        },
-        allowFreeform: {
-          type: "boolean",
-          description: "Whether an answer outside the choices is accepted. Defaults to true.",
-        },
-      },
-      required: ["question"],
-      additionalProperties: false,
-    },
+    inputSchema: ASK_HUMAN_INPUT,
     timeoutMs: UNIT_TOOL_WRITE_TIMEOUT_MS,
     endsRun: true,
-    async handler(args, ctx) {
-      const asked = askedQuestionOf(args);
-      if (allowance.asked >= allowance.max) {
-        const reason = questionLimitComment({
-          question: asked,
-          maxQuestions: allowance.max,
-          marker: BLOCKED_MARKER,
-        });
-        if (ctx.target !== null) await github.postComment(ctx.target.id, reason, ctx.signal);
-        outcome.blocked = { reason };
-        return `This unit has already asked ${allowance.max} question${allowance.max === 1 ? "" : "s"}, the most it may. The engine parks it as blocked once this run ends. End your turn now.`;
-      }
-      const unsavable = allowance.unsavable?.() ?? null;
-      if (unsavable !== null) {
-        throw new UnitToolRefusal(
-          `${unsavable}. Finish without asking, or undo that work and ask again.`,
-        );
-      }
-      outcome.paused = asked;
-      return "Question recorded; stopping run to wait for human answer.";
-    },
+    handler: (args, ctx) =>
+      recordPause({ github, outcome, allowance }, askedQuestionOf(args), null, ctx),
   };
 }
 

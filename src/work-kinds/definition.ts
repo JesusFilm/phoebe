@@ -5,6 +5,7 @@ import type { CycleGitHubClient, GitHubClient } from "../github-client.ts";
 import type { ManualRun } from "../manual-run.ts";
 import type { UnitToolOutcome } from "../mcp/shared-tools.ts";
 import type { UnitToolDefinition } from "../mcp/unit-tool.ts";
+import type { PausedAnswer } from "../paused-unit.ts";
 import type { BlockerPrState, Issue } from "../orchestrator.ts";
 import type { TitleConvention } from "../pr-title.ts";
 
@@ -512,11 +513,53 @@ export type WorkKindDefinition<G = unknown, U extends WorkUnitShape = WorkUnitSh
    * the one that resumes.
    */
   pausable?: boolean;
+  /**
+   * Hears the answer to a question one of this kind's own tools paused on, in
+   * the engine and before any agent resumes. An answer to `ask_human` never
+   * comes here. Omitted ⇒ every answer goes to the agent.
+   *
+   * A throw records the unit as failed and keeps the answer, and the next pass
+   * calls again. After `maxUnproductiveRuns` throws in a row the issue or PR
+   * is parked as `phoebe:blocked`. So a handler may see one answer more than
+   * once, and must be safe to run again over its own half-done work.
+   */
+  onAnswer?(
+    unit: U,
+    answered: WorkKindAnswer,
+    ctx: WorkKindAnswerCtx,
+  ): Promise<WorkKindAnswerVerdict> | WorkKindAnswerVerdict;
   report: WorkKindReport<G, U>;
   fetch(ctx: WorkKindCtx): Promise<G>;
   select(gathered: G, ctx: WorkKindCtx): WorkKindSelection<U>;
   run(unit: U, ctx: WorkKindRunCtx): Promise<void | WorkKindRunResult>;
 };
+
+/** An answer to a question one of a kind's own tools paused on. */
+export type WorkKindAnswer = {
+  /** The tool that paused. */
+  tool: string;
+  /** What the tool kept with the pause, unchanged. */
+  data: unknown;
+  /**
+   * The person's answer. An answer that opened with a choice's number has
+   * `Choice <n>: <choice>` and a blank line ahead of the reply's own text.
+   */
+  answer: PausedAnswer;
+  /** The choice the answer picked, or `null` when it is an answer of its own. */
+  choice: string | null;
+};
+
+/** {@link WorkKindCtx} for `onAnswer`. `signal` fires when the unit's wall-clock budget expires. */
+export type WorkKindAnswerCtx = WorkKindCtx & { signal: AbortSignal };
+
+/**
+ * What `onAnswer` decided. `settled` ends the unit as completed without an
+ * agent run, with `summary` as its record's detail. `resume` hands the answer
+ * to the saved session, as an `ask_human` answer is.
+ */
+export type WorkKindAnswerVerdict =
+  | { outcome: "settled"; summary?: string }
+  | { outcome: "resume" };
 
 /**
  * What a `run` that completed may hand back (#934). Resolving with nothing is
@@ -538,12 +581,17 @@ export type WorkKindRunResult = { summary?: string };
  */
 export interface AnyWorkKindDefinition extends Omit<
   WorkKindDefinition,
-  "report" | "fetch" | "select" | "run"
+  "report" | "fetch" | "select" | "run" | "onAnswer"
 > {
   report: WorkKindReport<unknown, unknown>;
   fetch(ctx: WorkKindCtx): Promise<unknown>;
   select(gathered: unknown, ctx: WorkKindCtx): WorkKindSelection<WorkUnitShape>;
   run(unit: unknown, ctx: WorkKindRunCtx): Promise<void | WorkKindRunResult>;
+  onAnswer?(
+    unit: unknown,
+    answered: WorkKindAnswer,
+    ctx: WorkKindAnswerCtx,
+  ): Promise<WorkKindAnswerVerdict> | WorkKindAnswerVerdict;
 }
 
 /**

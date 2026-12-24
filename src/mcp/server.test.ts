@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "vite-plus/test";
+import { stubKindGitHub } from "../github-stub.ts";
 import { startMcpServer, type McpHost } from "./server.ts";
 import { UnitToolRefusal, type ServedUnitTool, type UnitToolContext } from "./unit-tool.ts";
 
@@ -9,6 +10,7 @@ const context = {
   ref: "issue:7",
   target: { objectType: "issue", id: 7 },
   env: {},
+  github: stubKindGitHub(),
 } as const;
 
 let host: McpHost | null = null;
@@ -306,6 +308,83 @@ describe("a tool that ends the run", () => {
     }
     expect(endings).toEqual(["ending"]);
     expect(lines).toContain("[mcp] ask ended the run: no further tool calls are taken");
+  });
+
+  test("a handler that returns a pause ends the run once the pause is recorded", async () => {
+    host = await startMcpServer();
+    const endings: string[] = [];
+    const paused: unknown[] = [];
+    let refusal: string | null = "not here";
+    const session = host.openSession({
+      tools: [
+        {
+          name: "propose",
+          description: "Propose.",
+          inputSchema: { type: "object" },
+          handler: () => ({ pause: { question: "Ship it?" } }),
+        },
+        echo,
+      ],
+      context,
+      log: () => {},
+      pause: async (pause, tool, ctx) => {
+        if (refusal !== null) throw new UnitToolRefusal(refusal);
+        paused.push({ pause, tool, ref: ctx.ref });
+        return "recorded";
+      },
+      onRunEnding: () => endings.push("ending"),
+    });
+
+    const refused = await post(session.url, session.token, call(1, "propose"));
+    expect(refused.json).toMatchObject({
+      result: { isError: true, content: [{ text: "propose refused: not here" }] },
+    });
+    expect(session.locked).toBe(false);
+
+    refusal = null;
+    const [first, second] = await Promise.all([
+      post(session.url, session.token, call(2, "propose")),
+      post(session.url, session.token, call(3, "propose")),
+    ]);
+    const failed = [first, second].filter(
+      ({ json }) => (json as { result: { isError?: boolean } }).result.isError === true,
+    );
+    expect(failed).toHaveLength(1);
+    expect(paused).toEqual([{ pause: { question: "Ship it?" }, tool: "propose", ref: "issue:7" }]);
+    expect(session.locked).toBe(true);
+    expect(endings).toEqual(["ending"]);
+  });
+
+  test("a pause that comes back after the tool's deadline is not recorded", async () => {
+    host = await startMcpServer();
+    const paused: unknown[] = [];
+    let answer = (): void => {};
+    const session = host.openSession({
+      tools: [
+        {
+          name: "slow",
+          description: "Slow.",
+          inputSchema: { type: "object" },
+          timeoutMs: 5,
+          handler: () =>
+            new Promise((resolve) => {
+              answer = () => resolve({ pause: { question: "Ship it?" } });
+            }),
+        },
+      ],
+      context,
+      log: () => {},
+      pause: async (pause) => {
+        paused.push(pause);
+        return "recorded";
+      },
+    });
+    const late = await post(session.url, session.token, call(1, "slow"));
+    expect(late.json).toMatchObject({ result: { isError: true } });
+    answer();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(paused).toEqual([]);
+    expect(session.locked).toBe(false);
   });
 
   test("a failed call does not lock the token", async () => {
