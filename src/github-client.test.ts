@@ -1689,6 +1689,27 @@ describe("the bench selection reads (#939)", () => {
     expect(calls[0]?.inherit).toBeUndefined();
   });
 
+  test("listLabeledPrs leaves out PRs carrying an excluded label before the limit applies", () => {
+    const { github, calls } = clientWith(["[]"]);
+    github.listLabeledPrs("phoebe:bench", ["phoebe:quarantined"]);
+    expect(calls[0]?.args).toEqual([
+      "pr",
+      "list",
+      "--state",
+      "open",
+      "--label",
+      "phoebe:bench",
+      "--limit",
+      "100",
+      "--search",
+      'sort:created-asc -label:"phoebe:quarantined"',
+      "--json",
+      "number,title,headRefName,headRefOid,labels",
+      "-R",
+      "acme/widget",
+    ]);
+  });
+
   test("benchPrFacts reads one PR's merge, commits, stack signals and closing issues", () => {
     const { github, calls } = clientWith([
       JSON.stringify({

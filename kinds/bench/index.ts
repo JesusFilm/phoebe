@@ -210,18 +210,20 @@ export function createBenchKind(
     },
 
     async fetch(ctx) {
-      const units = ctx.github.listLabeledPrs(BENCH_LABEL).map((pr): BenchUnit => ({
-        ref: `pr:${pr.number}`,
-        github: { objectType: "pr", id: pr.number },
-        revision: pr.headSha,
-        pr: {
-          number: pr.number,
-          title: pr.title,
-          headSha: pr.headSha,
-          headRefName: pr.headRefName,
-          labels: pr.labels,
-        },
-      }));
+      const units = ctx.github
+        .listLabeledPrs(BENCH_LABEL, [PHOEBE_QUARANTINE_LABEL])
+        .map((pr): BenchUnit => ({
+          ref: `pr:${pr.number}`,
+          github: { objectType: "pr", id: pr.number },
+          revision: pr.headSha,
+          pr: {
+            number: pr.number,
+            title: pr.title,
+            headSha: pr.headSha,
+            headRefName: pr.headRefName,
+            labels: pr.labels,
+          },
+        }));
       return { units };
     },
 

@@ -512,8 +512,8 @@ describe("fetch and select", () => {
     const asked: string[] = [];
     const ctx = {
       github: stubGitHub({
-        listLabeledPrs: (label) => {
-          asked.push(label);
+        listLabeledPrs: (label, without) => {
+          asked.push([label, ...(without ?? [])].join(" without "));
           return [labeled(7, "1".repeat(40)), labeled(9, "2".repeat(40))];
         },
       }).forCycle(),
@@ -521,7 +521,7 @@ describe("fetch and select", () => {
       quarantined: new Set<string>(),
     } as unknown as WorkKindCtx;
     const gathered = await kind.fetch(ctx);
-    expect(asked).toEqual(["phoebe:bench"]);
+    expect(asked).toEqual(["phoebe:bench without phoebe:quarantined"]);
     expect(gathered.units.map((unit) => [unit.ref, unit.revision])).toEqual([
       ["pr:7", "1".repeat(40)],
       ["pr:9", "2".repeat(40)],
