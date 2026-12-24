@@ -755,9 +755,9 @@ into the PR and bench again to measure the PR's own change alone.
 A release can change the model the engine ships as a provider's default. If you
 name no model for `issues`, it moves to the new one with the next engine ref. If
 you name one, nothing changes for you. Set `benchNewDefault: true` on the `bench`
-kind to have either case measured. The kind notices the change on its first scan
+kind to have either case measured. The kind notices the change on its first cycle
 after the engine moves, benches the model `issues` ran on before against the new
-default, and files one issue with the figures. The first scan with the option on
+default, and files one issue with the figures. The first cycle with the option on
 only records the current models, so turn it on before the release you want
 measured.
 
@@ -767,16 +767,19 @@ keeps the old model or adopts the new one, and it wears no label.
 Two things to check:
 
 - An issue that opens with a warning means every trial of one model failed or
-  timed out, and its figures say nothing about that model. The provider CLI comes
-  from your image, not from the engine, so an engine that moved ahead of the image
-  can name a model the CLI does not know. Rebuild the image with a current CLI.
-  The model may also be one the provider no longer offers.
+  timed out. If none of them left commits, the figures say nothing about that model.
+  The provider CLI comes from your image, not from the engine, so an engine that
+  moved ahead of the image can name a model the CLI does not know. Rebuild the
+  image with a current CLI. The model may also be one the provider no longer offers.
+  Trials that left commits did reach the model and failed your checks.
 - An issue that says bench did not run means there was no readable suite. Pin one
   with `phoebe bench select` for the next change. This change is not tried again,
   so compare the two models with `phoebe bench run` if you still want the figures.
 
 A bench that keeps failing files no issue. After `maxUnproductiveRuns` failures
-the engine stops trying until it restarts, and `phoebe history` shows the failed
+that each had a recorded trial, or timeouts, the engine stops trying until it
+restarts. A bench that fails before its first trial, for example on a missing
+provider key, is tried again every cycle. Either way, `phoebe history` shows the failed
 units as `default-model:<before>:<after>`. The kind's full rules are under
 [Default-model bench](work-kinds.md#default-model-bench).
 

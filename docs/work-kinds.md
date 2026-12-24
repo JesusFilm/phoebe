@@ -1430,38 +1430,39 @@ With `benchNewDefault: true`, the kind then benches the new default against the
 model `issues` ran on before, and files the comparison as an issue. No PR or
 label is involved. The option is off by default.
 
-**What starts one.** Each poll reads two values: the model `issues` resolves to in
-this deployment, and the engine's own default for the `issues` provider. A
+**What starts one.** Each cycle reads two values: the model `issues` resolves to for
+this tenant, and the engine's default model for the `issues` provider. A
 `defaultModels` override in the config changes the first and never the second.
 The kind keeps both in `default-model.json` in its pipeline's state directory, so
 they survive a restart at a new engine ref.
 
-| What the poll finds                                 | What it does                                                                                    |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| no state file, on the first scan with the option on | records both values, starts nothing                                                             |
-| the same engine default                             | records the current `issues` model, starts nothing, so changing your own model never starts one |
-| another `issues` provider                           | records the new values, drops any pending change, starts nothing                                |
-| a new engine default                                | the change is pending: the recorded `issues` model against the new default                      |
+| What the cycle finds                                 | What it does                                                                                    |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| no state file, on the first cycle with the option on | records both values, starts nothing                                                             |
+| the same default model                               | records the current `issues` model, starts nothing, so changing your own model never starts one |
+| another `issues` provider                            | records the new values, drops any pending change, starts nothing                                |
+| a new default model                                  | holds the change as pending, to bench the recorded `issues` model against the new default       |
 
-A deployment on the defaults gets the old default against the new one. A deployment that
+A tenant on the defaults gets the old default against the new one. A tenant that
 names a model gets that model against the new default. When the two are the same
 model, or that pair was benched before in either order, nothing runs and no issue is
 filed. A newer change replaces a pending one.
 
 **The run.** The two contenders are `before` and `new-default`. Both use the
-`issues` provider, effort and prompt file as the deployment resolves them now,
+`issues` provider, effort and prompt file as the tenant resolves them now,
 its `PHOEBE_*` names included, and differ only in model. The kind carries no
 guidance into these trials: each reads the `AGENTS.md` and skills in its
 fixture's own tree, as under `phoebe bench run`. So a fixture whose merged PR
 changed guidance is replayed too. `suite`, `maxFixtures`, `repeat` and `judge`
 apply as they do to a PR. A labelled PR is always benched first.
 
-**The issue** names both models, both engine defaults and the `runId`, and shows
+**The issue** names both models, both default models and the `runId`, and shows
 the table a PR comment shows, with the unstable fixtures and the total cost. It
 says how to name a model for `issues`. It wears no label, so nothing picks it up
 as work. When every trial of one contender failed or timed out, the issue opens
 with a warning. The provider CLI in your image may be too old for that model, or
-the model may no longer be offered.
+the model may no longer be offered. A trial also fails when its commits fail
+`checkCommand` or `testCommand`, so the warning says how many of the trials left commits.
 
 With no suite file, or one that does not parse, the kind files an issue that says
 nothing ran and how to pin a suite. That change is then done. It is not benched
@@ -1469,8 +1470,8 @@ once you add a suite.
 
 **Until the issue is filed**, the change stays pending through a restart, a spend
 hold or a failed bench. When the bench finished but GitHub refused the issue, the
-next poll files it without benching again. A bench that fails after a trial's
-agent ran, or outruns its budget, counts toward `maxUnproductiveRuns`. It has no
+next cycle files it without benching again. A bench that fails after a trial
+with an agent run is recorded, or outruns its budget, counts toward `maxUnproductiveRuns`. It has no
 PR to label, so at the limit the engine stops offering it until the process
 restarts. Its trials count toward unit history and spend limits as a PR
 bench's do.

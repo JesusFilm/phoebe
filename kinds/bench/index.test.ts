@@ -569,7 +569,7 @@ describe("fetch and select", () => {
     const gathered = await kind.fetch(ctx);
 
     expect(kind.select(gathered, ctx).unit?.ref).toBe("pr:9");
-    expect(kind.select({ units: gathered.units.slice(0, 1) }, ctx)).toEqual({
+    expect(kind.select({ ...gathered, units: gathered.units.slice(0, 1) }, ctx)).toEqual({
       unit: null,
       skipped: [{ reason: "phoebe:quarantined", count: 1 }],
       total: 1,

@@ -18,7 +18,7 @@ import {
 import {
   observeModels,
   readDefaultModelState,
-  settleChange,
+  saveFiling,
   writeDefaultModelState,
   type DefaultModelChange,
   type DefaultModelState,
@@ -84,41 +84,53 @@ export function createDefaultModelBench(deps: DefaultModelBenchDeps) {
     writeDefaultModelState(statePath, update(state));
   }
 
-  function file(
+  function fileIssue(
+    ctx: WorkKindRunCtx,
+    { title, body, summary }: IssueFiling,
+    alreadyFiled?: number,
+  ): WorkKindRunResult {
+    const number = alreadyFiled ?? ctx.github.createIssue({ title, body });
+    updateState((state) => ({ ...state, pending: null }));
+    const line = `${summary}, filed #${number}`;
+    ctx.log(line);
+    return { summary: line };
+  }
+
+  function fileSaved(
     ctx: WorkKindRunCtx,
     change: DefaultModelChange,
     filing: IssueFiling,
   ): WorkKindRunResult {
-    const filed =
-      change.filing === undefined
-        ? undefined
-        : ctx.github
-            .listIssuesMentioning(change.id)
-            .find((issue) => issue.body.includes(changeMarker(change)));
-    if (change.filing === undefined) {
-      updateState((state) => ({ ...state, pending: { ...change, filing } }));
-    }
-    const number =
-      filed?.number ?? ctx.github.createIssue({ title: filing.title, body: filing.body });
-    updateState((state) => settleChange(state, change, filing.compared));
-    const summary = `${filing.summary}, filed #${number}`;
-    ctx.log(summary);
-    return { summary };
+    const marker = changeMarker(change);
+    const filed = ctx.github
+      .listIssuesMentioning(change.id)
+      .find((issue) => issue.body.includes(marker));
+    return fileIssue(ctx, filing, filed?.number);
+  }
+
+  function saveAndFile(
+    ctx: WorkKindRunCtx,
+    change: DefaultModelChange,
+    filing: IssueFiling,
+    compared: boolean,
+  ): WorkKindRunResult {
+    updateState((state) => saveFiling(state, change, filing, compared));
+    return fileIssue(ctx, filing);
   }
 
   async function run(unit: DefaultModelUnit, ctx: WorkKindRunCtx): Promise<WorkKindRunResult> {
     const { change } = unit;
-    if (change.filing !== undefined) return file(ctx, change, change.filing);
+    if (change.filing !== undefined) return fileSaved(ctx, change, change.filing);
 
     const name = `default model ${change.before} to ${change.after}`;
     const { provider, model: issuesModel, effort } = deps.issuesSettings(ctx);
     const read = deps.readSuite(ctx);
     if (read.suite === null) {
-      return file(ctx, change, {
+      const filing = {
         ...renderNoBenchIssue({ change, suite: deps.suitePath, error: read.error, issuesModel }),
-        compared: false,
         summary: `${name}: no readable suite at ${deps.suitePath}, nothing ran`,
-      });
+      };
+      return saveAndFile(ctx, change, filing, false);
     }
 
     ctx.origin.fetch();
@@ -134,7 +146,7 @@ export function createDefaultModelBench(deps: DefaultModelBenchDeps) {
           "runs again.",
       );
     }
-    return file(ctx, change, {
+    const filing = {
       ...renderDefaultModelIssue({
         change,
         runId,
@@ -143,12 +155,12 @@ export function createDefaultModelBench(deps: DefaultModelBenchDeps) {
         available: read.suite.fixtures.length,
         issuesModel,
       }),
-      compared: true,
       summary:
         `${name}: run ${runId}, test pass ${BEFORE_CONTENDER} ` +
         `${passRate(report, BEFORE_CONTENDER)}, ${NEW_DEFAULT_CONTENDER} ` +
         `${passRate(report, NEW_DEFAULT_CONTENDER)}, over ${suite.fixtures.length} fixture(s)`,
-    });
+    };
+    return saveAndFile(ctx, change, filing, true);
   }
 
   return { watch, run };

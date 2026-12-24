@@ -66,7 +66,7 @@ export type BenchUnit = {
 };
 
 /** The labelled PRs, and the pending change of the engine's default model, if any. */
-export type BenchGathered = { units: BenchUnit[]; defaultModel?: DefaultModelUnit | null };
+export type BenchGathered = { units: BenchUnit[]; defaultModel: DefaultModelUnit | null };
 
 /** Test seams: the bench itself, git in the hub clone, the config read, the runtime root. */
 export type BenchKindDeps = {
@@ -289,7 +289,7 @@ export function createBenchKind(
             labels: pr.labels,
           },
         }));
-      return options.benchNewDefault ? { units, defaultModel: defaultModel.watch(ctx) } : { units };
+      return { units, defaultModel: options.benchNewDefault ? defaultModel.watch(ctx) : null };
     },
 
     select(gathered, ctx) {

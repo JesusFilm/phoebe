@@ -112,7 +112,8 @@ function cell(text: string): string {
 /** One row of the comparison: its label, then a cell per contender. */
 export type ComparisonRow = [label: string, left: string, right: string];
 
-function reportRow(report: BenchReport, name: string): BenchReportRow | undefined {
+/** The report's row for the contender of that name. */
+export function reportRow(report: BenchReport, name: string): BenchReportRow | undefined {
   return report.contenders.find((candidate) => candidate.contender.name === name);
 }
 

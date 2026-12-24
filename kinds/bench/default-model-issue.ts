@@ -4,6 +4,7 @@ import {
   closingLines,
   comparisonTable,
   figureRows,
+  reportRow,
   scopeText,
   selectCommand,
   settingsCell,
@@ -25,8 +26,8 @@ export type IssueText = { title: string; body: string };
 function changeLine(change: DefaultModelChange): string {
   return (
     `The engine's default model for \`${change.provider}\` changed from ` +
-    `\`${change.builtInBefore}\` to \`${change.after}\`. Before the change, this deployment ran ` +
-    `\`issues\` on \`${change.before}\`.`
+    `\`${change.builtInBefore}\` to \`${change.after}\`. Before the change, Phoebe ran ` +
+    `\`issues\` here on \`${change.before}\`.`
   );
 }
 
@@ -35,7 +36,7 @@ function chooseModelLines(change: DefaultModelChange, issuesModel: string): stri
   return [
     "### Keep or change the model",
     "",
-    `This deployment now runs \`issues\` on \`${issuesModel}\`. To run \`${other}\` instead, name it ` +
+    `Phoebe now runs \`issues\` here on \`${issuesModel}\`. To run \`${other}\` instead, name it ` +
       "for the `issues` kind, in the pipeline that runs `issues`:",
     "",
     "```ts",
@@ -48,18 +49,25 @@ function chooseModelLines(change: DefaultModelChange, issuesModel: string): stri
   ];
 }
 
-function failedThroughoutLines(change: DefaultModelChange, report: BenchReport): string[] {
+function failedThroughoutLines(
+  change: DefaultModelChange,
+  report: BenchReport,
+  trials: readonly BenchTrial[],
+): string[] {
   const failed = report.contenders.filter((row) => row.trials > 0 && row.outcomes.completed === 0);
   if (failed.length === 0) return [];
+  const committed = (name: string): number =>
+    trials.filter((trial) => trial.contender === name && trial.change === "committed").length;
   return [
     "> [!WARNING]",
     ...failed.map(
-      ({ contender }) =>
+      ({ contender, trials: count }) =>
         `> Every trial of \`${contender.name}\` (${contender.provider} \`${contender.model}\`) ` +
-        "failed or timed out, so its figures do not measure the model.",
+        `failed or timed out, and ${committed(contender.name)} of ${count} left commits.`,
     ),
     `> The \`${change.provider}\` CLI in this deployment's image may be too old for the model, or ` +
-      "the model may no longer be offered.",
+      "the model may no longer be offered. A trial that left commits did reach the model, so " +
+      "neither explains that one.",
     "",
   ];
 }
@@ -79,13 +87,9 @@ export type DefaultModelIssueInput = {
 export function renderDefaultModelIssue(input: DefaultModelIssueInput): IssueText {
   const { change, report, trials } = input;
   const names = [BEFORE_CONTENDER, NEW_DEFAULT_CONTENDER] as const;
-  const settingsOf = (name: string): string =>
-    settingsCell(
-      null,
-      report.contenders.find((row) => row.contender.name === name),
-    );
+  const settingsOf = (name: string): string => settingsCell(null, reportRow(report, name));
   const lines = [
-    ...failedThroughoutLines(change, report),
+    ...failedThroughoutLines(change, report, trials),
     changeLine(change),
     "",
     `Bench compared \`${change.before}\` with \`${change.after}\` in run \`${input.runId}\`: ` +
@@ -127,14 +131,16 @@ export function renderNoBenchIssue(input: {
     "",
     changeLine(change),
     "",
-    "Pin a suite in the deployment directory:",
+    error === null
+      ? "Pin a suite in the deployment directory:"
+      : "Fix the file, or pin a new suite in the deployment directory:",
     "",
     "```sh",
     selectCommand(suite),
     "```",
     "",
-    "The next change of the engine's default model is benched with it. This change is not tried " +
-      "again. To compare these two models yourself, name them as contenders in a bench config and " +
+    "The kind will bench the next change of the engine's default model with it, but not this " +
+      "one. To compare these two models yourself, name them as contenders in a bench config and " +
       "run `phoebe bench run`.",
     "",
     ...chooseModelLines(change, input.issuesModel),

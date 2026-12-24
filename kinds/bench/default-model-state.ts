@@ -9,8 +9,6 @@ export type ModelsSeen = { provider: string; issuesModel: string; builtInModel: 
 export type IssueFiling = {
   title: string;
   body: string;
-  /** Whether a bench ran, so the pair counts as compared once the issue is filed. */
-  compared: boolean;
   /** What the unit's record says, short of the issue's number. */
   summary: string;
 };
@@ -104,15 +102,19 @@ export function observeModels(
   };
 }
 
-/** Take a change out of the state once its issue is filed. */
-export function settleChange(
+/**
+ * Keep a change's written issue until it is filed. `compared` says a bench ran:
+ * the pair then never runs again, even when a newer change drops this one first.
+ */
+export function saveFiling(
   state: DefaultModelState,
   change: DefaultModelChange,
+  filing: IssueFiling,
   compared: boolean,
 ): DefaultModelState {
   return {
     ...state,
-    pending: state.pending?.id === change.id ? null : state.pending,
+    pending: { ...change, filing },
     compared: compared ? [...state.compared, [change.before, change.after]] : state.compared,
   };
 }

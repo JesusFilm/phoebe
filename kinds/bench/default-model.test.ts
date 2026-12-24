@@ -45,7 +45,12 @@ const SUITE = JSON.stringify({
   skipped: [],
 });
 
-type BenchOutcome = { failing?: string[]; unstable?: boolean; interrupted?: boolean };
+type BenchOutcome = {
+  failing?: string[];
+  losing?: string[];
+  unstable?: boolean;
+  interrupted?: boolean;
+};
 type BenchCall = Parameters<typeof runBench>[0];
 type Contender = { provider: string; model: string; effort: string | null; promptFile: string };
 
@@ -73,7 +78,7 @@ function deployment(opts: { suite?: string | null } = {}) {
   const bench: typeof runBench = async (run) => {
     calls.push(run);
     if (outcome instanceof Error) throw outcome;
-    const { failing = [], unstable = false, interrupted = false } = outcome;
+    const { failing = [], losing = [], unstable = false, interrupted = false } = outcome;
     const contenders = resolveContenders({
       config: run.config,
       env: run.env,
@@ -103,10 +108,11 @@ function deployment(opts: { suite?: string | null } = {}) {
     const trials = contenders.flatMap((contender) =>
       (unstable ? [] : run.suite.fixtures).map((fixture, index) => {
         const failed = failing.includes(contender.model);
-        const passes = !failed && (index === 0 || contender.model === B);
+        const passes =
+          !failed && !losing.includes(contender.model) && (index === 0 || contender.model === B);
         return {
           contender: contender.name,
-          outcome: failed ? "failed" : "completed",
+          outcome: passes ? "completed" : "failed",
           change: failed ? "none" : "committed",
           durationMs: 60_000,
           gates: { install: pass, check: pass, test: passes ? pass : { ...pass, exitCode: 1 } },
@@ -426,6 +432,21 @@ describe("the pending change", () => {
   });
 });
 
+test("a finished bench counts as compared even when a newer change drops its unfiled issue", async () => {
+  const d = deployment();
+  await d.scan({ builtIn: A });
+  d.refuseIssues("before");
+  await expect(d.scan({ builtIn: B })).rejects.toThrow("HTTP 502");
+  d.refuseIssues(null);
+  await d.scan({ builtIn: C, issues: { model: C } });
+  await d.scan({ builtIn: C, issues: { model: A } });
+  await d.scan({ builtIn: B, issues: { model: A } });
+  expect(d.models()).toEqual([
+    [A, B],
+    [B, C],
+  ]);
+});
+
 describe("the run", () => {
   test("both contenders share the issues provider, effort and prompt, and differ in model", async () => {
     const d = deployment();
@@ -483,7 +504,7 @@ describe("the issue", () => {
     const d = deployment();
     await d.scan({ builtIn: A });
     await d.scan({ builtIn: B });
-    expect(d.issues[0]!.body).toContain(`now runs \`issues\` on \`${B}\``);
+    expect(d.issues[0]!.body).toContain(`now runs \`issues\` here on \`${B}\``);
     expect(d.issues[0]!.body).toContain(`issues: { provider: "claude", model: "${A}" }`);
   });
 
@@ -494,9 +515,21 @@ describe("the issue", () => {
     await d.scan({ builtIn: B });
     const { body } = d.issues[0]!;
     expect(body).toMatch(/^> \[!WARNING\]\n> Every trial of `new-default` \(claude `/);
+    expect(body).toContain("failed or timed out, and 0 of 3 left commits.");
     expect(body).toContain("may be too old");
     expect(body).toContain("may no longer be offered");
     expect(body).toContain("| Test pass rate | 33% (1/3) | 0% (0/3) |");
+  });
+
+  test("a contender that lost every fixture on the tests is told apart from one that never ran", async () => {
+    const d = deployment();
+    await d.scan({ builtIn: A });
+    d.benchEnds({ losing: [A] });
+    await d.scan({ builtIn: B });
+    const { body } = d.issues[0]!;
+    expect(body).toMatch(/^> \[!WARNING\]\n> Every trial of `before` \(claude `/);
+    expect(body).toContain("failed or timed out, and 3 of 3 left commits.");
+    expect(body).toContain("A trial that left commits did reach the model");
   });
 
   test("a bench whose fixtures were all unstable says so and blames no contender", async () => {
@@ -526,6 +559,7 @@ describe("the issue", () => {
       expect(body).toContain("Bench did not run");
       expect(body).toContain(why);
       expect(body).toContain("phoebe bench select > bench/suite.json");
+      expect(body.includes("Fix the file, or pin a new suite")).toBe(suite !== null);
       expect(body).not.toContain("phoebe:bench` label");
     }
   });
