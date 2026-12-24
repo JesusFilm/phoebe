@@ -1,11 +1,12 @@
 import { describe, expect, test } from "vite-plus/test";
-import type { BenchTrial } from "../../src/contracts/bench.ts";
+import type { BenchFixture, BenchTrial } from "../../src/contracts/bench.ts";
 import type { BenchReport } from "../../src/contracts/bench-report.ts";
 import type { AgentRunRecord } from "../../src/contracts/unit-record.ts";
 import {
   medianTrialCost,
   renderBadSuiteComment,
   renderBenchComment,
+  renderNoFixturesComment,
   renderNoSuiteComment,
   selectCommand,
   totalCost,
@@ -57,15 +58,33 @@ describe("renderBenchComment", () => {
       runId: "r",
       report,
       trials: [],
-      sides: { main: SIDE, pr: { ...SIDE, prompt: { ...SIDE.prompt, text: "q" } } },
+      sides: {
+        main: SIDE,
+        pr: { ...SIDE, prompt: { ...SIDE.prompt, text: "q" } },
+        guidance: { differs: [], behind: [] },
+      },
       suiteSize: 2,
-      unmeasured: [],
+      notReplayed: [],
     });
     expect(body).toContain("1 fixture(s) unstable, not scored: #2 (test exited 1).");
     expect(body).toContain("| Settings | — | — |");
     expect(body).toContain("Total cost: —.");
-    expect(body).not.toContain("Bench does not measure");
+    expect(body).toContain(
+      "| Guidance | `AGENTS.md` and skills at `ffffffffffff` | same as main |",
+    );
+    expect(body).not.toContain("Guidance that differs");
+    expect(body).not.toContain("behind the default branch");
+    expect(body).not.toContain("not replayed");
   });
+});
+
+test("a suite with nothing left to replay names each fixture and why", () => {
+  const body = renderNoFixturesComment("bench/suite.json", [
+    { issue: { number: 3 }, pr: { number: 30 } } as unknown as BenchFixture,
+  ]);
+  expect(body).toContain("Bench did not run.");
+  expect(body).toContain("their merged PRs changed `AGENTS.md`, a skill or");
+  expect(body).toContain("#3 (PR #30).");
 });
 
 describe("selectCommand", () => {

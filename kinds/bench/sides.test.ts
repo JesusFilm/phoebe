@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { parseTreeSettings, settingsChildEnv, settingsDiffer, unmeasuredPaths } from "./sides.ts";
+import { parseTreeSettings, settingsChildEnv, settingsDiffer } from "./sides.ts";
 
 const PROVIDER_ENV = {
   claude: "ANTHROPIC_API_KEY",
@@ -64,23 +64,5 @@ describe("what a bench measures", () => {
     expect(settingsDiffer(base, { ...base, effort: null })).toBe(true);
     expect(settingsDiffer(base, { ...base, model: "n" })).toBe(true);
     expect(settingsDiffer(null, base)).toBe(false);
-  });
-
-  test("AGENTS.md at any depth and skills are the unmeasured paths", () => {
-    expect(
-      unmeasuredPaths([
-        "AGENTS.md",
-        "apps/web/AGENTS.md",
-        ".agents/skills/tdd/SKILL.md",
-        ".claude/skills/x/SKILL.md",
-        "prompts/issues-prompt.md",
-        "src/AGENTS.md.ts",
-      ]),
-    ).toEqual([
-      "AGENTS.md",
-      "apps/web/AGENTS.md",
-      ".agents/skills/tdd/SKILL.md",
-      ".claude/skills/x/SKILL.md",
-    ]);
   });
 });

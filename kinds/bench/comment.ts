@@ -1,9 +1,9 @@
 import { posix } from "node:path";
 import { formatTokens, formatUsd, median, NONE, unstableLine } from "../../src/bench-report.ts";
-import { BENCH_VERDICTS, type BenchTrial } from "../../src/contracts/bench.ts";
+import { BENCH_VERDICTS, type BenchFixture, type BenchTrial } from "../../src/contracts/bench.ts";
 import type { BenchReport, BenchReportRow } from "../../src/contracts/bench-report.ts";
 import type { AgentRunRecord } from "../../src/contracts/unit-record.ts";
-import type { IssuesSettings, Side } from "./sides.ts";
+import type { IssuesSettings, Sides } from "./sides.ts";
 
 /** The names the two contenders run under, in the report and the comment. */
 export const MAIN_CONTENDER = "main";
@@ -110,12 +110,28 @@ export type BenchCommentInput = {
   runId: string;
   report: BenchReport;
   trials: readonly BenchTrial[];
-  sides: { main: Side; pr: Side };
-  /** How many fixtures the suite holds, before `maxFixtures` trimmed it. */
+  sides: Sides;
+  /** How many fixtures the bench could replay, before `maxFixtures` trimmed them. */
   suiteSize: number;
-  /** The PR's paths a bench does not measure (`AGENTS.md`, skills). */
-  unmeasured: readonly string[];
+  /** Fixtures left out because their merged PR changed guidance. */
+  notReplayed: readonly BenchFixture[];
 };
+
+const LISTED_PATHS = 50;
+
+function pathList(paths: readonly string[]): string {
+  const listed = paths.slice(0, LISTED_PATHS).map((path) => `\`${path}\``);
+  if (paths.length > LISTED_PATHS) listed.push(`and ${paths.length - LISTED_PATHS} more`);
+  return listed.join(", ");
+}
+
+function notReplayedLine(fixtures: readonly BenchFixture[]): string {
+  return (
+    `${fixtures.length} fixture(s) in the suite not replayed, because their merged PRs changed ` +
+    "`AGENTS.md`, a skill or `skills-lock.json`, and a trial gets those files from this bench: " +
+    `${fixtures.map((fixture) => `#${fixture.issue.number} (PR #${fixture.pr.number})`).join(", ")}.`
+  );
+}
 
 /** The comment one bench posts. */
 export function renderBenchComment(input: BenchCommentInput): string {
@@ -140,6 +156,13 @@ export function renderBenchComment(input: BenchCommentInput): string {
       sides.pr.prompt.text === sides.main.prompt.text
         ? "same as main"
         : `\`${sides.pr.prompt.path}\`, changed`,
+    ],
+    [
+      "Guidance",
+      `\`AGENTS.md\` and skills at \`${short(sides.main.sha)}\``,
+      sides.guidance.differs.length === 0
+        ? "same as main"
+        : `at \`${short(sides.pr.sha)}\`, ${sides.guidance.differs.length} path(s) differ`,
     ],
     ["Trials", ...both((r) => String(r.trials))],
     ["Test pass rate", ...both(rate)],
@@ -167,22 +190,25 @@ export function renderBenchComment(input: BenchCommentInput): string {
     ...rows.map(([label, left, right]) => `| ${label} | ${cell(left)} | ${cell(right)} |`),
     "",
   ];
+  const { differs, behind } = sides.guidance;
+  if (differs.length > 0) {
+    lines.push(`Guidance that differs between the two sides: ${pathList(differs)}.`, "");
+  }
+  if (behind.length > 0) {
+    lines.push(
+      `> This PR is behind the default branch, which changed ${pathList(behind)} after the PR ` +
+        "branched. The PR's head lacks that change, so these figures include its absence. " +
+        "Merge the default branch into the PR to measure the PR's own change alone.",
+      "",
+    );
+  }
+  if (input.notReplayed.length > 0) lines.push(notReplayedLine(input.notReplayed), "");
   if (report.unstable.length > 0) lines.push(`${unstableLine(report.unstable)}.`, "");
   lines.push(
     `Total cost: ${totalCost(input.trials)}` +
       `${report.judge === null ? "" : `, the judge's ${report.judge.runs} run(s) included`}.`,
     "",
   );
-  if (input.unmeasured.length > 0) {
-    const listed = input.unmeasured.slice(0, 10).map((path) => `\`${path}\``);
-    if (input.unmeasured.length > 10) listed.push(`and ${input.unmeasured.length - 10} more`);
-    lines.push(
-      `> This PR also changes ${listed.join(", ")}. Bench does not measure \`AGENTS.md\` or ` +
-        "skills yet. Trials read them from each fixture's own tree, so these figures leave " +
-        "that change out.",
-      "",
-    );
-  }
   lines.push(
     "On a suite this small, a gap of one or two fixtures can be chance. This comment sets " +
       "no check status. Add the `phoebe:bench` label again to run another bench.",
@@ -218,24 +244,26 @@ export function renderBadSuiteComment(suite: string, error: string): string {
   ].join("\n");
 }
 
+/** The comment a suite with no fixture left to replay posts, running nothing. */
+export function renderNoFixturesComment(suite: string, fixtures: readonly BenchFixture[]): string {
+  return [
+    "<!-- phoebe-bench no-fixtures -->",
+    `Bench did not run. The suite at \`${suite}\` has no fixture to replay.`,
+    "",
+    notReplayedLine(fixtures),
+    "",
+    `Pin more with \`${selectCommand(suite)}\`, then add the \`phoebe:bench\` label again.`,
+    "",
+  ].join("\n");
+}
+
 /** The comment a PR that changes nothing bench measures posts, running nothing. */
-export function renderNothingToMeasureComment(
-  headSha: string,
-  unmeasured: readonly string[],
-): string {
-  const lines = [
+export function renderNothingToMeasureComment(headSha: string): string {
+  return [
     `<!-- phoebe-bench nothing-to-measure head=${headSha} -->`,
-    `Bench did not run on \`${short(headSha)}\`. This PR's \`issues\` prompt, provider, model ` +
-      `and effort are the same as \`${MAIN_CONTENDER}\`'s, so there is nothing to measure.`,
-  ];
-  if (unmeasured.length > 0) {
-    lines.push(
-      "",
-      `It changes ${unmeasured
-        .slice(0, 10)
-        .map((path) => `\`${path}\``)
-        .join(", ")}, which bench does not measure yet.`,
-    );
-  }
-  return `${lines.join("\n")}\n`;
+    `Bench did not run on \`${short(headSha)}\`. This PR's \`issues\` prompt, provider, model, ` +
+      `effort, \`AGENTS.md\` files and skills are the same as \`${MAIN_CONTENDER}\`'s, so there ` +
+      "is nothing to measure.",
+    "",
+  ].join("\n");
 }

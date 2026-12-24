@@ -98,6 +98,7 @@ const ORIGIN_FILES: Record<string, string> = {
 const BRANCHES: Record<string, Record<string, string>> = {
   "prompt-change": { "prompts/issues-prompt.md": PR_PROMPT, "AGENTS.md": "# AGENTS.md\n\nMore.\n" },
   "model-change": { "phoebe.config.ts": governingConfig("claude-opus-5-5") },
+  "code-only": { "src/index.ts": "export const x = 1;\n" },
   "agents-only": { "AGENTS.md": "# AGENTS.md\n\nRead the tests.\n" },
 };
 
@@ -119,17 +120,23 @@ const SUITE: BenchSuite = {
   skipped: [],
 };
 
-function fixture(opts: { suite?: boolean } = {}) {
-  const base = mkdtempSync(join(root, "fx-"));
+type Origin = { origin: string; heads: Record<string, string>; mainSha: string; baseSha: string };
+
+const origins = new Map<string, Origin>();
+
+function originWith(mainFiles: Record<string, string>): Origin {
+  const key = JSON.stringify(mainFiles);
+  const built = origins.get(key);
+  if (built !== undefined) return built;
+  const base = mkdtempSync(join(root, "origin-"));
   const seed = join(base, "seed");
   const origin = join(base, "origin.git");
-  const dataBase = join(base, "data");
-  const runtimeRoot = join(base, "runtime");
   mkdirSync(seed);
   git(seed, ["init", "--quiet", "-b", "main"]);
   write(seed, ORIGIN_FILES);
   git(seed, ["add", "--all"]);
   git(seed, ["commit", "--quiet", "-m", "init"]);
+  const baseSha = git(seed, ["rev-parse", "HEAD"]).trim();
   const heads: Record<string, string> = {};
   for (const [branch, files] of Object.entries(BRANCHES)) {
     git(seed, ["checkout", "--quiet", "-b", branch, "main"]);
@@ -138,16 +145,45 @@ function fixture(opts: { suite?: boolean } = {}) {
     heads[branch] = git(seed, ["rev-parse", "HEAD"]).trim();
   }
   git(seed, ["checkout", "--quiet", "main"]);
+  if (Object.keys(mainFiles).length > 0) {
+    write(seed, mainFiles);
+    git(seed, ["add", "--all"]);
+    git(seed, ["commit", "--quiet", "-m", "main moves on"]);
+  }
+  const mainSha = git(seed, ["rev-parse", "HEAD"]).trim();
   git(base, ["clone", "--quiet", "--bare", seed, origin]);
+  const result = { origin, heads, mainSha, baseSha };
+  origins.set(key, result);
+  return result;
+}
+
+function fixture(
+  opts: {
+    suite?: boolean;
+    mainFiles?: Record<string, string>;
+    fixtureBranches?: Record<number, string>;
+  } = {},
+) {
+  const { origin, heads, mainSha, baseSha } = originWith(opts.mainFiles ?? {});
+  const base = mkdtempSync(join(root, "fx-"));
+  const dataBase = join(base, "data");
+  const runtimeRoot = join(base, "runtime");
   const repoDir = join(dataBase, "acme/widget/repo");
   mkdirSync(dirname(repoDir), { recursive: true });
   git(base, ["clone", "--quiet", origin, repoDir]);
+  const suite: BenchSuite = {
+    ...SUITE,
+    fixtures: SUITE.fixtures.map((entry) => {
+      const branch = opts.fixtureBranches?.[entry.pr.number] ?? "code-only";
+      return { ...entry, baseSha, pr: { ...entry.pr, headSha: heads[branch]! } };
+    }),
+  };
   write(runtimeRoot, {
     "phoebe.config.ts": governingConfig("claude-sonnet-5-5"),
     "prompts/issues-prompt.md": MAIN_PROMPT,
-    ...(opts.suite === false ? {} : { "bench/suite.json": JSON.stringify(SUITE) }),
+    ...(opts.suite === false ? {} : { "bench/suite.json": JSON.stringify(suite) }),
   });
-  return { dataBase, runtimeRoot, repoDir, heads };
+  return { dataBase, runtimeRoot, repoDir, heads, mainSha };
 }
 
 const BENCH_BLOCK = { path: "phoebe-agent/kinds/bench", suite: "bench/suite.json" };
@@ -217,6 +253,7 @@ function fakeBench(opts: { interrupted?: boolean } = {}) {
         effort: spec.effort ?? null,
         promptFile: spec.promptFile!,
         promptSha: "s".repeat(64),
+        ...(run.guidance !== undefined ? { guidanceSha: run.guidance.contenders[spec.name]! } : {}),
       };
     });
     const runConfig: BenchRunConfig = {
@@ -323,11 +360,13 @@ const NO_AGENT = {
 function harness(opts: {
   branch: keyof typeof BRANCHES;
   suite?: boolean;
+  mainFiles?: Record<string, string>;
+  fixtureBranches?: Record<number, keyof typeof BRANCHES>;
   options?: Record<string, unknown>;
   interrupted?: boolean;
   env?: NodeJS.ProcessEnv;
 }) {
-  const fx = fixture({ suite: opts.suite });
+  const fx = fixture(opts);
   const scratch = mkdtempSync(join(root, "scratch-"));
   const cfg = config(fx.dataBase);
   const logged: string[] = [];
@@ -501,7 +540,12 @@ describe("run", () => {
     );
     expect(body).toContain("Total cost: $2.70.");
     expect(body).not.toContain("Judge verdicts");
-    expect(body).toContain("This PR also changes `AGENTS.md`. Bench does not measure");
+    expect(body).toContain("Guidance that differs between the two sides: `AGENTS.md`.");
+    expect(body).not.toMatch(/not measure|behind the default branch|not replayed/);
+    expect(call.guidance).toEqual({
+      contenders: { main: h.fx.mainSha, pr: h.headSha },
+      baselines: h.fx.mainSha,
+    });
 
     expect(h.removed).toEqual([{ target: { objectType: "pr", id: 42 }, label: "phoebe:bench" }]);
     expect(result).toEqual({
@@ -545,16 +589,82 @@ describe("run", () => {
   });
 
   test("a PR with nothing measurable comments that and runs nothing", async () => {
-    const h = harness({ branch: "agents-only" });
+    const h = harness({ branch: "code-only" });
     const result = await h.run();
 
     expect(h.bench.calls).toEqual([]);
     expect(h.comments).toHaveLength(1);
     const body = h.comments[0]!.body;
     expect(body).toContain("there is nothing to measure");
-    expect(body).toContain("It changes `AGENTS.md`, which bench does not measure yet.");
+    expect(body).toContain("effort, `AGENTS.md` files and skills are the same as `main`'s");
+    expect(body).not.toContain("not measure");
     expect(h.removed).toHaveLength(1);
     expect(result).toEqual({ summary: "PR #42: nothing to measure, nothing ran" });
+  });
+
+  test("a PR that changes only AGENTS.md is benched, and the comment names the path", async () => {
+    const h = harness({ branch: "agents-only" });
+    await h.run();
+
+    expect(h.bench.calls).toHaveLength(1);
+    expect(h.bench.prompts).toEqual({ main: MAIN_PROMPT, pr: MAIN_PROMPT });
+    const body = h.comments[0]!.body;
+    expect(body).toContain(
+      `| Guidance | \`AGENTS.md\` and skills at \`${h.fx.mainSha.slice(0, 12)}\` | ` +
+        `at \`${h.headSha.slice(0, 12)}\`, 1 path(s) differ |`,
+    );
+    expect(body).toContain("Guidance that differs between the two sides: `AGENTS.md`.");
+    expect(body).not.toContain("behind the default branch");
+  });
+
+  test("a PR whose head lacks a guidance change on the default branch is told it is behind", async () => {
+    const h = harness({
+      branch: "agents-only",
+      mainFiles: { "skills-lock.json": "{}\n", "src/index.ts": "export const y = 2;\n" },
+    });
+    await h.run();
+
+    const body = h.comments[0]!.body;
+    expect(body).toContain("two sides: `AGENTS.md`, `skills-lock.json`.");
+    expect(body).toContain(
+      "This PR is behind the default branch, which changed `skills-lock.json` after the PR branched.",
+    );
+  });
+
+  test("a PR that already has the default branch's guidance change is not behind", async () => {
+    const h = harness({ branch: "agents-only", mainFiles: BRANCHES["agents-only"]! });
+    await h.run();
+    expect(h.bench.calls).toEqual([]);
+    expect(h.comments[0]!.body).toContain("there is nothing to measure");
+  });
+
+  test("a fixture whose merged PR changed guidance is left out before maxFixtures applies", async () => {
+    const h = harness({
+      branch: "agents-only",
+      options: { maxFixtures: 2 },
+      fixtureBranches: { 30: "agents-only" },
+    });
+    await h.run();
+
+    expect(h.bench.calls[0]!.suite.fixtures.map((f) => f.pr.number)).toEqual([20, 10]);
+    const body = h.comments[0]!.body;
+    expect(body).toContain("2 fixture(s), 1 repeat(s) each.");
+    expect(body).toContain(
+      "1 fixture(s) in the suite not replayed, because their merged PRs changed `AGENTS.md`, a skill or",
+    );
+    expect(body).toContain("#3 (PR #30).");
+  });
+
+  test("a suite where every merged PR changed guidance runs nothing and says so", async () => {
+    const h = harness({
+      branch: "agents-only",
+      fixtureBranches: { 10: "agents-only", 20: "agents-only", 30: "agents-only" },
+    });
+    const result = await h.run();
+    expect(h.bench.calls).toEqual([]);
+    expect(h.comments[0]!.body).toContain("has no fixture to replay");
+    expect(h.removed).toHaveLength(1);
+    expect(result).toEqual({ summary: "PR #42: every fixture's PR changed guidance, nothing ran" });
   });
 
   test("the pr contender's settings come from a child whose env holds no GitHub token", async () => {

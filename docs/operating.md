@@ -614,6 +614,10 @@ report lists the unstable fixtures, and the table ends with a line like this:
 If bench cannot check out the merged PR's head at all, the fixture is unstable at
 `checkout`.
 
+`phoebe bench run` leaves each tree's own `AGENTS.md` and skills in place, in
+trials and baselines alike. Only [the `bench` kind](#benching-a-pull-request-the-bench-kind)
+replaces them.
+
 Each run writes to `bench/<runId>/` in the tenant's data directory, beside
 `state/`:
 
@@ -666,7 +670,9 @@ from `phoebe-agent/contracts`). `report.json` holds the same JSON.
 failed, that gate's exit code, and the fixture's `baselinePassedAt` from the
 suite, so you can see how long ago it last passed.
 `phoebe bench report <runId>` prints a saved run's report again, as the table or
-with `--json`. The run id is the directory name under `bench/`.
+with `--json`. The run id is the directory name under `bench/`. For a run the
+`bench` kind made, each contender's settings line ends with the commit its
+`AGENTS.md` files and skills came from, `guidanceSha` in the JSON.
 
 ```sh
 phoebe bench report 2026-11-25T12-00-00-000Z --json
@@ -712,25 +718,37 @@ is never judged. A trial with commits that got no verdict counts as
 A deployment that declares the [`bench`](work-kinds.md#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in)
 kind benches a PR when a person adds the `phoebe:bench` label to it. The kind
 replays the deployment's suite with two contenders. `main` has the default
-branch's `issues` prompt, provider, model and effort, and `pr` has the PR
-head's. It posts the figures side by side in a new comment on the PR, then
-removes the label. Add the label again to run another bench. A bench that runs
+branch's `issues` prompt, provider, model, effort and guidance, and `pr` has the
+PR head's. Guidance is every `AGENTS.md`, the skills under `.agents/skills/` and
+`.claude/skills/`, and `skills-lock.json`. The kind posts the figures side by
+side in a new comment on the PR, then removes the label. Add the label again to run another bench. A bench that runs
 longer than the unit's run budget (45 minutes by default) is aborted and the label
 stays, so raise it with `PHOEBE_BENCH_RUN_TIMEOUT_MS` or `workKinds.bench.runTimeoutMs`.
 The kind needs a
 suite, so run `phoebe bench select > bench/suite.json` first. A PR that
-changes neither the `issues` prompt nor those settings gets a comment saying
-there is nothing to measure.
+matches the default branch on the prompt, those settings and guidance gets a
+comment saying there is nothing to measure.
+
+The kind copies each side's guidance into its trials, in one commit on top of
+`baseSha` that no figure or patch counts. Two things follow for your suite:
+
+- Each baseline runs with the default branch's guidance over the merged PR's
+  head. If your checks read those files, a fixture that passes under
+  `phoebe bench run` can be unstable here.
+- A fixture whose merged PR changed guidance is not replayed. The comment lists
+  each one. If too few are left, pin more fixtures.
 
 The comment is information for the reviewer. Bench sets no check status and
 fails nothing, because ten fixtures run once each can differ by a fixture or
-two by chance. Bench does not measure changes to `AGENTS.md` or skills yet,
-because trials read both from each fixture's tree at `baseSha`. The comment
-says so when a PR touches them.
+two by chance. The comment names the guidance files that differ between the two
+sides. If it says the PR is behind the default branch, merge the default branch
+into the PR and bench again to measure the PR's own change alone.
 
 ### By hand: a two-contender bench config
 
-Without the kind, you can make the same comparison with `phoebe bench run`.
+Without the kind, you can compare prompts and settings with `phoebe bench run`.
+A bench config cannot name guidance, so measuring a change to `AGENTS.md` or a
+skill needs the kind.
 From the deployment directory, copy PR #123's prompt out of a checkout of the
 repository (`~/src/widget` here):
 

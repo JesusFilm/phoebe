@@ -357,6 +357,11 @@ The upstream repository a vendored skill comes from, as a lock entry's `source` 
 one another.
 _Avoid_: pack, registry, Source (that is a dependency detector's input or a setting's origin)
 
+**Guidance**:
+The `AGENTS.md` files and skills an agent reads from the repository it works in, vendored
+skills included.
+_Avoid_: conventions (that is an observer category, and narrower), instructions, rules
+
 ### Running
 
 **Origin hub**:
@@ -515,8 +520,8 @@ A named set of fixtures, replayed together.
 _Avoid_: dataset, corpus, benchmark set
 
 **Contender**:
-One named combination of provider, model, effort and prompt file that a benchmark compares
-against the others on the same suite.
+One named combination of provider, model, effort, prompt file and guidance that a benchmark
+compares against the others on the same suite.
 _Avoid_: variant, arm (that is a deployment's shape), config, candidate (that is a
 dependency detector's)
 
