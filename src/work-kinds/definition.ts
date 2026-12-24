@@ -514,9 +514,9 @@ export type WorkKindDefinition<G = unknown, U extends WorkUnitShape = WorkUnitSh
    */
   pausable?: boolean;
   /**
-   * Hears the answer to a question one of this kind's own tools paused on, in
-   * the engine and before any agent resumes. An answer to `ask_human` never
-   * comes here. Omitted ⇒ every answer goes to the agent.
+   * Called with the answer to a question one of this kind's own tools paused
+   * on, in the engine and before any agent resumes. An answer to `ask_human`
+   * never comes here. Omitted ⇒ every answer goes to the agent.
    *
    * A throw records the unit as failed and keeps the answer, and the next pass
    * calls again. After `maxUnproductiveRuns` throws in a row the issue or PR
@@ -527,7 +527,7 @@ export type WorkKindDefinition<G = unknown, U extends WorkUnitShape = WorkUnitSh
     unit: U,
     answered: WorkKindAnswer,
     ctx: WorkKindAnswerCtx,
-  ): Promise<WorkKindAnswerVerdict> | WorkKindAnswerVerdict;
+  ): Promise<WorkKindAnswerResult> | WorkKindAnswerResult;
   report: WorkKindReport<G, U>;
   fetch(ctx: WorkKindCtx): Promise<G>;
   select(gathered: G, ctx: WorkKindCtx): WorkKindSelection<U>;
@@ -545,7 +545,10 @@ export type WorkKindAnswer = {
    * `Choice <n>: <choice>` and a blank line ahead of the reply's own text.
    */
   answer: PausedAnswer;
-  /** The choice the answer picked, or `null` when it is an answer of its own. */
+  /**
+   * The choice the person picked, when the reply was its number or its text
+   * and nothing else. `null` for any other reply, which `answer` has in full.
+   */
   choice: string | null;
 };
 
@@ -557,9 +560,7 @@ export type WorkKindAnswerCtx = WorkKindCtx & { signal: AbortSignal };
  * agent run, with `summary` as its record's detail. `resume` hands the answer
  * to the saved session, as an `ask_human` answer is.
  */
-export type WorkKindAnswerVerdict =
-  | { outcome: "settled"; summary?: string }
-  | { outcome: "resume" };
+export type WorkKindAnswerResult = { outcome: "settled"; summary?: string } | { outcome: "resume" };
 
 /**
  * What a `run` that completed may hand back (#934). Resolving with nothing is
@@ -591,7 +592,7 @@ export interface AnyWorkKindDefinition extends Omit<
     unit: unknown,
     answered: WorkKindAnswer,
     ctx: WorkKindAnswerCtx,
-  ): Promise<WorkKindAnswerVerdict> | WorkKindAnswerVerdict;
+  ): Promise<WorkKindAnswerResult> | WorkKindAnswerResult;
 }
 
 /**

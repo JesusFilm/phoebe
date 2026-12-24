@@ -263,11 +263,11 @@ it.
 
 ## Questions for a person (paused units)
 
-| Field                 | Default | Meaning                                                                                                                                              |
-| --------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `maxQuestionsPerUnit` | `3`     | How many questions one unit may ask through `ask_human`. The next call posts the question on the issue or PR and parks the unit as `phoebe:blocked`. |
-| `maxPauseAge`         | `"7d"`  | How long a question waits for its answer, as `"7d"`, `"36h"`, `"90m"` or `"30s"`. Past it the unit is parked as `phoebe:blocked`.                    |
-| `pauseAnswerAuthors`  | `[]`    | GitHub handles whose reply answers a question, on top of the repository's owners, members and collaborators.                                         |
+| Field                 | Default | Meaning                                                                                                                                                                    |
+| --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxQuestionsPerUnit` | `3`     | How many questions one unit may ask, through `ask_human` or a kind's own tool. The next call posts the question on the issue or PR and parks the unit as `phoebe:blocked`. |
+| `maxPauseAge`         | `"7d"`  | How long a question waits for its answer, as `"7d"`, `"36h"`, `"90m"` or `"30s"`. Past it the unit is parked as `phoebe:blocked`.                                          |
+| `pauseAnswerAuthors`  | `[]`    | GitHub handles whose reply answers a question, on top of the repository's owners, members and collaborators.                                                               |
 
 An agent run of a pausable kind gets the `ask_human` tool on its MCP server
 when its provider can resume a session (`claude` and `codex`; not `cursor`).

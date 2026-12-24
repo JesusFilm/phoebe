@@ -7255,6 +7255,34 @@ describe("a pausable unit's question for a person (#1139)", () => {
       await loop;
     });
 
+    test("a handler that outlives the run budget is stopped and counts toward maxUnproductiveRuns", async () => {
+      const armed: Array<() => void> = [];
+      let signal: AbortSignal | null = null;
+      const h = harness({
+        offered: false,
+        turns: [],
+        env: { PHOEBE_MAX_UNPRODUCTIVE_RUNS: "1" },
+        deadlineTimers: { setTimer: (fire) => armed.push(fire), clearTimer: () => {} },
+        definition: {
+          onAnswer: (_unit, _answered, ctx) => {
+            signal = ctx.signal;
+            return new Promise(() => {});
+          },
+        },
+      });
+      pausedOn(h.stateDir, { kindPause: { tool: "propose_plan", data: PLAN } });
+      const loop = h.engine.loop();
+      await waitUntil(() => armed.length === 1, "the handler's deadline to be armed");
+      armed[0]!();
+      await waitUntil(() => h.records.length === 1, "the failure to be recorded");
+      expect(signal!.aborted).toBe(true);
+      expect(h.records[0]!.outcome).toBe("failed");
+      expect(h.writes).toContain(`add-label issue #${TICKET} phoebe:blocked`);
+      expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
+      h.engine.drain.request();
+      await loop;
+    });
+
     test("without a handler, the answer goes to the agent", async () => {
       const h = harness({ offered: false, turns: [{}], definition: proposing() });
       pausedOn(h.stateDir, { kindPause: { tool: "propose_plan" } });
@@ -7778,7 +7806,7 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
       expect(choices).toEqual(["gRPC"]);
       expect(h.records[0]).toMatchObject({ outcome: "completed", detail: "filed" });
       expect(h.spawns).toEqual([]);
-      expect(h.writes).toEqual([`remove-label issue #${TICKET} phoebe:paused`]);
+      expect(new Set(h.writes)).toEqual(new Set([`remove-label issue #${TICKET} phoebe:paused`]));
       expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
       expect(droppedCheckpoint(h.gitCalls)).toBe(true);
       h.engine.drain.request();
@@ -7847,7 +7875,7 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
         expect(h.records.at(-1)!.outcome).toBe("failed");
         expect(readPausedState(h.stateDir, "work", UNIT)).toMatchObject({
           answer: { by: "ada" },
-          kindPause: { data: { revision: 2 }, failures },
+          kindPause: { data: { revision: 2 }, failures: { count: failures } },
         });
         expect(droppedCheckpoint(h.gitCalls)).toBe(false);
         expect(h.writes).toHaveLength(1);
@@ -7862,43 +7890,72 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
       expect(h.writes[1]).toBe(`add-label issue #${TICKET} phoebe:blocked`);
       expect(h.writes[2]).toContain("failed 3 times in a row");
       expect(h.writes[2]).toContain("GitHub said 502 (try 3) [redacted]");
-      expect(h.writes).toHaveLength(3);
+      expect(h.writes.slice(3)).toEqual([`remove-label issue #${TICKET} phoebe:paused`]);
       expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
       expect(droppedCheckpoint(h.gitCalls)).toBe(true);
       h.engine.drain.request();
       await loop;
     });
 
-    test("a park GitHub refuses keeps the answer for the next pass", async () => {
-      let labelled = 0;
+    test("a settle takes off a phoebe:paused label the answer could not", async () => {
+      const removed: string[] = [];
+      const h = harness({
+        definition: { onAnswer: () => ({ outcome: "settled" }) },
+        github: {
+          removeUnitLabel: (_target, label) => {
+            removed.push(label);
+            if (removed.length === 1) throw new Error("HTTP 502");
+          },
+        },
+      });
+      pausedOn(h.stateDir, KIND_PAUSE);
+      h.thread.comments.push(reply({ id: 1, body: "1" }));
+      const loop = h.engine.loop();
+      await waitUntil(() => h.records.length === 1, "the settled unit to be recorded");
+      expect(removed).toEqual(["phoebe:paused", "phoebe:paused"]);
+      h.engine.drain.request();
+      await loop;
+    });
+
+    test("a park GitHub refuses is tried again next pass, without calling the handler again", async () => {
+      let calls = 0;
+      let refusing = true;
+      const parked: string[] = [];
       const h = harness({
         definition: {
           onAnswer: () => {
+            calls += 1;
             throw new Error("still down");
           },
         },
         github: {
-          addUnitLabel: () => {
-            labelled += 1;
-            if (labelled === 1) throw new Error("HTTP 502");
+          postUnitComment: (_target, body) => {
+            if (refusing) throw new Error("HTTP 502");
+            parked.push(body);
           },
         },
       });
       pausedOn(h.stateDir, {
-        kindPause: { ...KIND_PAUSE.kindPause, failures: 2 },
+        kindPause: { ...KIND_PAUSE.kindPause, failures: { count: 2, error: "down" } },
         answer: { text: "REST.", answeredAt: "2026-08-18T12:00:00.000Z", by: "octo" },
       });
       const loop = h.engine.loop();
       await waitUntil(() => h.records.length === 1, "the park that failed");
       await settle();
       expect(readPausedState(h.stateDir, "work", UNIT)).toMatchObject({
-        kindPause: { failures: 3 },
+        kindPause: { failures: { count: 3, error: "still down" } },
       });
+      refusing = false;
       h.engine.drain.tick();
-      await waitUntil(() => h.records.length === 2, "the park that worked");
-      expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
-      expect(h.writes).toHaveLength(1);
-      expect(h.writes[0]).toContain("failed 4 times in a row");
+      await waitUntil(
+        () => readPausedState(h.stateDir, "work", UNIT) === null,
+        "the park that worked",
+      );
+      expect(calls).toBe(1);
+      expect(h.records).toHaveLength(1);
+      expect(parked).toHaveLength(1);
+      expect(parked[0]).toContain("failed 3 times in a row");
+      expect(parked[0]).toContain("still down");
       h.engine.drain.request();
       await loop;
     });

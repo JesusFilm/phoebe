@@ -1479,8 +1479,8 @@ pushes, comments, watermarks; the engine's interest is limited to success
 `run` may resolve with `{ summary: "one line" }`, and that line becomes the
 `detail` of the unit's record in the pipeline's unit history, where a failed
 unit's error text goes. `phoebe history` and the console show it.
-**OnAnswer** is optional. It hears the answer to a question one of the kind's
-own tools paused on, before any agent resumes
+**OnAnswer** is optional. The engine calls it with the answer to a question one of
+the kind's own tools paused on, before any agent resumes
 ([Pausing on the kind's own question](#pausing-on-the-kinds-own-question)).
 
 ### The unit and its `ref`
@@ -2017,8 +2017,8 @@ offered: the kind is pausable, the provider can resume a session, and the engine
 running `--run-once`. In any other run the call fails, and the agent reads which of
 those was missing.
 
-By default the answer goes to the agent, on its saved session. A kind that declares
-`onAnswer` hears it first:
+By default the answer goes to the agent, on its saved session. If the kind
+declares `onAnswer`, the engine calls that first:
 
 ```ts
 async onAnswer(unit, { data, choice }, ctx) {
@@ -2041,8 +2041,10 @@ The second argument has four fields:
 - `answer` has the `text`, who gave it in `by`, and `answeredAt`. When the person picked
   a choice by its number, `text` opens with `Choice <n>: <choice>` and a blank line, and
   the reply as they wrote it follows.
-- `choice` is the choice they picked, by its number or its exact text, or `null` when
-  the answer is one of their own.
+- `choice` is the choice they picked, when the reply was its number or its text and
+  nothing else. For any other reply it is `null`, including one that goes on after the
+  number ("1, but rename the second ticket"). Resume the agent for those, or read
+  `answer.text`.
 
 `ctx` is the one `fetch` gets, with a `signal` that fires when the unit's `runTimeoutMs`
 runs out.
@@ -2058,8 +2060,11 @@ If the handler throws, runs out of time or returns anything else, the unit is re
 as failed and the answer stays where it is. The next pass calls the handler again with
 the same answer. After `maxUnproductiveRuns` failures in a row the engine labels the
 issue or PR `phoebe:blocked`, comments the last error there and drops the paused work.
-So a handler can run more than once for one answer, and it also runs again if the engine
-stopped partway through it. Have it check what it already did, as the example does.
+
+So a handler can run more than once for one answer. It also runs again if the engine
+stopped partway through it, or if it returned `resume` and the resumed run could not get
+its worktree. Have it check what it already did. The example skips the tickets that are
+already sub-issues.
 
 An answer to an `ask_human` question always goes to the agent, never to `onAnswer`.
 

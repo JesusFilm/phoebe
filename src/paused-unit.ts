@@ -58,8 +58,8 @@ export type KindPause = {
   tool: string;
   /** What the tool kept for the kind's `onAnswer`. */
   data?: unknown;
-  /** How many times in a row the kind's `onAnswer` has thrown on this answer. */
-  failures?: number;
+  /** How many times in a row the kind's `onAnswer` failed on this answer, and the last error. */
+  failures?: { count: number; error: string };
 };
 
 /** A person's answer to a {@link PausedQuestion}. */
@@ -274,14 +274,21 @@ export function pausedAnswerText(question: PausedQuestion, reply: string): strin
   return choice !== undefined ? `Choice ${number}: ${choice}\n\n${text}` : text;
 }
 
-/** The choice a recorded answer picked, by its number or its exact text, or `null` when it picked none. */
+/**
+ * The choice a recorded answer picked, or `null` when it is an answer of its
+ * own. A pick is a choice's number or its text and nothing else: a reply that
+ * goes on ("1, but rename it") may not mean the choice as it was offered.
+ */
 export function chosenChoice(question: PausedQuestion, answer: PausedAnswer): string | null {
   const text = answer.text.trim();
-  const picked = question.choices.find(
-    (choice, i) =>
-      text.startsWith(`Choice ${i + 1}: ${choice}\n\n`) ||
-      text.toLowerCase() === choice.toLowerCase(),
-  );
+  const picked = question.choices.find((choice, i) => {
+    const spelledOut = `Choice ${i + 1}: ${choice}\n\n`;
+    const reply = text.startsWith(spelledOut) ? text.slice(spelledOut.length) : null;
+    return (
+      (reply !== null && /^#?\d+[.):,]?$/.test(reply)) ||
+      text.toLowerCase() === choice.toLowerCase()
+    );
+  });
   return picked ?? null;
 }
 
@@ -323,11 +330,18 @@ export function unconsumePausedState(stateDir: string, state: PausedUnitState): 
   if (consumedAt !== undefined) writePausedState(stateDir, waiting);
 }
 
-/** A kind's paused state with its `onAnswer` failed `failures` times in a row. */
-export function withAnswerFailures(state: PausedUnitState, failures: number): PausedUnitState {
-  return state.kindPause === undefined
-    ? state
-    : { ...state, kindPause: { ...state.kindPause, failures } };
+/** A kind's paused state with one more failure of its `onAnswer` counted. */
+export function withAnswerFailure(state: PausedUnitState, error: string): PausedUnitState {
+  if (state.kindPause === undefined) return state;
+  const failures = { count: (state.kindPause.failures?.count ?? 0) + 1, error };
+  return { ...state, kindPause: { ...state.kindPause, failures } };
+}
+
+/** A kind's paused state as it was before its `onAnswer` failed. */
+export function withoutAnswerFailures(state: PausedUnitState): PausedUnitState {
+  if (state.kindPause === undefined) return state;
+  const { failures: _failures, ...kindPause } = state.kindPause;
+  return { ...state, kindPause };
 }
 
 /** Whether an unanswered question has waited longer than `maxAgeMs`. */

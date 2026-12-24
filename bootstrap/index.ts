@@ -19,7 +19,7 @@ export type {
   CycleServices,
   WorkKindAnswer,
   WorkKindAnswerCtx,
-  WorkKindAnswerVerdict,
+  WorkKindAnswerResult,
   WorkKindClock,
   WorkKindCtx,
   WorkKindDefinition,

@@ -46,7 +46,8 @@ import {
   submoduleWork,
   submoduleWorkMessage,
   unconsumePausedState,
-  withAnswerFailures,
+  withAnswerFailure,
+  withoutAnswerFailures,
   worktreeDiffSummary,
   writePausedState,
   type AskedQuestion,
@@ -242,7 +243,7 @@ import type {
   WorkKindCtx,
   WorkKindRunCtx,
   WorkKindRunResult,
-  WorkKindAnswerVerdict,
+  WorkKindAnswerResult,
   WorkspaceHandle,
   WorkUnitGitHubTarget,
   WorkUnitShape,
@@ -2659,10 +2660,10 @@ export function createEngine(options: EngineOptions): Engine {
     picked: PickedWorkUnit,
     ctx: WorkKindCtx,
     state: PausedUnitState,
-  ): Promise<WorkKindAnswerVerdict> {
+  ): Promise<WorkKindAnswerResult> {
     const { payload, answer, kindPause, question } = structuredClone(state);
     const { tool, data } = kindPause!;
-    const verdict: unknown = await runWithDeadline({
+    const result: unknown = await runWithDeadline({
       ms: runTimeoutMsFor(picked.kind),
       ...(options.deadlineTimers !== undefined ? { timers: options.deadlineTimers } : {}),
       work: async (signal) =>
@@ -2672,13 +2673,13 @@ export function createEngine(options: EngineOptions): Engine {
           { ...ctx, log: unitLog(picked), signal },
         ),
     });
-    const outcome = (verdict as Partial<WorkKindAnswerVerdict> | null | undefined)?.outcome;
+    const outcome = (result as Partial<WorkKindAnswerResult> | null | undefined)?.outcome;
     if (outcome !== "settled" && outcome !== "resume") {
       throw new Error(
         `${picked.kind}: \`onAnswer\` must return { outcome: "settled" } or { outcome: "resume" }`,
       );
     }
-    return verdict as WorkKindAnswerVerdict;
+    return result as WorkKindAnswerResult;
   }
 
   async function workAnsweredUnit(
@@ -2698,13 +2699,13 @@ export function createEngine(options: EngineOptions): Engine {
       countTowardFailureHold(picked, outcome);
       slotClient?.release();
     };
-    let verdict: WorkKindAnswerVerdict;
+    let result: WorkKindAnswerResult;
     let consumed: PausedUnitState;
     try {
-      verdict = await askKindAboutAnswer(picked, ctx, state);
+      result = await askKindAboutAnswer(picked, ctx, state);
       consumed = consumePausedState(
         config.paths.stateDir,
-        withAnswerFailures(state, 0),
+        withoutAnswerFailures(state),
         clock.now(),
       );
     } catch (error) {
@@ -2713,9 +2714,10 @@ export function createEngine(options: EngineOptions): Engine {
       settle("failed", detail);
       return "released";
     }
-    if (verdict.outcome === "resume") return workUnit(picked, ctx, startedAt, consumed);
+    if (result.outcome === "resume") return workUnit(picked, ctx, startedAt, consumed);
     dropPausedUnit(ref, state.checkpoint);
-    settle("completed", completedDetail(verdict));
+    if (state.target !== null) unlabelPaused(state.target);
+    settle("completed", completedDetail(result));
     log.say(
       `Settled ${describeUnit(picked)} on the answer to question ${state.question.id} without ` +
         `resuming its agent.`,
@@ -2724,21 +2726,30 @@ export function createEngine(options: EngineOptions): Engine {
   }
 
   function countAnswerFailure(picked: PickedWorkUnit, state: PausedUnitState, error: string): void {
-    const failures = (state.kindPause?.failures ?? 0) + 1;
-    const k = maxUnproductiveRuns();
+    const failed = withAnswerFailure(state, error);
+    const { count } = failed.kindPause!.failures!;
     log.fail(
       `${describeUnit(picked)} failed on the answer to question ${state.question.id} ` +
-        `(${failures} of ${k} in a row) — ${error}`,
+        `(${count} of ${maxUnproductiveRuns()} in a row) — ${error}`,
     );
     try {
-      writePausedState(config.paths.stateDir, withAnswerFailures(state, failures));
+      writePausedState(config.paths.stateDir, failed);
     } catch (writeError) {
       log.warn(
         `Could not count that failure on ${describeUnit(picked)}'s paused state — ` +
           `${errorText(writeError)}`,
       );
     }
-    if (failures < k) return;
+    if (answerGivenUp(failed)) parkFailedAnswer(failed);
+  }
+
+  function answerGivenUp(state: PausedUnitState): boolean {
+    return (state.kindPause?.failures?.count ?? 0) >= maxUnproductiveRuns();
+  }
+
+  function parkFailedAnswer(state: PausedUnitState): void {
+    const label = `${state.unit.kind} ${state.unit.id}`;
+    const { count, error } = state.kindPause!.failures!;
     const target = state.target;
     if (target !== null) {
       try {
@@ -2748,22 +2759,23 @@ export function createEngine(options: EngineOptions): Engine {
           answerFailedComment({
             question: state.question,
             answer: state.answer!,
-            failures,
+            failures: count,
             error: redactSecretText(error),
             marker: BLOCKED_MARKER,
           }),
         );
       } catch (parkError) {
         log.fail(
-          `Could not park ${describeUnit(picked)} after its answer kept failing — ` +
+          `Could not park ${label} after its answer kept failing — ` +
             `${errorText(parkError)}; trying again next pass.`,
         );
         return;
       }
     }
     dropPausedUnit(state.unit, state.checkpoint);
+    if (target !== null) unlabelPaused(target);
     log.say(
-      `Dropped the paused work on ${describeUnit(picked)}` +
+      `Dropped the paused work on ${label}` +
         (target !== null
           ? ` and labelled ${describeUnitTarget(target)} ${PHOEBE_BLOCKED_LABEL}.`
           : "."),
@@ -3324,6 +3336,10 @@ export function createEngine(options: EngineOptions): Engine {
       if (polled === null) continue;
       if (pauseExpired(polled, clock.now(), maxPauseAgeMs)) {
         expirePausedUnit(polled);
+        continue;
+      }
+      if (answerGivenUp(polled) && !refsInFlight(polled.unit.kind).has(polled.unit.id)) {
+        parkFailedAnswer(polled);
         continue;
       }
       live.push(polled);

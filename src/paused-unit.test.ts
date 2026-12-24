@@ -10,6 +10,7 @@ import {
   baseDriftNote,
   checkpointRefFor,
   checkpointWorktree,
+  chosenChoice,
   consumePausedState,
   continuationPrompt,
   deleteCheckpointRef,
@@ -17,6 +18,7 @@ import {
   isGitWorktree,
   listPausedStates,
   pausedStatePath,
+  pausedAnswerText,
   pauseExpired,
   readPausedState,
   recordPausedAnswer,
@@ -27,6 +29,7 @@ import {
   unconsumePausedState,
   worktreeDiffSummary,
   writePausedState,
+  type PausedQuestion,
   type PausedUnitState,
 } from "./paused-unit.ts";
 
@@ -368,6 +371,21 @@ describe("the prompts a resumed unit gets", () => {
     expect(prompt).toContain("You asked: Which API?");
     expect(prompt).toContain("The answer from octo:\n\nUse REST.");
     expect(prompt.endsWith("Note: drift.")).toBe(true);
+  });
+
+  test("a choice is picked by its number or its text alone, not by a reply that goes on", () => {
+    const offered: PausedQuestion = { ...question, choices: ["File them", "Change the plan"] };
+    const chosen = (reply: string) =>
+      chosenChoice(offered, { ...answer, text: pausedAnswerText(offered, reply) });
+    expect(["1", " #2 ", "1.", "change the plan"].map(chosen)).toEqual([
+      "File them",
+      "Change the plan",
+      "File them",
+      "Change the plan",
+    ]);
+    expect(
+      ["1 ticket is wrong, don't file yet", "2, but rename it", "3", "Neither."].map(chosen),
+    ).toEqual([null, null, null, null]);
   });
 
   test("the continuation prompt starts from the original and adds the answer and the worktree", () => {

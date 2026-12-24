@@ -262,13 +262,13 @@ _Avoid_: quarantined (that is a unit that kept timing out), waiting on a blocker
 
 **Paused unit**:
 A work unit suspended mid-run on a question for a person, asked by its agent through
-`ask_human` or by a tool of its kind, holding a checkpoint of its work and a saved provider session but no slot and no claim. Its
-issue or PR wears `phoebe:paused` and carries the question as a comment. It resumes that
+`ask_human` or by a tool of its kind, holding a checkpoint of its work and a saved provider
+session but no slot and no claim. Its issue or PR wears `phoebe:paused` and carries the question as a comment. It resumes that
 session once an owner, member or collaborator replies, or someone answers it with
 `phoebe answer` or the deployment API, whichever comes first. When a tool of its kind asked,
 the kind may act on the answer and settle the unit with no resume. It is dropped when its issue
 or PR is closed, the label is removed or it is cancelled, and becomes a blocked ticket when it
-asks too often or waits too long.
+asks too often or waits too long, or when its kind keeps failing to act on the answer.
 _Avoid_: blocked (that is a ticket a person must unblock by hand), waiting, suspended, parked
 
 **Quarantined commit**:
