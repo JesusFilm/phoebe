@@ -3,7 +3,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { providerKeySource } from "./agent-env.ts";
 import type { PhoebeConfig, ProviderName } from "./config-schema.ts";
-import { selectProviderForKind } from "./provider-selection.ts";
+import {
+  selectProviderForKind,
+  stepUpsOf,
+  type KindDefinitionDefaults,
+} from "./provider-selection.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 
 /**
@@ -67,6 +71,8 @@ export type ProviderKeyKind = {
   /** How the kind is named in findings; the kind's own name when absent. */
   label?: string;
   config: ProviderKeyConfig;
+  /** The kind's definition, for the step-ups an inline one declares. */
+  definitionDefaults?: KindDefinitionDefaults;
 };
 
 /**
@@ -97,7 +103,8 @@ export type ProviderKeyUse = {
  * Every provider these kinds run on, grouped, in first-use order. The provider
  * is resolved the way the engine resolves it for a unit
  * (`selectProviderForKind`), so a kind block's `provider` and a `PHOEBE_AGENT`
- * flip in `env` both count. Throws what that resolution throws on a provider
+ * flip in `env` both count. So does every provider the kind's step-ups name,
+ * whether or not `maxUnproductiveRuns` lets a run reach it. Throws what that resolution throws on a provider
  * name outside the closed set.
  *
  * Never reads a value further than asking whether it is blank.
@@ -108,25 +115,38 @@ export function providerKeyUses(opts: {
   loginFile: LoginFileProbe;
 }): ProviderKeyUse[] {
   const uses = new Map<string, ProviderKeyUse>();
-  for (const { kind, label, config } of opts.kinds) {
-    const { provider } = selectProviderForKind({ kind, env: opts.env, config });
-    const key = config.providerEnv[provider];
-    const id = `${provider}\0${key}`;
-    const existing = uses.get(id);
-    if (existing !== undefined) {
-      existing.kinds.push(label ?? kind);
-      continue;
+  for (const { label, ...scheduled } of opts.kinds) {
+    const { kind, config } = scheduled;
+    for (const provider of providersOf(scheduled, opts.env)) {
+      const key = config.providerEnv[provider];
+      const id = `${provider}\0${key}`;
+      const existing = uses.get(id);
+      if (existing !== undefined) {
+        existing.kinds.push(label ?? kind);
+        continue;
+      }
+      const source = providerKeySource(key, opts.env);
+      uses.set(id, {
+        provider,
+        key,
+        kinds: [label ?? kind],
+        state: keyState(provider, opts.env[source], opts.loginFile),
+        ...(source === key ? {} : { legacyKey: source }),
+      });
     }
-    const source = providerKeySource(key, opts.env);
-    uses.set(id, {
-      provider,
-      key,
-      kinds: [label ?? kind],
-      state: keyState(provider, opts.env[source], opts.loginFile),
-      ...(source === key ? {} : { legacyKey: source }),
-    });
   }
   return [...uses.values()];
+}
+
+function providersOf(
+  scheduled: Omit<ProviderKeyKind, "label">,
+  env: Readonly<Record<string, string | undefined>>,
+): ReadonlySet<ProviderName> {
+  const providers = new Set<ProviderName>();
+  for (let badRuns = 0; badRuns <= stepUpsOf(scheduled).length; badRuns++) {
+    providers.add(selectProviderForKind({ ...scheduled, env, badRuns }).provider);
+  }
+  return providers;
 }
 
 function keyState(
@@ -187,7 +207,7 @@ export function assertProviderKeysPresent(opts: {
   throw new Error(
     `Tenant ${opts.repoSlug} pipeline ${opts.pipeline} has no provider key:\n` +
       `${missing.map((use) => `  ${describeMissingKey(use, "this tenant's env")}`).join("\n")}\n` +
-      `Every agent run would fail on "Not logged in". Set the key in this tenant's .env, ` +
+      `An agent run without its key fails on "Not logged in". Set the key in this tenant's .env, ` +
       `or point providerEnv at the var that holds the credential.`,
   );
 }

@@ -30,6 +30,8 @@ import {
   providerKeyCheck,
   credentialIsolationCheck,
   scanProviderKeys,
+  scanStepUps,
+  stepUpsCheck,
   tenantKnobEnv,
 } from "./doctor.ts";
 import { createDeadline, DEADLINE_DETAIL } from "./doctor-deadline.ts";
@@ -1086,12 +1088,98 @@ ${extra}};
     ]);
   });
 
+  test("a step-up's provider is reported against its kind (#1170)", async () => {
+    const scan = await scanProviderKeys({
+      configPath: write(
+        `  pipelines: { work: { kinds: { issues: { stepUps: [{ provider: "codex" }] } } } },\n`,
+      ),
+      env: { ANTHROPIC_API_KEY: "sk-test" },
+      loginFile: () => false,
+    });
+    expect(scan).toContainEqual({
+      provider: "codex",
+      key: "CODEX_API_KEY",
+      kinds: ["work/issues"],
+      state: "missing",
+    });
+  });
+
   test("a config that will not resolve answers with its error", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoebe-doctor-provider-key-"));
     const path = join(dir, "phoebe.config.ts");
     writeFileSync(path, `export default { repoSlug: "acme/widget" };\n`);
     const scan = await scanProviderKeys({ configPath: path, env: {}, loginFile: () => false });
     expect((scan as { error: string }).error).toMatch(/missing required field\(s\)/);
+  });
+});
+
+describe("the step-ups check (#1170)", () => {
+  const check = async (stepUps: string, env: Record<string, string> = {}, extra = "") => {
+    const dir = mkdtempSync(join(tmpdir(), "phoebe-doctor-step-ups-"));
+    const configPath = join(dir, "phoebe.config.ts");
+    writeFileSync(
+      configPath,
+      `export default {
+  repoSlug: "acme/widget",
+  repoUrl: "https://github.com/acme/widget.git",
+  installCommand: "npm ci",
+  checkCommand: "npm run check",
+  testCommand: "npm test",
+  ${extra}
+  pipelines: { work: { kinds: { issues: { ${stepUps} } } } },
+};
+`,
+    );
+    return stepUpsCheck(await scanStepUps({ configPath, env }));
+  };
+  const THREE = `stepUps: [{ model: "a" }, { model: "b" }, { model: "c", effort: "high" }]`;
+
+  test("is absent when no kind steps up, and ok when every entry can run", async () => {
+    expect(await check("")).toBeNull();
+    expect(await check(`stepUps: [{ model: "a" }, { model: "b" }]`)).toEqual({
+      id: "step-ups",
+      state: "ok",
+      detail: "work/issues: 2 step-up(s)",
+    });
+  });
+
+  test("warns about each entry maxUnproductiveRuns keeps from running", async () => {
+    const third = await check(THREE);
+    expect(third).toMatchObject({ id: "step-ups", state: "warn" });
+    expect(third?.detail).toContain(
+      "work/issues: `stepUps[2]` can never run, since maxUnproductiveRuns is 3",
+    );
+    expect((await check(THREE, { PHOEBE_MAX_UNPRODUCTIVE_RUNS: "2" }))?.detail).toContain(
+      "`stepUps[1]`, `stepUps[2]` can never run, since maxUnproductiveRuns is 2",
+    );
+    expect((await check(THREE, {}, "maxUnproductiveRuns: 4,"))?.state).toBe("ok");
+  });
+
+  test("warns about the step-up fields a per-kind env name silences", async () => {
+    const silenced = await check(`stepUps: [{ model: "a" }, { effort: "high" }]`, {
+      PHOEBE_ISSUES_MODEL: "pinned",
+      PHOEBE_ISSUES_PROVIDER: "claude",
+    });
+    expect(silenced?.state).toBe("warn");
+    expect(silenced?.detail).toContain(
+      "work/issues: PHOEBE_ISSUES_MODEL silences `stepUps[0].model`",
+    );
+    expect(silenced?.detail).not.toContain("PHOEBE_ISSUES_PROVIDER");
+  });
+
+  test("a pinned provider silences every field of an entry for another provider", async () => {
+    const silenced = await check(
+      `stepUps: [{ provider: "codex", model: "gpt-big" }, { model: "a" }]`,
+      { PHOEBE_ISSUES_PROVIDER: "claude" },
+    );
+    expect(silenced?.detail).toBe(
+      "work/issues: PHOEBE_ISSUES_PROVIDER silences `stepUps[0].provider`, `stepUps[0].model`.",
+    );
+  });
+
+  test("a scan that could not read the config leaves the finding to provider-key", () => {
+    expect(stepUpsCheck({ error: "boom" })).toBeNull();
+    expect(stepUpsCheck(null)).toBeNull();
   });
 });
 

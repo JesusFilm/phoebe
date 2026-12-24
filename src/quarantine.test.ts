@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import { asSha } from "./branded.ts";
 import {
+  badRunsInARow,
   buildQuarantineComment,
   buildUnitTimeoutComment,
   buildUnitTimeoutMarker,
@@ -14,7 +15,6 @@ import {
   latestTimeoutMarker,
   loginMismatchWarning,
   newestForeignCommentAt,
-  nextTimeoutCount,
   parseQuarantineBaseline,
   parseUnitTimeoutMarker,
   PHOEBE_QUARANTINE_LABEL,
@@ -81,6 +81,31 @@ describe("markers", () => {
     expect(failed).toContain("Phoebe's run on this PR failed, 1 of 3");
   });
 
+  test("the counter comment names what the next run changes, and only that (#1170)", () => {
+    const comment = (
+      ran: { provider: "claude" | "codex"; model: string; effort: string | undefined },
+      next: { provider: "claude" | "codex"; model: string; effort: string | undefined },
+    ) => buildUnitTimeoutComment({ count: 1, k: 3, cause: "failed", settings: { ran, next } });
+    const plain = buildUnitTimeoutComment({ count: 1, k: 3, cause: "failed" });
+    const sonnet = { provider: "claude", model: "claude-sonnet-5-6", effort: undefined } as const;
+    const opus = { ...sonnet, model: "claude-opus-5-6" };
+
+    expect(comment(sonnet, sonnet)).toBe(plain);
+    expect(comment(sonnet, opus)).toBe(
+      "Phoebe's run on this PR failed, 1 of 3 in a row before quarantine. " +
+        "The next run uses claude-opus-5-6.\n\n<!-- phoebe-unit-timeout: n=1 -->",
+    );
+    expect(comment(opus, { ...opus, effort: "high" })).toContain(
+      "The next run uses claude-opus-5-6 at high effort.",
+    );
+    expect(comment({ ...opus, effort: "high" }, sonnet)).toContain(
+      "The next run uses claude-sonnet-5-6 at its default effort.",
+    );
+    expect(comment(sonnet, { provider: "codex", model: "gpt-big", effort: undefined })).toContain(
+      "The next run uses gpt-big on codex.",
+    );
+  });
+
   test("timeout escalation comment embeds the baseline marker and names the label", () => {
     const comment = buildQuarantineComment({ kind: "conflicts", id: 42, k: 3, baseline: "abc123" });
     expect(comment).toContain(PHOEBE_QUARANTINE_LABEL);
@@ -119,15 +144,6 @@ describe("markers", () => {
 });
 
 describe("count + quarantine decisions", () => {
-  test("first timeout with no prior marker records 1", () => {
-    expect(nextTimeoutCount(null, false)).toBe(1);
-  });
-  test("carries the prior count when there is no newer activity", () => {
-    expect(nextTimeoutCount(2, false)).toBe(3);
-  });
-  test("resets to 0 (then +1) when newer activity is present", () => {
-    expect(nextTimeoutCount(2, true)).toBe(1);
-  });
   test("quarantines at the threshold", () => {
     expect(shouldQuarantine(2, 3)).toBe(false);
     expect(shouldQuarantine(3, 3)).toBe(true);
@@ -458,5 +474,31 @@ describe("selection excludes quarantined units", () => {
     ];
     const picked = selectIssue(issues, new Map());
     expect(picked?.issue.number).toBe(2);
+  });
+});
+
+describe("badRunsInARow", () => {
+  const LOGIN = "phoebe-bot";
+  const marker = (n: number) => ({
+    body: buildUnitTimeoutMarker(n),
+    createdAt: "2026-01-02T00:00:00Z",
+    authorLogin: LOGIN,
+  });
+  const count = (
+    comments: { body: string; createdAt: string; authorLogin: string | null }[],
+    extraActivityAt: string | null = null,
+  ) => badRunsInARow({ comments, phoebeLogin: LOGIN, extraActivityAt, k: 3 });
+
+  test("is the latest marker's count, and zero with none", () => {
+    expect(count([])).toBe(0);
+    expect(count([marker(1), marker(2)])).toBe(2);
+  });
+
+  test("is zero after a foreign comment, a new commit, or a cleared quarantine", () => {
+    const foreign = { body: "try now", createdAt: "2026-01-03T00:00:00Z", authorLogin: "octo" };
+    expect(count([marker(2), foreign])).toBe(0);
+    expect(count([marker(2)], "2026-01-03T00:00:00Z")).toBe(0);
+    expect(count([marker(3)])).toBe(0);
+    expect(count([marker(3), { ...marker(0), body: buildUnstickComment() }])).toBe(0);
   });
 });

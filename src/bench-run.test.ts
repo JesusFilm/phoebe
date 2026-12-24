@@ -28,11 +28,12 @@ import {
   runBench,
   TRIALS_FILE,
   WORK_DIR,
+  resolveContenders,
   type BenchGuidance,
 } from "./bench-run.ts";
 import { isGitHubCredentialKey } from "./agent-env.ts";
 import { readBenchReport, renderBenchReport } from "./bench-report.ts";
-import { resolveConfig, type PhoebeConfig } from "./config-schema.ts";
+import { resolveConfig, type PhoebeConfig, type StepUp } from "./config-schema.ts";
 import type { BenchConfig, BenchRunConfig, BenchSuite, BenchTrial } from "./contracts/bench.ts";
 import type { BenchReport } from "./contracts/bench-report.ts";
 import type { SpawnAgent } from "./providers/types.ts";
@@ -1228,4 +1229,31 @@ describe("pieces", () => {
       ),
     ).toThrow(/Fixture 1 repeats issue #7/);
   });
+});
+
+test("a contender runs on the issues kind's first-run settings, whatever its step-ups (#1170)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "phoebe-bench-step-ups-"));
+  writeFileSync(join(dir, "issues.md"), "Work the ticket.");
+  const contenders = (stepUps: readonly StepUp[] | undefined) =>
+    resolveContenders({
+      config: resolveConfig({
+        repoSlug: "acme/widget",
+        repoUrl: "https://github.com/acme/widget.git",
+        installCommand: "true",
+        checkCommand: "true",
+        testCommand: "true",
+        promptFiles: { issue: "issues.md" },
+        workKinds: { issues: { model: "first", ...(stepUps !== undefined ? { stepUps } : {}) } },
+      }),
+      env: {},
+      benchConfig: null,
+      runtimeRoot: dir,
+      deploymentDir: dir,
+    });
+  try {
+    expect(contenders([{ model: "stronger", effort: "high" }])).toEqual(contenders(undefined));
+    expect(contenders([{ model: "stronger" }])[0]!.contender.model).toBe("first");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

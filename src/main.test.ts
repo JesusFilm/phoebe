@@ -1742,6 +1742,19 @@ describe("the stranded-unit sweep", () => {
     expect(writes).toContain(`comment issue #7 ${unproductiveComment(3)}`);
   });
 
+  test("its comment names the settings the next run steps up to (#1170)", async () => {
+    const { writes, overrides } = writeRecorder();
+    await sweepCycle(
+      {
+        ...overrides,
+        listLabeledIssues: () => [claimed(7)],
+        blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: false }),
+      },
+      { workKinds: { issues: { stepUps: [{ effort: "high" }] } } },
+    );
+    expect(writes.at(-1)).toContain("The next run uses claude-sonnet-5-6 at high effort.");
+  });
+
   test("at K runs the issue is quarantined with an unproductive-runs comment", async () => {
     const { writes, overrides } = writeRecorder();
     overrides.issueTimeoutInputs = () => ({
@@ -3783,6 +3796,7 @@ function concurrentEngine(opts: {
   spawnAgent?: SpawnAgent;
   unitToolGitHub?: UnitToolGitHub;
   deadlineTimers?: DeadlineTimers;
+  config?: Partial<PhoebeUserConfig>;
 }): {
   drain: ReturnType<typeof manualDrain>;
   lines: string[];
@@ -3795,6 +3809,7 @@ function concurrentEngine(opts: {
     {
       ...minimalUser(),
       workOrder: opts.workOrder ?? opts.kinds.map((gated) => gated.kind.name),
+      ...opts.config,
     },
     opts.dataBase !== undefined ? { dataBase: opts.dataBase } : {},
   );
@@ -6233,6 +6248,267 @@ describe("a PR unit whose push throws after its agent ran (#1025)", () => {
   });
 });
 
+describe("a unit's step-ups after bad runs (#1170)", () => {
+  const ID = 77;
+  const FIRST = "claude-sonnet-5-6";
+  const STEP_UPS = [
+    { model: "claude-opus-5-6" },
+    { model: "claude-opus-5-6", effort: "high" },
+  ] as const;
+  type End = "throw" | "return" | "hang";
+
+  function steppingEngine(opts: {
+    target: "pr" | "issue" | "none";
+    ends: readonly End[];
+    declared?: "block" | "definition" | "nowhere";
+    env?: NodeJS.ProcessEnv;
+    priorMarker?: number;
+    beforeRun?: (
+      run: number,
+      thread: { say: (author: string) => void; commit: () => void },
+    ) => void;
+    readFails?: boolean;
+  }) {
+    const dataBase = tenantRoot();
+    const promptFile = join(dataBase, "stepper-prompt.md");
+    writeFileSync(promptFile, "Work the unit.");
+    const declared = opts.declared ?? "block";
+    const comments: { body: string; createdAt: string; authorLogin: string | null }[] = [];
+    let minute = 0;
+    let headAt = "2026-01-01T00:00:00Z";
+    const now = (): string => `2026-12-01T01:${String(++minute).padStart(2, "0")}:00Z`;
+    const say = (authorLogin: string, body = "Try again."): void => {
+      comments.push({ body, createdAt: now(), authorLogin });
+    };
+    if (opts.priorMarker !== undefined) {
+      say(PHOEBE_LOGIN, buildUnitTimeoutMarker(opts.priorMarker));
+    }
+    const records: UnitRecordInput[] = [];
+    const spawned: string[] = [];
+    let reads = 0;
+    let runs = 0;
+    let claimed = false;
+    const github =
+      opts.target === "none" ? {} : { github: { objectType: opts.target, id: ID } as const };
+    const readThread = () => {
+      reads += 1;
+      if (opts.readFails === true) throw new Error("GitHub is down");
+      return { comments: [...comments], extraActivityAt: headAt, baseline: "b" };
+    };
+    const definition = {
+      name: "stepper",
+      oneShotEligible: true,
+      promptFile,
+      workspace: "scratch",
+      ...(opts.target === "issue" ? { unitKey: "issue", unitLabel: "stepper" } : {}),
+      ...(declared === "definition" ? { model: FIRST, stepUps: STEP_UPS } : {}),
+      report: { noun: "unit(s)", describe: (unit: { ref: string }) => `stepper ${unit.ref}` },
+      fetch: () => Promise.resolve({}),
+      select: (_gathered: unknown, ctx: WorkKindCtx) => ({
+        unit:
+          runs < opts.ends.length && !ctx.inFlight.has("u:1") && !ctx.quarantined.has("u:1")
+            ? { ref: "u:1", ...github }
+            : null,
+        skipped: [],
+        total: 1,
+      }),
+      run: async (_unit: unknown, ctx: WorkKindRunCtx) => {
+        const end = opts.ends[runs]!;
+        runs += 1;
+        claimed = true;
+        await ctx.agent.run();
+        if (end === "throw") throw new Error("push rejected");
+        if (end === "hang") await new Promise<void>(() => {});
+      },
+    } as unknown as AnyWorkKindDefinition;
+    const agent = silentAgent();
+    const engine = concurrentEngine({
+      kinds: [{ kind: { name: "stepper", options: undefined, definition } }],
+      concurrency: 1,
+      dataBase,
+      config: {
+        workKinds: {
+          stepper: {
+            path: "./stepper.ts",
+            ...(declared === "definition" ? {} : { model: FIRST }),
+            ...(declared === "block" ? { stepUps: STEP_UPS } : {}),
+          },
+        },
+      },
+      spawnAgent: (file, args, spawnOpts) => {
+        const flag = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : "-");
+        spawned.push(`${flag("--model")} ${flag("--effort")}`);
+        return agent(file, args, spawnOpts);
+      },
+      env: { PHOEBE_MAX_UNPRODUCTIVE_RUNS: "4", ...opts.env },
+      recordUnit: (record) => {
+        records.push(record);
+        opts.beforeRun?.(runs + 1, {
+          say,
+          commit: () => {
+            headAt = now();
+          },
+        });
+      },
+      github: {
+        listQuarantinedIssues: () => [],
+        listNativelyStackedPrs: () => [],
+        listFeatureIntegrationPrs: () => [],
+        listLabeledIssues: () => [],
+        issueState: () => ({ state: "open", stateReason: null, closedAt: null }),
+        issueLabels: () => (claimed ? ["stepper", "processing"] : ["stepper"]),
+        removeIssueLabel: () => {
+          claimed = false;
+        },
+        blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: false }),
+        prTimeoutInputs: readThread,
+        issueTimeoutInputs: readThread,
+        addUnitLabel: () => {},
+        postUnitComment: (_target, body) => say(PHOEBE_LOGIN, body),
+      },
+    });
+    const finish = async (): Promise<void> => {
+      const loop = engine.loop();
+      for (let done = 1; done <= opts.ends.length; done++) {
+        await waitUntil(() => records.length >= done, `run ${done} to be recorded`);
+        engine.drain.tick();
+      }
+      engine.drain.request();
+      await loop;
+    };
+    return { engine, finish, records, spawned, comments, reads: () => reads };
+  }
+
+  const usedBy = (records: readonly UnitRecordInput[]) =>
+    records.map(({ model, effort, stepUp }) => [model, effort, stepUp]);
+
+  const CLIMB = [
+    [FIRST, null, undefined],
+    ["claude-opus-5-6", null, 1],
+    ["claude-opus-5-6", "high", 2],
+  ];
+
+  test("each failed run on a PR moves its next run one entry on, and its comment says so", async () => {
+    const h = steppingEngine({ target: "pr", ends: ["throw", "throw", "throw"] });
+    await h.finish();
+
+    expect(h.spawned).toEqual([`${FIRST} -`, "claude-opus-5-6 -", "claude-opus-5-6 high"]);
+    expect(usedBy(h.records)).toEqual(CLIMB);
+    expect(h.records[0]).not.toHaveProperty("stepUp");
+    expect(h.comments.map(({ body }) => body.split("\n")[0])).toEqual([
+      "Phoebe's run on this PR failed, 1 of 4 in a row before quarantine. " +
+        "The next run uses claude-opus-5-6.",
+      "Phoebe's run on this PR failed, 2 of 4 in a row before quarantine. " +
+        "The next run uses claude-opus-5-6 at high effort.",
+      "Phoebe's run on this PR failed, 3 of 4 in a row before quarantine.",
+    ]);
+  });
+
+  test("a timed-out run on a PR counts the same", async () => {
+    const h = steppingEngine({
+      target: "pr",
+      ends: ["hang", "hang", "hang"],
+      env: { PHOEBE_RUN_TIMEOUT_MS: "50" },
+    });
+    await h.finish();
+    expect(h.records.map((record) => record.outcome)).toEqual([
+      "timed-out",
+      "timed-out",
+      "timed-out",
+    ]);
+    expect(usedBy(h.records)).toEqual(CLIMB);
+  });
+
+  test("an unproductive run on an issue counts the same", async () => {
+    const h = steppingEngine({ target: "issue", ends: ["return", "return", "return"] });
+    await h.finish();
+    expect(h.records.map((record) => record.outcome)).toEqual([
+      "unproductive",
+      "unproductive",
+      "unproductive",
+    ]);
+    expect(usedBy(h.records)).toEqual(CLIMB);
+    expect(h.comments[0]!.body).toContain("The next run uses claude-opus-5-6.");
+  });
+
+  test("a unit with no GitHub target steps up from its in-memory count", async () => {
+    const h = steppingEngine({ target: "none", ends: ["throw", "throw", "throw"] });
+    await h.finish();
+    expect(usedBy(h.records)).toEqual(CLIMB);
+    expect(h.reads()).toBe(0);
+  });
+
+  test("an inline definition's own step-ups apply", async () => {
+    const h = steppingEngine({
+      target: "none",
+      ends: ["throw", "throw", "throw"],
+      declared: "definition",
+    });
+    await h.finish();
+    expect(usedBy(h.records)).toEqual(CLIMB);
+  });
+
+  test("a comment from someone else, or a new commit, puts the unit back on its first-run settings", async () => {
+    for (const reset of ["comment", "commit"]) {
+      const h = steppingEngine({
+        target: "pr",
+        ends: ["throw", "throw"],
+        beforeRun: (run, thread) => {
+          if (run !== 2) return;
+          if (reset === "comment") thread.say("octo");
+          else thread.commit();
+        },
+      });
+      await h.finish();
+      expect(usedBy(h.records), reset).toEqual([CLIMB[0], CLIMB[0]]);
+    }
+  });
+
+  test("a kind with no step-ups reads no comments before a run", async () => {
+    const h = steppingEngine({ target: "pr", ends: ["throw", "throw"], declared: "nowhere" });
+    await h.finish();
+    expect(usedBy(h.records)).toEqual([CLIMB[0], CLIMB[0]]);
+    expect(h.reads()).toBe(2);
+    expect(h.comments.some(({ body }) => body.includes("The next run uses"))).toBe(false);
+  });
+
+  test("the count that quarantines names no next run", async () => {
+    const h = steppingEngine({
+      target: "pr",
+      ends: ["throw"],
+      env: { PHOEBE_MAX_UNPRODUCTIVE_RUNS: "2" },
+      priorMarker: 1,
+    });
+    await h.finish();
+    expect(h.records[0]).toMatchObject({ quarantined: true, stepUp: 1 });
+    expect(h.comments.some(({ body }) => body.includes("The next run uses"))).toBe(false);
+  });
+
+  test("a count that cannot be read leaves the run on the first-run settings, and says so", async () => {
+    const h = steppingEngine({ target: "pr", ends: ["return"], priorMarker: 1, readFails: true });
+    await h.finish();
+    expect(usedBy(h.records)).toEqual([CLIMB[0]]);
+    expect(h.engine.lines.join("\n")).toContain(
+      "Could not count the bad runs behind stepper u:1, so it runs on stepper's first-run settings",
+    );
+  });
+
+  test("the snapshot names the step-up, so an abandoned run's record can", async () => {
+    const h = steppingEngine({
+      target: "pr",
+      ends: ["hang"],
+      priorMarker: 1,
+      env: { PHOEBE_RUN_TIMEOUT_MS: "300" },
+    });
+    const finished = h.finish();
+    await waitUntil(() => h.spawned.length === 1, "the agent to start");
+    const [current] = h.engine.status()!.currentUnits;
+    expect(current).toMatchObject({ model: "claude-opus-5-6", stepUp: 1 });
+    expect(abandonedRecord(current!)).toMatchObject({ outcome: "abandoned", stepUp: 1 });
+    await finished;
+  });
+});
+
 describe("a pausable unit's question for a person (#1139)", () => {
   const TICKET = 12;
   const UNIT = { kind: "tickets", id: `issue:${TICKET}` };
@@ -6739,6 +7015,29 @@ describe("a pausable unit's question for a person (#1139)", () => {
     expect(h.records[0]!.agentRuns[0]!.costUsd).toBeCloseTo(0.25);
     expect(h.records[0]!.agentRuns[0]!.inputTokens).toBe(50);
     expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("a unit resumes on the settings it paused on, whatever its count or the config says by then (#1170)", async () => {
+    const h = harness({
+      offered: false,
+      turns: [{ sessionId: "sess-1", calls: [ASK] }],
+      env: { PHOEBE_AGENT: "codex", PHOEBE_MODEL: "gpt-other", PHOEBE_EFFORT: "low" },
+    });
+    pausedOn(h.stateDir, { model: "claude-opus-5-6", effort: "high", stepUp: 2 });
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the resumed segment to be recorded");
+
+    const { file, args } = h.spawns[0]!;
+    expect(file).toBe("claude");
+    expect(args[args.indexOf("--model") + 1]).toBe("claude-opus-5-6");
+    expect(args[args.indexOf("--effort") + 1]).toBe("high");
+    expect(args).toContain("--resume");
+    const settings = { provider: "claude", model: "claude-opus-5-6", effort: "high", stepUp: 2 };
+    expect(h.records[0]).toMatchObject({ outcome: "paused", ...settings });
+    expect(readPausedState(h.stateDir, "work", UNIT)).toMatchObject(settings);
 
     h.engine.drain.request();
     await loop;

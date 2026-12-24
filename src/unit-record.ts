@@ -155,6 +155,7 @@ export function abandonedRecord(current: CurrentUnit): UnitRecordInput {
     provider: current.provider,
     model: current.model,
     effort: current.effort,
+    ...(current.stepUp !== undefined ? { stepUp: current.stepUp } : {}),
     branch: null,
     headSha: null,
     prNumber: null,

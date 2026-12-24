@@ -16,6 +16,8 @@ export type CurrentUnit = {
   provider: string | null;
   model: string | null;
   effort: string | null;
+  /** The number of the step-up entry those settings came from. Absent on a first run. */
+  stepUp?: number;
 };
 
 /**

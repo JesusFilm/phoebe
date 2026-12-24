@@ -20,6 +20,7 @@ import {
   validateUserConfig,
   validateWakeField,
   WAKE_DEFAULTS,
+  pathEntryOptions,
   workKindOverride,
   type PhoebeUserConfig,
 } from "./config-schema.ts";
@@ -975,6 +976,52 @@ describe("work-kind tuning knobs widened by #415", () => {
         } as never),
       ),
     ).toThrow(/pipelines\.work\.kinds\.checks\.prScope` must be "phoebe", "all", or an array/);
+  });
+});
+
+describe("a kind's step-ups (#1170)", () => {
+  const withStepUps = (kind: string, stepUps: unknown) =>
+    minimalUserConfig({
+      pipelines: {
+        work: {
+          kinds: {
+            [kind]: kind === "issues" ? { stepUps } : { path: "./kinds/nudge.ts", stepUps },
+          },
+        },
+      },
+    } as never);
+
+  test("a list of entries holding any of provider, model and effort is accepted", () => {
+    const stepUps = [{ model: "claude-opus-5-6" }, { provider: "codex", effort: null }, {}];
+    for (const kind of ["issues", "nudge"]) {
+      expect(() => validateUserConfig(withStepUps(kind, stepUps))).not.toThrow();
+    }
+  });
+
+  test("a malformed list is rejected, naming the kind and the entry", () => {
+    const reject = (stepUps: unknown, pattern: RegExp) =>
+      expect(() => validateUserConfig(withStepUps("issues", stepUps))).toThrow(pattern);
+    reject({ model: "m" }, /`pipelines\.work\.kinds\.issues\.stepUps` must be a list/);
+    reject([{}, "claude-opus-5-6"], /kinds\.issues\.stepUps\[1\]` must be an object/);
+    reject(
+      [{}, { promptFile: "p.md" }],
+      /kinds\.issues\.stepUps\[1\]` names unknown field "promptFile"/,
+    );
+    reject(
+      [{ provider: "gemini" }],
+      /kinds\.issues\.stepUps\[0\]\.provider` must be one of .*"gemini"/,
+    );
+    reject([{ model: 4 }], /kinds\.issues\.stepUps\[0\]\.model` must be a string/);
+    reject([{ effort: 4 }], /kinds\.issues\.stepUps\[0\]\.effort` must be a string or null/);
+    expect(() => validateUserConfig(withStepUps("nudge", "opus"))).toThrow(
+      /kinds\.nudge\.stepUps` must be a list/,
+    );
+  });
+
+  test("stepUps is a reserved name, never one of a kind's options", () => {
+    const block = { path: "./kinds/nudge.ts", staleDays: 7, stepUps: [{ effort: "high" }] };
+    expect(pathEntryOptions(block)).toEqual({ staleDays: 7 });
+    expect(workKindOverride({ nudge: block }, "nudge")).toEqual({ stepUps: [{ effort: "high" }] });
   });
 });
 

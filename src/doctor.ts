@@ -80,6 +80,12 @@ import {
   type ProviderKeyUse,
 } from "./provider-key.ts";
 import {
+  silencedStepUpFields,
+  stepUpsOf,
+  type SilencedStepUpFields,
+} from "./provider-selection.ts";
+import { resolveMaxUnproductiveRuns } from "./quarantine.ts";
+import {
   createWorktreeInspector,
   hasTenantData,
   pipelineOwnership,
@@ -125,6 +131,17 @@ export type DeclaredEnvScan = MissingDeclaredEnvKey[] | { error: string };
  * stopped the scan.
  */
 export type ProviderKeyScan = ProviderKeyUse[] | { error: string };
+
+/** One scheduled kind that steps up, and what keeps its entries from applying. */
+export type KindStepUps = {
+  label: string;
+  count: number;
+  maxUnproductiveRuns: number;
+  silenced: SilencedStepUpFields[];
+};
+
+/** What {@link scanStepUps} answers, or the first line of the error that stopped the scan. */
+export type StepUpScan = KindStepUps[] | { error: string };
 
 function deadlineCheck(id: string): DoctorCheck {
   return { id, state: "unknown", detail: DEADLINE_DETAIL };
@@ -1294,10 +1311,11 @@ export async function scanProviderKeys(opts: {
     const { config, configDir } = await loadScannedConfig(opts.configPath);
     const kinds = await enumerateScheduledKinds(config, configDir);
     return providerKeyUses({
-      kinds: kinds.map(({ pipeline, kind, config: rowConfig }) => ({
+      kinds: kinds.map(({ pipeline, kind, definition, config: rowConfig }) => ({
         kind,
         label: `${pipeline}/${kind}`,
         config: rowConfig,
+        definitionDefaults: definition,
       })),
       env: opts.env,
       loginFile: opts.loginFile,
@@ -1369,6 +1387,72 @@ export function providerKeyCheck(scan: ProviderKeyScan | null, envLabel: string)
             : `${use.provider}: ${use.key} unset, read from ${use.legacyKey} (rename it to ${use.key})`,
       )
       .join("; "),
+  };
+}
+
+/**
+ * What every scheduled kind's step-ups can and cannot do under this tenant's
+ * env (#1170). Loads kind modules like {@link scanDeclaredEnv}, so it is awaited
+ * one tenant at a time too.
+ */
+export async function scanStepUps(opts: {
+  configPath: string;
+  env: Record<string, string | undefined>;
+}): Promise<StepUpScan> {
+  try {
+    const { config, configDir } = await loadScannedConfig(opts.configPath);
+    const maxUnproductiveRuns = resolveMaxUnproductiveRuns(opts.env, config.maxUnproductiveRuns);
+    const kinds = await enumerateScheduledKinds(config, configDir);
+    return kinds.flatMap(({ pipeline, kind, definition, config: rowConfig }) => {
+      const declared = { kind, config: rowConfig, definitionDefaults: definition };
+      const stepUps = stepUpsOf(declared);
+      if (stepUps.length === 0) return [];
+      return [
+        {
+          label: `${pipeline}/${kind}`,
+          count: stepUps.length,
+          maxUnproductiveRuns,
+          silenced: silencedStepUpFields({ ...declared, env: opts.env }),
+        },
+      ];
+    });
+  } catch (error) {
+    return { error: firstErrorLine(error) };
+  }
+}
+
+/**
+ * The tenant finding for step-ups that do less than their config says (#1170): an
+ * entry past the `maxUnproductiveRuns - 1` a unit can reach before quarantine, and
+ * a field a per-kind env name pins on every run. Null when no kind steps up, and
+ * when the scan stopped, which the `provider-key` check already reports.
+ */
+export function stepUpsCheck(scan: StepUpScan | null): DoctorCheck | null {
+  if (scan === null || !Array.isArray(scan) || scan.length === 0) return null;
+  const problems = scan.flatMap(({ label, count, maxUnproductiveRuns, silenced }) => {
+    const reachable = maxUnproductiveRuns - 1;
+    const unreachable = Array.from({ length: count }, (_, index) => index).slice(reachable);
+    return [
+      ...(unreachable.length > 0
+        ? [
+            `${label}: ${unreachable.map((index) => `\`stepUps[${index}]\``).join(", ")} can ` +
+              `never run, since maxUnproductiveRuns is ${maxUnproductiveRuns} and quarantine ` +
+              `comes first`,
+          ]
+        : []),
+      ...silenced.map(
+        ({ via, fields }) =>
+          `${label}: ${via} silences ${fields.map((field) => `\`${field}\``).join(", ")}`,
+      ),
+    ];
+  });
+  if (problems.length > 0) {
+    return { id: "step-ups", state: "warn", detail: `${problems.join("; ")}.` };
+  }
+  return {
+    id: "step-ups",
+    state: "ok",
+    detail: scan.map(({ label, count }) => `${label}: ${count} step-up(s)`).join("; "),
   };
 }
 
@@ -1668,6 +1752,7 @@ export async function tenantRow(fields: {
   configPath?: string;
   declaredEnv?: DeclaredEnvScan | null;
   providerKeys?: ProviderKeyScan | null;
+  stepUps?: StepUpScan | null;
   dataBase?: string;
   env?: NodeJS.ProcessEnv;
   git?: GitRunner;
@@ -1748,6 +1833,9 @@ export async function tenantRow(fields: {
     const isolation = credentialIsolationCheck(fields.providerKeys);
     if (isolation !== null) checks.push(isolation);
   }
+
+  const stepUps = stepUpsCheck(fields.stepUps ?? null);
+  if (stepUps !== null) checks.push(stepUps);
 
   if (fields.secrets !== undefined && fields.secrets.path !== null) {
     checks.push(
@@ -2162,6 +2250,7 @@ export async function runDoctor(
     const storeByTenant = new Map<string, TenantSecretStore>();
     const declaredEnvByTenant = new Map<string, DeclaredEnvScan | null>();
     const providerKeysByTenant = new Map<string, ProviderKeyScan | null>();
+    const stepUpsByTenant = new Map<string, StepUpScan | null>();
     for (const tenant of enumeration.tenants) {
       const dotenv = readTenantDotenv(tenant.envPath);
       const store = readTenantSecretStore(tenant.slug, dataBase, dotenv);
@@ -2184,6 +2273,15 @@ export async function runDoctor(
               loginFile,
             }),
       );
+      stepUpsByTenant.set(
+        tenant.id,
+        deadline.expired()
+          ? null
+          : await scanStepUps({
+              configPath: tenant.configPath,
+              env: tenantKnobEnv(env, tenantEnv),
+            }),
+      );
     }
     tenants.push(
       ...(await mapBounded(enumeration.tenants, TENANT_PROBE_CONCURRENCY, (tenant) => {
@@ -2193,6 +2291,7 @@ export async function runDoctor(
         return tenantRow({
           declaredEnv: declaredEnvByTenant.get(tenant.id) ?? null,
           providerKeys: providerKeysByTenant.get(tenant.id) ?? null,
+          stepUps: stepUpsByTenant.get(tenant.id) ?? null,
           path: tenant.dir,
           slug: tenant.slug,
           arm: resolveCredentialArm({ GH_TOKEN: own }, deps.env),
@@ -2236,6 +2335,7 @@ export async function runDoctor(
               env: soloEnv,
               loginFile,
             }),
+        stepUps: deadline.expired() ? null : await scanStepUps({ configPath, env: soloEnv }),
         arm: resolveCredentialArm(soloEnv),
         token: credential.token,
         leased: credential.leased,

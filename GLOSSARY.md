@@ -253,6 +253,12 @@ by the pipeline process. The label lapses once the unit's
 content advances; the memory lapses when the unit's revision changes or the process ends.
 _Avoid_: blocked, stuck, skipped
 
+**Step-up**:
+The provider, model and effort a work kind uses for a run that follows an unproductive,
+failed or timed-out run of the same unit.
+_Avoid_: escalation (that is the quarantine comment), ladder and rung (those describe
+setting precedence), fallback
+
 **Blocked ticket**:
 An issue or research ticket whose run said a person has to act first, by writing the
 blocked marker in its comment. It wears `phoebe:blocked` in place of its claim, and

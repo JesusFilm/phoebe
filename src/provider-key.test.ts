@@ -110,6 +110,41 @@ describe("providerKeyUses", () => {
     ]);
   });
 
+  test("every provider a kind's step-ups name is a use of that kind (#1170)", () => {
+    const config: ProviderKeyConfig = {
+      ...base,
+      workKinds: {
+        issues: { stepUps: [{ effort: "high" }, { provider: "codex" }, { provider: "codex" }] },
+      },
+    };
+    const uses = (env: Record<string, string>) =>
+      providerKeyUses({ kinds: [{ kind: "issues", config }], env, loginFile: noLogin });
+    expect(uses({ ANTHROPIC_API_KEY: "sk-test" })).toEqual([
+      { provider: "claude", key: "ANTHROPIC_API_KEY", kinds: ["issues"], state: "set" },
+      { provider: "codex", key: "CODEX_API_KEY", kinds: ["issues"], state: "missing" },
+    ]);
+    expect(
+      uses({ ANTHROPIC_API_KEY: "sk-test", PHOEBE_ISSUES_PROVIDER: "claude" }).map(
+        (use) => use.provider,
+      ),
+    ).toEqual(["claude"]);
+  });
+
+  test("an inline definition's step-ups count too", () => {
+    const uses = providerKeyUses({
+      kinds: [
+        {
+          kind: "triage",
+          config: base,
+          definitionDefaults: { stepUps: [{ provider: "cursor" }] },
+        },
+      ],
+      env: {},
+      loginFile: noLogin,
+    });
+    expect(uses.map((use) => use.provider)).toEqual(["claude", "cursor"]);
+  });
+
   test("a label stands in for the kind name", () => {
     const [use] = providerKeyUses({
       kinds: [{ kind: "issues", label: "default/issues", config: base }],

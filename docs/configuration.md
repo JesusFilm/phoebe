@@ -304,8 +304,8 @@ ones every other run uses; only the pipeline's transcript folder under
 
 Once an answer is recorded on the paused state, the next pass resumes the
 unit before it takes new work. The worktree comes back from the ref, the
-saved session continues with the answer, and the segment gets a fresh
-`runTimeoutMs`. If the base branch moved while the unit waited, the resume
+saved session continues with the answer, on the provider, model and effort the
+unit paused on, and the segment gets a fresh `runTimeoutMs`. If the base branch moved while the unit waited, the resume
 prompt says so; the engine does not merge it. If the CLI cannot resume the
 session, a fresh run gets the original prompt, the question, the answer and a
 summary of the work in the worktree. The ref and the state file go once the
@@ -738,7 +738,7 @@ per-kind `PHOEBE_<KIND>_AGENT`, which outranks even an explicit `provider`. An
 explicitly-bound block is _not_ flipped by the global `PHOEBE_AGENT` — per-kind
 config outranks global env, per the ladder above.
 
-A kind block holds five more knobs. They resolve on their own ladders rather
+A kind block holds six more knobs. They resolve on their own ladders rather
 than the provider one.
 
 | Knob           | Default               | Hot? | Meaning                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -747,6 +747,7 @@ than the provider one.
 | `runTimeoutMs` | tenant `runTimeoutMs` | cold | This kind's whole-unit wall-clock budget. Ladder: `PHOEBE_<KIND>_RUN_TIMEOUT_MS`, then this field, then `PHOEBE_RUN_TIMEOUT_MS`, then the tenant field.                                                                                                                                                                                                                                                       |
 | `prScope`      | tenant `prScope`      | cold | Which open PRs _this_ janitor scans ([PR-scan scope](#the-array-form-and-per-kind-scope)). Read only by `conflicts`, `checks` and `reviews`. Ladder: `PHOEBE_<KIND>_PR_SCOPE` (enum only), then this field, then the tenant's.                                                                                                                                                                                |
 | `pausable`     | the kind's own        | cold | Whether this kind's runs may stop to ask a person a question and resume once answered ([paused units](#questions-for-a-person-paused-units)). On for `issues`, `research`, `reviews` and `dependencies`.                                                                                                                                                                                                      |
+| `stepUps`      | none                  | cold | The settings for the runs that follow a bad run of the same unit. See [Step-ups](#step-ups-stronger-settings-on-a-retry).                                                                                                                                                                                                                                                                                     |
 | `disabled`     | `false`               | hot  | The only off-switch for a kind. Since `order` is priority rather than membership, leaving a kind out of it no longer stops it running.                                                                                                                                                                                                                                                                        |
 | `path`         | the shipped built-in  | cold | **Replace this built-in's definition** with a tenant module (#465), loaded exactly like a [custom kind](#custom-work-kinds)'s. The tuning knobs keep applying to whatever definition lands under the name. `issues: "./kinds/my-issues.ts"` is string sugar for `{ path: … }`. The module's definition must name itself after the key. Same trust posture as any kind module: registering it is executing it. |
 | _(any other)_  | —                     | cold | With `path`, the block's remaining root fields are the replacement's `ctx.options` payload. Without `path` they are boot errors — the shipped built-ins never read `ctx.options`.                                                                                                                                                                                                                             |
@@ -764,6 +765,58 @@ To run the `claude` provider under a Claude
 Pro/Max subscription instead of API-key billing, point `providerEnv.claude` at
 `CLAUDE_CODE_OAUTH_TOKEN`. See
 [`claude-subscription-auth.md`](claude-subscription-auth.md).
+
+### Step-ups: stronger settings on a retry
+
+`stepUps` names the provider, model and effort for the runs that follow a bad
+run of the same unit, so a hard unit gets a stronger model before it is
+quarantined. A bad run is one that was unproductive, failed after its agent ran,
+or timed out.
+
+```ts
+kinds: {
+  issues: {
+    model: "claude-sonnet-5-6",
+    stepUps: [{ model: "claude-opus-5-6" }, { model: "claude-opus-5-6", effort: "high" }],
+  },
+},
+```
+
+A unit's first run uses the block. The run after one bad run uses the first
+entry, and the run after two in a row uses the second. A run past the end of the
+list uses the last entry.
+
+- An entry holds any of `provider`, `model` and `effort`. A field it leaves out
+  takes the block's value, never an earlier entry's. `effort: null` clears the
+  effort.
+- An entry stands in for the block in the order above, so it outranks
+  `PHOEBE_MODEL` and the config's `model`. When its provider is not the one the
+  block speaks for, the block's `model` and `effort` do not carry over. Set the
+  entry's `model` too in that case, since a config-wide `model` still applies.
+- The count is the one that leads to [quarantine](operating.md#running-many-repos-in-one-container).
+  A comment from someone else, a new commit or a cleared quarantine resets it, and
+  the next run is back on the block's settings. A kind with `stepUps` reads the
+  unit's comments once before each run to get the count.
+- With `maxUnproductiveRuns` at 3, a unit gets three runs, so at most two entries
+  apply. `phoebe doctor` warns about each entry past that in its `step-ups` check.
+  The pipeline still boots.
+- A step-up's provider needs its key like any other. A missing key stops the
+  pipeline from booting and fails doctor's `provider-key` check.
+- Step-ups have no environment names. `PHOEBE_<KIND>_MODEL`,
+  `PHOEBE_<KIND>_EFFORT` and `PHOEBE_<KIND>_PROVIDER` pin their field on every run
+  of the kind, step-up runs included. With the provider pinned, an entry for
+  another provider does nothing and the run uses the block's settings. Doctor
+  names the fields these names silence.
+- On `conflicts`, `checks` and `reviews`, only runs that timed out or failed count.
+  A run that finished without fixing the PR writes its watermark as before and
+  does not step up the next one.
+- A [paused unit](#questions-for-a-person-paused-units) resumes on the provider,
+  model and effort it paused on.
+- [`phoebe bench`](operating.md#replaying-a-suite-offline-phoebe-bench-run) and the
+  `bench` kind measure the first-run settings and ignore `stepUps`.
+
+An inline kind definition has no block, so it sets `stepUps` on the definition,
+beside its `model` and `effort`.
 
 ### Custom work kinds
 
@@ -818,7 +871,7 @@ kinds: {
   kind is the authority on its own options. Inline entries carry none — close
   over values instead.
 - **Tuning knobs are the same as a built-in's** (`provider`, `model`,
-  `effort`, `promptFile`, `runTimeoutMs`, `prScope`, `disabled`), declared in the same
+  `effort`, `stepUps`, `promptFile`, `runTimeoutMs`, `prScope`, `disabled`), declared in the same
   block. The string and inline arms carry none — an inline definition's
   `promptFile`/`model`/`effort` live on the definition itself, and a string
   entry that needs tuning or options graduates to the block form.

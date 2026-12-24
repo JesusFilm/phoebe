@@ -110,6 +110,10 @@ export type PausedUnitState = {
   questionCount: number;
   provider: ProviderName;
   model: string;
+  /** `null` when the run passed no effort flag. Absent in a file an older engine wrote. */
+  effort?: string | null;
+  /** The number of the step-up entry the paused run used. Absent on a first run. */
+  stepUp?: number;
   sessionId: string | null;
   /**
    * The conversation totals the session had reported when it paused. A

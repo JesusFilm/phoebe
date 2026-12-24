@@ -1492,6 +1492,7 @@ export default {
   mcpTools: [/* … */],          // unit tools its agent runs get (see Unit tools below)
   pausable: true,               // may its units pause on a question for a person?
   model: "…", effort: "…",      // optional agent defaults (see tuning below)
+  stepUps: [{ model: "…" }],    // settings for the runs after a bad run (see tuning below)
   report: {
     noun: "…(s)",               // idle-report noun
     describe: (unit) => "…",    // one line naming a unit in logs
@@ -1817,6 +1818,11 @@ printed.
   defaults → repo defaults. Like a providerless block,
   definition defaults stay silent when an env flip moves the run off the
   default provider.
+- **`stepUps`** gives the runs that follow a bad run of the same unit their own
+  provider, model or effort
+  ([`configuration.md`](configuration.md#step-ups-stronger-settings-on-a-retry)).
+  An inline definition sets it here. A `stepUps` in the kind's config block
+  replaces the definition's list.
 - **`runTimeoutMs` is per kind.** The whole-unit wall-clock budget is settable
   on the kind's tuning block, not only on the tenant. A ninety-second triage
   pass and a forty-five-minute implementation run share a pipeline without either

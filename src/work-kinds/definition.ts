@@ -1,5 +1,5 @@
 import type { BranchRef, PrNumber, Sha } from "../branded.ts";
-import type { PhoebeConfig } from "../config-schema.ts";
+import type { PhoebeConfig, StepUp } from "../config-schema.ts";
 import type { AgentRunRecord } from "../contracts/unit-record.ts";
 import type { Feature } from "../feature-branch.ts";
 import type { CycleGitHubClient, GitHubClient } from "../github-client.ts";
@@ -502,6 +502,13 @@ export type WorkKindDefinition<G = unknown, U extends WorkUnitShape = WorkUnitSh
    */
   model?: string;
   effort?: string;
+  /**
+   * The settings for the runs that follow a bad run of the same unit, for a
+   * kind declared inline, which has no config block to hold them. A `stepUps`
+   * in the kind's config block replaces this list. An entry outranks the
+   * global env and the repo defaults, as a config block does.
+   */
+  stepUps?: readonly StepUp[];
   /**
    * Unit tools every agent run of this kind gets, served by the engine's MCP
    * server beside the shared ones (`get_unit`, `get_thread`, `list_checks`,
