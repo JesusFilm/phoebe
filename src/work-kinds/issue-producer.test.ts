@@ -82,6 +82,7 @@ function makeCtx(overrides: {
       run: () => Promise.resolve(),
       prWorkflow: () => Promise.resolve(),
       issueWorkflow: issueWorkflow ?? (() => Promise.resolve()),
+      recordRun: () => {},
       cleanMerge: () => "pushed",
     },
   };
@@ -484,6 +485,7 @@ describe("issueProducerKind.run — feature branch and draft PR creation", () =>
         run: () => Promise.resolve(),
         prWorkflow: () => Promise.resolve(),
         issueWorkflow: () => Promise.resolve(),
+        recordRun: () => {},
         cleanMerge: () => "pushed",
       },
     };

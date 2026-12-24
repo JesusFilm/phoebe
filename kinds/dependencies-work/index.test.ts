@@ -82,6 +82,7 @@ function ctxFor(
       issueWorkflow: async (opts) => {
         calls.workflows.push(opts);
       },
+      recordRun: () => {},
       cleanMerge: () => "pushed",
     },
   };

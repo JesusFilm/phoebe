@@ -2,11 +2,18 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ensureInHub, issuesPipelineConfig, parseSuite, runBench } from "../../src/bench-run.ts";
 import type { PhoebeConfig } from "../../src/config-schema.ts";
-import type { BenchContenderSpec, BenchFixture, BenchSuite } from "../../src/contracts/bench.ts";
+import type {
+  BenchContenderSpec,
+  BenchFixture,
+  BenchSuite,
+  BenchTrial,
+} from "../../src/contracts/bench.ts";
+import type { AgentRunRecord } from "../../src/contracts/unit-record.ts";
 import { defaultGit, type GitRunner } from "../../src/git-model.ts";
 import { changedGuidance } from "../../src/guidance.ts";
 import { pipelineOwnedKinds } from "../../src/pipeline.ts";
 import { selectProviderForKind } from "../../src/provider-selection.ts";
+import { PHOEBE_QUARANTINE_LABEL } from "../../src/quarantine.ts";
 import {
   defineWorkKind,
   type WorkKindDefinition,
@@ -45,7 +52,7 @@ export type BenchUnit = {
   ref: string;
   github: { objectType: "pr"; id: number };
   revision: string;
-  pr: { number: number; title: string; headSha: string; headRefName: string };
+  pr: { number: number; title: string; headSha: string; headRefName: string; labels: string[] };
 };
 
 export type BenchGathered = { units: BenchUnit[] };
@@ -109,6 +116,12 @@ export function trimSuite(suite: BenchSuite, max: number): BenchSuite {
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Every agent run a trial made, its judge's last. */
+export function trialAgentRuns(trial: BenchTrial): AgentRunRecord[] {
+  const judged = trial.judgement?.run ?? null;
+  return judged === null ? trial.agentRuns : [...trial.agentRuns, judged];
 }
 
 function contenderOf(name: string, side: Side, promptFile: string): BenchContenderSpec {
@@ -206,6 +219,7 @@ export function createBenchKind(
           title: pr.title,
           headSha: pr.headSha,
           headRefName: pr.headRefName,
+          labels: pr.labels,
         },
       }));
       return { units };
@@ -214,21 +228,31 @@ export function createBenchKind(
     select(gathered, ctx) {
       const total = gathered.units.length;
       let inFlight = 0;
-      let quarantined = 0;
+      let quarantinedInMemory = 0;
+      let quarantineLabelled = 0;
       for (const unit of gathered.units) {
         if (ctx.inFlight.has(unit.ref)) {
           inFlight += 1;
           continue;
         }
         if (ctx.quarantined.has(unit.ref)) {
-          quarantined += 1;
+          quarantinedInMemory += 1;
+          continue;
+        }
+        if (unit.pr.labels.includes(PHOEBE_QUARANTINE_LABEL)) {
+          quarantineLabelled += 1;
           continue;
         }
         return { unit, skipped: [], total };
       }
       const skipped = [
         ...(inFlight > 0 ? [{ reason: "in flight", count: inFlight }] : []),
-        ...(quarantined > 0 ? [{ reason: "quarantined in memory", count: quarantined }] : []),
+        ...(quarantineLabelled > 0
+          ? [{ reason: PHOEBE_QUARANTINE_LABEL, count: quarantineLabelled }]
+          : []),
+        ...(quarantinedInMemory > 0
+          ? [{ reason: "quarantined in memory", count: quarantinedInMemory }]
+          : []),
       ];
       return { unit: null, skipped, total };
     },
@@ -330,6 +354,9 @@ export function createBenchKind(
         },
         concurrency: 1,
         signal: ctx.signal,
+        onTrial: (trial) => {
+          for (const run of trialAgentRuns(trial)) ctx.agent.recordRun(run);
+        },
         deps: { log: (line) => ctx.log(line) },
       });
       if (result.report.interrupted) {

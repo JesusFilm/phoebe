@@ -1,8 +1,11 @@
 import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vite-plus/test";
+import { createDeploymentState } from "../../bootstrap/deployment-state.ts";
+import type { SupervisedPipeline } from "../../bootstrap/pipelines.ts";
 import { buildBenchReport } from "../../src/bench-report.ts";
 import type { runBench } from "../../src/bench-run.ts";
 import { asBranchRef, asPrNumber, asSha } from "../../src/branded.ts";
@@ -14,16 +17,29 @@ import type {
   BenchSuite,
   BenchTrial,
 } from "../../src/contracts/bench.ts";
+import type { DeploymentReport } from "../../src/contracts/deployment.ts";
+import type { SpendField, SpendHold } from "../../src/contracts/spend.ts";
 import type { AgentRunRecord } from "../../src/contracts/unit-record.ts";
+import type { DrainSignal } from "../../src/drain.ts";
 import type { LabeledPr, UnitTarget } from "../../src/github-client.ts";
-import { FETCH_ORIGIN_ARGS } from "../../src/git-model.ts";
+import { defaultGit, FETCH_ORIGIN_ARGS } from "../../src/git-model.ts";
 import { stubGitHub } from "../../src/github-stub.ts";
+import { createEngine } from "../../src/main.ts";
 import { selectPipeline } from "../../src/pipeline.ts";
-import type { WorkKindCtx, WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
+import { createSpendHoldState, SPEND_HOLD, SPEND_RELEASE } from "../../src/spend-hold.ts";
+import { readUnitHistory } from "../../src/unit-history.ts";
+import { createRecordUnit, unitsPathFor } from "../../src/unit-record.ts";
+import type {
+  AnyWorkKindDefinition,
+  WorkKindCtx,
+  WorkKindRunCtx,
+} from "../../src/work-kinds/definition.ts";
+import { buildRegistry } from "../../src/work-kinds/registry.ts";
 import { validateWorkKindDefinition } from "../../src/work-kinds/validate.ts";
 import benchKind, {
   BENCH_PROMPT_FILE,
   createBenchKind,
+  trialAgentRuns,
   trimSuite,
   type BenchUnit,
 } from "./index.ts";
@@ -238,8 +254,9 @@ const RUN_ID = "2026-11-26T12-00-00-000Z";
 
 type BenchOpts = Parameters<typeof runBench>[0];
 
-function fakeBench(opts: { interrupted?: boolean } = {}) {
+function fakeBench(opts: { interrupted?: boolean; failAfterTrials?: number } = {}) {
   const calls: BenchOpts[] = [];
+  const recorded: BenchTrial[] = [];
   const prompts: Record<string, string> = {};
   const bench: typeof runBench = async (run) => {
     calls.push(run);
@@ -322,6 +339,11 @@ function fakeBench(opts: { interrupted?: boolean } = {}) {
         };
       }),
     );
+    for (const trial of trials.slice(0, opts.failAfterTrials)) {
+      recorded.push(trial);
+      run.onTrial?.(trial);
+    }
+    if (opts.failAfterTrials !== undefined) throw new Error("ENOSPC: no space left on device");
     const report = buildBenchReport({
       runConfig,
       trials,
@@ -332,15 +354,16 @@ function fakeBench(opts: { interrupted?: boolean } = {}) {
     });
     return { runId: RUN_ID, runDir: "/nowhere", trials, report };
   };
-  return { bench, calls, prompts };
+  return { bench, calls, prompts, recorded };
 }
 
-function labeled(number: number, headSha: string): LabeledPr {
+function labeled(number: number, headSha: string, labels: string[] = ["phoebe:bench"]): LabeledPr {
   return {
     number: asPrNumber(number),
     title: `PR ${number}`,
     headRefName: asBranchRef(`feature-${number}`),
     headSha: asSha(headSha),
+    labels,
   };
 }
 
@@ -364,6 +387,7 @@ function harness(opts: {
   fixtureBranches?: Record<number, keyof typeof BRANCHES>;
   options?: Record<string, unknown>;
   interrupted?: boolean;
+  failAfterTrials?: number;
   env?: NodeJS.ProcessEnv;
 }) {
   const fx = fixture(opts);
@@ -373,6 +397,7 @@ function harness(opts: {
   const comments: Array<{ target: UnitTarget; body: string }> = [];
   const removed: Array<{ target: UnitTarget; label: string }> = [];
   const childEnvs: Array<Record<string, string>> = [];
+  const recordedRuns: AgentRunRecord[] = [];
   const prNumber = 42;
   const headSha = fx.heads[opts.branch]!;
   const github = stubGitHub({
@@ -410,9 +435,12 @@ function harness(opts: {
     log: (line) => logged.push(line),
     workspace: { mode: "scratch", dir: scratch, scratch },
     signal: new AbortController().signal,
-    agent: NO_AGENT,
+    agent: { ...NO_AGENT, recordRun: (run) => recordedRuns.push(run) },
   };
-  const fake = fakeBench({ interrupted: opts.interrupted });
+  const fake = fakeBench({
+    interrupted: opts.interrupted,
+    failAfterTrials: opts.failAfterTrials,
+  });
   const runSettingsChild: RunSettingsChild = (child) => {
     childEnvs.push(child.env);
     return defaultRunSettingsChild(child);
@@ -426,7 +454,7 @@ function harness(opts: {
     ref: `pr:${prNumber}`,
     github: { objectType: "pr", id: prNumber },
     revision: headSha,
-    pr: { number: prNumber, title: "PR", headSha, headRefName: opts.branch },
+    pr: { number: prNumber, title: "PR", headSha, headRefName: opts.branch, labels: [] },
   };
   return {
     kind,
@@ -438,6 +466,7 @@ function harness(opts: {
     comments,
     removed,
     childEnvs,
+    recordedRuns,
     bench: fake,
   };
 }
@@ -509,6 +538,30 @@ describe("fetch and select", () => {
     } as WorkKindCtx);
     expect(busy).toEqual({ unit: null, skipped: [{ reason: "in flight", count: 2 }], total: 2 });
   });
+
+  test("a PR labelled phoebe:quarantined is passed over", async () => {
+    const kind = createBenchKind(config(), resolveBenchOptions(BENCH_BLOCK_OPTIONS, "k", {}), {
+      runBench: fakeBench().bench,
+    });
+    const ctx = {
+      github: stubGitHub({
+        listLabeledPrs: () => [
+          labeled(7, "1".repeat(40), ["phoebe:bench", "phoebe:quarantined"]),
+          labeled(9, "2".repeat(40)),
+        ],
+      }).forCycle(),
+      inFlight: new Set<string>(),
+      quarantined: new Set<string>(),
+    } as unknown as WorkKindCtx;
+    const gathered = await kind.fetch(ctx);
+
+    expect(kind.select(gathered, ctx).unit?.ref).toBe("pr:9");
+    expect(kind.select({ units: gathered.units.slice(0, 1) }, ctx)).toEqual({
+      unit: null,
+      skipped: [{ reason: "phoebe:quarantined", count: 1 }],
+      total: 1,
+    });
+  });
 });
 
 describe("run", () => {
@@ -573,6 +626,9 @@ describe("run", () => {
         "0 better, 2 equivalent, 0 worse, 0 wrong |",
     );
     expect(body).toContain("the judge's 4 run(s) included");
+    expect(h.recordedRuns.map((run) => run.costUsd)).toEqual([
+      0.5, 0.1, 0.5, 0.1, 0.4, 0.1, 0.4, 0.1,
+    ]);
   });
 
   test("a deployment with no suite comments the select command and runs nothing", async () => {
@@ -598,6 +654,7 @@ describe("run", () => {
     expect(body).toContain("there is nothing to measure");
     expect(body).toContain("no `AGENTS.md` files, skills or `skills-lock.json` differ");
     expect(body).not.toContain("not measure");
+    expect(h.recordedRuns).toEqual([]);
     expect(h.removed).toHaveLength(1);
     expect(result).toEqual({ summary: "PR #42: nothing to measure, nothing ran" });
   });
@@ -712,9 +769,11 @@ describe("run", () => {
     expect(h.removed).toEqual([]);
   });
 
-  test("the kind never starts an agent, so no trial reaches a unit record", async () => {
-    const h = harness({ branch: "prompt-change" });
-    await expect(h.run()).resolves.toBeDefined();
+  test("a bench that fails partway has already recorded its finished trials' runs", async () => {
+    const h = harness({ branch: "prompt-change", failAfterTrials: 2 });
+    await expect(h.run()).rejects.toThrow("ENOSPC");
+    expect(h.recordedRuns.map((run) => run.costUsd)).toEqual([0.5, 0.5]);
+    expect(h.removed).toEqual([]);
   });
 });
 
@@ -723,4 +782,358 @@ describe("trimSuite", () => {
     expect(trimSuite(SUITE, 1).fixtures.map((f) => f.pr.number)).toEqual([30]);
     expect(trimSuite(SUITE, 10).fixtures.map((f) => f.pr.number)).toEqual([30, 20, 10]);
   });
+});
+
+describe("a bench's spend, through the engine and the supervisor", () => {
+  const HOUR = 60 * 60 * 1000;
+  const JUDGE = { provider: "claude", model: "claude-opus-5-5" };
+
+  async function waitUntil(check: () => boolean, what: string): Promise<void> {
+    for (let attempt = 0; attempt < 2000; attempt++) {
+      if (check()) return;
+      await new Promise((done) => setTimeout(done, 5));
+    }
+    throw new Error(`timed out waiting for ${what}`);
+  }
+
+  function manualDrain(): DrainSignal & { request(): void; tick(): void } {
+    let requested = false;
+    let wakers: (() => void)[] = [];
+    const tick = (): void => {
+      const waiting = wakers;
+      wakers = [];
+      for (const wake of waiting) wake();
+    };
+    return {
+      get requested() {
+        return requested;
+      },
+      wait: () => (requested ? Promise.resolve() : new Promise((done) => wakers.push(done))),
+      dispose: () => {},
+      request: () => {
+        requested = true;
+        tick();
+      },
+      tick,
+    };
+  }
+
+  function supervised(
+    name: string,
+    spend: { spend?: SpendField; tenantSpend?: SpendField },
+  ): SupervisedPipeline {
+    return {
+      id: `/t#${name}`,
+      tenant: {
+        id: "/t",
+        slug: "acme/widget",
+        dir: "/t",
+        configPath: "/t/phoebe.config.ts",
+        envPath: "/t/.env",
+        gitIdentity: null,
+      },
+      pipeline: {
+        name,
+        disabled: false,
+        priority: 0,
+        concurrency: 1,
+        needsClone: true,
+        env: [],
+        kinds: [],
+        fingerprint: "fp",
+        ...spend,
+      },
+      enumerated: true,
+      siblingEnv: [],
+    };
+  }
+
+  const sameSettingsBothSides: RunSettingsChild = (child) => ({
+    status: 0,
+    stdout: JSON.stringify({
+      provider: "claude",
+      model: "claude-sonnet-5-5",
+      effort: null,
+      promptFile: join(child.cwd, "prompts/issues-prompt.md"),
+    }),
+    stderr: "",
+  });
+
+  function world(opts: {
+    prs: number[];
+    branch?: keyof typeof BRANCHES;
+    bench: typeof runBench;
+    pipelines?: SupervisedPipeline[];
+    env?: NodeJS.ProcessEnv;
+  }) {
+    const fx = fixture();
+    const cfg = config(fx.dataBase);
+    let now = Date.parse("2026-11-26T12:00:00.000Z");
+    const labels = new Map(opts.prs.map((pr) => [pr, ["phoebe:bench"]]));
+    const comments: { number: number; body: string; createdAt: string; authorLogin: string }[] = [];
+    const channel = new EventEmitter();
+    const reports: DeploymentReport[] = [];
+    let holds: ReadonlyMap<string, SpendHold> = new Map();
+    const state = createDeploymentState({
+      identity: () => ({ name: "acme/widget", arm: "solo" }),
+      dataBase: fx.dataBase,
+      crashLoop: () => ({ lastGoodSha: null, failingSha: null, failureCount: 0 }),
+      slots: () => ({ capacity: 1, inUse: 0, waiting: 0, overGranted: 0, floorBudget: 1 }),
+      rootConfig: () => ({ path: "/t/phoebe.config.ts", fingerprint: "fp" }),
+      armOf: () => "pat",
+      now: () => now,
+      write: (report) => reports.push(report),
+      readSnapshot: () => null,
+      onSpendHolds: (next) => {
+        holds = next;
+        const hold = next.get("/t#bench");
+        channel.emit("message", hold ? { type: SPEND_HOLD, hold } : { type: SPEND_RELEASE });
+      },
+    });
+    const pipelines = opts.pipelines ?? [supervised("bench", {})];
+    const historyOf = (pipeline: string) =>
+      createRecordUnit({
+        deployment: "test",
+        tenant: "acme/widget",
+        pipeline,
+        unitsPath: unitsPathFor(cfg.paths.stateDir, pipeline),
+        engineCommit: null,
+        onAppended: () => state.noteEngineReport(`/t#${pipeline}`, { kind: "record" }),
+      });
+    const drain = manualDrain();
+    const engine = createEngine({
+      config: cfg,
+      pipeline: "bench",
+      registry: buildRegistry(cfg, [
+        {
+          name: "bench",
+          options: undefined,
+          definition: createBenchKind(
+            cfg,
+            resolveBenchOptions({ ...BENCH_BLOCK_OPTIONS, judge: JUDGE }, "kinds.bench", {}),
+            {
+              runBench: opts.bench,
+              runtimeRoot: fx.runtimeRoot,
+              runSettingsChild: sameSettingsBothSides,
+            },
+          ) as unknown as AnyWorkKindDefinition,
+        },
+      ]),
+      env: { GH_TOKEN: "t", ...opts.env },
+      inContainer: true,
+      git: (args, gitOpts) => (args.includes("clone") ? "" : defaultGit(args, gitOpts)),
+      github: stubGitHub({
+        resolveLogin: () => "phoebe-bot",
+        listLabeledPrs: () =>
+          [...labels]
+            .filter(([, worn]) => worn.includes("phoebe:bench"))
+            .map(([pr, worn]) => labeled(pr, fx.heads[opts.branch ?? "prompt-change"]!, worn)),
+        postUnitComment: (target, body) => {
+          comments.push({
+            number: target.id,
+            body,
+            createdAt: new Date(now + comments.length).toISOString(),
+            authorLogin: "phoebe-bot",
+          });
+        },
+        removeUnitLabel: (target, label) => {
+          labels.set(
+            target.id,
+            labels.get(target.id)!.filter((worn) => worn !== label),
+          );
+        },
+        addUnitLabel: (target, label) => {
+          labels.get(target.id)!.push(label);
+        },
+        prTimeoutInputs: (pr) => ({
+          comments: comments.filter((comment) => comment.number === Number(pr)),
+          extraActivityAt: null,
+          baseline: "head",
+        }),
+      }),
+      clock: { now: () => new Date(now), sleep: async () => {} },
+      drain,
+      slotClient: null,
+      credentialClient: null,
+      emitUnitEvent: () => {},
+      recordUnit: historyOf("bench"),
+      spendHold: createSpendHoldState(
+        { on: (event, listener) => channel.on(event, listener) },
+        { log: () => {} },
+      ),
+      run: { runOnce: false, dryRun: false, pollIntervalMs: 1_000, concurrency: 1 },
+    });
+    const said: string[] = [];
+    for (const method of ["log", "warn", "error"] as const) {
+      const original = console[method];
+      console[method] = (...args: unknown[]) => void said.push(args.map(String).join(" "));
+      onTestFinished(() => {
+        console[method] = original;
+      });
+    }
+    state.notePipelines(pipelines);
+    const cell = (pipeline: string) =>
+      reports.at(-1)!.fleet.cells.find((entry) => entry.pipeline === pipeline)!;
+    return {
+      loop: engine.runLoop(),
+      drain,
+      said,
+      labels,
+      historyOf,
+      records: () => readUnitHistory(cfg.paths.stateDir, "bench"),
+      cell,
+      holds: () => [...holds.keys()].sort(),
+      advance: (ms: number) => {
+        now += ms;
+        state.refreshHistory();
+      },
+    };
+  }
+
+  test("the record's cost reaches the 24h summary and holds the pipeline until it ages out", async () => {
+    const fake = fakeBench();
+    const w = world({
+      prs: [42, 43],
+      bench: fake.bench,
+      pipelines: [supervised("bench", { spend: { ceiling: { usd24h: 1 } } })],
+    });
+    await waitUntil(() => w.records().length === 1, "the first bench's record");
+    for (let pass = 0; pass < 3; pass++) {
+      w.drain.tick();
+      await new Promise((done) => setTimeout(done, 20));
+    }
+
+    const [record] = w.records();
+    expect(record).toMatchObject({ unit: { kind: "bench", id: "pr:42" }, outcome: "completed" });
+    expect(record!.agentRuns).toHaveLength(12);
+    expect(record!.agentRuns).toEqual(
+      fake.recorded.slice(0, 6).flatMap((trial) => [trial.agentRuns[0], trial.judgement!.run]),
+    );
+    expect(w.cell("bench").history!.last24h).toMatchObject({
+      units: 1,
+      costUsd: { api: 3.3, subscriptionEstimate: 0 },
+      tokens: { input: 6_006_000 },
+    });
+    expect(w.holds()).toEqual(["/t#bench"]);
+    expect(fake.calls).toHaveLength(1);
+    expect(w.labels.get(43)).toEqual(["phoebe:bench"]);
+
+    w.advance(25 * HOUR);
+    await waitUntil(() => w.records().length === 2, "the second bench, once the hold lifts");
+    expect(w.records()[1]!.unit.id).toBe("pr:43");
+    w.drain.request();
+    await w.loop;
+  }, 30_000);
+
+  test("a tenant ceiling adds a bench to the other pipelines' spend and holds them all", async () => {
+    const tenantSpend: SpendField = { ceiling: { usd24h: 5 } };
+    let openGate: () => void = () => {};
+    const gate = new Promise<void>((open) => {
+      openGate = open;
+    });
+    const w = world({
+      prs: [42],
+      bench: async (run) => {
+        await gate;
+        return fakeBench().bench(run);
+      },
+      pipelines: [supervised("bench", { tenantSpend }), supervised("work", { tenantSpend })],
+    });
+    w.historyOf("work")({
+      unit: { kind: "issues", id: "issue:1" },
+      outcome: "completed",
+      quarantined: false,
+      detail: null,
+      startedAt: "2026-11-26T11:30:00.000Z",
+      settledAt: "2026-11-26T11:40:00.000Z",
+      durationMs: 600_000,
+      runBudgetMs: null,
+      provider: "claude",
+      model: null,
+      effort: null,
+      branch: null,
+      headSha: null,
+      prNumber: null,
+      agentRuns: [agentRun(3, 0)],
+    });
+    expect(w.holds()).toEqual([]);
+
+    openGate();
+    await waitUntil(() => w.records().length === 1, "the bench's record");
+    expect(w.holds()).toEqual(["/t#bench", "/t#work"]);
+    expect(w.cell("work").spend?.hold).toMatchObject({ scope: "tenant", spent: 6.3 });
+    w.drain.request();
+    await w.loop;
+  }, 30_000);
+
+  test("a bench its budget cuts off is recorded with the runs its trials had finished", async () => {
+    const fake = fakeBench({ failAfterTrials: 2 });
+    const w = world({
+      prs: [42],
+      env: { PHOEBE_BENCH_RUN_TIMEOUT_MS: "3000" },
+      bench: async (run) => {
+        await fake.bench(run).catch(() => {});
+        return new Promise(() => {});
+      },
+    });
+    await waitUntil(() => w.records().length === 1, "the cut-off bench's record");
+    w.drain.request();
+    await w.loop;
+
+    const [record] = w.records();
+    expect(record!.outcome).toBe("timed-out");
+    expect(record!.agentRuns).toEqual(fake.recorded.slice(0, 2).flatMap(trialAgentRuns));
+    expect(record!.agentRuns).toHaveLength(4);
+  }, 30_000);
+
+  function failingAfter(trials: number): typeof runBench {
+    const { bench } = fakeBench({ failAfterTrials: trials });
+    return async (run) => {
+      await new Promise((done) => setTimeout(done, 1));
+      return bench(run);
+    };
+  }
+
+  test("failures after a trial's agent ran quarantine the PR, and it is not benched again", async () => {
+    const w = world({
+      prs: [42],
+      bench: failingAfter(1),
+      env: { PHOEBE_MAX_UNPRODUCTIVE_RUNS: "2" },
+    });
+    await waitUntil(() => w.records().length === 2, "two failed benches");
+    for (let pass = 0; pass < 3; pass++) {
+      w.drain.tick();
+      await new Promise((done) => setTimeout(done, 20));
+    }
+    w.drain.request();
+    await w.loop;
+
+    expect(w.records().map((r) => [r.outcome, r.quarantined, r.agentRuns.length])).toEqual([
+      ["failed", false, 2],
+      ["failed", true, 2],
+    ]);
+    expect(w.labels.get(42)).toEqual(["phoebe:bench", "phoebe:quarantined"]);
+  }, 30_000);
+
+  test("failures before any trial ran do not count toward quarantine", async () => {
+    const w = world({
+      prs: [42],
+      bench: failingAfter(0),
+      env: { PHOEBE_MAX_UNPRODUCTIVE_RUNS: "2" },
+    });
+    await waitUntil(() => w.records().length >= 3, "three failed benches");
+    w.drain.request();
+    await w.loop;
+
+    expect(w.records().every((r) => !r.quarantined && r.agentRuns.length === 0)).toBe(true);
+    expect(w.labels.get(42)).toEqual(["phoebe:bench"]);
+  }, 30_000);
+
+  test("a bench with nothing to measure leaves a record with no agent runs", async () => {
+    const w = world({ prs: [42], branch: "code-only", bench: fakeBench().bench });
+    await waitUntil(() => w.records().length === 1, "the record");
+    w.drain.request();
+    await w.loop;
+    expect(w.records()[0]).toMatchObject({ outcome: "completed", agentRuns: [] });
+  }, 30_000);
 });

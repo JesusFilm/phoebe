@@ -253,6 +253,7 @@ export type LabeledPr = {
   title: string;
   headRefName: BranchRef;
   headSha: Sha;
+  labels: string[];
 };
 
 /** A PR a branch has had, as the observer matches a unit record to one (#935). */
@@ -1248,7 +1249,13 @@ export function createGitHubClient({
     },
 
     listLabeledPrs: (label) => {
-      type GhLabeledPr = { number: number; title: string; headRefName: string; headRefOid: string };
+      type GhLabeledPr = {
+        number: number;
+        title: string;
+        headRefName: string;
+        headRefOid: string;
+        labels: { name: string }[];
+      };
       return ghJson<GhLabeledPr[]>([
         "pr",
         "list",
@@ -1261,12 +1268,13 @@ export function createGitHubClient({
         "--search",
         "sort:created-asc",
         "--json",
-        "number,title,headRefName,headRefOid",
+        "number,title,headRefName,headRefOid,labels",
       ]).map((pr) => ({
         number: asPrNumber(pr.number),
         title: pr.title,
         headRefName: asBranchRef(pr.headRefName),
         headSha: asSha(pr.headRefOid),
+        labels: pr.labels.map((label) => label.name),
       }));
     },
 

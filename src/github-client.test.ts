@@ -274,7 +274,7 @@ const ARGV_CASES: ArgvCase[] = [
     name: "listLabeledPrs",
     call: (g) => void g.listLabeledPrs("phoebe:bench"),
     replies: ["[]"],
-    fields: "number,title,headRefName,headRefOid",
+    fields: "number,title,headRefName,headRefOid,labels",
   },
   {
     name: "removeUnitLabel",

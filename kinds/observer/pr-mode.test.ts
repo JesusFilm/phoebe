@@ -255,6 +255,7 @@ function harness(opts: {
       issueWorkflow: async () => {
         throw new Error("unused");
       },
+      recordRun: () => {},
       cleanMerge: () => "failed",
     },
   };

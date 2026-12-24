@@ -322,8 +322,10 @@ or `http/protobuf`, Phoebe still sends JSON, and `phoebe doctor` flags the
 setting.
 
 **What gets sent.** Each record written after forwarding is on is sent once.
-Older records are not sent. Observer units are sent. Bench trials are not, since
-they never reach a pipeline's history. Each trace has these spans:
+Older records are not sent. Observer units are sent. So are the `bench` kind's
+units, with a span for each agent run of their trials and judge. The trials
+themselves are not sent, since they never reach a pipeline's history. Each trace
+has these spans:
 
 - A `unit <kind>` root span runs from the unit's start to its settle time. An
   abandoned unit has no settle time, so its span ends when the record arrived.
