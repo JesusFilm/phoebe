@@ -2,17 +2,17 @@ import { rmSync } from "node:fs";
 import type { GitRunner } from "./git-model.ts";
 import { SKILL_LOCK_FILE, SKILLS_DIR } from "./skill-lock.ts";
 
-/**
- * Which repository paths are guidance: `AGENTS.md` at any depth, the skills
- * directories and everything under them, and the skill lock. A skills
- * directory matches by itself too, since a repository can track it as a symlink.
- */
 const GUIDANCE_PATHSPECS = [
   ":(glob)**/AGENTS.md",
   ...[SKILLS_DIR, ".claude/skills", SKILL_LOCK_FILE].map((path) => `:(literal)${path}`),
 ];
 
-/** The guidance paths that differ between two commits of `repoDir`. */
+/**
+ * The guidance paths that differ between two commits of `repoDir`. Guidance is
+ * `AGENTS.md` at any depth, the skills directories and everything under them,
+ * and the skill lock. A skills directory matches by itself too, since a
+ * repository can track it as a symlink.
+ */
 export function changedGuidance(opts: {
   git: GitRunner;
   repoDir: string;
