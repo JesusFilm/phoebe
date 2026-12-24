@@ -280,16 +280,19 @@ export function pausedAnswerText(question: PausedQuestion, reply: string): strin
  * goes on ("1, but rename it") may not mean the choice as it was offered.
  */
 export function chosenChoice(question: PausedQuestion, answer: PausedAnswer): string | null {
-  const text = answer.text.trim();
-  const picked = question.choices.find((choice, i) => {
-    const spelledOut = `Choice ${i + 1}: ${choice}\n\n`;
-    const reply = text.startsWith(spelledOut) ? text.slice(spelledOut.length) : null;
-    return (
-      (reply !== null && /^#?\d+[.):,]?$/.test(reply)) ||
-      text.toLowerCase() === choice.toLowerCase()
-    );
-  });
-  return picked ?? null;
+  const reply = replyAsWritten(question, answer.text.trim());
+  const number = /^#?(\d+)[.):,]?$/.exec(reply)?.[1];
+  if (number !== undefined) return question.choices[Number(number) - 1] ?? null;
+  const lower = reply.toLowerCase();
+  return question.choices.find((choice) => choice.toLowerCase() === lower) ?? null;
+}
+
+function replyAsWritten(question: PausedQuestion, text: string): string {
+  const number = /^Choice (\d+): /.exec(text)?.[1];
+  const choice = number !== undefined ? question.choices[Number(number) - 1] : undefined;
+  if (choice === undefined) return text;
+  const spelledOut = `Choice ${number}: ${choice}\n\n`;
+  return text.startsWith(spelledOut) ? text.slice(spelledOut.length) : text;
 }
 
 /**

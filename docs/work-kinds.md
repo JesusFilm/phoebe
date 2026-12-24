@@ -2075,11 +2075,14 @@ declares `onAnswer`, the engine calls that first:
 async onAnswer(unit, { data, choice }, ctx) {
   if (choice !== "File them") return { outcome: "resume" };
   const { tickets } = data as { tickets: string[] };
-  const filed = new Map(ctx.github.listSubIssues(unit.github.id).map((i) => [i.title, i.number]));
+  const marker = `planned-from-${unit.github.id}`;
+  const linked = new Set(ctx.github.listSubIssues(unit.github.id).map((i) => i.number));
+  const filed = new Map(ctx.github.listIssuesMentioning(marker).map((i) => [i.title, i.number]));
   for (const title of tickets) {
-    if (filed.has(title)) continue;
-    const number = ctx.github.createIssue({ title, body: `Part of #${unit.github.id}.` });
-    ctx.github.addSubIssue(unit.github.id, number);
+    const number =
+      filed.get(title) ??
+      ctx.github.createIssue({ title, body: `Part of #${unit.github.id}.\n\n${marker}` });
+    if (!linked.has(number)) ctx.github.addSubIssue(unit.github.id, number);
   }
   return { outcome: "settled", summary: `${tickets.length} tickets filed` };
 },
@@ -2114,8 +2117,10 @@ issue or PR `phoebe:blocked`, comments the last error there and drops the paused
 
 So a handler can run more than once for one answer. It also runs again if the engine
 stopped partway through it, or if it returned `resume` and the resumed run could not get
-its worktree. Have it check what it already did. The example skips the tickets that are
-already sub-issues.
+its worktree. Have it check what it already did. The example puts a marker in each
+ticket's body and looks for it before it files, so a retry after a failed `addSubIssue`
+links the ticket it already filed instead of filing a second one. Search can lag a new
+issue by a few seconds, but a retry comes a pass later, by which time the issue shows.
 
 An answer to an `ask_human` question always goes to the agent, never to `onAnswer`.
 

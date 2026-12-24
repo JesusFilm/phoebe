@@ -388,6 +388,19 @@ describe("the prompts a resumed unit gets", () => {
     ).toEqual([null, null, null, null]);
   });
 
+  test("a choice whose text opens with another choice's number is picked by its text", () => {
+    const offered: PausedQuestion = { ...question, choices: ["24 hours", "1 week"] };
+    const chosen = (reply: string) =>
+      chosenChoice(offered, { ...answer, text: pausedAnswerText(offered, reply) });
+    expect(["1 week", "1 WEEK", "01", "#02)", "1 week, maybe"].map(chosen)).toEqual([
+      "1 week",
+      "1 week",
+      "24 hours",
+      "1 week",
+      null,
+    ]);
+  });
+
   test("the continuation prompt starts from the original and adds the answer and the worktree", () => {
     const prompt = continuationPrompt({
       prompt: "Work issue #7.",
