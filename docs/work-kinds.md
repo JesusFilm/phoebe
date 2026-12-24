@@ -1490,6 +1490,7 @@ export default {
   requiredEnv: ["SLACK_BOT_TOKEN"],  // env keys this kind's code reads
   agentEnv: ["SLACK_BOT_TOKEN"],     // the subset its agent children may see
   mcpTools: [/* … */],          // unit tools its agent runs get (see Unit tools below)
+  pausable: true,               // may its units pause on a question for a person?
   model: "…", effort: "…",      // optional agent defaults (see tuning below)
   report: {
     noun: "…(s)",               // idle-report noun
@@ -1498,6 +1499,7 @@ export default {
   async fetch(ctx) { /* gather this cycle's candidates */ },
   select(gathered, ctx) { /* { unit, skipped, total } */ },
   async run(unit, ctx) { /* work the unit; throw = failure; may return { summary } */ },
+  async onAnswer(unit, answered, ctx) { /* optional: act on the answer to your tool's question */ },
 } satisfies WorkKindDefinition<Gathered, Unit>;
 ```
 
@@ -1517,6 +1519,9 @@ pushes, comments, watermarks; the engine's interest is limited to success
 `run` may resolve with `{ summary: "one line" }`, and that line becomes the
 `detail` of the unit's record in the pipeline's unit history, where a failed
 unit's error text goes. `phoebe history` and the console show it.
+**OnAnswer** is optional. The engine calls it with the answer to a question one of
+the kind's own tools paused on, before any agent resumes
+([Pausing on the kind's own question](#pausing-on-the-kinds-own-question)).
 
 ### The unit and its `ref`
 
@@ -1607,6 +1612,18 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   `.env`.
 - `ctx.github` — the cycle-scoped GitHub client (memoized `openPrs`/`mergeInfo`
   per cycle) plus the always-fresh `currentMergeInfo` for post-run re-checks.
+  Three of its calls link issues of the tenant's repository to each other:
+  - `addSubIssue(parent, child)` makes one issue a native sub-issue of another.
+    A child that already has a different parent is an error.
+  - `listSubIssues(parent)` returns every sub-issue, open and closed, as
+    `{ number, title, state }`.
+  - `addBlockedBy(issue, blocker)` records a native issue dependency. Phoebe's
+    own selection does not read it. It holds an issue back on the
+    `Blocked by #N` line in the body, so write that line as well.
+
+  A link or an edge that is already there is left alone, so each call is safe to
+  repeat. A tool's handler and `onAnswer` have the same `ctx.github`.
+
 - `ctx.origin` — read-only views of the private clone: `fetch()` and
   `branchHead(branch)` for watermark snapshots, and `titleConvention()`, the
   repository's PR title rule as data ([PR titles](#pr-titles)):
@@ -1972,11 +1989,12 @@ mcpTools: [
 
 The handler runs in the engine, so `ctx.env` holds the kind's `requiredEnv` tokens
 and the agent never sees them. `ctx` also carries the bound `repo`, `pipeline`,
-`kind`, `ref` and `target`, a `signal` that fires at the deadline, and `log`. The
-server checks the arguments against `type`, `required`, `properties`, `items`, `enum`
+`kind`, `ref` and `target`, the `ctx.github` helpers `run` has, a `signal` that fires
+at the deadline, and `log`. The server checks the arguments against `type`, `required`, `properties`, `items`, `enum`
 and `additionalProperties: false` before it calls the handler. It ignores any other
-keyword. The handler returns text. A thrown error reaches the agent as a failed call
-carrying the error's message.
+keyword. The handler returns text, or
+[pauses the unit](#pausing-on-the-kinds-own-question). A thrown error reaches the
+agent as a failed call carrying the error's message.
 
 The rules the engine holds every tool to:
 
@@ -2006,6 +2024,105 @@ body. A custom prompt that has the agent open its own PR keeps working too: the
 engine finds the open PR and follows up on it.
 `sentry`, `observer` and `skill-updates` keep handing their results back through
 files in `scratch/`.
+
+### Pausing on the kind's own question
+
+A tool's handler can pause its unit on a question for a person, as `ask_human` does.
+It returns a `pause` instead of text:
+
+```ts
+mcpTools: [
+  {
+    name: "propose_plan",
+    description: "Propose the tickets to file. A person approves them first.",
+    inputSchema: {
+      type: "object",
+      properties: { tickets: { type: "array", items: { type: "string" } } },
+      required: ["tickets"],
+    },
+    handler(args) {
+      const tickets = args.tickets as string[];
+      return {
+        pause: {
+          question: "File these tickets?",
+          context: tickets.map((title) => `- ${title}`).join("\n"),
+          choices: ["File them", "Change the plan"],
+          data: { tickets },
+        },
+      };
+    },
+  },
+],
+```
+
+`question`, `context`, `choices` (at most five) and `allowFreeform` are the arguments
+`ask_human` takes. `data` is the kind's own. The engine keeps it with the paused unit
+on the data volume, and it must be plain JSON.
+
+The result is an ordinary pause, with the comment, the `phoebe:paused` label, the
+limits and the ways to answer in
+[`configuration.md`](configuration.md#questions-for-a-person-paused-units). It counts
+toward `maxQuestionsPerUnit` together with the unit's `ask_human` questions. The run
+stops as soon as the handler returns. A tool can pause only where `ask_human` is
+offered: the kind is pausable, the provider can resume a session, and the engine is not
+running `--run-once`. In any other run the call fails, and the agent reads which of
+those was missing.
+
+By default the answer goes to the agent, on its saved session. If the kind
+declares `onAnswer`, the engine calls that first:
+
+```ts
+async onAnswer(unit, { data, choice }, ctx) {
+  if (choice !== "File them") return { outcome: "resume" };
+  const { tickets } = data as { tickets: string[] };
+  const marker = `planned-from-${unit.github.id}`;
+  const linked = new Set(ctx.github.listSubIssues(unit.github.id).map((i) => i.number));
+  const filed = new Map(ctx.github.listIssuesMentioning(marker).map((i) => [i.title, i.number]));
+  for (const title of tickets) {
+    const number =
+      filed.get(title) ??
+      ctx.github.createIssue({ title, body: `Part of #${unit.github.id}.\n\n${marker}` });
+    if (!linked.has(number)) ctx.github.addSubIssue(unit.github.id, number);
+  }
+  return { outcome: "settled", summary: `${tickets.length} tickets filed` };
+},
+```
+
+The second argument has four fields:
+
+- `data` is what the tool kept, unchanged.
+- `tool` is the name of the tool that paused.
+- `answer` has the `text`, who gave it in `by`, and `answeredAt`. When the person picked
+  a choice by its number, `text` opens with `Choice <n>: <choice>` and a blank line, and
+  the reply as they wrote it follows.
+- `choice` is the choice they picked, when the reply was its number or its text and
+  nothing else. For any other reply it is `null`, including one that goes on after the
+  number ("1, but rename the second ticket"). Resume the agent for those, or read
+  `answer.text`.
+
+`ctx` is the one `fetch` gets, with a `signal` that fires when the unit's `runTimeoutMs`
+runs out.
+
+The handler runs in the engine and returns one of two outcomes:
+
+- `{ outcome: "settled", summary }` ends the unit as completed, with `summary` in its
+  history record. No agent resumes, and the paused state and its checkpoint are dropped.
+  Take the unit out of your own queue before you return, or `select` offers it again.
+- `{ outcome: "resume" }` resumes the saved session with the answer.
+
+If the handler throws, runs out of time or returns anything else, the unit is recorded
+as failed and the answer stays where it is. The next pass calls the handler again with
+the same answer. After `maxUnproductiveRuns` failures in a row the engine labels the
+issue or PR `phoebe:blocked`, comments the last error there and drops the paused work.
+
+So a handler can run more than once for one answer. It also runs again if the engine
+stopped partway through it, or if it returned `resume` and the resumed run could not get
+its worktree. Have it check what it already did. The example puts a marker in each
+ticket's body and looks for it before it files, so a retry after a failed `addSubIssue`
+links the ticket it already filed instead of filing a second one. Search can lag a new
+issue by a few seconds, but a retry comes a pass later, by which time the issue shows.
+
+An answer to an `ask_human` question always goes to the agent, never to `onAnswer`.
 
 ### The edges are edges
 

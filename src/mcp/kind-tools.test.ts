@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
+import { stubKindGitHub } from "../github-stub.ts";
 import { REVIEWS_FAILURE_HEADING } from "../config-schema.ts";
 import {
   appendDecisionPointer,
@@ -120,6 +121,7 @@ function ctxFor(target: UnitToolTarget | null, kind: string): UnitToolContext {
     ref: target === null ? "none" : `${target.objectType}:${target.id}`,
     target,
     env: {},
+    github: stubKindGitHub(),
     signal: new AbortController().signal,
     log: () => {},
   };

@@ -263,18 +263,21 @@ it.
 
 ## Questions for a person (paused units)
 
-| Field                 | Default | Meaning                                                                                                                                              |
-| --------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `maxQuestionsPerUnit` | `3`     | How many questions one unit may ask through `ask_human`. The next call posts the question on the issue or PR and parks the unit as `phoebe:blocked`. |
-| `maxPauseAge`         | `"7d"`  | How long a question waits for its answer, as `"7d"`, `"36h"`, `"90m"` or `"30s"`. Past it the unit is parked as `phoebe:blocked`.                    |
-| `pauseAnswerAuthors`  | `[]`    | GitHub handles whose reply answers a question, on top of the repository's owners, members and collaborators.                                         |
+| Field                 | Default | Meaning                                                                                                                                                                    |
+| --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxQuestionsPerUnit` | `3`     | How many questions one unit may ask, through `ask_human` or a kind's own tool. The next call posts the question on the issue or PR and parks the unit as `phoebe:blocked`. |
+| `maxPauseAge`         | `"7d"`  | How long a question waits for its answer, as `"7d"`, `"36h"`, `"90m"` or `"30s"`. Past it the unit is parked as `phoebe:blocked`.                                          |
+| `pauseAnswerAuthors`  | `[]`    | GitHub handles whose reply answers a question, on top of the repository's owners, members and collaborators.                                                               |
 
 An agent run of a pausable kind gets the `ask_human` tool on its MCP server
 when its provider can resume a session (`claude` and `codex`; not `cursor`).
 The `issues`, `research`, `reviews` and `dependencies` kinds are pausable.
 Any other kind pauses only when its definition or its config block sets
 `pausable: true`, and `pausable: false` in a kind block turns it off.
-`--run-once` never pauses.
+`--run-once` never pauses. A custom kind's own tool can pause its unit the
+same way, and the kind can act on the answer itself
+([Pausing on the kind's own question](work-kinds.md#pausing-on-the-kinds-own-question)).
+Everything below holds for both.
 
 While a unit waits, no kind in the pipeline starts a new unit on its issue or
 PR, or on an open PR from the paused issue's branch. A unit parked as `phoebe:blocked`, issue or PR, stays parked until a person

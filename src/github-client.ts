@@ -162,6 +162,9 @@ export type IssueStateInfo = {
   closedAt: string | null;
 };
 
+/** One native sub-issue of an issue, as `listSubIssues` returns it. */
+export type SubIssue = { number: number; title: string; state: "open" | "closed" };
+
 /** One search hit for `listIssuesMentioning`: the body carries whatever marker the caller reads. */
 export type MentioningIssue = IssueStateInfo & {
   number: number;
@@ -316,6 +319,21 @@ export type GitHubClient = {
    * and `--json` exposes no field for it.
    */
   issueGraphNode(issueNumber: number): IssueGraphNode;
+  /**
+   * Make `childNumber` a native sub-issue of `parentNumber`, both in this
+   * repository. A link that is already there is left alone. A child that has
+   * another parent is an error.
+   */
+  addSubIssue(parentNumber: number, childNumber: number): void;
+  /** An issue's native sub-issues in this repository, open and closed. */
+  listSubIssues(parentNumber: number): SubIssue[];
+  /**
+   * Record, as a native issue dependency, that `issueNumber` is blocked by
+   * `blockerNumber`, both in this repository. An edge that is already there is
+   * left alone. Selection does not read these edges: it reads the
+   * `Blocked by #N` line in the issue's body.
+   */
+  addBlockedBy(issueNumber: number, blockerNumber: number): void;
   /**
    * The PR on a feature's integration branch, or `null` when there is none yet.
    * An open one always wins: a feature is live while a PR on its branch is open,
@@ -795,6 +813,50 @@ export function createGitHubClient({
     });
   }
 
+  type RestLinkedIssue = {
+    id: number;
+    number: number;
+    title: string;
+    state: "open" | "closed";
+    repository_url: string;
+  };
+
+  function restIssue(issueNumber: number): RestLinkedIssue {
+    return ghApiJson(`repos/${config.repoSlug}/issues/${issueNumber}`);
+  }
+
+  function linkedIssues(endpoint: string): RestLinkedIssue[] {
+    const linked: RestLinkedIssue[] = [];
+    for (let page = 1; ; page += 1) {
+      const rows = ghApiJson<RestLinkedIssue[]>(
+        `repos/${config.repoSlug}/issues/${endpoint}?per_page=100&page=${page}`,
+      );
+      linked.push(...rows);
+      if (rows.length < 100) return linked;
+    }
+  }
+
+  function ensureLink(opts: {
+    exists: () => boolean;
+    endpoint: string;
+    payload: Record<string, number>;
+  }): void {
+    if (opts.exists()) return;
+    const args = [
+      "api",
+      "--method",
+      "POST",
+      `repos/${config.repoSlug}/issues/${opts.endpoint}`,
+      "--input",
+      "-",
+    ];
+    try {
+      exec(args, { input: JSON.stringify(opts.payload) });
+    } catch (error) {
+      if (!opts.exists()) rethrowAsGhError(error, args, exec);
+    }
+  }
+
   function listIssuesWithLabel(label: string): Issue[] {
     type GhIssue = Omit<Issue, "labels"> & { labels: Array<{ name: string }> };
     return ghJson<GhIssue[]>([
@@ -1051,6 +1113,31 @@ export function createGitHubClient({
         closed: raw.state.toLowerCase() === "closed",
         parentNumber: parseParentIssueUrl(raw.parent_issue_url, config.repoSlug),
       };
+    },
+
+    addSubIssue: (parentNumber, childNumber) => {
+      ensureLink({
+        exists: () => client.issueGraphNode(childNumber).parentNumber === parentNumber,
+        endpoint: `${parentNumber}/sub_issues`,
+        payload: { sub_issue_id: restIssue(childNumber).id },
+      });
+    },
+
+    listSubIssues: (parentNumber) =>
+      linkedIssues(`${parentNumber}/sub_issues`)
+        .filter((issue) =>
+          issue.repository_url.toLowerCase().endsWith(`/repos/${config.repoSlug.toLowerCase()}`),
+        )
+        .map(({ number, title, state }) => ({ number, title, state })),
+
+    addBlockedBy: (issueNumber, blockerNumber) => {
+      const blocker = restIssue(blockerNumber);
+      const endpoint = `${issueNumber}/dependencies/blocked_by`;
+      ensureLink({
+        exists: () => linkedIssues(endpoint).some((issue) => issue.id === blocker.id),
+        endpoint,
+        payload: { issue_id: blocker.id },
+      });
     },
 
     featureIntegrationPr: (featureIssueNumber) =>

@@ -911,6 +911,170 @@ describe("pauseThread", () => {
   });
 });
 
+describe("sub-issue links and blocking edges", () => {
+  type FakeIssue = {
+    id: number;
+    number: number;
+    title: string;
+    state: "open" | "closed";
+    parent: number | null;
+    blockedBy: number[];
+  };
+
+  function linkedRepo(issues: ReadonlyArray<Partial<FakeIssue> & { number: number }>) {
+    const slug = "acme/widget";
+    const byNumber = new Map<number, FakeIssue>(
+      issues.map((issue) => [
+        issue.number,
+        {
+          id: issue.number + 9000,
+          title: `Issue ${issue.number}`,
+          state: "open",
+          parent: null,
+          blockedBy: [],
+          ...issue,
+        },
+      ]),
+    );
+    const foreign: Array<Record<string, unknown>> = [];
+    const writes: string[] = [];
+    const lost = { replies: 0 };
+    const byId = (id: number): FakeIssue => [...byNumber.values()].find((i) => i.id === id)!;
+    const rest = (issue: FakeIssue): Record<string, unknown> => ({
+      id: issue.id,
+      number: issue.number,
+      title: issue.title,
+      state: issue.state,
+      body: null,
+      labels: [],
+      repository_url: `https://api.github.com/repos/${slug}`,
+      parent_issue_url:
+        issue.parent === null
+          ? null
+          : `https://api.github.com/repos/${slug}/issues/${issue.parent}`,
+      issue_dependencies_summary: {
+        blocked_by: issue.blockedBy.filter((n) => byNumber.get(n)!.state === "open").length,
+        total_blocked_by: issue.blockedBy.length,
+      },
+    });
+    const refuse = (detail: string): never => {
+      throw Object.assign(new Error(`gh: ${detail} (HTTP 422)`), { stderr: detail });
+    };
+    const exec: GhExecutor = (args, opts) => {
+      const post = args[1] === "--method" && args[2] === "POST";
+      const path = post ? args[3]! : args[1]!;
+      const match = /^repos\/acme\/widget\/issues\/(\d+)(?:\/([a-z_/]+))?(?:\?(.*))?$/.exec(path)!;
+      const issue = byNumber.get(Number(match[1]))!;
+      const list = match[2];
+      if (list === undefined) return JSON.stringify(rest(issue));
+      if (post) {
+        const body = JSON.parse(opts!.input!) as { sub_issue_id?: number; issue_id?: number };
+        writes.push(`${path} ${opts!.input}`);
+        if (list === "sub_issues") {
+          const child = byId(body.sub_issue_id!);
+          if (child.parent !== null) refuse("Sub issue may only have one parent");
+          child.parent = issue.number;
+        } else {
+          const blocker = byId(body.issue_id!).number;
+          if (issue.blockedBy.includes(blocker)) refuse("Dependency already exists");
+          issue.blockedBy.push(blocker);
+        }
+        if (lost.replies > 0) {
+          lost.replies -= 1;
+          refuse("the reply was lost");
+        }
+        return "{}";
+      }
+      const rows =
+        list === "sub_issues"
+          ? [
+              ...[...byNumber.values()].filter((i) => i.parent === issue.number).map(rest),
+              ...foreign,
+            ]
+          : issue.blockedBy.map((n) => rest(byNumber.get(n)!));
+      const query = new URLSearchParams(match[3]);
+      const size = Number(query.get("per_page"));
+      const page = Number(query.get("page"));
+      return JSON.stringify(rows.slice((page - 1) * size, page * size));
+    };
+    const github = createGitHubClient({
+      config: resolveConfig(minimalUser()),
+      env: {},
+      internal: { exec, sleep: async () => {} },
+    });
+    const dependencySummary = (issueNumber: number): unknown =>
+      (
+        JSON.parse(exec(["api", `repos/${slug}/issues/${issueNumber}`])) as {
+          issue_dependencies_summary: unknown;
+        }
+      ).issue_dependencies_summary;
+    return { github, writes, foreign, lost, dependencySummary };
+  }
+
+  test("a linked child reads back its parent, and the parent lists it", () => {
+    const { github, writes } = linkedRepo([
+      { number: 7 },
+      { number: 12, title: "Add the widget" },
+      { number: 13, title: "Paint the widget", state: "closed", parent: 7 },
+    ]);
+    github.addSubIssue(7, 12);
+    expect(writes).toEqual(['repos/acme/widget/issues/7/sub_issues {"sub_issue_id":9012}']);
+    expect(github.issueGraphNode(12).parentNumber).toBe(7);
+    expect(github.listSubIssues(7)).toEqual([
+      { number: 12, title: "Add the widget", state: "open" },
+      { number: 13, title: "Paint the widget", state: "closed" },
+    ]);
+  });
+
+  test("a recorded blocker shows as one open blocker in GitHub's dependency summary", () => {
+    const { github, writes, dependencySummary } = linkedRepo([{ number: 7 }, { number: 12 }]);
+    github.addBlockedBy(12, 7);
+    expect(writes).toEqual([
+      'repos/acme/widget/issues/12/dependencies/blocked_by {"issue_id":9007}',
+    ]);
+    expect(dependencySummary(12)).toEqual({ blocked_by: 1, total_blocked_by: 1 });
+  });
+
+  test("linking or blocking a second time succeeds and writes nothing", () => {
+    const { github, writes } = linkedRepo([{ number: 7 }, { number: 12 }]);
+    for (let i = 0; i < 2; i += 1) {
+      github.addSubIssue(7, 12);
+      github.addBlockedBy(12, 7);
+    }
+    expect(writes).toHaveLength(2);
+  });
+
+  test("a write GitHub took but reported as failed counts as done", () => {
+    const { github, lost, dependencySummary } = linkedRepo([{ number: 7 }, { number: 12 }]);
+    lost.replies = 2;
+    github.addSubIssue(7, 12);
+    github.addBlockedBy(12, 7);
+    expect(github.issueGraphNode(12).parentNumber).toBe(7);
+    expect(dependencySummary(12)).toEqual({ blocked_by: 1, total_blocked_by: 1 });
+  });
+
+  test("a child that already has another parent is an error, and keeps that parent", () => {
+    const { github } = linkedRepo([{ number: 7 }, { number: 8 }, { number: 12, parent: 8 }]);
+    expect(() => github.addSubIssue(7, 12)).toThrow(/only have one parent/);
+    expect(github.issueGraphNode(12).parentNumber).toBe(8);
+  });
+
+  test("listing reads every page and leaves out another repository's sub-issues", () => {
+    const children = Array.from({ length: 101 }, (_, i) => ({ number: 100 + i, parent: 7 }));
+    const { github, foreign } = linkedRepo([{ number: 7 }, ...children]);
+    foreign.push({
+      id: 1,
+      number: 1,
+      title: "Elsewhere",
+      state: "open",
+      repository_url: "https://api.github.com/repos/acme/other",
+    });
+    const listed = github.listSubIssues(7);
+    expect(listed).toHaveLength(101);
+    expect(listed.map((issue) => issue.number)).not.toContain(1);
+  });
+});
+
 describe("unitTitle", () => {
   test("reads a PR's title through the issues endpoint, as an issue's", () => {
     const { github, calls } = clientWith([JSON.stringify({ title: "Add the widget" })]);

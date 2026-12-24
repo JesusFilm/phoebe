@@ -256,6 +256,17 @@ describe("the list", () => {
     });
   });
 
+  test("a question a kind's own tool asked is listed as an ask_human one is", () => {
+    const h = harness();
+    h.write("acme/widget", stateOf("work", "42"));
+    const [asked] = h.router.list().paused;
+    h.write(
+      "acme/widget",
+      stateOf("work", "42", { kindPause: { tool: "propose_plan", data: { revision: 2 } } }),
+    );
+    expect(h.router.list().paused).toEqual([asked]);
+  });
+
   test("a cell's summary counts only the units still waiting", () => {
     expect(
       summarizePaused([

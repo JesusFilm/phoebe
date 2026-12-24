@@ -443,7 +443,8 @@ bootstrapper dials an outbound relay and wakes the pipelines an event concerns
 
 ## Answering a paused unit: `phoebe paused`, `phoebe answer`, `phoebe cancel-paused`
 
-A unit pauses when its agent asks a person a question through `ask_human`.
+A unit pauses when its agent asks a person a question through `ask_human`, or
+when a tool of a custom kind asks one.
 It frees its slot and waits for the answer.
 `phoebe paused` lists every waiting unit, oldest question first:
 

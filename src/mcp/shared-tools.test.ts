@@ -1,8 +1,19 @@
 import { describe, expect, test } from "vite-plus/test";
+import { stubKindGitHub } from "../github-stub.ts";
 import { BLOCKED_MARKER } from "../blocked.ts";
-import { emptyUnitToolOutcome, sharedUnitTools, type AskHumanAllowance } from "./shared-tools.ts";
+import {
+  emptyUnitToolOutcome,
+  kindPauseRecorder,
+  sharedUnitTools,
+  type AskHumanAllowance,
+} from "./shared-tools.ts";
 import { createUnitToolGitHub, type AsyncGh, type UnitToolGitHub } from "./unit-github.ts";
-import { UnitToolRefusal, type UnitToolContext, type UnitToolTarget } from "./unit-tool.ts";
+import {
+  UnitToolRefusal,
+  type UnitToolContext,
+  type UnitToolPause,
+  type UnitToolTarget,
+} from "./unit-tool.ts";
 
 const unused = (): never => {
   throw new Error("not in this test");
@@ -64,6 +75,7 @@ function ctxFor(target: UnitToolTarget | null): UnitToolContext {
     ref: "issue:7",
     target,
     env: {},
+    github: stubKindGitHub(),
     signal: new AbortController().signal,
     log: () => {},
   };
@@ -75,7 +87,7 @@ function toolsFor(target: UnitToolTarget | null, github: UnitToolGitHub) {
     sharedUnitTools({ github, target, outcome }).map((tool) => [tool.name, tool]),
   );
   const run = async (name: string, args: Record<string, unknown> = {}) =>
-    tools.get(name)!.handler(args, ctxFor(target));
+    (await tools.get(name)!.handler(args, ctxFor(target))) as string;
   return { tools, outcome, run };
 }
 
@@ -403,5 +415,63 @@ describe("ask_human", () => {
     expect(posted[0]!.body).toContain("already asked 3 questions");
     expect(posted[0]!.body).toContain("1. yes");
     expect(posted[0]!.body.endsWith(BLOCKED_MARKER)).toBe(true);
+  });
+});
+
+describe("a pause a kind's own tool returns", () => {
+  const issue = { objectType: "issue", id: 7 } as const;
+
+  function recorder(allowance: Parameters<typeof kindPauseRecorder>[0]["allowance"]) {
+    const { github, posted } = fakeGitHub();
+    const outcome = emptyUnitToolOutcome();
+    const record = kindPauseRecorder({ github, outcome, allowance });
+    return {
+      outcome,
+      posted,
+      pause: (pause: UnitToolPause["pause"]) => record(pause, "propose_plan", ctxFor(issue)),
+    };
+  }
+
+  test("records the question as ask_human would, and keeps the data beside it", async () => {
+    const { outcome, pause } = recorder({ asked: 0, max: 3 });
+    const data = { tickets: [1, 2] };
+    await expect(
+      pause({ question: " Ship it? ", context: undefined, choices: ["Yes", "No"], data } as never),
+    ).resolves.toBe("Question recorded; stopping run to wait for human answer.");
+    data.tickets.push(3);
+    expect(outcome.paused).toEqual({
+      question: "Ship it?",
+      context: null,
+      choices: ["Yes", "No"],
+      allowFreeform: true,
+    });
+    expect(outcome.kindPause).toEqual({ tool: "propose_plan", data: { tickets: [1, 2] } });
+  });
+
+  test("refuses a question ask_human would refuse, and data a restart would change", async () => {
+    const { outcome, pause } = recorder({ asked: 0, max: 3 });
+    await expect(pause({} as never)).rejects.toThrow("pause.question is required");
+    await expect(pause({ question: "Ship it?", allowFreeform: false })).rejects.toThrow(
+      /needs at least one choice/,
+    );
+    const cycle: Record<string, unknown> = {};
+    cycle["self"] = cycle;
+    for (const data of [new Date(), new Map([["a", 1]]), { at: Number.NaN }, cycle]) {
+      await expect(pause({ question: "Ship it?", data })).rejects.toThrow(/must be plain JSON/);
+    }
+    expect(outcome).toEqual(emptyUnitToolOutcome());
+  });
+
+  test("past the unit's question limit it parks the unit, and a run without ask_human says why it cannot pause", async () => {
+    const over = recorder({ asked: 3, max: 3 });
+    await expect(over.pause({ question: "Ship it?" })).resolves.toMatch(/already asked 3/);
+    expect(over.outcome).toMatchObject({ paused: null, kindPause: null });
+    expect(over.outcome.blocked).not.toBeNull();
+    expect(over.posted).toHaveLength(1);
+
+    const off = recorder({ notOffered: "the bench kind is not pausable" });
+    const refused = off.pause({ question: "Ship it?" });
+    await expect(refused).rejects.toBeInstanceOf(UnitToolRefusal);
+    await expect(refused).rejects.toThrow("the bench kind is not pausable");
   });
 });

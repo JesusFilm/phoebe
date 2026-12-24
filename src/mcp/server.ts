@@ -4,11 +4,13 @@ import type { AddressInfo } from "node:net";
 import {
   capToolText,
   checkToolArguments,
+  isUnitToolPause,
   redactToolArguments,
   UNIT_TOOL_WRITE_TIMEOUT_MS,
   UnitToolRefusal,
   type ServedUnitTool,
   type UnitToolContext,
+  type UnitToolPause,
 } from "./unit-tool.ts";
 
 /** The env var each agent run reads its bearer token from. */
@@ -31,11 +33,18 @@ export type McpSession = {
   /** The bearer token the run authenticates with. Dead once `close` is called. */
   readonly token: string;
   readonly url: string;
-  /** Whether a tool that `endsRun` has locked the token against further calls. */
+  /** Whether a tool that `endsRun` or paused has locked the token against further calls. */
   readonly locked: boolean;
   /** Revoke the token and abort any call still in flight. Safe to call twice. */
   close(): void;
 };
+
+/** How a session records the pause that the tool named `tool` asked for. */
+export type PauseRecorder = (
+  pause: UnitToolPause["pause"],
+  tool: string,
+  ctx: UnitToolContext,
+) => Promise<string>;
 
 /** One pipeline's engine-hosted MCP server. */
 export type McpHost = {
@@ -46,7 +55,13 @@ export type McpHost = {
     context: UnitToolSessionContext;
     /** Where the run's tool calls are logged, already carrying the unit's prefix. */
     log: (line: string) => void;
-    /** Called once, when a tool that `endsRun` succeeds and locks the token. */
+    /**
+     * Records the pause a tool's handler returned and gives the text the agent
+     * reads back. A throw fails the call and leaves the run going. Without it,
+     * no tool in the session can pause.
+     */
+    pause?: PauseRecorder;
+    /** Called once, when a tool that `endsRun` or pauses succeeds and locks the token. */
     onRunEnding?: () => void;
   }): McpSession;
   close(): Promise<void>;
@@ -57,6 +72,7 @@ type Session = {
   readonly context: UnitToolSessionContext;
   readonly log: (line: string) => void;
   readonly abort: AbortController;
+  readonly pause: PauseRecorder;
   readonly onRunEnding: () => void;
   locked: boolean;
   endingReserved: boolean;
@@ -72,6 +88,14 @@ type ToolResult = { content: [{ type: "text"; text: string }]; isError?: true };
 
 const SECRET_TEXT_RE =
   /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,})/g;
+
+const RUN_STOPPING =
+  "This run is stopping to wait for a human answer and takes no more tool calls. End your turn.";
+
+/** `text` with anything shaped like a GitHub or provider token replaced. */
+export function redactSecretText(text: string): string {
+  return text.replace(SECRET_TEXT_RE, "[redacted]");
+}
 
 function textResult(text: string, isError = false): ToolResult {
   return isError
@@ -165,10 +189,7 @@ async function callTool(session: Session, params: unknown): Promise<ToolResult |
   log(`[mcp] ${tool.name} ${redactToolArguments(args)}`);
   if (session.locked || (tool.endsRun === true && session.endingReserved)) {
     log(`[mcp] ${tool.name} refused: the run is stopping`);
-    return textResult(
-      "This run is stopping to wait for a human answer and takes no more tool calls. End your turn.",
-      true,
-    );
+    return textResult(RUN_STOPPING, true);
   }
   const problems = checkToolArguments(args, tool.inputSchema);
   if (problems.length > 0) {
@@ -177,28 +198,34 @@ async function callTool(session: Session, params: unknown): Promise<ToolResult |
     return textResult(text, true);
   }
   const startedAt = Date.now();
-  const reserved = tool.endsRun === true;
-  if (reserved) session.endingReserved = true;
+  let ending = tool.endsRun === true;
+  if (ending) session.endingReserved = true;
   try {
     const text = await withDeadline(
-      async (signal) => tool.handler(args, { ...session.context, signal, log }),
+      async (signal) => {
+        const ctx: UnitToolContext = { ...session.context, signal, log };
+        const result = await tool.handler(args, ctx);
+        if (!isUnitToolPause(result)) return result;
+        signal.throwIfAborted();
+        if (session.locked || session.endingReserved) throw new UnitToolRefusal(RUN_STOPPING);
+        ending = true;
+        session.endingReserved = true;
+        return session.pause(result.pause, tool.name, ctx);
+      },
       tool.timeoutMs ?? UNIT_TOOL_WRITE_TIMEOUT_MS,
       session.abort.signal,
     );
     const capped = capToolText(String(text), tool.truncate ?? "head");
     log(`[mcp] ${tool.name} ok (${Buffer.byteLength(capped)} bytes, ${Date.now() - startedAt}ms)`);
-    if (tool.endsRun === true && !session.locked) {
+    if (ending && !session.locked) {
       session.locked = true;
       log(`[mcp] ${tool.name} ended the run: no further tool calls are taken`);
       session.onRunEnding();
     }
     return textResult(capped);
   } catch (error) {
-    const message = (error instanceof Error ? error.message : String(error)).replace(
-      SECRET_TEXT_RE,
-      "[redacted]",
-    );
-    if (reserved) session.endingReserved = false;
+    const message = redactSecretText(error instanceof Error ? error.message : String(error));
+    if (ending) session.endingReserved = false;
     const verdict = error instanceof UnitToolRefusal ? "refused" : "failed";
     log(`[mcp] ${tool.name} ${verdict}: ${message}`);
     return textResult(capToolText(`${tool.name} ${verdict}: ${message}`), true);
@@ -343,13 +370,15 @@ export async function startMcpServer(): Promise<McpHost> {
 
   return {
     url,
-    openSession({ tools, context, log, onRunEnding }) {
+    openSession({ tools, context, log, pause, onRunEnding }) {
       const token = randomBytes(32).toString("base64url");
       const session: Session = {
         tools: new Map(tools.map((tool) => [tool.name, tool])),
         context,
         log,
         abort: new AbortController(),
+        pause:
+          pause ?? (() => Promise.reject(new UnitToolRefusal("this run cannot pause its unit"))),
         onRunEnding: onRunEnding ?? (() => {}),
         locked: false,
         endingReserved: false,

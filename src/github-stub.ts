@@ -1,4 +1,5 @@
 import type { CycleGitHubClient, GitHubClient } from "./github-client.ts";
+import type { WorkKindGitHub } from "./work-kinds/definition.ts";
 
 /**
  * The methods a test supplies. Both views are declared in one object: the
@@ -26,6 +27,11 @@ function unstubbed(label: string, method: string): () => never {
         `is reaching for GitHub where it should not.`,
     );
   };
+}
+
+/** The kind-facing client of `ctx.github`, from the methods a test declares. The rest throw. */
+export function stubKindGitHub(overrides: GitHubStubOverrides = {}): WorkKindGitHub {
+  return viewOf<WorkKindGitHub>("kind", overrides);
 }
 
 /** Build a `GitHubClient` from the methods a test declares. The rest throw. */

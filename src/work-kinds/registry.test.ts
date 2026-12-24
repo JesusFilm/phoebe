@@ -200,6 +200,13 @@ describe("validateWorkKindDefinition", () => {
     );
   });
 
+  test("rejects an onAnswer that is not a function", () => {
+    const candidate = { ...customDefinition("x"), onAnswer: "resume" };
+    expect(() => validateWorkKindDefinition(candidate, "at")).toThrow(
+      /`onAnswer` must be a function/,
+    );
+  });
+
   test("accepts plain JSON Schema unit tools and refuses one that shadows a shared tool", () => {
     const tool = {
       name: "post_digest",

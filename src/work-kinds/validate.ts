@@ -100,6 +100,10 @@ export function validateWorkKindDefinition(
     }
   }
 
+  if (def["onAnswer"] !== undefined && typeof def["onAnswer"] !== "function") {
+    fail(at, "the definition's `onAnswer` must be a function when present.");
+  }
+
   if (def["mcpTools"] !== undefined) {
     validateUnitTools(def["mcpTools"], at, [
       ...SHARED_UNIT_TOOL_NAMES,
