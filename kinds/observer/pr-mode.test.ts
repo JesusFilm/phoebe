@@ -339,7 +339,7 @@ describe("PR mode", () => {
       { target: "pr #59", label: "phoebe:observer" },
     ]);
     expect(h.labels.some((entry) => entry.label === "ready-for-agent")).toBe(false);
-    expect(h.prs.map((pr) => pr.body.includes(BENCH_HINT))).toEqual([false, true, false]);
+    expect(h.prs.map((pr) => pr.body.includes(BENCH_HINT))).toEqual([true, true, true]);
     expect(h.prs[1]!.body).toContain("add the `phoebe:bench` label");
     expect(h.labels.some((entry) => entry.label === "phoebe:bench")).toBe(false);
     expect(result).toEqual({

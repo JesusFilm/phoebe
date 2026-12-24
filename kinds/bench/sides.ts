@@ -5,8 +5,8 @@ import { buildAgentEnv, providerKeyNames } from "../../src/agent-env.ts";
 import { isGitHubCredentialKey } from "../../src/agent-env.ts";
 import type { PhoebeConfig, ProviderName } from "../../src/config-schema.ts";
 import type { GitRunner } from "../../src/git-model.ts";
+import { changedGuidance } from "../../src/guidance.ts";
 import { loadPromptTemplate } from "../../src/prompt.ts";
-import { SKILLS_DIR } from "../../src/skill-lock.ts";
 
 /** The child script that evaluates one config. */
 export const READ_SETTINGS_SCRIPT = join(import.meta.dirname, "read-settings.ts");
@@ -37,6 +37,17 @@ export type Side = {
     fromTree: boolean;
   };
 };
+
+/** How the two sides' guidance compares, as repository paths. */
+export type GuidanceComparison = {
+  /** The paths that differ between the two sides. */
+  differs: string[];
+  /** The paths of those the default branch changed after the PR's merge base. */
+  behind: string[];
+};
+
+/** Both sides of the comparison. */
+export type Sides = { main: Side; pr: Side; guidance: GuidanceComparison };
 
 /**
  * The env the config evaluation runs under: the agent's allowlist with every
@@ -125,26 +136,34 @@ export function settingsDiffer(a: IssuesSettings | null, b: IssuesSettings | nul
   return a.provider !== b.provider || a.model !== b.model || a.effort !== b.effort;
 }
 
-/**
- * The paths a PR changes that a bench does not measure: `AGENTS.md` at any
- * depth and anything under the skills directory. Trials read both from the
- * fixture's own tree at `baseSha`, so a change to them never reaches a trial.
- */
-export function unmeasuredPaths(changed: readonly string[]): string[] {
-  return changed.filter(
-    (path) =>
-      path === "AGENTS.md" ||
-      path.endsWith("/AGENTS.md") ||
-      path.startsWith(`${SKILLS_DIR}/`) ||
-      path.startsWith(".claude/skills/"),
-  );
-}
-
 function underPrefix(prefix: string, path: string): string | null {
   if (isAbsolute(path)) return null;
   const joined = posix.normalize(posix.join(prefix, path.split(sep).join("/")));
   if (joined === ".." || joined.startsWith("../") || joined === ".") return null;
   return joined;
+}
+
+function compareGuidance(opts: {
+  git: GitRunner;
+  hub: string;
+  mainSha: string;
+  prSha: string;
+  log: (line: string) => void;
+}): GuidanceComparison {
+  const { git, hub, mainSha, prSha } = opts;
+  const differs = changedGuidance({ git, repoDir: hub, from: mainSha, to: prSha });
+  if (differs.length === 0) return { differs, behind: [] };
+  let mergeBase: string;
+  try {
+    mergeBase = git(["merge-base", mainSha, prSha], { cwd: hub, stdio: "pipe" }).trim();
+  } catch {
+    opts.log(
+      "the PR shares no history with the default branch, so it is not checked for being behind.",
+    );
+    return { differs, behind: [] };
+  }
+  const moved = new Set(changedGuidance({ git, repoDir: hub, from: mergeBase, to: mainSha }));
+  return { differs, behind: differs.filter((path) => moved.has(path)) };
 }
 
 export function resolveSides(opts: {
@@ -160,7 +179,7 @@ export function resolveSides(opts: {
   providerEnv: PhoebeConfig["providerEnv"];
   runChild?: RunSettingsChild;
   log: (line: string) => void;
-}): { main: Side; pr: Side } {
+}): Sides {
   const { git, hub } = opts;
   const runChild = opts.runChild ?? defaultRunSettingsChild;
 
@@ -285,5 +304,6 @@ export function resolveSides(opts: {
       settings: pr.settings ?? main.settings,
       prompt: pr.prompt ?? mainPrompt,
     },
+    guidance: compareGuidance(opts),
   };
 }
