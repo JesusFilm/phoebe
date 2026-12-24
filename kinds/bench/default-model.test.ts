@@ -516,6 +516,7 @@ describe("the issue", () => {
     const { body } = d.issues[0]!;
     expect(body).toMatch(/^> \[!WARNING\]\n> Every trial of `new-default` \(claude `/);
     expect(body).toContain("failed or timed out, and 0 of 3 left commits.");
+    expect(body).not.toContain("did reach the model");
     expect(body).toContain("may be too old");
     expect(body).toContain("may no longer be offered");
     expect(body).toContain("| Test pass rate | 33% (1/3) | 0% (0/3) |");

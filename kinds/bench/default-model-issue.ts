@@ -66,8 +66,12 @@ function failedThroughoutLines(
         `failed or timed out, and ${committed(contender.name)} of ${count} left commits.`,
     ),
     `> The \`${change.provider}\` CLI in this deployment's image may be too old for the model, or ` +
-      "the model may no longer be offered. A trial that left commits did reach the model, so " +
-      "neither explains that one.",
+      "the model may no longer be offered.",
+    ...(failed.some(({ contender }) => committed(contender.name) > 0)
+      ? [
+          "> A trial that left commits did reach the model, so neither of those explains why it failed.",
+        ]
+      : []),
     "",
   ];
 }
