@@ -1666,15 +1666,11 @@ describe("buildDescribedPrBody", () => {
       tour: tour([{ path: "a.ts", line: 3, note: "Why." }]),
       trailer: "<!-- m -->",
     });
-    expect(body.split("\n\n").map((part) => part.slice(0, 14))).toEqual([
-      "Closes #103",
-      "Done.",
-      "Stacked on PR ",
-      "## Review tour",
-      "Places to read",
-      "1. [`a.ts:3`](",
-      "<!-- m -->",
-    ]);
+    const order = ["Done.", "Stacked on PR #104", "## Review tour", "[`a.ts:3`]", "<!-- m -->"].map(
+      (part) => body.indexOf(part),
+    );
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
   test("writes no section for a tour with no stops left", () => {

@@ -32,10 +32,13 @@ export type GitRunner = (
   },
 ) => string;
 
+const GIT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+
 export const defaultGit: GitRunner = (args, opts) => {
   if (opts?.echo) return gitCapturing(args, opts, opts.echo);
   return execFileSync("git", args, {
     encoding: "utf8",
+    maxBuffer: GIT_MAX_OUTPUT_BYTES,
     ...(opts?.cwd ? { cwd: opts.cwd } : {}),
     ...(opts?.stdio ? { stdio: opts.stdio } : {}),
     ...(opts?.timeout ? { timeout: opts.timeout } : {}),

@@ -2096,6 +2096,11 @@ export function createEngine(options: EngineOptions): Engine {
     scope: UnitScope;
   }): ReviewTour | null {
     const { stops, branch, existingPr, intendedPrBase, scope } = opts;
+    try {
+      scope.hub.fetch();
+    } catch {
+      log.say("Fetch failed; checking the review tour against the refs from before the run.");
+    }
     const commit = branchHeadOnOrigin(scope.hub, branch);
     if (commit === null) {
       log.say(`Left the review tour out: origin has no ${branch} to link it at.`);

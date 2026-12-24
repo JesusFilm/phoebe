@@ -93,6 +93,7 @@ import {
 } from "./unit-record.ts";
 import { RunTimeoutError, type DeadlineTimers } from "./run-timeout.ts";
 import { derivePaths } from "./paths.ts";
+import type { PrDescription } from "./mcp/shared-tools.ts";
 import {
   PAUSE_OVERTIME_MS,
   pausedStatePath,
@@ -5789,6 +5790,29 @@ describe("the idle report prints only on change", () => {
   });
 });
 
+function callSetPrDescription(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  description: PrDescription,
+): Promise<unknown> {
+  const config = JSON.parse(readFileSync(args[args.indexOf("--mcp-config") + 1]!, "utf8")) as {
+    mcpServers: { phoebe: { url: string } };
+  };
+  return fetch(config.mcpServers.phoebe.url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${env["PHOEBE_MCP_TOKEN"]!}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "set_pr_description", arguments: description },
+    }),
+  });
+}
+
 describe("PR titles under the repository's title rule", () => {
   const COMMITLINT = {
     "commitlint.config.js": "module.exports = { extends: ['@vidavidorra/commitlint-config'] }\n",
@@ -5889,23 +5913,8 @@ describe("PR titles under the repository's title rule", () => {
       return (file, args, spawnOpts) => {
         const child = quietAgent()(file, args, spawnOpts);
         const close = child.on.bind(child);
-        const config = JSON.parse(
-          readFileSync(args[args.indexOf("--mcp-config") + 1]!, "utf8"),
-        ) as { mcpServers: { phoebe: { url: string } } };
+        const called = callSetPrDescription(args, spawnOpts.env, description);
         let onClose: ((code: number) => void) | null = null;
-        const called = fetch(config.mcpServers.phoebe.url, {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${spawnOpts.env["PHOEBE_MCP_TOKEN"]!}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "tools/call",
-            params: { name: "set_pr_description", arguments: description },
-          }),
-        });
         void called.then(() => onClose?.(0));
         return {
           ...child,
@@ -6099,27 +6108,18 @@ describe("PR titles under the repository's title rule", () => {
 });
 
 describe("the review tour in an issue run's PR", () => {
-  type Tour = { path: string; line: number; note: string }[];
-  type Description = { title: string; body: string; tour?: Tour };
-
   const git: GitRunner = (args, gitOpts) =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@e", ...args], {
       encoding: "utf8",
       stdio: "pipe",
       ...(gitOpts?.cwd ? { cwd: gitOpts.cwd } : {}),
-      env: {
-        ...process.env,
-        GIT_AUTHOR_NAME: "t",
-        GIT_AUTHOR_EMAIL: "t@e",
-        GIT_COMMITTER_NAME: "t",
-        GIT_COMMITTER_EMAIL: "t@e",
-      },
     }) as unknown as string;
 
   const describingAgent = (
     files: Record<string, string>,
-    description: Description,
+    description: PrDescription,
     committed: string[],
+    whileRunning: () => void,
   ): SpawnAgent => {
     return (_file, args, spawnOpts) => {
       const closing: ((code: number) => void)[] = [];
@@ -6134,27 +6134,12 @@ describe("the review tour in an issue run's PR", () => {
         git(["commit", "--quiet", "-m", "agent work"], { cwd });
         committed.push(git(["rev-parse", "HEAD"], { cwd }).trim());
       };
-      const describe = async (): Promise<void> => {
-        const config = JSON.parse(
-          readFileSync(args[args.indexOf("--mcp-config") + 1]!, "utf8"),
-        ) as { mcpServers: { phoebe: { url: string } } };
-        await fetch(config.mcpServers.phoebe.url, {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${spawnOpts.env["PHOEBE_MCP_TOKEN"]!}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "tools/call",
-            params: { name: "set_pr_description", arguments: description },
-          }),
-        });
-      };
       queueMicrotask(() => {
         commit();
-        void describe().then(() => closing.forEach((close) => close(0)));
+        whileRunning();
+        void callSetPrDescription(args, spawnOpts.env, description).then(() =>
+          closing.forEach((close) => close(0)),
+        );
       });
       return {
         stdout: { on: () => {} },
@@ -6168,11 +6153,12 @@ describe("the review tour in an issue run's PR", () => {
   };
 
   async function tourRun(opts: {
-    description: Description;
+    description: PrDescription;
     files?: Record<string, string>;
     credit?: boolean;
     openPr?: { base: string };
     blocker?: { files: Record<string, string> };
+    pushedMeanwhile?: Record<string, string>;
   }) {
     const dataBase = tenantRoot();
     const paths = derivePaths(minimalUser().repoSlug, dataBase);
@@ -6219,7 +6205,9 @@ describe("the review tour in an issue run's PR", () => {
       config: userConfig,
       git: () => git,
       originHub: createOriginHub(config, true, git),
-      spawnAgent: describingAgent(opts.files ?? {}, opts.description, committed),
+      spawnAgent: describingAgent(opts.files ?? {}, opts.description, committed, () => {
+        if (opts.pushedMeanwhile !== undefined) commitOn(issueBranch(7), opts.pushedMeanwhile);
+      }),
       recordUnit: (record) => records.push(record),
       github: {
         listReadyIssues: () => ready,
@@ -6345,6 +6333,19 @@ describe("the review tour in an issue run's PR", () => {
     });
     expect(committed).toEqual([]);
     expect(links).toEqual([[pushed, "first.txt", "#L2", "From the first run."]]);
+  });
+
+  test("a run with no commits links the head someone pushed while it ran", async () => {
+    const { pushed, links } = await tourRun({
+      openPr: { base: "main" },
+      pushedMeanwhile: { "second.txt": "1\n" },
+      description: {
+        title: "Fix the widget",
+        body: "Closes #7",
+        tour: [{ path: "second.txt", line: 1, note: "Theirs." }],
+      },
+    });
+    expect(links).toEqual([[pushed, "second.txt", "#L1", "Theirs."]]);
   });
 
   test("a later run judges changes against the base the open PR has now", async () => {

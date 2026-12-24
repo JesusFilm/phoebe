@@ -257,22 +257,22 @@ The issue prompt has the agent claim the issue first, swapping `readyLabel` for
 
 `set_pr_description` takes an optional `tour`: up to 8 stops, in reading order, each with
 a `path`, a `line` and a one-line `note` of at most 500 characters. The shipped `issues`
-prompt asks for one. A call with more stops is refused, and the refusal names the limit. A
+prompt asks for one. The tool refuses a call with more stops and names the limit. A
 prompt of your own that never mentions the tour keeps working and gets no section. There is
 no setting for it.
 
-Once the branch is pushed, the engine checks each stop. It keeps a stop whose path is a file
-the PR changes against its base, which for stacked work is the blocker's branch, and whose
-line exists in that file at the pushed commit. It drops any other stop and logs the reason:
+Once the branch is pushed, the engine checks each stop. It keeps a stop when the PR changes
+that file against its base and the line exists in the file at the pushed commit. For stacked
+work the base is the blocker's branch. The engine drops any other stop and logs the reason:
 
 ```text
 Dropped review tour stop src/widget.ts:90: the file has 41 line(s).
 ```
 
 The stops left become a `Review tour` section after the agent's text and the "stacked on"
-note. Each one is a link to its file and line, followed by its note. The links point at one
-commit, which the section names: the branch head on origin after the push, with the author
-credit already in it. When no stop is left, the body has no section.
+note. Each one is a link to its file and line, followed by its note. The links point at the
+branch head on origin after the push, which includes the author credit, and the section names
+that commit. When no stop is left, the body has no section.
 
 A later description replaces the section with its own tour, or removes the section when it
 has none. A push from `checks`, `reviews` or `conflicts` leaves the section alone, so its

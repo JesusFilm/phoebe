@@ -65,11 +65,11 @@ export function isControlLabel(label: string, policy: KindToolPolicy): boolean {
   return exact.includes(name) || CONTROL_LABEL_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
 
-function text(args: Record<string, unknown>, key: string, max: number): string {
+function text(args: Record<string, unknown>, key: string, max: number, name = key): string {
   const raw = args[key];
   const value = typeof raw === "string" ? raw.trim() : "";
-  if (value === "") throw new UnitToolRefusal(`${key} must not be empty`);
-  if (value.length > max) throw new UnitToolRefusal(`${key} is over ${max} characters`);
+  if (value === "") throw new UnitToolRefusal(`${name} must not be empty`);
+  if (value.length > max) throw new UnitToolRefusal(`${name} is over ${max} characters`);
   return value;
 }
 
@@ -81,9 +81,9 @@ function refuseEngineMarker(value: string, name: string): void {
   }
 }
 
-function line(args: Record<string, unknown>, key: string, max = TITLE_MAX): string {
-  const value = text(args, key, max);
-  if (/[\r\n]/.test(value)) throw new UnitToolRefusal(`${key} must be one line`);
+function line(args: Record<string, unknown>, key: string, max = TITLE_MAX, name = key): string {
+  const value = text(args, key, max, name);
+  if (/[\r\n]/.test(value)) throw new UnitToolRefusal(`${name} must be one line`);
   return value;
 }
 
@@ -199,11 +199,9 @@ function tourStops(tour: unknown, repo: string, issueNumber: number): TourStop[]
     );
   }
   return stops.map((stop, i) => {
-    const pathKey = `tour[${i}].path`;
-    const noteKey = `tour[${i}].note`;
-    const path = line({ [pathKey]: stop.path }, pathKey, TOUR_PATH_MAX);
-    const note = line({ [noteKey]: stop.note }, noteKey, TOUR_NOTE_MAX);
-    refuseEngineMarker(note, noteKey);
+    const path = line(stop, "path", TOUR_PATH_MAX, `tour[${i}].path`);
+    const note = line(stop, "note", TOUR_NOTE_MAX, `tour[${i}].note`);
+    refuseEngineMarker(note, `tour[${i}].note`);
     checkClosingReferences(note, repo, issueNumber);
     return { path, line: stop.line, note };
   });
