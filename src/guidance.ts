@@ -2,26 +2,15 @@ import { rmSync } from "node:fs";
 import type { GitRunner } from "./git-model.ts";
 import { SKILL_LOCK_FILE, SKILLS_DIR } from "./skill-lock.ts";
 
-const AGENTS_FILE = "AGENTS.md";
-const GUIDANCE_ROOTS = [SKILLS_DIR, ".claude/skills", SKILL_LOCK_FILE] as const;
-
-const GUIDANCE_PATHSPECS = [
-  `:(glob)**/${AGENTS_FILE}`,
-  ...GUIDANCE_ROOTS.map((root) => `:(literal)${root}`),
-];
-
 /**
- * Whether a repository path is guidance: `AGENTS.md` at any depth, the skills
+ * Which repository paths are guidance: `AGENTS.md` at any depth, the skills
  * directories and everything under them, and the skill lock. A skills
- * directory counts itself, since a repository can track it as a symlink.
+ * directory matches by itself too, since a repository can track it as a symlink.
  */
-export function isGuidancePath(path: string): boolean {
-  return (
-    path === AGENTS_FILE ||
-    path.endsWith(`/${AGENTS_FILE}`) ||
-    GUIDANCE_ROOTS.some((root) => path === root || path.startsWith(`${root}/`))
-  );
-}
+const GUIDANCE_PATHSPECS = [
+  ":(glob)**/AGENTS.md",
+  ...[SKILLS_DIR, ".claude/skills", SKILL_LOCK_FILE].map((path) => `:(literal)${path}`),
+];
 
 /** The guidance paths that differ between two commits of `repoDir`. */
 export function changedGuidance(opts: {

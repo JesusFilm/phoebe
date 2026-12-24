@@ -1257,9 +1257,9 @@ the real files, and the diff in the issue applies where they live.
 
 A PR carries one commit with the edit alone, based on the default branch. It
 is an ordinary Phoebe PR, so `reviews`, `checks` and `conflicts` work it, and
-Phoebe never merges it. When the edit changes `prompts/**`, the governing
-config, `AGENTS.md` or a skill, the PR body ends with a line saying that the
-`phoebe:bench` label measures the change with the [`bench`](#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in)
+Phoebe never merges it. The PR body ends with a line saying that the
+`phoebe:bench` label measures the change, whichever allowlisted path it edits,
+with the [`bench`](#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in)
 kind. The observer never adds that label itself. A run that opens three PRs makes four agent runs: the
 grouping run and one edit run each. With `mode: "issues"` every finding is an
 issue and a run makes one agent run.
@@ -1366,19 +1366,18 @@ An agent's own edit to `AGENTS.md` still counts. Bench copies the files in from
 the hub clone, and no later commit comes with them.
 
 Each fixture's baseline carries the default branch's guidance over the merged
-PR's head before its gates run. A repository whose checks read `AGENTS.md`, the
-skills or the lock can fail there. That fixture is then unstable for the run,
+PR's head before its gates run. A repository whose checks read those files can
+fail there. That fixture is then unstable for the run,
 and none of its trials run.
 
 A fixture whose merged PR itself changed guidance is not replayed, because
-carrying guidance in would undo that change or hand the agent the answer. The
+carrying guidance in would undo that change or show it to the agent. The
 kind leaves these fixtures out first, then takes the newest `maxFixtures` of
 the rest.
 
 Bench reads each side's guidance as it stands, as it does the prompts. When the
 default branch changed a guidance file after the PR branched and the PR's head
-lacks that change, the two sides differ by it too. The comment then says the PR
-is behind and names the files.
+lacks that change, the comment says the PR is behind and names the files.
 
 The run then calls `runBench`, the same function `phoebe bench run` uses. It
 passes those fixtures, both contenders, `repeat` and the

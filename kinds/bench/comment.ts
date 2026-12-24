@@ -112,12 +112,13 @@ export type BenchCommentInput = {
   trials: readonly BenchTrial[];
   sides: Sides;
   /** How many fixtures the bench could replay, before `maxFixtures` trimmed them. */
-  suiteSize: number;
+  replayable: number;
   /** Fixtures left out because their merged PR changed guidance. */
   notReplayed: readonly BenchFixture[];
 };
 
-const LISTED_PATHS = 50;
+const GUIDANCE_FILES = "`AGENTS.md` files, skills or `skills-lock.json`";
+const LISTED_PATHS = 200;
 
 function pathList(paths: readonly string[]): string {
   const listed = paths.slice(0, LISTED_PATHS).map((path) => `\`${path}\``);
@@ -128,7 +129,7 @@ function pathList(paths: readonly string[]): string {
 function notReplayedLine(fixtures: readonly BenchFixture[]): string {
   return (
     `${fixtures.length} fixture(s) in the suite not replayed, because their merged PRs changed ` +
-    "`AGENTS.md`, a skill or `skills-lock.json`, and a trial gets those files from this bench: " +
+    `${GUIDANCE_FILES}, which a trial gets from this bench: ` +
     `${fixtures.map((fixture) => `#${fixture.issue.number} (PR #${fixture.pr.number})`).join(", ")}.`
   );
 }
@@ -159,7 +160,7 @@ export function renderBenchComment(input: BenchCommentInput): string {
     ],
     [
       "Guidance",
-      `\`AGENTS.md\` and skills at \`${short(sides.main.sha)}\``,
+      `at \`${short(sides.main.sha)}\``,
       sides.guidance.differs.length === 0
         ? "same as main"
         : `at \`${short(sides.pr.sha)}\`, ${sides.guidance.differs.length} path(s) differ`,
@@ -182,7 +183,7 @@ export function renderBenchComment(input: BenchCommentInput): string {
     "",
     `Head \`${short(input.pr.headSha)}\`, run \`${input.runId}\`, against \`${MAIN_CONTENDER}\` at ` +
       `\`${short(sides.main.sha)}\`. ${fixtures} fixture(s)` +
-      `${fixtures < input.suiteSize ? ` (the newest ${fixtures} of ${input.suiteSize})` : ""}` +
+      `${fixtures < input.replayable ? ` (the newest ${fixtures} of ${input.replayable})` : ""}` +
       `, ${report.repeat} repeat(s) each.`,
     "",
     `| | \`${MAIN_CONTENDER}\` | \`${PR_CONTENDER}\` |`,
@@ -192,12 +193,15 @@ export function renderBenchComment(input: BenchCommentInput): string {
   ];
   const { differs, behind } = sides.guidance;
   if (differs.length > 0) {
-    lines.push(`Guidance that differs between the two sides: ${pathList(differs)}.`, "");
+    lines.push(
+      `Guidance (${GUIDANCE_FILES}) that differs between the two sides: ${pathList(differs)}.`,
+      "",
+    );
   }
   if (behind.length > 0) {
     lines.push(
       `> This PR is behind the default branch, which changed ${pathList(behind)} after the PR ` +
-        "branched. The PR's head lacks that change, so these figures include its absence. " +
+        "branched. The PR's head lacks that change, so the `pr` trials ran without it. " +
         "Merge the default branch into the PR to measure the PR's own change alone.",
       "",
     );
@@ -261,9 +265,9 @@ export function renderNoFixturesComment(suite: string, fixtures: readonly BenchF
 export function renderNothingToMeasureComment(headSha: string): string {
   return [
     `<!-- phoebe-bench nothing-to-measure head=${headSha} -->`,
-    `Bench did not run on \`${short(headSha)}\`. This PR's \`issues\` prompt, provider, model, ` +
-      `effort, \`AGENTS.md\` files and skills are the same as \`${MAIN_CONTENDER}\`'s, so there ` +
-      "is nothing to measure.",
+    `Bench did not run on \`${short(headSha)}\`. This PR's \`issues\` prompt, provider, model ` +
+      `and effort are the same as \`${MAIN_CONTENDER}\`'s, and no ${GUIDANCE_FILES} differ, so ` +
+      "there is nothing to measure.",
     "",
   ].join("\n");
 }

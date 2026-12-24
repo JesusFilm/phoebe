@@ -540,7 +540,7 @@ describe("run", () => {
     );
     expect(body).toContain("Total cost: $2.70.");
     expect(body).not.toContain("Judge verdicts");
-    expect(body).toContain("Guidance that differs between the two sides: `AGENTS.md`.");
+    expect(body).toContain("that differs between the two sides: `AGENTS.md`.");
     expect(body).not.toMatch(/not measure|behind the default branch|not replayed/);
     expect(call.guidance).toEqual({
       contenders: { main: h.fx.mainSha, pr: h.headSha },
@@ -596,7 +596,7 @@ describe("run", () => {
     expect(h.comments).toHaveLength(1);
     const body = h.comments[0]!.body;
     expect(body).toContain("there is nothing to measure");
-    expect(body).toContain("effort, `AGENTS.md` files and skills are the same as `main`'s");
+    expect(body).toContain("no `AGENTS.md` files, skills or `skills-lock.json` differ");
     expect(body).not.toContain("not measure");
     expect(h.removed).toHaveLength(1);
     expect(result).toEqual({ summary: "PR #42: nothing to measure, nothing ran" });
@@ -610,10 +610,10 @@ describe("run", () => {
     expect(h.bench.prompts).toEqual({ main: MAIN_PROMPT, pr: MAIN_PROMPT });
     const body = h.comments[0]!.body;
     expect(body).toContain(
-      `| Guidance | \`AGENTS.md\` and skills at \`${h.fx.mainSha.slice(0, 12)}\` | ` +
+      `| Guidance | at \`${h.fx.mainSha.slice(0, 12)}\` | ` +
         `at \`${h.headSha.slice(0, 12)}\`, 1 path(s) differ |`,
     );
-    expect(body).toContain("Guidance that differs between the two sides: `AGENTS.md`.");
+    expect(body).toContain("that differs between the two sides: `AGENTS.md`.");
     expect(body).not.toContain("behind the default branch");
   });
 
@@ -650,7 +650,7 @@ describe("run", () => {
     const body = h.comments[0]!.body;
     expect(body).toContain("2 fixture(s), 1 repeat(s) each.");
     expect(body).toContain(
-      "1 fixture(s) in the suite not replayed, because their merged PRs changed `AGENTS.md`, a skill or",
+      "1 fixture(s) in the suite not replayed, because their merged PRs changed `AGENTS.md` files, skills or",
     );
     expect(body).toContain("#3 (PR #30).");
   });

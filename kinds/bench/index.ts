@@ -304,7 +304,7 @@ export function createBenchKind(
       const trimmed = trimSuite({ ...suite, fixtures: replayable }, options.maxFixtures);
       ctx.log(
         `${prName} at ${unit.pr.headSha.slice(0, 12)} against ${ctx.config.defaultBranch} at ` +
-          `${mainSha.slice(0, 12)}: ${trimmed.fixtures.length} of ${suite.fixtures.length} ` +
+          `${mainSha.slice(0, 12)}: ${trimmed.fixtures.length} of ${replayable.length} replayable ` +
           `fixture(s), ${options.repeat} repeat(s)` +
           `${options.judge === null ? "" : `, judged by ${options.judge.provider} ${options.judge.model}`}.`,
       );
@@ -349,7 +349,7 @@ export function createBenchKind(
           report: result.report,
           trials: result.trials,
           sides,
-          suiteSize: replayable.length,
+          replayable: replayable.length,
           notReplayed,
         }),
       );

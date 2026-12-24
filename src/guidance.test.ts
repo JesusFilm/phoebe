@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, test } from "vite-plus/test";
 import { defaultGit } from "./git-model.ts";
-import { changedGuidance, isGuidancePath } from "./guidance.ts";
+import { changedGuidance } from "./guidance.ts";
 
 const GUIDANCE = [
   ".agents/skills/tdd/SKILL.md",
@@ -25,11 +25,6 @@ const NOT_GUIDANCE = [
 ];
 
 test("guidance is AGENTS.md at any depth, the skills directories and the skill lock", () => {
-  expect([...GUIDANCE, ...NOT_GUIDANCE].filter(isGuidancePath)).toEqual(GUIDANCE);
-  expect(isGuidancePath(".claude/skills")).toBe(true);
-});
-
-test("a diff between two commits lists the same paths as guidance", () => {
   const repo = mkdtempSync(join(tmpdir(), "phoebe-guidance-"));
   const git = (...args: string[]): string =>
     execFileSync(
