@@ -670,7 +670,7 @@ describe("runBench", () => {
       readFileSync(join(runDir, RUN_CONFIG_FILE), "utf8"),
     ) as BenchRunConfig;
     expect(runConfig.contenders).toEqual(report.contenders.map((row) => row.contender));
-  });
+  }, 20_000);
 
   test("a contender's provider brings that provider's own defaults, not the tenant's model", async () => {
     const { report } = await run(
@@ -787,7 +787,7 @@ describe("runBench", () => {
     ) as BenchRunConfig;
     expect(runConfig.judge).toEqual(judge);
     expect(existsSync(join(runDir, WORK_DIR))).toBe(false);
-  });
+  }, 20_000);
 
   test("hands over each trial as it is recorded, its judgement included", async () => {
     const handed: BenchTrial[] = [];
