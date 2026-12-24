@@ -387,6 +387,17 @@ One spawn of a provider CLI inside a work unit. A unit has zero or more: a clean
 spawns none, and a kind may spawn several.
 _Avoid_: invocation, session, turn (a provider's model round trip), agent call
 
+**Pre-review**:
+A reading of a work unit's commits by a second agent run that shares nothing with the run
+that wrote them, done before the pull request opens.
+_Avoid_: self-review, review (that is a person's, or the `reviews` kind's), judge (that is
+the bench's)
+
+**Objection**:
+One defect a pre-review reports against a unit's commits, which the implementer fixes or
+rejects with a reason.
+_Avoid_: finding (that is the observer's), comment, thread
+
 **Unit tool**:
 One MCP tool the engine serves to a single agent run, bound to that run's work unit: its
 repository, its issue or PR, and the engine's credentials, none of which the agent

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import type { PhoebeUserConfig } from "./config-schema.ts";
 import { resolveConfig } from "./config-schema.ts";
-import { selectProviderForKind, workKindEnvVar } from "./provider-selection.ts";
+import { selectPreReviewer, selectProviderForKind, workKindEnvVar } from "./provider-selection.ts";
 
 const BASE_USER: PhoebeUserConfig = {
   repoSlug: "octo/repo",
@@ -596,5 +596,65 @@ describe("step-ups after bad runs", () => {
       workKinds: { triage: { path: "./triage.ts", stepUps: [{ model: "from-the-block" }] } },
     });
     expect(select(2, overridden)).toMatchObject({ model: "from-the-block", stepUp: 1 });
+  });
+});
+
+describe("what a pre-review runs on (#1182)", () => {
+  const defaults = {
+    defaultModels: { codex: "codex-default" },
+    defaultEfforts: { claude: "medium" },
+  };
+  const pick = (
+    issues: NonNullable<PhoebeUserConfig["workKinds"]>["issues"],
+    env: NodeJS.ProcessEnv = {},
+  ) =>
+    selectPreReviewer({
+      kind: "issues",
+      env,
+      config: selectionConfig({ ...defaults, workKinds: { issues } }),
+    });
+
+  test("nothing, unless it is on", () => {
+    expect(pick({})).toBeNull();
+    expect(pick({ preReview: false })).toBeNull();
+  });
+
+  test("the kind's own settings, with each field it names put over them", () => {
+    const own = { provider: "claude", model: "kind", effort: "low" } as const;
+    expect(pick({ ...own, preReview: true })).toEqual(own);
+    expect(pick({ ...own, preReview: { model: "other" } })).toEqual({ ...own, model: "other" });
+    expect(pick({ ...own, preReview: { effort: null, promptFile: "p.md" } })).toEqual({
+      ...own,
+      effort: undefined,
+      promptFile: "p.md",
+    });
+  });
+
+  test("another provider brings its own defaults, not the kind's model or effort", () => {
+    const block = { model: "kind", effort: "low" };
+    expect(pick({ ...block, preReview: { provider: "codex" } })).toEqual({
+      provider: "codex",
+      model: "codex-default",
+      effort: undefined,
+    });
+    expect(pick({ ...block, preReview: { provider: "codex", model: "big" } })?.model).toBe("big");
+  });
+
+  test("a model set for the block's provider stays silent when the env moves the kind", () => {
+    expect(
+      pick({ preReview: { model: "claude-only" } }, { PHOEBE_ISSUES_PROVIDER: "codex" }),
+    ).toMatchObject({ provider: "codex", model: "codex-default" });
+  });
+
+  test("a definition's own is used until the block says otherwise", () => {
+    const from = (workKinds: PhoebeUserConfig["workKinds"]) =>
+      selectPreReviewer({
+        kind: "tickets",
+        env: {},
+        config: selectionConfig({ ...defaults, ...(workKinds !== undefined ? { workKinds } : {}) }),
+        definitionDefaults: { preReview: { provider: "codex" } },
+      });
+    expect(from(undefined)?.provider).toBe("codex");
+    expect(from({ tickets: { path: "./t.ts", preReview: false } })).toBeNull();
   });
 });

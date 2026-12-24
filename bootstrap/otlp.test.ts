@@ -286,6 +286,19 @@ describe("unitTraceRequest", () => {
     expect(keys).not.toContain("gen_ai.conversation.id");
   });
 
+  test("a pre-review's run names its role, and not the unit's provider or model (#1182)", () => {
+    const [, review, fix] = spansOf(
+      unitRecord({ agentRuns: [agentRun({ role: "pre-review" }), agentRun({ role: "fix" })] }),
+    );
+    expect(attrs(review!.attributes)).toMatchObject({ "phoebe.agent_run.role": "pre-review" });
+    expect(attrs(review!.attributes)).not.toHaveProperty("gen_ai.provider.name");
+    expect(attrs(review!.attributes)).not.toHaveProperty("gen_ai.request.model");
+    expect(attrs(fix!.attributes)).toMatchObject({
+      "phoebe.agent_run.role": "fix",
+      "gen_ai.provider.name": "anthropic",
+    });
+  });
+
   test.each(["codex", "cursor"] as const)("%s maps to its GenAI provider name", (provider) => {
     const [root, run] = spansOf(unitRecord({ provider }));
     const expected = provider === "codex" ? "openai" : "cursor";

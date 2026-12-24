@@ -147,6 +147,36 @@ describe("validateWorkKindDefinition", () => {
     );
   });
 
+  test("only an issue-keyed definition takes preReview (#1182)", () => {
+    const define = (preReview: unknown, keyed = true) => ({
+      ...customDefinition("nudge"),
+      ...(keyed ? { unitKey: "issue", unitLabel: "nudges" } : {}),
+      preReview,
+    });
+    expect(() => validateWorkKindDefinition(define(true), "kinds.nudge")).not.toThrow();
+    expect(() => validateWorkKindDefinition(define("codex"), "kinds.nudge")).toThrow(
+      /kinds\.nudge: the definition's `preReview` must be a boolean or an object/,
+    );
+    expect(() => validateWorkKindDefinition(define(true, false), "kinds.nudge")).toThrow(
+      /kinds\.nudge: the nudge kind cannot take `preReview`/,
+    );
+  });
+
+  test("a config block's preReview is held to the same rule (#1182)", () => {
+    const build = (unit: object) =>
+      buildRegistry(testConfig({ workKinds: { nudge: { path: "./nudge.ts", preReview: true } } }), [
+        {
+          name: "nudge",
+          definition: { ...customDefinition("nudge"), ...unit } as AnyWorkKindDefinition,
+          options: undefined,
+        },
+      ]);
+    expect(() => build({ unitKey: "issue", unitLabel: "nudges" })).not.toThrow();
+    expect(() => build({ unitKey: "pr" })).toThrow(
+      /kinds\.nudge: the nudge kind cannot take `preReview`/,
+    );
+  });
+
   test("accepts a complete definition", () => {
     expect(() => validateWorkKindDefinition(customDefinition("ok"), "at")).not.toThrow();
   });

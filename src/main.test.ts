@@ -5991,6 +5991,7 @@ describe("PR titles under the repository's title rule", () => {
           postUnitComment: (target, body) => {
             writes.push(`comment ${target.objectType} #${target.id} ${body}`);
           },
+          prBody: () => "Closes #7\n\nFirst pass.",
           updatePrBody: (prNumber, body) => {
             writes.push(`body #${prNumber} ${body}`);
           },

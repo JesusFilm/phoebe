@@ -738,7 +738,7 @@ per-kind `PHOEBE_<KIND>_AGENT`, which outranks even an explicit `provider`. An
 explicitly-bound block is _not_ flipped by the global `PHOEBE_AGENT` — per-kind
 config outranks global env, per the ladder above.
 
-A kind block holds six more knobs. They resolve on their own ladders rather
+A kind block holds more knobs. They resolve on their own ladders rather
 than the provider one.
 
 | Knob           | Default               | Hot? | Meaning                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -748,6 +748,7 @@ than the provider one.
 | `prScope`      | tenant `prScope`      | cold | Which open PRs _this_ janitor scans ([PR-scan scope](#the-array-form-and-per-kind-scope)). Read only by `conflicts`, `checks` and `reviews`. Ladder: `PHOEBE_<KIND>_PR_SCOPE` (enum only), then this field, then the tenant's.                                                                                                                                                                                |
 | `pausable`     | the kind's own        | cold | Whether this kind's runs may stop to ask a person a question and resume once answered ([paused units](#questions-for-a-person-paused-units)). On for `issues`, `research`, `reviews` and `dependencies`.                                                                                                                                                                                                      |
 | `stepUps`      | none                  | cold | The settings for the runs that follow a bad run of the same unit. See [Step-ups](#step-ups-stronger-settings-on-a-retry).                                                                                                                                                                                                                                                                                     |
+| `preReview`    | `false`               | cold | Have a second agent run read the unit's commits before its pull request opens. See [Pre-review](#pre-review-a-second-reader-before-the-pull-request).                                                                                                                                                                                                                                                         |
 | `disabled`     | `false`               | hot  | The only off-switch for a kind. Since `order` is priority rather than membership, leaving a kind out of it no longer stops it running.                                                                                                                                                                                                                                                                        |
 | `path`         | the shipped built-in  | cold | **Replace this built-in's definition** with a tenant module (#465), loaded exactly like a [custom kind](#custom-work-kinds)'s. The tuning knobs keep applying to whatever definition lands under the name. `issues: "./kinds/my-issues.ts"` is string sugar for `{ path: … }`. The module's definition must name itself after the key. Same trust posture as any kind module: registering it is executing it. |
 | _(any other)_  | —                     | cold | With `path`, the block's remaining root fields are the replacement's `ctx.options` payload. Without `path` they are boot errors — the shipped built-ins never read `ctx.options`.                                                                                                                                                                                                                             |
@@ -818,6 +819,51 @@ list uses the last entry.
 An inline kind definition has no block, so it sets `stepUps` on the definition,
 beside its `model` and `effort`.
 
+### Pre-review: a second reader before the pull request
+
+`preReview` has a second agent run read a unit's commits before its pull request
+opens. What it objects to goes back to the implementer once.
+[What the pass does](work-kinds.md#pre-review-before-the-pull-request) is in the
+work kinds doc. It is off by default.
+
+```ts
+kinds: {
+  issues: {
+    provider: "claude",
+    preReview: { provider: "codex" },
+  },
+},
+```
+
+`true` runs the reviewer on the kind's own provider and model. An object names
+any of these fields:
+
+| Field        | Default                       | Meaning                                                                        |
+| ------------ | ----------------------------- | ------------------------------------------------------------------------------ |
+| `provider`   | the kind's                    | The reviewer's provider.                                                       |
+| `model`      | the kind's, or the provider's | The reviewer's model.                                                          |
+| `effort`     | the kind's, or the provider's | The reviewer's effort. `null` passes none.                                     |
+| `promptFile` | the shipped prompt            | A prompt of your own, relative to the runtime root like a kind's `promptFile`. |
+
+- The defaults come from the kind's first-run settings, environment overrides
+  included. When `provider` is not the kind's, `model` and `effort` default to
+  that provider's `defaultModels` and `defaultEfforts` entries.
+- A `model` or `effort` without a `provider` speaks for the provider the kind's
+  block does. It is ignored when the environment runs the kind on another one.
+- [Step-ups](#step-ups-stronger-settings-on-a-retry) never apply to the reviewer.
+- The reviewer's provider needs its key. A missing key stops the pipeline from
+  booting and fails doctor's `provider-key` check, as it does for the kind's own
+  provider. Its CLI must be [in the container image](#adding-a-provider-after-init) too.
+- Only a kind that opens a pull request from an issue takes it: `issues`,
+  `research`, `dependencies`, and a custom kind with `unitKey: "issue"` that calls
+  `ctx.agent.issueWorkflow`. On `conflicts`, `checks` and `reviews` it is a config
+  error.
+- It has no environment names.
+- [`phoebe bench`](operating.md#replaying-a-suite-offline-phoebe-bench-run) and the
+  `bench` kind run no pre-review.
+
+An inline kind definition sets `preReview` on the definition.
+
 ### Custom work kinds
 
 Any `kinds` key that is not a built-in name registers a tenant-authored work
@@ -871,7 +917,7 @@ kinds: {
   kind is the authority on its own options. Inline entries carry none — close
   over values instead.
 - **Tuning knobs are the same as a built-in's** (`provider`, `model`,
-  `effort`, `stepUps`, `promptFile`, `runTimeoutMs`, `prScope`, `disabled`), declared in the same
+  `effort`, `stepUps`, `preReview`, `promptFile`, `runTimeoutMs`, `prScope`, `disabled`), declared in the same
   block. The string and inline arms carry none — an inline definition's
   `promptFile`/`model`/`effort` live on the definition itself, and a string
   entry that needs tuning or options graduates to the block form.

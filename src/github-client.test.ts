@@ -1600,6 +1600,15 @@ describe("updatePrBody", () => {
   });
 });
 
+describe("prBody", () => {
+  test("reads the body, empty when GitHub has none", () => {
+    const { github, calls } = clientWith([JSON.stringify({ body: "Closes #1" }), '{"body":null}']);
+    expect(github.prBody(asPrNumber(99))).toBe("Closes #1");
+    expect(github.prBody(asPrNumber(99))).toBe("");
+    expect(calls[0]!.args.slice(0, 5)).toEqual(["pr", "view", "99", "--json", "body"]);
+  });
+});
+
 describe("updateIssueBody", () => {
   test("pipes the new body through stdin", () => {
     const { github, calls } = clientWith([""]);

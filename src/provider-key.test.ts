@@ -145,6 +145,21 @@ describe("providerKeyUses", () => {
     expect(uses.map((use) => use.provider)).toEqual(["claude", "cursor"]);
   });
 
+  test("the provider a kind's pre-review names is a use of that kind (#1182)", () => {
+    const uses = (preReview: boolean | { provider: "codex" }) =>
+      providerKeyUses({
+        kinds: [{ kind: "issues", config: { ...base, workKinds: { issues: { preReview } } } }],
+        env: { ANTHROPIC_API_KEY: "sk-test" },
+        loginFile: noLogin,
+      }).map(({ provider, kinds, state }) => ({ provider, kinds, state }));
+    const claude = { provider: "claude", kinds: ["issues"], state: "set" };
+    expect(uses({ provider: "codex" })).toEqual([
+      claude,
+      { provider: "codex", kinds: ["issues"], state: "missing" },
+    ]);
+    expect(uses(true)).toEqual([claude]);
+  });
+
   test("a label stands in for the kind name", () => {
     const [use] = providerKeyUses({
       kinds: [{ kind: "issues", label: "default/issues", config: base }],

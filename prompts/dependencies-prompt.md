@@ -108,6 +108,10 @@ A verdict answers one question: is this repository exposed to the advisory? It a
 
 - **Can't tell.** If you cannot write all three, you cannot tell. Treat the ticket as affected and apply the fix. If the fix then fails the gate, drop it and leave the Dropped comment described under Rules, which parks the ticket for a person.
 
+## When this prompt ends with pre-review objections
+
+A `## Pre-review objections` section at the end of this prompt means the bundle is already applied and committed on this branch, and another agent has read it. Skip the workflow above, the PR and comment steps included. Check each objection against the code, fix it or reject it, run the ready gate, commit, and report with `answer_objections` as that section says. The rule about applying only the ticket's bumps still holds.
+
 ## Rules
 
 - Work on **this ticket only** (#{{ISSUE_NUMBER}}). Do not attempt other issues in this run.

@@ -428,6 +428,8 @@ export type GitHubClient = {
 
   /** Replace a PR's body wholesale (`gh pr edit --body-file -`). */
   updatePrBody(prNumber: PrNumber, body: string): void;
+  /** A PR's body, read fresh. */
+  prBody(prNumber: PrNumber): string;
   /** A PR's title, read fresh. */
   prTitle(prNumber: PrNumber): string;
   /** Replace a PR's title (`gh pr edit --title`), leaving everything else alone. */
@@ -1634,6 +1636,10 @@ export function createGitHubClient({
     updatePrBody: (prNumber, body) => {
       ghWrite(["pr", "edit", String(prNumber), "--body-file", "-"], { input: body });
     },
+
+    prBody: (prNumber) =>
+      ghJson<{ body: string | null }>(["pr", "view", String(prNumber), "--json", "body"]).body ??
+      "",
 
     prTitle: (prNumber) =>
       ghJson<{ title: string }>(["pr", "view", String(prNumber), "--json", "title"]).title,

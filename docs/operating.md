@@ -327,7 +327,9 @@ units, with a span for each agent run of their trials and judge. The trials
 themselves are not sent, since they never reach a pipeline's history. A run's
 span takes `gen_ai.provider.name` and `gen_ai.request.model` from its unit, so a
 bench contender or judge on another provider or model is labelled with the bench
-kind's. `phoebe.agent_run.reported_models` still carries the models the provider
+kind's. A [pre-review](work-kinds.md#pre-review-before-the-pull-request)'s run
+carries neither attribute, and `phoebe.agent_run.role` marks it and the run that
+answers it. `phoebe.agent_run.reported_models` still carries the models the provider
 reported for the run. Each trace has these spans:
 
 - A `unit <kind>` root span runs from the unit's start to its settle time. An
@@ -875,7 +877,9 @@ The other six run per tenant:
   way the engine does: its block's `provider`, then `defaultProvider`, with an
   env override such as `PHOEBE_AGENT` beating both. A kind's
   [step-ups](configuration.md#step-ups-stronger-settings-on-a-retry) count every
-  provider they name. For each provider it looks
+  provider they name, and so does its
+  [pre-review](configuration.md#pre-review-a-second-reader-before-the-pull-request).
+  For each provider it looks
   up the env var `providerEnv` names and checks that the tenant's `.env` sets it.
   An unset or blank key fails. The agent would start with no key and die on
   `Not logged in` on its first unit, so the engine refuses to boot that pipeline

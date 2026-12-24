@@ -1625,6 +1625,23 @@ describe("buildInitialPrBody", () => {
   });
 });
 
+describe("a PR body's pre-review (#1182)", () => {
+  const preReview = { provider: "codex", model: "m", objections: [] } as const;
+
+  test("comes after everything but the trailer, in both bodies", () => {
+    const trailer = "<!-- m -->";
+    const stacked = { blockerIssueNumber: 1, blockerPrNumber: asPrNumber(2) };
+    for (const body of [
+      buildInitialPrBody({ issueNumber: 103, commitCount: 2, trailer, preReview }),
+      buildDescribedPrBody({ issueNumber: 103, description: "D", stacked, trailer, preReview }),
+    ]) {
+      expect(body).toMatch(
+        /(Commits: 2|blocked by #1\)\.)\n\n<!-- phoebe-pre-review -->[^]*was clean[^]*<!-- \/phoebe-pre-review -->\n\n<!-- m -->$/,
+      );
+    }
+  });
+});
+
 describe("buildDescribedPrBody", () => {
   test("puts Closes first when the agent's body does not close the issue", () => {
     expect(buildDescribedPrBody({ issueNumber: 103, description: "Fixed it.\n" })).toBe(

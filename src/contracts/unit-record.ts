@@ -70,8 +70,29 @@ export type AgentRunUsage = {
   toolCalls: Record<string, number>;
 };
 
+/**
+ * What an agent run was for, when it was not the unit's own work: `pre-review`
+ * read the unit's commits, and `fix` had the implementer answer what it objected to.
+ */
+export type AgentRunRole = "pre-review" | "fix";
+
+/**
+ * How a unit's pre-review ended (#1182). `clean` raised nothing, `objected` raised
+ * at least one objection, and `unfinished` ended without a report. The counts say
+ * what became of the objections, and are all zero for the other two.
+ */
+export type PreReviewResult = {
+  state: "clean" | "objected" | "unfinished";
+  fixed: number;
+  fixedAnotherWay: number;
+  rejected: number;
+  unanswered: number;
+};
+
 /** One spawn of a provider CLI inside a unit. */
 export type AgentRunRecord = AgentRunUsage & {
+  /** Absent on an implementer's run. */
+  role?: AgentRunRole;
   startedAt: string;
   /** Engine wall clock from spawn to exit, or to the record when it never exited. */
   durationMs: number;
@@ -115,6 +136,8 @@ export type UnitRecord = {
   /** The engine commit that ran the unit, `null` when it is not a git checkout. */
   engineCommit: string | null;
   agentRuns: AgentRunRecord[];
+  /** Absent when the unit had no pre-review. */
+  preReview?: PreReviewResult;
 };
 
 /** Token sums over a window. A `null` the provider left is counted as nothing. */
