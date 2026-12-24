@@ -1103,6 +1103,7 @@ export function createGitHubClient({
         body: string | null;
         labels: Array<{ name: string }>;
         parent_issue_url?: string | null;
+        pull_request?: unknown;
       };
       const raw = ghApiJson<RestIssue>(`repos/${config.repoSlug}/issues/${issueNumber}`);
       return {
@@ -1112,6 +1113,7 @@ export function createGitHubClient({
         body: raw.body ?? "",
         closed: raw.state.toLowerCase() === "closed",
         parentNumber: parseParentIssueUrl(raw.parent_issue_url, config.repoSlug),
+        ...(raw.pull_request !== undefined ? { isPullRequest: true } : {}),
       };
     },
 

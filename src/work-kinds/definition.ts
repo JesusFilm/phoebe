@@ -206,6 +206,8 @@ export type WorkKindCtx = {
    * ever asked.
    */
   takeManualRun?: () => ManualRun | null;
+  /** Set under `--dry-run`, where `fetch` and `select` must write nothing anywhere. */
+  dryRun?: boolean;
   /** Log with the uniform `[phoebe][<kind> <ref>]` prefix (ref once known). */
   log(message: string): void;
 };

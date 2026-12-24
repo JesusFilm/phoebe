@@ -1119,6 +1119,12 @@ describe("issueGraphNode", () => {
     expect(github.issueGraphNode(12).closed).toBe(true);
   });
 
+  test("a pull request's number is told apart from an issue's", () => {
+    const { github } = clientWith([restIssue({ pull_request: { url: "u" } }), restIssue()]);
+    expect(github.issueGraphNode(12).isPullRequest).toBe(true);
+    expect(github.issueGraphNode(12).isPullRequest).toBeUndefined();
+  });
+
   test("an issue with no parent and a null body reads as parentless and empty", () => {
     const { github } = clientWith([restIssue({ parent_issue_url: null, body: null })]);
     const node = github.issueGraphNode(12);

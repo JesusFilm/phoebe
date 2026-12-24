@@ -28,11 +28,14 @@ grilling sessions that turn into `ready-for-agent` or research issues for Phoebe
 
 ## The division of labour
 
-Phoebe is one half of a pair.
+Phoebe is one half of a pair. A person decides what to build, and Phoebe does the
+mechanical work after that. Slicing a settled spec into tickets sits between the two, and
+either can do it.
 
 |                         | Handles                                                                                                                                                  | Needs a human          |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
-| **A planning pipeline** | Every decision that needs a person: what to build, what the words mean, which trade-off wins, what "done" is.                                            | Yes, by design.        |
+| **A planning pipeline** | Every decision that needs a person: what to build, what the words mean, which trade-off wins, what "done" is. Its output is a spec.                      | Yes, by design.        |
+| **Slicing the spec**    | Turning the spec into tickets with blockers: a `/to-tickets` session, or Phoebe's opt-in [`plan`](#letting-phoebe-slice-the-spec) kind.                  | To approve the plan.   |
 | **Phoebe**              | Everything downstream that is mechanical: working the ticket, resolving conflicts, fixing red CI, answering review feedback, resolving research tickets. | No. That is the point. |
 
 A planning pipeline that produces unambiguous tickets makes Phoebe effective. A
@@ -40,6 +43,22 @@ Phoebe with no such pipeline in front of it will confidently build the wrong
 thing, quickly and in parallel.
 
 Phoebe does not care which pipeline you use. It cares what comes out of it.
+
+## Letting Phoebe slice the spec
+
+A tenant that declares the
+[`plan` kind](work-kinds.md#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in)
+can hand Phoebe the spec instead of the tickets. Three steps stay with a person:
+
+1. **Write the spec.** Settle every decision in it first. When the spec leaves one open, the
+   agent asks or parks the issue.
+2. **Label it `phoebe:plan`.** Phoebe comments on the issue with the tickets it would create
+   and the order they depend on each other.
+3. **Approve the plan, or say what to change.** Phoebe creates nothing until someone
+   approves, and then creates exactly the tickets in the comment.
+
+By default the new tickets do not carry the `readyLabel`, so a person still chooses when each
+one starts. With `applyReadyLabel` on, approving the plan also queues its tickets.
 
 ## What Phoebe needs from any process
 
@@ -92,7 +111,9 @@ The path from a fuzzy idea to something Phoebe can pick up:
 2. **[`/to-spec`](https://www.aihero.dev/skills-to-spec)** collapses that thread into
    a spec without interviewing you again.
 3. **[`/to-tickets`](https://www.aihero.dev/skills-to-tickets)** splits the spec into
-   tracer-bullet tickets, each declaring its blocking edges.
+   tracer-bullet tickets, each declaring its blocking edges. The `plan` kind can do this
+   step from the spec issue, and follows this skill's slicing rules when the repository
+   has it.
 4. **Label the tickets `ready-for-agent`.** This is the handoff. Everything before
    it needed you; everything after it does not.
 

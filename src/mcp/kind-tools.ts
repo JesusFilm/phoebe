@@ -22,7 +22,8 @@ export const COMPARE_AND_SWAP_ATTEMPTS = 3;
 const TITLE_MAX = 256;
 const BODY_MAX = 60_000;
 const CONTROL_LABEL_PREFIXES = ["phoebe:", "wayfinder:", "vouch:"] as const;
-const ENGINE_MARKER_RE = /<!--\s*phoebe[-:]/i;
+/** A hidden marker only the engine may write, in text an agent hands it. */
+export const ENGINE_MARKER_RE = /<!--\s*phoebe[-:]/i;
 const CLOSING_REFERENCE_RE =
   /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+(?:([\w.-]+\/[\w.-]+))?#(\d+)/gi;
 

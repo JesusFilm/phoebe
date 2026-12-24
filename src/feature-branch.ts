@@ -23,6 +23,8 @@ export type IssueGraphNode = {
    * and it could neither branch from nor open a PR against the other one.
    */
   parentNumber: number | null;
+  /** Set when the number is a pull request's, which GitHub also reads as an issue. */
+  isPullRequest?: true;
 };
 
 /** The PR Phoebe opens against a feature branch, in whatever state it is now. */

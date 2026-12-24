@@ -132,7 +132,7 @@ export type WorkKindOverride = {
    * Whether this kind's runs may pause on a question for a person
    * (`ask_human`) and resume once answered. Overrides the definition's own
    * `pausable`: the built-in `issues`, `research` and `reviews` and the
-   * catalog `dependencies` kind are pausable unless this says `false`; any
+   * catalog `dependencies` and `plan` kinds are pausable unless this says `false`; any
    * other kind pauses only when this or its definition says `true`.
    */
   pausable?: boolean;
