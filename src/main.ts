@@ -70,7 +70,12 @@ import {
 import { parseDurationMs } from "./duration.ts";
 import type { AgentRunRecord, AgentRunUsage } from "./contracts/unit-record.ts";
 import { DEFAULT_PIPELINE_NAME, workKindOverride, type PhoebeConfig } from "./config-schema.ts";
-import { selectProviderForKind } from "./provider-selection.ts";
+import {
+  selectProviderForKind,
+  stepUpsOf,
+  type KindDefinitionDefaults,
+  type ProviderSelection,
+} from "./provider-selection.ts";
 import { assertProviderKeysPresent, loginFileProbe } from "./provider-key.ts";
 import { parsePipelineName, declaredPipeline, resolvePollIntervalMs } from "./pipeline.ts";
 import { detectAppCredentials, mintInstallationToken } from "./gh-app.ts";
@@ -123,9 +128,11 @@ import {
   type EngineLog,
   type SnapshotWriterDeps,
   type StatusSnapshot,
+  type UnitEvent,
   type UnitRef,
 } from "./unit-event.ts";
 import {
+  badRunsInARow,
   buildQuarantineComment,
   buildUnitTimeoutComment,
   buildUnstickComment,
@@ -135,6 +142,7 @@ import {
   loginMismatchWarning,
   PHOEBE_QUARANTINE_LABEL,
   resolveMaxUnproductiveRuns,
+  type SettingsChange,
 } from "./quarantine.ts";
 import { join } from "node:path";
 import {
@@ -341,6 +349,8 @@ type PendingPause = {
   priorUsageTotals: AgentRunUsage | null;
   provider: Provider["name"];
   model: string;
+  effort: string | null;
+  stepUp: number | undefined;
   baseBranch: string;
   baseSha: string | null;
 };
@@ -592,6 +602,7 @@ export function createEngine(options: EngineOptions): Engine {
     head: { branch: string | null; sha: string | null } | null;
     toolOutcome: UnitToolOutcome;
     pausable: boolean;
+    settings: () => ProviderSelection;
     resume: PausedUnitState | null;
     resumeTaken: boolean;
     restored: boolean;
@@ -602,7 +613,11 @@ export function createEngine(options: EngineOptions): Engine {
 
   function unitScope(
     ref: UnitRef,
-    opts: { pausable?: boolean; resume?: PausedUnitState | null } = {},
+    opts: {
+      settings: () => ProviderSelection;
+      pausable: boolean;
+      resume: PausedUnitState | null;
+    },
   ): UnitScope {
     const owner = unitOwner(pipeline, ref);
     const echo = prefixedWriter(`${log.tag}[${ref.kind} ${ref.id}]`, (line) => console.log(line));
@@ -615,8 +630,9 @@ export function createEngine(options: EngineOptions): Engine {
       agentRuns: [],
       head: null,
       toolOutcome: emptyUnitToolOutcome(),
-      pausable: opts.pausable ?? false,
-      resume: opts.resume ?? null,
+      pausable: opts.pausable,
+      settings: opts.settings,
+      resume: opts.resume,
       resumeTaken: false,
       restored: false,
       restoreFailed: false,
@@ -691,32 +707,84 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
-  function selectProvider(picked: PickedWorkUnit): {
-    provider: Provider;
-    model: string;
-    effort: string | undefined;
-  } {
-    const { definition } = picked;
-    const selection = selectProviderForKind({
-      kind: picked.kind,
-      env,
-      config,
-      definitionDefaults: {
-        ...(definition.model !== undefined ? { model: definition.model } : {}),
-        ...(definition.effort !== undefined ? { effort: definition.effort } : {}),
-      },
-    });
+  function settingsAfter(
+    kind: string,
+    definitionDefaults: KindDefinitionDefaults,
+    badRuns: number,
+  ): ProviderSelection {
+    return selectProviderForKind({ kind, env, config, definitionDefaults, badRuns });
+  }
+
+  function badRunsBehind(picked: PickedWorkUnit): number {
+    const { kind, definition, unit } = picked;
+    if (stepUpsOf({ kind, config, definitionDefaults: definition }).length === 0) return 0;
+    const target = unit.github;
+    if (target === undefined) {
+      const entry = memoryTimeoutsFor(kind).get(unit.ref);
+      return entry !== undefined && entry.revision === unit.revision ? entry.count : 0;
+    }
+    try {
+      const phoebeLogin = github.resolveLogin(env["PHOEBE_GH_LOGIN"]);
+      const { comments, extraActivityAt } =
+        target.objectType === "pr"
+          ? github.prTimeoutInputs(asPrNumber(target.id))
+          : github.issueTimeoutInputs(target.id);
+      return badRunsInARow({ comments, phoebeLogin, extraActivityAt, k: maxUnproductiveRuns() });
+    } catch (error) {
+      log.warn(
+        `Could not count the bad runs behind ${describeUnit(picked)}, so it runs on ${kind}'s ` +
+          `first-run settings — ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return 0;
+    }
+  }
+
+  function unitSettings(
+    picked: PickedWorkUnit,
+    resume: PausedUnitState | null,
+  ): () => ProviderSelection {
+    if (resume !== null && Object.hasOwn(PROVIDERS, resume.provider)) {
+      return () => pausedSettings(picked, resume);
+    }
+    const badRuns = badRunsBehind(picked);
+    return () => settingsAfter(picked.kind, picked.definition, badRuns);
+  }
+
+  function pausedSettings(picked: PickedWorkUnit, paused: PausedUnitState): ProviderSelection {
+    const { provider, model, stepUp } = paused;
+    if (paused.effort === undefined) {
+      const configured = settingsAfter(picked.kind, picked.definition, 0);
+      return {
+        provider,
+        model,
+        effort: configured.provider === provider ? configured.effort : undefined,
+      };
+    }
     return {
-      provider: PROVIDERS[selection.provider],
-      model: selection.model,
-      effort: selection.effort,
+      provider,
+      model,
+      effort: paused.effort ?? undefined,
+      ...(stepUp !== undefined ? { stepUp } : {}),
     };
   }
 
-  function runsOn(picked: PickedWorkUnit): { provider?: string; model?: string; effort?: string } {
+  function runsOn(
+    settings: () => ProviderSelection,
+  ): Partial<Pick<UnitEvent, "provider" | "model" | "effort" | "stepUp">> {
     try {
-      const { provider, model, effort } = selectProvider(picked);
-      return { provider: provider.name, model, ...(effort !== undefined ? { effort } : {}) };
+      const { effort, ...rest } = settings();
+      return { ...rest, ...(effort !== undefined ? { effort } : {}) };
+    } catch {
+      return {};
+    }
+  }
+
+  function settingsChange(
+    ran: () => ProviderSelection,
+    next: () => ProviderSelection,
+  ): { settings?: SettingsChange } {
+    try {
+      return { settings: { ran: ran(), next: next() } };
     } catch {
       return {};
     }
@@ -793,6 +861,7 @@ export function createEngine(options: EngineOptions): Engine {
 
   function recordQuarantineStrike(
     picked: PickedWorkUnit,
+    unit: UnitScope,
     emit: EmitUnitEvent,
     cause: "timeout" | "failed",
   ): boolean {
@@ -832,7 +901,19 @@ export function createEngine(options: EngineOptions): Engine {
         extraActivityAt: inputs.extraActivityAt,
         k,
       });
-      github.postUnitComment(target, buildUnitTimeoutComment({ count, k, cause }));
+      github.postUnitComment(
+        target,
+        buildUnitTimeoutComment({
+          count,
+          k,
+          cause,
+          ...(quarantine
+            ? {}
+            : settingsChange(unit.settings, () =>
+                settingsAfter(picked.kind, picked.definition, count),
+              )),
+        }),
+      );
       if (quarantine) {
         addUnitLabelCreatingIfMissing(github, target, quarantineLabelOf(), (line) => log.say(line));
         quarantineLabelled = true;
@@ -1242,7 +1323,7 @@ export function createEngine(options: EngineOptions): Engine {
     issueNumber: number,
     kind: string,
     where: string,
-    toolOutcome?: UnitToolOutcome,
+    unit?: UnitScope,
   ): ClaimSettlement {
     const label = `issue #${issueNumber}`;
     let hasPr: boolean;
@@ -1268,7 +1349,7 @@ export function createEngine(options: EngineOptions): Engine {
         log.say(`Labelled ${label} ${PHOEBE_BLOCKED_LABEL} — ${why}.`);
         return settled;
       };
-      if (toolOutcome?.blocked != null) return markBlocked("its run called mark_blocked");
+      if (unit?.toolOutcome.blocked != null) return markBlocked("its run called mark_blocked");
       const login = github.resolveLogin(env["PHOEBE_GH_LOGIN"]);
       const inputs = github.issueTimeoutInputs(issueNumber);
       if (hasLiveBlockedMarker(inputs.comments, login)) {
@@ -1283,7 +1364,21 @@ export function createEngine(options: EngineOptions): Engine {
         extraActivityAt: inputs.extraActivityAt,
         k,
       });
-      github.postUnitComment(target, buildUnitTimeoutComment({ count, k, cause: "unproductive" }));
+      const settingsAt = (badRuns: number): ProviderSelection =>
+        settingsAfter(kind, registeredKind(registry, kind).definition, badRuns);
+      github.postUnitComment(
+        target,
+        buildUnitTimeoutComment({
+          count,
+          k,
+          cause: "unproductive",
+          ...(quarantine
+            ? {}
+            : settingsChange(unit?.settings ?? (() => settingsAt(count - 1)), () =>
+                settingsAt(count),
+              )),
+        }),
+      );
       if (quarantine) {
         addUnitLabelCreatingIfMissing(github, target, quarantineLabelOf(), (line) => log.say(line));
         settled = { rearmed: true, quarantined: true };
@@ -1335,12 +1430,7 @@ export function createEngine(options: EngineOptions): Engine {
   ): { quarantined: boolean } | null {
     const issueNumber = claimedIssueNumber(picked);
     if (issueNumber === null) return null;
-    const settled = settleStrandedClaim(
-      issueNumber,
-      picked.kind,
-      `settling its unit`,
-      scope.toolOutcome,
-    );
+    const settled = settleStrandedClaim(issueNumber, picked.kind, `settling its unit`, scope);
     return typeof settled === "object" ? { quarantined: settled.quarantined } : null;
   }
 
@@ -1671,7 +1761,8 @@ export function createEngine(options: EngineOptions): Engine {
     baseBranch?: string;
   }): Promise<void> {
     const { scope, worktreeDir } = opts;
-    const { provider, model, effort } = selectProvider(opts.picked);
+    const { model, effort, stepUp, ...selected } = scope.settings();
+    const provider = PROVIDERS[selected.provider];
     const template = loadPromptTemplate(opts.promptFile);
     const renderOriginalPrompt = (): Promise<string> =>
       renderPrompt(
@@ -1808,6 +1899,8 @@ export function createEngine(options: EngineOptions): Engine {
       priorUsageTotals: last.track.meter.read(),
       provider: provider.name,
       model,
+      effort: effort ?? null,
+      stepUp,
       baseBranch,
       baseSha: baseShaOf(baseBranch),
     };
@@ -2425,7 +2518,7 @@ export function createEngine(options: EngineOptions): Engine {
     const { picked, scope } = opts;
     try {
       const settledAt = clock.now();
-      const { provider, model, effort } = selectProvider(picked);
+      const { provider, model, effort, stepUp } = scope.settings();
       const target = picked.unit.github;
       recordUnit({
         unit: scope.ref,
@@ -2436,9 +2529,10 @@ export function createEngine(options: EngineOptions): Engine {
         settledAt: settledAt.toISOString(),
         durationMs: Math.max(0, settledAt.getTime() - opts.startedAt.getTime()),
         runBudgetMs: runTimeoutMsFor(picked.kind),
-        provider: provider.name,
+        provider,
         model,
         effort: effort ?? null,
+        ...(stepUp !== undefined ? { stepUp } : {}),
         branch: scope.head?.branch ?? null,
         headSha: scope.head?.sha ?? null,
         prNumber: target?.objectType === "pr" ? target.id : null,
@@ -2530,6 +2624,8 @@ export function createEngine(options: EngineOptions): Engine {
       questionCount: (scope.resume?.questionCount ?? 0) + 1,
       provider: pause.provider,
       model: pause.model,
+      effort: pause.effort,
+      ...(pause.stepUp !== undefined ? { stepUp: pause.stepUp } : {}),
       sessionId: pause.sessionId,
       priorUsageTotals: pause.priorUsageTotals,
       channel: scope.resume?.channel ?? {},
@@ -2556,10 +2652,11 @@ export function createEngine(options: EngineOptions): Engine {
     picked: PickedWorkUnit,
     ctx: WorkKindCtx,
     startedAt: Date,
-    resume: PausedUnitState | null = null,
+    settings: () => ProviderSelection,
+    resume: PausedUnitState | null,
   ): Promise<UnitOutcome> {
     const ref = unitRefOf(picked);
-    const scope = unitScope(ref, { pausable: unitPausable(picked), resume });
+    const scope = unitScope(ref, { settings, pausable: unitPausable(picked), resume });
     const record = (
       outcome: UnitRecordOutcome,
       detail: string | null,
@@ -2625,7 +2722,7 @@ export function createEngine(options: EngineOptions): Engine {
           if (releaseUntriedClaim(picked)) outcome = "released";
           record("failed", detail, false);
         } else {
-          const quarantined = recordQuarantineStrike(picked, emitUnitEvent, "timeout");
+          const quarantined = recordQuarantineStrike(picked, scope, emitUnitEvent, "timeout");
           const claim = settleUnitClaim(picked, scope);
           record("timed-out", detail, quarantined || (claim?.quarantined ?? false));
         }
@@ -2638,7 +2735,7 @@ export function createEngine(options: EngineOptions): Engine {
         } else {
           const claim = settleUnitClaim(picked, scope);
           const quarantined =
-            claim?.quarantined ?? recordQuarantineStrike(picked, emitUnitEvent, "failed");
+            claim?.quarantined ?? recordQuarantineStrike(picked, scope, emitUnitEvent, "failed");
           record("failed", detail, quarantined);
         }
       }
@@ -2691,6 +2788,7 @@ export function createEngine(options: EngineOptions): Engine {
     picked: PickedWorkUnit,
     ctx: WorkKindCtx,
     startedAt: Date,
+    settings: () => ProviderSelection,
     state: PausedUnitState,
   ): Promise<UnitOutcome> {
     const ref = unitRefOf(picked);
@@ -2700,7 +2798,13 @@ export function createEngine(options: EngineOptions): Engine {
           ? { unit: ref, event: "failed", ...(detail !== null ? { detail } : {}) }
           : { unit: ref, event: "completed" },
       );
-      recordSettledUnit({ picked, scope: unitScope(ref), startedAt, outcome, detail });
+      recordSettledUnit({
+        picked,
+        scope: unitScope(ref, { settings, pausable: false, resume: null }),
+        startedAt,
+        outcome,
+        detail,
+      });
       countTowardFailureHold(picked, outcome);
       slotClient?.release();
     };
@@ -2719,7 +2823,7 @@ export function createEngine(options: EngineOptions): Engine {
       settle("failed", detail);
       return "released";
     }
-    if (result.outcome === "resume") return workUnit(picked, ctx, startedAt, consumed);
+    if (result.outcome === "resume") return workUnit(picked, ctx, startedAt, settings, consumed);
     dropPausedUnit(ref, state.checkpoint);
     if (state.target !== null) unlabelPaused(state.target);
     settle("completed", completedDetail(result));
@@ -2883,19 +2987,20 @@ export function createEngine(options: EngineOptions): Engine {
       }
     }
 
+    const settings = unitSettings(picked, resumed);
     emitUnitEvent({
       unit: ref,
       event: "started",
       runBudgetMs: runTimeoutMsFor(picked.kind),
-      ...runsOn(picked),
+      ...runsOn(settings),
     });
     const startedAt = clock.now();
     refsInFlight(ref.kind).add(ref.id);
     const key = inFlightKey(ref);
     let outcome: UnitOutcome = "worked";
     const working = kindHears
-      ? workAnsweredUnit(picked, ctx, startedAt, resume)
-      : workUnit(picked, ctx, startedAt, resumed);
+      ? workAnsweredUnit(picked, ctx, startedAt, settings, resume)
+      : workUnit(picked, ctx, startedAt, settings, resumed);
     const settled = working
       .then((result) => {
         outcome = result;
@@ -3795,7 +3900,11 @@ export async function runEngine(
     assertProviderKeysPresent({
       repoSlug: config.repoSlug,
       pipeline: pipelineName,
-      kinds: workOrder.map((kind) => ({ kind, config })),
+      kinds: workOrder.map((kind) => ({
+        kind,
+        config,
+        definitionDefaults: registeredKind(registry, kind).definition,
+      })),
       env: process.env,
       loginFile: loginFileProbe(process.env["HOME"]),
     });

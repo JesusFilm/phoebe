@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import type { ProviderSelection } from "./provider-selection.ts";
 import { envNames, readNumber, settingAt } from "./settings-catalogue.ts";
 
 const MAX_UNPRODUCTIVE_RUNS_SETTING = settingAt("maxUnproductiveRuns");
@@ -57,19 +58,38 @@ const STRIKE_WORDING: Record<QuarantineCause, string> = {
   failed: "Phoebe's run on this PR failed",
 };
 
+/** The settings of the run that just ended, and of the one that follows it. */
+export type SettingsChange = { ran: ProviderSelection; next: ProviderSelection };
+
+function nextRunSentence({ ran, next }: SettingsChange): string {
+  const providerChanged = next.provider !== ran.provider;
+  const effortChanged = next.effort !== ran.effort;
+  if (!providerChanged && !effortChanged && next.model === ran.model) return "";
+  const provider = providerChanged ? ` on ${next.provider}` : "";
+  const effort = effortChanged
+    ? next.effort === undefined
+      ? " at its default effort"
+      : ` at ${next.effort} effort`
+    : "";
+  return ` The next run uses ${next.model}${provider}${effort}.`;
+}
+
 /**
  * The comment that records one more unproductive, failed, or timed-out run. The
  * marker alone renders as an empty comment on GitHub, so a line a person can
- * read goes before it.
+ * read goes before it. `settings` adds what the next run changes, when it
+ * changes anything (#1170).
  */
 export function buildUnitTimeoutComment(opts: {
   count: number;
   k: number;
   cause: QuarantineCause;
+  settings?: SettingsChange;
 }): string {
   const what = STRIKE_WORDING[opts.cause];
   return [
-    `${what}, ${opts.count} of ${opts.k} in a row before quarantine.`,
+    `${what}, ${opts.count} of ${opts.k} in a row before quarantine.` +
+      (opts.settings === undefined ? "" : nextRunSentence(opts.settings)),
     "",
     buildUnitTimeoutMarker(opts.count),
   ].join("\n");
@@ -179,17 +199,6 @@ export function buildUnstickComment(): string {
   ].join("\n");
 }
 
-/**
- * The next timeout count to record for a unit. Reset-on-activity (#75): if the
- * unit has newer activity than the latest timeout marker (a newer commit or
- * comment), the prior count is stale and treated as 0; otherwise carry it. Then
- * increment for this timeout. A missing prior marker means this is the first.
- */
-export function nextTimeoutCount(previous: number | null, staleActivity: boolean): number {
-  const base = staleActivity ? 0 : (previous ?? 0);
-  return base + 1;
-}
-
 /** Quarantine when the recorded count reaches the threshold. */
 export function shouldQuarantine(count: number, k: number): boolean {
   return count >= k;
@@ -247,22 +256,23 @@ function maxIso(a: string | null, b: string | null): string | null {
   return a > b ? a : b;
 }
 
-/**
- * Decide the count to record for a just-timed-out unit and whether it crosses the
- * quarantine threshold. Pure: the engine supplies the unit's fetched comments
- * (body + createdAt + authorLogin), Phoebe's own login, an optional extra
- * external-activity instant (`extraActivityAt` — e.g. a PR head commit's
- * committedDate), and `k`. Reset-on-activity fires when the newest external
- * activity (a foreign comment or that extra instant) is strictly newer than the
- * latest timeout marker, so a unit someone has touched since its last timeout
- * starts counting afresh.
- */
-export function decideTimeoutRecord(opts: {
+/** What a unit's thread says about its runs so far. */
+export type BadRunEvidence = {
   comments: readonly { body: string; createdAt: string; authorLogin: string | null }[];
   phoebeLogin: string;
+  /** Activity that is not a comment, e.g. a PR head commit's committedDate. */
   extraActivityAt?: string | null;
   k: number;
-}): { count: number; quarantine: boolean } {
+};
+
+/**
+ * How many unproductive, failed or timed-out runs in a row a unit has behind it,
+ * by its latest timeout marker. Zero when the newest external activity (a foreign
+ * comment or `extraActivityAt`) is strictly newer than that marker, or when the
+ * marker is one a quarantine answered, since a unit being worked again after that
+ * has had its quarantine cleared.
+ */
+export function badRunsInARow(opts: BadRunEvidence): number {
   const marker = latestTimeoutMarker(opts.comments);
   const latestActivityAt = maxIso(
     newestForeignCommentAt(opts.comments, opts.phoebeLogin),
@@ -271,7 +281,17 @@ export function decideTimeoutRecord(opts: {
   const staleActivity =
     marker !== null && latestActivityAt !== null && latestActivityAt > marker.createdAt;
   const clearedSinceQuarantine = marker !== null && marker.n >= opts.k;
-  const count = nextTimeoutCount(marker ? marker.n : null, staleActivity || clearedSinceQuarantine);
+  return marker === null || staleActivity || clearedSinceQuarantine ? 0 : marker.n;
+}
+
+/**
+ * Decide the count to record for a just-timed-out unit and whether it crosses the
+ * quarantine threshold. Pure: the engine supplies what the unit's thread says. A
+ * unit someone has touched since its last timeout starts counting afresh, as
+ * {@link badRunsInARow} says.
+ */
+export function decideTimeoutRecord(opts: BadRunEvidence): { count: number; quarantine: boolean } {
+  const count = badRunsInARow(opts) + 1;
   return { count, quarantine: shouldQuarantine(count, opts.k) };
 }
 

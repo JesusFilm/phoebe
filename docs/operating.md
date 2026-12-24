@@ -873,7 +873,9 @@ The other five run per tenant:
   meant. Never a value, in any state.
 - **provider-key.** Works out which provider each scheduled kind runs on, the
   way the engine does: its block's `provider`, then `defaultProvider`, with an
-  env override such as `PHOEBE_AGENT` beating both. For each provider it looks
+  env override such as `PHOEBE_AGENT` beating both. A kind's
+  [step-ups](configuration.md#step-ups-stronger-settings-on-a-retry) count every
+  provider they name. For each provider it looks
   up the env var `providerEnv` names and checks that the tenant's `.env` sets it.
   An unset or blank key fails. The agent would start with no key and die on
   `Not logged in` on its first unit, so the engine refuses to boot that pipeline
@@ -882,6 +884,11 @@ The other five run per tenant:
   of the subscription setup. Doctor run from the host cannot see that file, so
   there a missing Claude key is a warn. Doctor never tests whether a key works,
   and never prints one.
+- **step-ups.** Shown when a kind sets `stepUps`. It warns about each entry that
+  can never run because `maxUnproductiveRuns` quarantines the unit first, and
+  about each field that a set per-kind environment name such as
+  `PHOEBE_ISSUES_MODEL` silences. **Warn, never fail**: the pipeline boots either
+  way.
 
 **You are not the only one who runs it.** The bootstrapper runs doctor itself:
 once the fleet comes up, again after a reconcile lands, on request, and every six
@@ -1341,6 +1348,13 @@ be retried until a new commit moves its head or someone removes the label. A
 claimed issue that fails this way is counted once, as an unproductive run. A
 unit with no GitHub target is counted in memory, as its timeouts are. A failure
 before any agent ran is not counted.
+
+A kind with [`stepUps`](configuration.md#step-ups-stronger-settings-on-a-retry)
+uses other settings for the runs in between. Each run that counts toward
+quarantine moves the unit's next run to the next entry, and the counter comment
+names what changes, for example "The next run uses claude-opus-5-6." The number
+of runs before quarantine stays the same. A unit that leaves quarantine starts
+again on the kind's first-run settings.
 
 There are two ways out, and both give the unit a **fresh** allowance of
 `PHOEBE_MAX_UNPRODUCTIVE_RUNS` runs, not a single retry:

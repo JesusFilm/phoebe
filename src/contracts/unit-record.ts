@@ -104,6 +104,11 @@ export type UnitRecord = {
   provider: string | null;
   model: string | null;
   effort: string | null;
+  /**
+   * The number of the step-up entry the run used, 1 for the kind's first. Absent
+   * on a run on the kind's first-run settings.
+   */
+  stepUp?: number;
   branch: string | null;
   headSha: string | null;
   prNumber: number | null;

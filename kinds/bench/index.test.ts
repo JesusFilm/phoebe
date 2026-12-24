@@ -87,7 +87,7 @@ function write(dir: string, files: Record<string, string>): void {
   }
 }
 
-function governingConfig(model: string): string {
+function governingConfig(model: string, extra = ""): string {
   return (
     "export default {\n" +
     '  repoSlug: "acme/widget",\n' +
@@ -97,6 +97,7 @@ function governingConfig(model: string): string {
     '  testCommand: "npm test",\n' +
     '  defaultProvider: "claude",\n' +
     `  model: "${model}",\n` +
+    extra +
     "};\n"
   );
 }
@@ -115,6 +116,12 @@ const BRANCHES: Record<string, Record<string, string>> = {
   "prompt-change": { "prompts/issues-prompt.md": PR_PROMPT, "AGENTS.md": "# AGENTS.md\n\nMore.\n" },
   "model-change": { "phoebe.config.ts": governingConfig("claude-opus-5-5") },
   "code-only": { "src/index.ts": "export const x = 1;\n" },
+  "step-ups-only": {
+    "phoebe.config.ts": governingConfig(
+      "claude-sonnet-5-5",
+      '  pipelines: { work: { kinds: { issues: { stepUps: [{ model: "claude-opus-5-6" }] } } } },\n',
+    ),
+  },
   "agents-only": { "AGENTS.md": "# AGENTS.md\n\nRead the tests.\n" },
 };
 
@@ -722,6 +729,16 @@ describe("run", () => {
     expect(h.comments[0]!.body).toContain("has no fixture to replay");
     expect(h.removed).toHaveLength(1);
     expect(result).toEqual({ summary: "PR #42: every fixture's PR changed guidance, nothing ran" });
+  });
+
+  test("a PR that changes only a kind's step-ups has nothing to measure (#1170)", async () => {
+    const h = harness({ branch: "step-ups-only" });
+    const result = await h.run();
+
+    expect(h.bench.calls).toEqual([]);
+    expect(h.comments).toHaveLength(1);
+    expect(h.comments[0]!.body).toContain("there is nothing to measure");
+    expect(result).toEqual({ summary: "PR #42: nothing to measure, nothing ran" });
   });
 
   test("the pr contender's settings come from a child whose env holds no GitHub token", async () => {

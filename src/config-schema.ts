@@ -74,6 +74,15 @@ export function assertPrScope(value: unknown, at: string): void {
 }
 
 /**
+ * One step-up (#1170): the settings a kind uses for a run that follows an
+ * unproductive, failed or timed-out run of the same unit. It stands in for the
+ * block's `provider`, `model` and `effort` on that run, and a field it leaves
+ * out takes the block's value. `effort: null` clears the effort, as it does on a
+ * block.
+ */
+export type StepUp = Pick<WorkKindOverride, "provider" | "model" | "effort">;
+
+/**
  * One work kind's tuning block (#300, widened by #415): each knob optional,
  * each falling back to the repo-level defaults when unset. The block
  * speaks for one provider — its own `provider`, else `defaultProvider` — and
@@ -127,6 +136,14 @@ export type WorkKindOverride = {
    * other kind pauses only when this or its definition says `true`.
    */
   pausable?: boolean;
+  /**
+   * The settings for the runs that follow a bad run of the same unit (#1170):
+   * the first entry after one bad run in a row, the second after two, and the
+   * last entry for every run past the end. The count is quarantine's own, so
+   * whatever resets it puts the unit back on this block's settings. Replaces a
+   * definition's own `stepUps`.
+   */
+  stepUps?: readonly StepUp[];
   /**
    * The sole off-switch for a kind (#415). `order` is priority, not
    * membership — every registered kind a pipeline owns runs, named there or
@@ -218,6 +235,7 @@ const WORK_KIND_KNOBS = [
   "runTimeoutMs",
   "prScope",
   "pausable",
+  "stepUps",
   "disabled",
 ] as const satisfies readonly (keyof WorkKindOverride)[];
 
@@ -1810,6 +1828,55 @@ function assertPathBlock(at: string, entry: Record<string, unknown>): void {
   }
 }
 
+const STEP_UP_FIELDS = ["provider", "model", "effort"] as const satisfies readonly (keyof StepUp)[];
+
+function isStringOrAbsent(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
+/**
+ * What is wrong with a `stepUps` value, as a sentence that opens with the path
+ * of the list or the entry at fault, or `null` when it is well-formed. `at` is
+ * the list's own path.
+ */
+export function stepUpsProblem(value: unknown, at: string): string | null {
+  if (!Array.isArray(value)) {
+    return `\`${at}\` must be a list of step-ups — got ${JSON.stringify(value)}.`;
+  }
+  for (const [index, entry] of (value as unknown[]).entries()) {
+    const entryAt = `${at}[${index}]`;
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      return (
+        `\`${entryAt}\` must be an object with any of ` +
+        `${STEP_UP_FIELDS.map((field) => `\`${field}\``).join(", ")} — got ${JSON.stringify(entry)}.`
+      );
+    }
+    const unknownField = Object.keys(entry).find(
+      (field) => !(STEP_UP_FIELDS as readonly string[]).includes(field),
+    );
+    if (unknownField !== undefined) {
+      return (
+        `\`${entryAt}\` names unknown field "${unknownField}". A step-up holds only ` +
+        `${STEP_UP_FIELDS.map((field) => `\`${field}\``).join(", ")}.`
+      );
+    }
+    const { provider, model, effort } = entry as Record<string, unknown>;
+    if (provider !== undefined && !(PROVIDER_NAMES as readonly unknown[]).includes(provider)) {
+      return (
+        `\`${entryAt}.provider\` must be one of ${PROVIDER_NAMES.join(", ")} ` +
+        `(got ${JSON.stringify(provider)}).`
+      );
+    }
+    if (!isStringOrAbsent(model)) {
+      return `\`${entryAt}.model\` must be a string — got ${JSON.stringify(model)}.`;
+    }
+    if (effort !== null && !isStringOrAbsent(effort)) {
+      return `\`${entryAt}.effort\` must be a string or null — got ${JSON.stringify(effort)}.`;
+    }
+  }
+  return null;
+}
+
 function validateKnobValues(block: Record<string, unknown>, at: string): void {
   const knobs = block as WorkKindOverride;
   if (
@@ -1846,6 +1913,10 @@ function validateKnobValues(block: Record<string, unknown>, at: string): void {
   }
   if (knobs.prScope !== undefined) {
     assertPrScope(knobs.prScope, `${at}.prScope`);
+  }
+  if (knobs.stepUps !== undefined) {
+    const problem = stepUpsProblem(knobs.stepUps, `${at}.stepUps`);
+    if (problem !== null) throw new Error(`phoebe.config.ts ${problem}`);
   }
   const provider = knobs.provider;
   if (provider !== undefined && !(PROVIDER_NAMES as readonly string[]).includes(provider)) {

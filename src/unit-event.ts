@@ -60,6 +60,8 @@ export type UnitEvent = {
   provider?: string;
   model?: string;
   effort?: string;
+  /** The number of the step-up entry those settings came from. Absent on a first run. */
+  stepUp?: number;
 };
 
 /**
@@ -166,6 +168,7 @@ export function applyUnitEvent(prev: StatusSnapshot, event: UnitEvent): StatusSn
           provider: event.provider ?? null,
           model: event.model ?? null,
           effort: event.effort ?? null,
+          ...(event.stepUp !== undefined ? { stepUp: event.stepUp } : {}),
         },
       ];
       next.waitingForSlot = false;
@@ -303,6 +306,7 @@ export function readStatus(path: string): StatusSnapshot | null {
       provider: current.provider ?? null,
       model: current.model ?? null,
       effort: current.effort ?? null,
+      ...(current.stepUp !== undefined ? { stepUp: current.stepUp } : {}),
     }),
   );
   return {

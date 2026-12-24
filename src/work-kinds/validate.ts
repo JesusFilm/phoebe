@@ -1,3 +1,4 @@
+import { stepUpsProblem } from "../config-schema.ts";
 import { ASK_HUMAN_TOOL_NAME, SHARED_UNIT_TOOL_NAMES } from "../mcp/shared-tools.ts";
 import { kindUnitToolNames } from "../mcp/kind-tools.ts";
 import { validateUnitTools } from "../mcp/unit-tool.ts";
@@ -77,6 +78,10 @@ export function validateWorkKindDefinition(
     if (def[knob] !== undefined && typeof def[knob] !== "string") {
       fail(at, `the definition's \`${knob}\` must be a string when present.`);
     }
+  }
+  if (def["stepUps"] !== undefined) {
+    const problem = stepUpsProblem(def["stepUps"], "stepUps");
+    if (problem !== null) fail(at, `the definition's ${problem}`);
   }
 
   const report = def["report"];

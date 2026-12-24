@@ -448,3 +448,129 @@ describe("the global model and effort leaves", () => {
     expect(selectProviderForKind({ kind: "checks", env: {}, config }).effort).toBeUndefined();
   });
 });
+
+describe("step-ups after bad runs", () => {
+  const EXAMPLE = selectionConfig({
+    workKinds: {
+      issues: {
+        model: "claude-sonnet-5-6",
+        stepUps: [{ model: "claude-opus-5-6" }, { model: "claude-opus-5-6", effort: "high" }],
+      },
+    },
+  });
+  const after = (
+    badRuns: number | undefined,
+    config: ReturnType<typeof selectionConfig>,
+    env: NodeJS.ProcessEnv = {},
+  ) =>
+    selectProviderForKind({
+      kind: "issues",
+      env,
+      config,
+      ...(badRuns !== undefined ? { badRuns } : {}),
+    });
+
+  test("the first run uses the block, and each bad run in a row moves one entry on", () => {
+    const first = { provider: "claude", model: "claude-sonnet-5-6", effort: undefined };
+    expect(after(undefined, EXAMPLE)).toEqual(first);
+    expect(after(0, EXAMPLE)).toEqual(first);
+    expect(after(0, EXAMPLE)).not.toHaveProperty("stepUp");
+    expect(after(1, EXAMPLE)).toEqual({
+      provider: "claude",
+      model: "claude-opus-5-6",
+      effort: undefined,
+      stepUp: 1,
+    });
+    expect(after(2, EXAMPLE)).toEqual({
+      provider: "claude",
+      model: "claude-opus-5-6",
+      effort: "high",
+      stepUp: 2,
+    });
+  });
+
+  test("a run past the end of the list uses the last entry", () => {
+    const config = selectionConfig({
+      workKinds: { issues: { stepUps: [{ model: "claude-opus-5-6" }] } },
+    });
+    expect(after(2, config)).toMatchObject({ model: "claude-opus-5-6", stepUp: 1 });
+    expect(after(3, config)).toMatchObject({ model: "claude-opus-5-6", stepUp: 1 });
+  });
+
+  test("an empty list never steps up", () => {
+    const config = selectionConfig({ workKinds: { issues: { model: "m", stepUps: [] } } });
+    expect(after(2, config)).toEqual({ provider: "claude", model: "m", effort: undefined });
+  });
+
+  test("a field an entry leaves out takes the block's value, never an earlier entry's", () => {
+    const config = selectionConfig({
+      workKinds: {
+        issues: {
+          model: "block-model",
+          effort: "low",
+          stepUps: [{ effort: "high" }, { model: "stronger" }, { effort: null }],
+        },
+      },
+    });
+    expect(after(1, config)).toMatchObject({ model: "block-model", effort: "high" });
+    expect(after(2, config)).toMatchObject({ model: "stronger", effort: "low" });
+    expect(after(3, config)).toMatchObject({ model: "block-model", effort: undefined });
+  });
+
+  test("an entry on another provider takes nothing from the block", () => {
+    const config = selectionConfig({
+      defaultEfforts: { codex: "medium" },
+      workKinds: {
+        issues: {
+          model: "claude-sonnet-5-6",
+          effort: "low",
+          stepUps: [{ provider: "codex" }, { provider: "codex", model: "gpt-big", effort: "high" }],
+        },
+      },
+    });
+    expect(after(1, config)).toEqual({
+      provider: "codex",
+      model: config.defaultModels.codex,
+      effort: "medium",
+      stepUp: 1,
+    });
+    expect(after(2, config)).toEqual({
+      provider: "codex",
+      model: "gpt-big",
+      effort: "high",
+      stepUp: 2,
+    });
+  });
+
+  test("an entry that names the block's own provider keeps the block's model", () => {
+    const config = selectionConfig({
+      workKinds: {
+        issues: { model: "block-model", stepUps: [{ provider: "claude", effort: "high" }] },
+      },
+    });
+    expect(after(1, config)).toMatchObject({ provider: "claude", model: "block-model" });
+  });
+
+  test("a per-kind env name pins its field on step-up runs too", () => {
+    const pinned = { PHOEBE_ISSUES_MODEL: "pinned" };
+    expect(after(0, EXAMPLE, pinned).model).toBe("pinned");
+    expect(after(2, EXAMPLE, pinned)).toMatchObject({ model: "pinned", effort: "high" });
+    expect(after(2, EXAMPLE, { PHOEBE_MODEL: "global" }).model).toBe("claude-opus-5-6");
+  });
+
+  test("a definition with no block brings its own step-ups, and a block's list replaces them", () => {
+    const definitionDefaults = {
+      model: "definition-model",
+      stepUps: [{ effort: "high" }, { model: "stronger" }],
+    };
+    const select = (badRuns: number, config = selectionConfig()) =>
+      selectProviderForKind({ kind: "triage", env: {}, config, definitionDefaults, badRuns });
+    expect(select(0)).toMatchObject({ model: "definition-model", effort: undefined });
+    expect(select(1)).toMatchObject({ model: "definition-model", effort: "high", stepUp: 1 });
+    expect(select(2)).toMatchObject({ model: "stronger", effort: undefined, stepUp: 2 });
+    const overridden = selectionConfig({
+      workKinds: { triage: { path: "./triage.ts", stepUps: [{ model: "from-the-block" }] } },
+    });
+    expect(select(2, overridden)).toMatchObject({ model: "from-the-block", stepUp: 1 });
+  });
+});

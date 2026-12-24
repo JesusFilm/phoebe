@@ -134,6 +134,19 @@ describe("buildRegistry", () => {
 });
 
 describe("validateWorkKindDefinition", () => {
+  test("a definition's stepUps are checked, naming the kind and the entry (#1170)", () => {
+    const define = (stepUps: unknown) => ({ ...customDefinition("nudge"), stepUps });
+    expect(() =>
+      validateWorkKindDefinition(define([{ effort: "high" }]), "kinds.nudge"),
+    ).not.toThrow();
+    expect(() => validateWorkKindDefinition(define("opus"), "kinds.nudge")).toThrow(
+      /kinds\.nudge: the definition's `stepUps` must be a list/,
+    );
+    expect(() => validateWorkKindDefinition(define([{}, { max: 1 }]), "kinds.nudge")).toThrow(
+      /kinds\.nudge: the definition's `stepUps\[1\]` names unknown field "max"/,
+    );
+  });
+
   test("accepts a complete definition", () => {
     expect(() => validateWorkKindDefinition(customDefinition("ok"), "at")).not.toThrow();
   });

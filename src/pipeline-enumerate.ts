@@ -9,7 +9,7 @@ import { resolvePipelineWorkOrder, pipelineOwnedKinds, selectPipeline } from "./
 import { declaredEnvKeys, type DeclaringKind } from "./work-kinds/declared-env.ts";
 import { setResolvedConfig } from "./resolved-config.ts";
 import { createWorkKindRegistry } from "./work-kinds/load-custom.ts";
-import type { WorkspaceMode } from "./work-kinds/definition.ts";
+import type { AnyWorkKindDefinition, WorkspaceMode } from "./work-kinds/definition.ts";
 import type { WorkKindRegistry } from "./work-kinds/registry.ts";
 import type { SpendField } from "./contracts/spend.ts";
 
@@ -164,7 +164,12 @@ export async function enumerateDeclaredEnv(
 }
 
 /** One scheduled kind under the config its pipeline's engine child runs it with. */
-export type PipelineScheduledKind = { pipeline: string; kind: string; config: PhoebeConfig };
+export type PipelineScheduledKind = {
+  pipeline: string;
+  kind: string;
+  definition: AnyWorkKindDefinition;
+  config: PhoebeConfig;
+};
 
 /**
  * Every scheduled kind, pipeline by pipeline, paired with its pipeline's config —
@@ -182,6 +187,7 @@ export async function enumerateScheduledKinds(
       scheduledKindsOf(config, name, pipeline, registry).map((kind) => ({
         pipeline: name,
         kind: kind.name,
+        definition: kind.definition,
         config: rowConfig,
       })),
   );
