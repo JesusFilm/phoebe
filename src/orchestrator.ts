@@ -11,6 +11,7 @@ import { PHOEBE_QUARANTINE_LABEL } from "./quarantine.ts";
 import { PHOEBE_BLOCKED_LABEL } from "./blocked.ts";
 import type { Feature } from "./feature-branch.ts";
 import { withPreReviewSection, type PreReviewReport } from "./pre-review.ts";
+import { renderReviewTour, type ReviewTour } from "./review-tour.ts";
 
 export type Issue = {
   number: number;
@@ -995,14 +996,16 @@ function withPreReview(
 /**
  * The body of a PR opened or updated from the agent's `set_pr_description`:
  * its text, with `Closes #<issue>` put first when the text does not already
- * close the issue, then the stacked banner, the `Pre-review` section and the
- * trailer the engine owns. `preReview` is a pass's result, or the section the
- * pull request already shows.
+ * close the issue, then the parts the engine owns: the stacked banner, the
+ * review tour, the `Pre-review` section and the trailer. A tour with no stops
+ * writes no section. `preReview` is a pass's result, or the section the pull
+ * request already shows.
  */
 export function buildDescribedPrBody(opts: {
   issueNumber: number;
   description: string;
   stacked?: StackedOn;
+  tour?: ReviewTour;
   trailer?: string;
   preReview?: PreReviewReport | string;
 }): string {
@@ -1019,6 +1022,8 @@ export function buildDescribedPrBody(opts: {
       `Stacked on PR #${opts.stacked.blockerPrNumber} (blocked by #${opts.stacked.blockerIssueNumber}).`,
     );
   }
+  const tour = opts.tour === undefined ? null : renderReviewTour(opts.tour);
+  if (tour !== null) parts.push("", tour);
   if (opts.trailer !== undefined) parts.push("", opts.trailer);
   return withPreReview(parts.join("\n"), opts);
 }

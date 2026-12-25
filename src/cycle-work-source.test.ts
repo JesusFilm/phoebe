@@ -101,6 +101,7 @@ function noopOriginHub(): OriginHub {
     appendTrailerToCommits: () => "nothing" as const,
     withOutput: () => noopOriginHub(),
     filesAt: () => ({ list: () => [], read: () => null }),
+    changedFiles: () => [],
   };
 }
 

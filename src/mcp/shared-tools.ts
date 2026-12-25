@@ -6,6 +6,7 @@ import {
   type AskedQuestion,
   type KindPause,
 } from "../paused-unit.ts";
+import type { TourStop } from "../review-tour.ts";
 import type { PauseRecorder } from "./server.ts";
 import type { UnitToolGitHub } from "./unit-github.ts";
 import {
@@ -31,8 +32,11 @@ export const SHARED_UNIT_TOOL_NAMES = [
 
 export const ASK_HUMAN_TOOL_NAME = "ask_human";
 
-/** The title and body the agent asked for, which the engine uses when it opens or updates the PR. */
-export type PrDescription = { title: string; body: string };
+/**
+ * The title, body and review tour the agent asked for, which the engine uses
+ * when it opens or updates the PR. The tour's stops are unchecked.
+ */
+export type PrDescription = { title: string; body: string; tour?: readonly TourStop[] };
 
 /** How a reviews run ended, as `finish_review` reported it. */
 export type ReviewFinish = { handled: boolean };

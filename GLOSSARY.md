@@ -288,6 +288,11 @@ A unit a person now owns, recorded by its kind in the external system so selecti
 it. The engine stores none of them; a handover reaches it as a skip reason from `select`.
 _Avoid_: escalation (that is the quarantine comment), parked
 
+**Review tour**:
+The ordered list of places in a pull request that its author says to read first, each with
+a note on what was decided there.
+_Avoid_: walkthrough, summary (that is the body's), guide
+
 **Landed member**:
 A feature member whose own pull request has merged into the feature branch and now waits
 on the integration PR. Labelled so selection skips it. The label is never removed: on a
@@ -556,6 +561,11 @@ _Avoid_: control, reference run, golden run
 A fixture whose baseline fails in a given benchmark run. Its trials are skipped for that
 run and never scored against any contender.
 _Avoid_: flaky fixture (flaky is a test that sometimes fails), broken fixture, stale fixture
+
+**Default-model bench**:
+A bench the `bench` kind starts on its own when the engine's shipped default model for the
+`issues` provider changes, comparing it with the model `issues` ran on before.
+_Avoid_: model sweep, sweep (that names the engine's cleanup passes), upgrade test
 
 ### Console
 

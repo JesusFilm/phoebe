@@ -34,6 +34,11 @@ export type OriginHub = {
   commitsBehind(branch: BranchRef, upstream: string): number;
   /** The files of `ref` (`origin/main`, a sha) in the clone, read through git with no checkout. */
   filesAt(ref: string): RepoFiles;
+  /**
+   * The paths a pull request of `head` into `base` changes, counted from where
+   * the two diverged. A rename lists its old path and its new one.
+   */
+  changedFiles(base: string, head: string): string[];
   worktreeDirFor(branch: BranchRef): string;
   addWorktreeForNew(opts: { worktreeDir: string; branch: BranchRef; baseRef: string }): void;
   addWorktreeForExisting(opts: { worktreeDir: string; branch: BranchRef }): void;
@@ -112,6 +117,14 @@ export function createOriginHub(
     },
     filesAt(ref) {
       return gitTreeFiles(repo, ref, git);
+    },
+    changedFiles(base, head) {
+      return git(["diff", "--name-only", "--no-renames", "-z", `${base}...${head}`], {
+        cwd: repo,
+        stdio: "pipe",
+      })
+        .split("\0")
+        .filter((path) => path !== "");
     },
     worktreeDirFor(branch) {
       return worktreeDirForBranch(worktrees, branch);

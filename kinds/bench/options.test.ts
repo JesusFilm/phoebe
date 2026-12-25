@@ -10,14 +10,19 @@ describe("resolveBenchOptions", () => {
       maxFixtures: 10,
       repeat: 1,
       judge: null,
+      benchNewDefault: false,
     });
   });
 
   test("takes every option the file sets", () => {
     const judge = { provider: "claude", model: "claude-opus-5-5" };
     expect(
-      resolveBenchOptions({ suite: "s.json", maxFixtures: 4, repeat: 2, judge }, AT, {}),
-    ).toEqual({ suite: "s.json", maxFixtures: 4, repeat: 2, judge });
+      resolveBenchOptions(
+        { suite: "s.json", maxFixtures: 4, repeat: 2, judge, benchNewDefault: true },
+        AT,
+        {},
+      ),
+    ).toEqual({ suite: "s.json", maxFixtures: 4, repeat: 2, judge, benchNewDefault: true });
   });
 
   test("refuses a bad value with the path it came from", () => {
@@ -30,6 +35,9 @@ describe("resolveBenchOptions", () => {
     expect(() =>
       resolveBenchOptions({ suite: "s", judge: { provider: "claude" } }, AT, {}),
     ).toThrow("the judge needs both a provider and a model");
+    expect(() => resolveBenchOptions({ suite: "s", benchNewDefault: "yes" }, AT, {})).toThrow(
+      'kinds.bench: `benchNewDefault` must be a boolean — got "yes".',
+    );
     expect(() => resolveBenchOptions("bench/suite.json", AT, {})).toThrow("must be an object");
   });
 
@@ -52,10 +60,15 @@ describe("resolveBenchOptions", () => {
       PHOEBE_BENCH_MAX_FIXTURES: "3",
       PHOEBE_BENCH_REPEAT: "2",
       PHOEBE_BENCH_JUDGE_MODEL: "claude-sonnet-5-5",
+      PHOEBE_BENCH_BENCH_NEW_DEFAULT: "false",
     };
     expect(
       resolveBenchOptions(
-        { suite: "bench/suite.json", judge: { provider: "claude", model: "claude-opus-5-5" } },
+        {
+          suite: "bench/suite.json",
+          judge: { provider: "claude", model: "claude-opus-5-5" },
+          benchNewDefault: true,
+        },
         AT,
         env,
       ),
@@ -64,6 +77,7 @@ describe("resolveBenchOptions", () => {
       maxFixtures: 3,
       repeat: 2,
       judge: { provider: "claude", model: "claude-sonnet-5-5" },
+      benchNewDefault: false,
     });
     expect(resolveBenchOptions({}, AT, { PHOEBE_BENCH_SUITE: "s.json" }).suite).toBe("s.json");
   });
@@ -72,6 +86,9 @@ describe("resolveBenchOptions", () => {
     expect(() => resolveBenchOptions({ suite: "s" }, AT, { PHOEBE_BENCH_REPEAT: "twice" })).toThrow(
       "PHOEBE_BENCH_REPEAT must be a positive integer",
     );
+    expect(() =>
+      resolveBenchOptions({ suite: "s" }, AT, { PHOEBE_BENCH_BENCH_NEW_DEFAULT: "yes" }),
+    ).toThrow('PHOEBE_BENCH_BENCH_NEW_DEFAULT must be "true" or "false" — got "yes".');
     expect(() =>
       resolveBenchOptions({ suite: "s" }, AT, {
         PHOEBE_BENCH_JUDGE_PROVIDER: "gemini",

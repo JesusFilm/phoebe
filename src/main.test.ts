@@ -93,6 +93,7 @@ import {
 } from "./unit-record.ts";
 import { RunTimeoutError, type DeadlineTimers } from "./run-timeout.ts";
 import { derivePaths } from "./paths.ts";
+import type { PrDescription } from "./mcp/shared-tools.ts";
 import {
   PAUSE_OVERTIME_MS,
   pausedStatePath,
@@ -5789,6 +5790,29 @@ describe("the idle report prints only on change", () => {
   });
 });
 
+function callSetPrDescription(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  description: PrDescription,
+): Promise<unknown> {
+  const config = JSON.parse(readFileSync(args[args.indexOf("--mcp-config") + 1]!, "utf8")) as {
+    mcpServers: { phoebe: { url: string } };
+  };
+  return fetch(config.mcpServers.phoebe.url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${env["PHOEBE_MCP_TOKEN"]!}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "set_pr_description", arguments: description },
+    }),
+  });
+}
+
 describe("PR titles under the repository's title rule", () => {
   const COMMITLINT = {
     "commitlint.config.js": "module.exports = { extends: ['@vidavidorra/commitlint-config'] }\n",
@@ -5889,23 +5913,8 @@ describe("PR titles under the repository's title rule", () => {
       return (file, args, spawnOpts) => {
         const child = quietAgent()(file, args, spawnOpts);
         const close = child.on.bind(child);
-        const config = JSON.parse(
-          readFileSync(args[args.indexOf("--mcp-config") + 1]!, "utf8"),
-        ) as { mcpServers: { phoebe: { url: string } } };
+        const called = callSetPrDescription(args, spawnOpts.env, description);
         let onClose: ((code: number) => void) | null = null;
-        const called = fetch(config.mcpServers.phoebe.url, {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${spawnOpts.env["PHOEBE_MCP_TOKEN"]!}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "tools/call",
-            params: { name: "set_pr_description", arguments: description },
-          }),
-        });
         void called.then(() => onClose?.(0));
         return {
           ...child,
@@ -6096,6 +6105,332 @@ describe("PR titles under the repository's title rule", () => {
       });
       expect(retitled).toEqual([]);
     });
+  });
+});
+
+describe("the review tour in an issue run's PR", () => {
+  const git: GitRunner = (args, gitOpts) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@e", ...args], {
+      encoding: "utf8",
+      stdio: "pipe",
+      ...(gitOpts?.cwd ? { cwd: gitOpts.cwd } : {}),
+    }) as unknown as string;
+
+  const describingAgent = (
+    files: Record<string, string>,
+    description: PrDescription,
+    committed: string[],
+    whileRunning: () => void,
+  ): SpawnAgent => {
+    return (_file, args, spawnOpts) => {
+      const closing: ((code: number) => void)[] = [];
+      const commit = (): void => {
+        if (Object.keys(files).length === 0) return;
+        const cwd = String(spawnOpts.cwd);
+        for (const [path, text] of Object.entries(files)) {
+          mkdirSync(join(cwd, path, ".."), { recursive: true });
+          writeFileSync(join(cwd, path), text);
+        }
+        git(["add", "-A"], { cwd });
+        git(["commit", "--quiet", "-m", "agent work"], { cwd });
+        committed.push(git(["rev-parse", "HEAD"], { cwd }).trim());
+      };
+      queueMicrotask(() => {
+        commit();
+        whileRunning();
+        void callSetPrDescription(args, spawnOpts.env, description).then(() =>
+          closing.forEach((close) => close(0)),
+        );
+      });
+      return {
+        stdout: { on: () => {} },
+        stderr: { on: () => {} },
+        stdin: { write: () => {}, end: () => {} },
+        on: (event: string, listener: (...a: never[]) => void) => {
+          if (event === "close") closing.push(listener as (code: number) => void);
+        },
+      } as unknown as AgentChild;
+    };
+  };
+
+  async function tourRun(opts: {
+    description: PrDescription;
+    files?: Record<string, string>;
+    credit?: boolean;
+    openPr?: { base: string };
+    blocker?: { files: Record<string, string>; stacking?: "unavailable" };
+    pushedMeanwhile?: Record<string, string>;
+    branchHeadFails?: boolean;
+  }) {
+    const dataBase = tenantRoot();
+    const paths = derivePaths(minimalUser().repoSlug, dataBase);
+    const origin = join(dataBase, "origin.git");
+    const seed = join(dataBase, "seed");
+    const commitOn = (branch: string, files: Record<string, string>): void => {
+      git(["checkout", "--quiet", "-B", branch], { cwd: seed });
+      for (const [path, text] of Object.entries(files)) writeFileSync(join(seed, path), text);
+      git(["add", "-A"], { cwd: seed });
+      git(["commit", "--quiet", "-m", branch], { cwd: seed });
+      git(["push", "--quiet", "origin", `HEAD:${branch}`], { cwd: seed });
+    };
+    git(["init", "--quiet", "--bare", "--initial-branch=main", origin]);
+    git(["clone", "--quiet", origin, seed]);
+    commitOn("main", { "README.md": "hello\n" });
+    if (opts.blocker !== undefined) commitOn(issueBranch(3), opts.blocker.files);
+    if (opts.openPr !== undefined) commitOn(issueBranch(7), { "first.txt": "1\n2\n" });
+    mkdirSync(join(dataBase, minimalUser().repoSlug), { recursive: true });
+    git(["clone", "--quiet", origin, paths.repoDir]);
+
+    const promptFile = join(dataBase, "issue-prompt.md");
+    writeFileSync(promptFile, "Work #{{ISSUE_NUMBER}}.");
+    const userConfig = {
+      installCommand: "true",
+      creditIssueAuthor: opts.credit ?? false,
+      promptFiles: { issue: promptFile },
+    };
+    const config = resolveConfig({ ...minimalUser(), ...userConfig }, { dataBase });
+    const bodies: string[] = [];
+    const committed: string[] = [];
+    const records: UnitRecordInput[] = [];
+    let ready = [
+      anIssue(7, {
+        title: "Fix the widget",
+        ...(opts.blocker !== undefined ? { body: "Blocked by #3" } : {}),
+      }),
+    ];
+    const openPr = opts.openPr;
+    let createdPr: PrNumber | null = null;
+    let prBase = openPr?.base ?? "main";
+    const hub = createOriginHub(config, true, git);
+    const failingHead = (from: OriginHub): OriginHub => ({
+      ...from,
+      branchHead: (branch) => {
+        if (branch === issueBranch(7)) throw new Error("ls-remote timed out");
+        return from.branchHead(branch);
+      },
+      withOutput: (echo) => failingHead(from.withOutput(echo)),
+    });
+    const originHub = opts.branchHeadFails ? failingHead(hub) : hub;
+    const engine = concurrentEngine({
+      kinds: [],
+      workOrder: ["issues"],
+      concurrency: 1,
+      dataBase,
+      config: userConfig,
+      git: () => git,
+      originHub,
+      spawnAgent: describingAgent(opts.files ?? {}, opts.description, committed, () => {
+        if (opts.pushedMeanwhile !== undefined) commitOn(issueBranch(7), opts.pushedMeanwhile);
+      }),
+      recordUnit: (record) => records.push(record),
+      github: {
+        listReadyIssues: () => ready,
+        blockerPrState: (issueNumber) => ({
+          hasOpenPr: issueNumber === 3,
+          openPrNumber: asPrNumber(30),
+          hasMergedPr: false,
+        }),
+        issueLabels: () => ["ready-for-agent"],
+        addIssueLabel: () => {
+          ready = [];
+        },
+        removeIssueLabel: () => {},
+        findIssuePr: () => (openPr === undefined ? createdPr : asPrNumber(70)),
+        currentMergeInfo: () => ({ baseRefName: asBranchRef(prBase) }) as never,
+        createPullRequest: (pr) => {
+          bodies.push(pr.body);
+          prBase = pr.base;
+          createdPr = asPrNumber(71);
+          return createdPr;
+        },
+        retargetPr: (_prNumber, base) => {
+          prBase = base;
+        },
+        updatePrBody: (_prNumber, body) => {
+          bodies.push(body);
+        },
+        prBody: () => bodies.at(-1) ?? "",
+        prTitle: () => "Fix the widget",
+        retitlePr: () => {},
+        postPrComment: () => {},
+        prCommentBodies: () => [],
+        postUnitComment: () => {},
+        stackPrOnto: () =>
+          (opts.blocker?.stacking === "unavailable"
+            ? { stacked: false, reason: "stacks are off" }
+            : { stacked: true, stackNumber: 1 }) as never,
+        recentMergedPrTitles: () => [],
+        issueAuthorLogin: () => "octocat",
+        lookupUser: () => ({ login: "octocat", id: 583231, type: "User" }) as never,
+      },
+    });
+    const loop = engine.loop();
+    await waitUntil(() => records.length === 1, "the unit to finish");
+    engine.drain.request();
+    await loop;
+    expect(records[0]).toMatchObject({ outcome: "completed" });
+    expect(bodies).toHaveLength(opts.blocker?.stacking === "unavailable" ? 2 : 1);
+    const pushed = git(["rev-parse", issueBranch(7)], { cwd: origin }).trim();
+    const body = bodies.at(-1)!;
+    return {
+      bodies,
+      body,
+      committed,
+      pushed,
+      links: [...body.matchAll(/^\d+\. .*\/blob\/(\w+)\/(\S+)\?plain=1(#L\d+)\): (.+)$/gm)].map(
+        (m) => m.slice(1),
+      ),
+      dropped: engine.lines.filter((line) => line.includes("Dropped review tour stop")),
+      lines: engine.lines,
+    };
+  }
+
+  test("links the stops in order at the pushed commit, after the engine credits the issue's author", async () => {
+    const { body, committed, pushed, links, dropped } = await tourRun({
+      credit: true,
+      files: { "src/a.ts": "1\n2\n3\n", "src/b.ts": "1\n" },
+      description: {
+        title: "Fix the widget",
+        body: "Closes #7\n\nGuarded the save.",
+        tour: [
+          { path: "src/b.ts", line: 1, note: "The guard." },
+          { path: "src/a.ts", line: 3, note: "Three tries." },
+          { path: "src/a.ts", line: 1, note: "No lock." },
+        ],
+      },
+    });
+    expect(pushed).not.toBe(committed[0]);
+    expect(links).toEqual([
+      [pushed, "src/b.ts", "#L1", "The guard."],
+      [pushed, "src/a.ts", "#L3", "Three tries."],
+      [pushed, "src/a.ts", "#L1", "No lock."],
+    ]);
+    expect(body).toMatch(/^Closes #7\n\nGuarded the save\.\n\n## Review tour\n/);
+    expect(body).toContain(`[\`${pushed.slice(0, 7)}\`]`);
+    expect(dropped).toEqual([]);
+  });
+
+  test("drops the stops that do not hold up, logs each reason, and renders no empty section", async () => {
+    const { body, dropped } = await tourRun({
+      files: { "a.ts": "1\n" },
+      description: {
+        title: "Fix the widget",
+        body: "Closes #7",
+        tour: [
+          { path: "README.md", line: 1, note: "Untouched." },
+          { path: "a.ts", line: 2, note: "Past the end." },
+        ],
+      },
+    });
+    expect(body).toBe("Closes #7");
+    expect(dropped.map((line) => line.split("Dropped review tour stop ")[1])).toEqual([
+      "README.md:1: the pull request does not change that file.",
+      "a.ts:2: the file has 1 line(s).",
+    ]);
+  });
+
+  test("on a stacked pull request, the blocker's own changes are not this one's", async () => {
+    const { links, dropped } = await tourRun({
+      blocker: { files: { "blocker.txt": "1\n" } },
+      files: { "a.ts": "1\n" },
+      description: {
+        title: "Fix the widget",
+        body: "Closes #7",
+        tour: [
+          { path: "blocker.txt", line: 1, note: "The blocker's." },
+          { path: "a.ts", line: 1, note: "Ours." },
+        ],
+      },
+    });
+    expect(links.map(([, path]) => path)).toEqual(["a.ts"]);
+    expect(dropped).toHaveLength(1);
+    expect(dropped[0]).toContain("blocker.txt:1: the pull request does not change that file");
+  });
+
+  test("rebuilds the tour against the default branch when stacking falls back and retargets the PR", async () => {
+    const { bodies, links, dropped } = await tourRun({
+      blocker: { files: { "README.md": "changed\n" }, stacking: "unavailable" },
+      files: { "README.md": "hello\n", "own.ts": "1\n" },
+      description: {
+        title: "Fix the widget",
+        body: "Closes #7",
+        tour: [
+          { path: "README.md", line: 1, note: "Restored." },
+          { path: "own.ts", line: 1, note: "Ours." },
+        ],
+      },
+    });
+    expect(bodies[0]).toContain("README.md:1");
+    expect(links.map(([, path]) => path)).toEqual(["own.ts"]);
+    expect(dropped).toEqual([
+      expect.stringContaining("README.md:1: the pull request does not change that file"),
+    ]);
+  });
+
+  test("opens the PR without a tour when reading the branch head on origin fails", async () => {
+    const { body, lines } = await tourRun({
+      branchHeadFails: true,
+      files: { "a.ts": "1\n" },
+      description: {
+        title: "Fix the widget",
+        body: "Closes #7",
+        tour: [{ path: "a.ts", line: 1, note: "Ours." }],
+      },
+    });
+    expect(body).toBe("Closes #7");
+    expect(lines).toContainEqual(expect.stringContaining("ls-remote timed out"));
+  });
+
+  test("a later run's tour covers the whole open PR, at the branch head on origin when it adds no commits", async () => {
+    const { committed, pushed, links } = await tourRun({
+      openPr: { base: "main" },
+      description: {
+        title: "Fix the widget",
+        body: "Closes #7",
+        tour: [{ path: "first.txt", line: 2, note: "From the first run." }],
+      },
+    });
+    expect(committed).toEqual([]);
+    expect(links).toEqual([[pushed, "first.txt", "#L2", "From the first run."]]);
+  });
+
+  test("a run with no commits links the head someone pushed while it ran", async () => {
+    const { pushed, links } = await tourRun({
+      openPr: { base: "main" },
+      pushedMeanwhile: { "second.txt": "1\n" },
+      description: {
+        title: "Fix the widget",
+        body: "Closes #7",
+        tour: [{ path: "second.txt", line: 1, note: "Theirs." }],
+      },
+    });
+    expect(links).toEqual([[pushed, "second.txt", "#L1", "Theirs."]]);
+  });
+
+  test("a later run judges changes against the base the open PR has now", async () => {
+    const { links } = await tourRun({
+      openPr: { base: issueBranch(3) },
+      blocker: { files: { "blocker.txt": "1\n" } },
+      files: { "a.ts": "1\n" },
+      description: {
+        title: "Fix the widget",
+        body: "Closes #7",
+        tour: [
+          { path: "blocker.txt", line: 1, note: "The blocker's." },
+          { path: "a.ts", line: 1, note: "Ours." },
+        ],
+      },
+    });
+    expect(links.map(([, path]) => path)).toEqual(["a.ts"]);
+  });
+
+  test("a later description with no tour writes a body without the section", async () => {
+    const { body } = await tourRun({
+      openPr: { base: "main" },
+      files: { "a.ts": "1\n" },
+      description: { title: "Fix the widget", body: "Closes #7\n\nSecond pass." },
+    });
+    expect(body).toBe("Closes #7\n\nSecond pass.");
   });
 });
 

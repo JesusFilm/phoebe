@@ -13,12 +13,15 @@ export type BenchKindOptions = {
   repeat: number;
   /** Off when `null`: no judge runs and the comment has no verdicts. */
   judge: BenchJudge | null;
+  /** Bench the engine's new built-in default model when a release changes it. */
+  benchNewDefault: boolean;
 };
 
 export const BENCH_OPTION_DEFAULTS: Omit<BenchKindOptions, "suite"> = {
   maxFixtures: 10,
   repeat: 1,
   judge: null,
+  benchNewDefault: false,
 };
 
 const OPTION_KEYS: readonly (keyof BenchKindOptions)[] = [
@@ -26,6 +29,7 @@ const OPTION_KEYS: readonly (keyof BenchKindOptions)[] = [
   "maxFixtures",
   "repeat",
   "judge",
+  "benchNewDefault",
 ];
 
 const SUITE = settingAt("kinds.bench.suite");
@@ -33,6 +37,7 @@ const MAX_FIXTURES = settingAt("kinds.bench.maxFixtures");
 const REPEAT = settingAt("kinds.bench.repeat");
 const JUDGE_PROVIDER = settingAt("kinds.bench.judge.provider");
 const JUDGE_MODEL = settingAt("kinds.bench.judge.model");
+const BENCH_NEW_DEFAULT = settingAt("kinds.bench.benchNewDefault");
 
 function positiveInteger(at: string, what: string, value: unknown): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
@@ -91,6 +96,25 @@ function judgeOption(
   );
 }
 
+function newDefaultOption(
+  at: string,
+  raw: Record<string, unknown>,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  const read = readSetting(env, BENCH_NEW_DEFAULT);
+  if (read !== undefined) {
+    if (read.value !== "true" && read.value !== "false") {
+      fail(at, `${read.via} must be "true" or "false" — got "${read.value}".`);
+    }
+    return read.value === "true";
+  }
+  const value = raw["benchNewDefault"] ?? BENCH_OPTION_DEFAULTS.benchNewDefault;
+  if (typeof value !== "boolean") {
+    fail(at, `\`benchNewDefault\` must be a boolean — got ${JSON.stringify(value)}.`);
+  }
+  return value;
+}
+
 /**
  * Validate the block a tenant declared, fill the defaults and apply the env
  * names. `at` is the config path the errors name. An unknown field is refused,
@@ -119,5 +143,6 @@ export function resolveBenchOptions(
     maxFixtures: integerOption(at, block, "maxFixtures", MAX_FIXTURES, env),
     repeat: integerOption(at, block, "repeat", REPEAT, env),
     judge: judgeOption(at, block, env),
+    benchNewDefault: newDefaultOption(at, block, env),
   };
 }

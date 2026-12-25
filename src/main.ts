@@ -15,6 +15,7 @@ import {
   readUnitTools,
   sharedUnitTools,
   type AskHumanAllowance,
+  type PrDescription,
   type UnitToolOutcome,
 } from "./mcp/shared-tools.ts";
 import { kindUnitToolNames, kindUnitTools, type KindToolPolicy } from "./mcp/kind-tools.ts";
@@ -235,6 +236,7 @@ import {
   type StackedOn,
 } from "./orchestrator.ts";
 import { featureBranch, resolveFeature, type Feature } from "./feature-branch.ts";
+import { checkTourStops, type ReviewTour, type TourStop } from "./review-tour.ts";
 import {
   cachedTitleConvention,
   commitlintTitle,
@@ -2328,17 +2330,17 @@ export function createEngine(options: EngineOptions): Engine {
     existingPr: PrNumber | null;
     stackedOn: StackedOn;
     featureIssueNumber?: number;
-  }): void {
+  }): PrNumber | null {
     const { blockerIssueNumber, blockerPrNumber } = opts.stackedOn;
     const prNumber = opts.existingPr ?? github.findIssuePr(opts.issueNumber);
     if (prNumber === null) {
       log.say(`No open PR found for #${opts.issueNumber} — skipping stack setup.`);
-      return;
+      return null;
     }
     const outcome = github.stackPrOnto(prNumber, blockerPrNumber);
     if (outcome.stacked) {
       log.say(`PR #${prNumber} stacked on PR #${blockerPrNumber} (stack #${outcome.stackNumber}).`);
-      return;
+      return null;
     }
     log.say(`Native PR stacking unavailable (${outcome.reason}) — using the do-not-merge banner.`);
     const memberBase =
@@ -2352,9 +2354,51 @@ export function createEngine(options: EngineOptions): Engine {
         `PR #${prNumber} belongs to feature branch ${memberBase} — leaving its base on ` +
           `${issueBranch(blockerIssueNumber)} rather than retargeting it onto ${prBase}.`,
       );
-      return;
+      return null;
     }
     github.retargetPr(prNumber, prBase);
+    return prNumber;
+  }
+
+  function reviewTourAtHead(opts: {
+    stops: readonly TourStop[];
+    branch: BranchRef;
+    existingPr: PrNumber | null;
+    intendedPrBase: string;
+    scope: UnitScope;
+  }): ReviewTour | null {
+    const { stops, branch, existingPr, intendedPrBase, scope } = opts;
+    try {
+      scope.hub.fetch();
+    } catch {
+      log.say("Fetch failed; checking the review tour against the refs from before the run.");
+    }
+    let atHead;
+    try {
+      const commit = branchHeadOnOrigin(scope.hub, branch);
+      atHead = commit === null ? null : { commit, files: scope.hub.filesAt(commit) };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log.say(`Left the review tour out: reading ${branch} on origin failed: ${message}`);
+      return null;
+    }
+    if (atHead === null) {
+      log.say(`Left the review tour out: origin has no ${branch} to link it at.`);
+      return null;
+    }
+    const { commit, files } = atHead;
+    const { kept, dropped } = checkTourStops(stops, {
+      changedFiles: () => {
+        const base =
+          existingPr === null ? intendedPrBase : github.currentMergeInfo(existingPr).baseRefName;
+        return scope.hub.changedFiles(`origin/${base}`, commit);
+      },
+      files,
+    });
+    for (const { stop, reason } of dropped) {
+      log.say(`Dropped review tour stop ${stop.path}:${stop.line}: ${reason}.`);
+    }
+    return { stops: kept, commit, repoSlug: config.repoSlug };
   }
 
   async function runOneIssue(opts: {
@@ -2436,17 +2480,30 @@ export function createEngine(options: EngineOptions): Engine {
         opts.prBodyTrailer === undefined ? null : dependencyGroupOf(opts.prBodyTrailer);
 
       const described = scope.toolOutcome.prDescription;
-      const describedBody = (
-        description: string,
+      const describedBodyAtHead = (
+        description: PrDescription,
+        existingPr: PrNumber | null,
         section: PreReviewReport | string | null,
-      ): string =>
-        buildDescribedPrBody({
+      ): string => {
+        const tour =
+          description.tour === undefined
+            ? null
+            : reviewTourAtHead({
+                stops: description.tour,
+                branch: agentBranch,
+                existingPr,
+                intendedPrBase,
+                scope,
+              });
+        return buildDescribedPrBody({
           issueNumber,
-          description,
+          description: description.body,
           ...(stackedOn ? { stacked: stackedOn } : {}),
+          ...(tour !== null ? { tour } : {}),
           ...(opts.prBodyTrailer !== undefined ? { trailer: opts.prBodyTrailer } : {}),
           ...(section !== null ? { preReview: section } : {}),
         });
+      };
       const describedTitle =
         described === null || (newCommitCount === 0 && openPr === null)
           ? null
@@ -2463,7 +2520,7 @@ export function createEngine(options: EngineOptions): Engine {
       const describeOpenPr = (prNumber: PrNumber): void => {
         if (described === null) return showPreReview(prNumber);
         const section = preReview ?? preReviewSectionOf(github.prBody(prNumber));
-        github.updatePrBody(prNumber, describedBody(described.body, section));
+        github.updatePrBody(prNumber, describedBodyAtHead(described, prNumber, section));
         if (describedTitle !== null) github.retitlePr(prNumber, describedTitle);
         log.say(`Updated PR #${prNumber} with the agent's description.`);
       };
@@ -2504,7 +2561,7 @@ export function createEngine(options: EngineOptions): Engine {
               head: agentBranch,
               base: intendedPrBase,
               title,
-              body: describedBody(described.body, preReview),
+              body: describedBodyAtHead(described, null, preReview),
             });
             log.say(`Opened PR #${prNumber} for #${issueNumber} with the agent's description.`);
             github.postUnitComment(
@@ -2525,12 +2582,13 @@ export function createEngine(options: EngineOptions): Engine {
           });
         }
         if (stackedOn) {
-          ensureNativeStack({
+          const retargeted = ensureNativeStack({
             issueNumber,
             existingPr,
             stackedOn,
             ...(featureIssueNumber !== undefined ? { featureIssueNumber } : {}),
           });
+          if (retargeted !== null && described?.tour !== undefined) describeOpenPr(retargeted);
         }
       } else {
         log.say("No commits — skipping PR creation.");
