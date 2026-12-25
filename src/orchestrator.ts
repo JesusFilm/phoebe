@@ -10,6 +10,7 @@ import { config } from "./resolved-config.ts";
 import { PHOEBE_QUARANTINE_LABEL } from "./quarantine.ts";
 import { PHOEBE_BLOCKED_LABEL } from "./blocked.ts";
 import type { Feature } from "./feature-branch.ts";
+import { renderReviewTour, type ReviewTour } from "./review-tour.ts";
 
 export type Issue = {
   number: number;
@@ -984,12 +985,14 @@ export function buildInitialPrBody(opts: {
 /**
  * The body of a PR opened or updated from the agent's `set_pr_description`:
  * its text, with `Closes #<issue>` put first when the text does not already
- * close the issue, then the stacked banner and the trailer the engine owns.
+ * close the issue, then the parts the engine owns: the stacked banner, the
+ * review tour and the trailer. A tour with no stops writes no section.
  */
 export function buildDescribedPrBody(opts: {
   issueNumber: number;
   description: string;
   stacked?: StackedOn;
+  tour?: ReviewTour;
   trailer?: string;
 }): string {
   const closes = new RegExp(
@@ -1005,6 +1008,8 @@ export function buildDescribedPrBody(opts: {
       `Stacked on PR #${opts.stacked.blockerPrNumber} (blocked by #${opts.stacked.blockerIssueNumber}).`,
     );
   }
+  const tour = opts.tour === undefined ? null : renderReviewTour(opts.tour);
+  if (tour !== null) parts.push("", tour);
   if (opts.trailer !== undefined) parts.push("", opts.trailer);
   return parts.join("\n");
 }

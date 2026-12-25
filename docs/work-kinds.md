@@ -240,7 +240,8 @@ issue number).
    PR is already open, post a follow-up note, rewrite its body and title to the
    agent's description when there is one, and retitle it when its title breaks
    the rule. An open PR takes a new description even from a run that made no
-   commits.
+   commits. A description's `tour` becomes the body's
+   [review tour](#the-review-tour).
 6. For stacked work, put the PR into the blocker PR's native stack
    (`stackPrOnto`): join the blocker's stack when the blocker is its top open
    layer, found a stack when it has none. When the PR cannot be stacked — the
@@ -251,6 +252,31 @@ issue number).
 
 The issue prompt has the agent claim the issue first, swapping `readyLabel` for
 `processingLabel`, so parallel operators and humans see it is in flight.
+
+### The review tour
+
+`set_pr_description` takes an optional `tour`: up to 8 stops, in reading order, each with
+a `path`, a `line` and a one-line `note` of at most 500 characters. The shipped `issues`
+prompt asks for one. The tool refuses a call with more stops and names the limit. A
+prompt of your own that never mentions the tour keeps working and gets no section. There is
+no setting for it.
+
+Once the branch is pushed, the engine checks each stop. It keeps a stop when the PR changes
+that file against its base and the line exists in the file at the pushed commit. For stacked
+work the base is the blocker's branch. The engine drops any other stop and logs the reason:
+
+```text
+Dropped review tour stop src/widget.ts:90: the file has 41 line(s).
+```
+
+The stops left become a `Review tour` section after the agent's text and the "stacked on"
+note. Each one is a link to its file and line, followed by its note. The links point at the
+branch head on origin after the push, which includes the author credit, and the section names
+that commit. When no stop is left, the body has no section.
+
+A later description replaces the section with its own tour, or removes the section when it
+has none. A push from `checks`, `reviews` or `conflicts` leaves the section alone, so its
+links keep opening the commit it names.
 
 ## `research`, resolve wayfinder research tickets
 
@@ -1986,8 +2012,9 @@ What each tool refuses, whatever the agent asks:
   `researchLabel`, `prOptOutLabel`, `mergedLabel`, `featureLabel`, and anything
   under `phoebe:`, `wayfinder:` or `vouch:`. No tool removes a label.
 - `set_pr_description` refuses a body whose closing keywords name any issue but the
-  unit's own. It records the title and body and writes nothing. The engine uses them
-  when it opens or updates the PR.
+  unit's own, a tour note that does the same, and a tour of more than 8 stops. It
+  records the title, the body and the [review tour](#the-review-tour) and writes
+  nothing. The engine uses them when it opens or updates the PR.
 - `mark_blocked_by` and `resolve_research` edit an issue body by compare-and-swap.
   They read the body, read it again just before writing, write only if nothing moved,
   and read once more to confirm the edit stuck. A try that loses a race starts over,

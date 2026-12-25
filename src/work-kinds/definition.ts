@@ -362,8 +362,8 @@ export type AgentHelpers = {
    * and — only when the agent left commits — credit the issue author, push,
    * and open (or follow up on) a PR, stacking it natively when blocked. When
    * the agent called `set_pr_description`, the PR takes its title and body,
-   * an already open PR is rewritten to them, and a PR the engine opens is
-   * linked from the issue.
+   * with its review tour linked at the pushed commit, an already open PR is
+   * rewritten to them, and a PR the engine opens is linked from the issue.
    * When `featureIssueNumber` is set the PR targets the feature branch instead
    * of the default branch. `prBodyTrailer` ends the body of a PR the engine
    * opens, after everything else it writes.
