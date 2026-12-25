@@ -90,6 +90,7 @@ export function createWorkSource(opts: {
   paused?: (kind: string) => ReadonlySet<string>;
   takeManualRun?: (kind: string) => ManualRun | null;
   titleConvention?: () => TitleConvention;
+  dryRun?: boolean;
 }): WorkSource {
   const { github, originHub, clock, env, config, registry } = opts;
   const tag = opts.tag ?? "[phoebe]";
@@ -227,6 +228,7 @@ export function createWorkSource(opts: {
           return paused(kind);
         },
         ...(takeManualRun !== undefined ? { takeManualRun: () => takeManualRun(kind) } : {}),
+        ...(opts.dryRun === true ? { dryRun: true } : {}),
         log: (message) => console.log(`${tag}[${kind}] ${message}`),
       };
       ctxCache.set(kind, ctx);

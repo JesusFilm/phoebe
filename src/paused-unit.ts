@@ -668,7 +668,7 @@ export function questionLimitComment(opts: {
       `It stopped and parked the unit instead.`,
     "",
     `> ${opts.question.question.replace(/\n/g, "\n> ")}`,
-    ...(opts.question.context !== null ? ["", `${opts.question.context.replace(/\n/g, " ")}`] : []),
+    ...(opts.question.context !== null ? ["", opts.question.context] : []),
     ...(opts.question.choices.length > 0
       ? ["", ...opts.question.choices.map((choice, i) => `${i + 1}. ${choice}`)]
       : []),

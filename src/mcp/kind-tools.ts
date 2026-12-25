@@ -25,7 +25,8 @@ const BODY_MAX = 60_000;
 const TOUR_PATH_MAX = 1_024;
 const TOUR_NOTE_MAX = 500;
 const CONTROL_LABEL_PREFIXES = ["phoebe:", "wayfinder:", "vouch:"] as const;
-const ENGINE_MARKER_RE = /<!--\s*phoebe[-:]/i;
+/** A hidden marker only the engine may write, in text an agent hands it. */
+export const ENGINE_MARKER_RE = /<!--\s*phoebe[-:]/i;
 const CLOSING_REFERENCE_RE =
   /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+(?:([\w.-]+\/[\w.-]+))?#(\d+)/gi;
 
