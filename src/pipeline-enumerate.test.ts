@@ -316,3 +316,29 @@ describe("parsePipelinesArgs", () => {
     expect(() => parsePipelinesArgs(["--config"])).toThrow(/requires a path argument/);
   });
 });
+
+describe("the observer's `bench` option", () => {
+  const observe = (options: Record<string, unknown>) => ({
+    kinds: { observer: { path: "phoebe-agent/kinds/observer", ...options } },
+  });
+  const bench = {
+    kinds: { bench: { path: "phoebe-agent/kinds/bench", suite: "bench/suite.json" } },
+  };
+
+  test("enumerates when a pipeline declares the bench kind", async () => {
+    const pipelines = await enumerate({ pipelines: { observe: observe({ bench: true }), bench } });
+    expect(pipelines.map((pipeline) => pipeline.name)).toContain("observe");
+  });
+
+  test("fails when no pipeline declares the bench kind", async () => {
+    await expect(enumerate({ pipelines: { observe: observe({ bench: true }) } })).rejects.toThrow(
+      "`bench: true` needs a pipeline that declares the `bench` kind",
+    );
+  });
+
+  test("fails in issue mode", async () => {
+    await expect(
+      enumerate({ pipelines: { observe: observe({ bench: true, mode: "issues" }), bench } }),
+    ).rejects.toThrow('`bench: true` needs `mode: "pr"`');
+  });
+});

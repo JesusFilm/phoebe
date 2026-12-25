@@ -288,6 +288,11 @@ A unit a person now owns, recorded by its kind in the external system so selecti
 it. The engine stores none of them; a handover reaches it as a skip reason from `select`.
 _Avoid_: escalation (that is the quarantine comment), parked
 
+**Review tour**:
+The ordered list of places in a pull request that its author says to read first, each with
+a note on what was decided there.
+_Avoid_: walkthrough, summary (that is the body's), guide
+
 **Landed member**:
 A feature member whose own pull request has merged into the feature branch and now waits
 on the integration PR. Labelled so selection skips it. The label is never removed: on a

@@ -1,3 +1,5 @@
+import type { PhoebeConfig } from "../../src/config-schema.ts";
+import { BENCH_KIND_NAME } from "../bench/label.ts";
 import {
   everyMs,
   everyPeriod,
@@ -26,6 +28,8 @@ export type ObserverOptions = {
   mode: ObserverMode;
   /** The most new proposals one run files. New evidence on an open one is not counted. */
   maxProposals: number;
+  /** Add the bench label to each PR proposal when it opens. */
+  bench: boolean;
 };
 
 export const OBSERVER_OPTION_DEFAULTS: ObserverOptions = {
@@ -33,6 +37,7 @@ export const OBSERVER_OPTION_DEFAULTS: ObserverOptions = {
   lookback: "14d",
   mode: "pr",
   maxProposals: 3,
+  bench: false,
 };
 
 const OPTION_KEYS: readonly (keyof ObserverOptions)[] = [
@@ -40,6 +45,7 @@ const OPTION_KEYS: readonly (keyof ObserverOptions)[] = [
   "lookback",
   "mode",
   "maxProposals",
+  "bench",
 ];
 
 function lookback(at: string, value: unknown): string {
@@ -61,18 +67,54 @@ function maxProposals(at: string, value: unknown): number {
   return value;
 }
 
+function bench(at: string, value: unknown): boolean {
+  if (typeof value !== "boolean") {
+    fail(at, `\`bench\` must be a boolean — got ${JSON.stringify(value)}.`);
+  }
+  return value;
+}
+
+function assertBenchCanRun(
+  at: string,
+  observerMode: ObserverMode,
+  config: Pick<PhoebeConfig, "pipelines">,
+): void {
+  if (observerMode !== "pr") {
+    fail(
+      at,
+      '`bench: true` needs `mode: "pr"`, because only a PR can be benched — ' +
+        `got \`mode\` ${JSON.stringify(observerMode)}.`,
+    );
+  }
+  const declared = Object.values(config.pipelines).some(
+    (pipeline) => pipeline.kinds[BENCH_KIND_NAME] !== undefined,
+  );
+  if (!declared) {
+    fail(
+      at,
+      "`bench: true` needs a pipeline that declares the `bench` kind, and none does. " +
+        "Declare one, e.g. `pipelines.bench.kinds.bench`, or remove `bench`.",
+    );
+  }
+}
+
 /**
  * Validate the block a tenant declared and fill the defaults. `at` is the
  * config path the errors name. An unknown field is refused, as every catalog
  * kind refuses one, because a typo'd option would otherwise sit inert while
- * looking configured.
+ * looking configured. `config` answers whether any pipeline declares the
+ * `bench` kind, which `bench: true` needs.
  */
-export function resolveObserverOptions(raw: unknown, at: string): ObserverOptions {
+export function resolveObserverOptions(
+  raw: unknown,
+  at: string,
+  config: Pick<PhoebeConfig, "pipelines">,
+): ObserverOptions {
   const defaults = OBSERVER_OPTION_DEFAULTS;
   if (raw === undefined) return defaults;
   if (!isRecord(raw)) fail(at, "the observer kind's options must be an object.");
   onlyKeys(at, raw, OPTION_KEYS);
-  return {
+  const options: ObserverOptions = {
     every: raw["every"] === undefined ? defaults.every : everyPeriod(at, raw["every"]),
     lookback: raw["lookback"] === undefined ? defaults.lookback : lookback(at, raw["lookback"]),
     mode: raw["mode"] === undefined ? defaults.mode : mode(at, raw["mode"]),
@@ -80,5 +122,8 @@ export function resolveObserverOptions(raw: unknown, at: string): ObserverOption
       raw["maxProposals"] === undefined
         ? defaults.maxProposals
         : maxProposals(at, raw["maxProposals"]),
+    bench: raw["bench"] === undefined ? defaults.bench : bench(at, raw["bench"]),
   };
+  if (options.bench) assertBenchCanRun(at, options.mode, config);
+  return options;
 }

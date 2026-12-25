@@ -241,7 +241,8 @@ issue number).
    PR is already open, post a follow-up note, rewrite its body and title to the
    agent's description when there is one, and retitle it when its title breaks
    the rule. An open PR takes a new description even from a run that made no
-   commits.
+   commits. A description's `tour` becomes the body's
+   [review tour](#the-review-tour).
 6. For stacked work, put the PR into the blocker PR's native stack
    (`stackPrOnto`): join the blocker's stack when the blocker is its top open
    layer, found a stack when it has none. When the PR cannot be stacked — the
@@ -252,6 +253,31 @@ issue number).
 
 The issue prompt has the agent claim the issue first, swapping `readyLabel` for
 `processingLabel`, so parallel operators and humans see it is in flight.
+
+### The review tour
+
+`set_pr_description` takes an optional `tour`: up to 8 stops, in reading order, each with
+a `path`, a `line` and a one-line `note` of at most 500 characters. The shipped `issues`
+prompt asks for one. The tool refuses a call with more stops and names the limit. A
+prompt of your own that never mentions the tour keeps working and gets no section. There is
+no setting for it.
+
+Once the branch is pushed, the engine checks each stop. It keeps a stop when the PR changes
+that file against its base and the line exists in the file at the pushed commit. For stacked
+work the base is the blocker's branch. The engine drops any other stop and logs the reason:
+
+```text
+Dropped review tour stop src/widget.ts:90: the file has 41 line(s).
+```
+
+The stops left become a `Review tour` section after the agent's text and the "stacked on"
+note. Each one is a link to its file and line, followed by its note. The links point at the
+branch head on origin after the push, which includes the author credit, and the section names
+that commit. When no stop is left, the body has no section.
+
+A later description replaces the section with its own tour, or removes the section when it
+has none. A push from `checks`, `reviews` or `conflicts` leaves the section alone, so its
+links keep opening the commit it names.
 
 ## `research`, resolve wayfinder research tickets
 
@@ -1112,7 +1138,7 @@ pipelines: {
       observer: {
         path: "phoebe-agent/kinds/observer",
         every: "7d",
-        // lookback: "14d", mode: "pr", maxProposals: 3,
+        // lookback: "14d", mode: "pr", maxProposals: 3, bench: false,
       },
     },
   },
@@ -1125,12 +1151,15 @@ pipelines: {
 | `lookback`     | `"14d"` | How far back a run reads the other pipelines' history.                                                   |
 | `mode`         | `"pr"`  | Where proposals go. `"pr"` opens a PR for a convention or factory finding; `"issues"` files only issues. |
 | `maxProposals` | `3`     | The most new proposals one run files. New evidence added to an open proposal does not count.             |
+| `bench`        | `false` | Whether it labels its PR proposals `phoebe:bench`. See [Benching proposals](#benching-proposals).        |
 
 An unknown option fails registration. So does declaring the observer in a
 pipeline that runs any other kind, `work` included, because the observer never
-reads its own pipeline's history. The tuning knobs and `PHOEBE_OBSERVER_*` apply
-as for any kind. The prompt is `kinds/observer/prompt.md` in the engine
-checkout. It needs no credential beyond the container's `gh` one.
+reads its own pipeline's history. `bench: true` also fails registration when no
+pipeline declares the `bench` kind, and when `mode` is `"issues"`. The tuning
+knobs and `PHOEBE_OBSERVER_*` apply as for any kind. The prompt is
+`kinds/observer/prompt.md` in the engine checkout. It needs no credential beyond
+the container's `gh` one.
 
 **The model.** The observer has no model default of its own. Its grouping run
 and its edit runs use the tenant's default provider, model and effort unless
@@ -1261,9 +1290,43 @@ is an ordinary Phoebe PR, so `reviews`, `checks` and `conflicts` work it, and
 Phoebe never merges it. The PR body ends with a line saying that the
 `phoebe:bench` label measures the change, whichever allowlisted path it edits,
 with the [`bench`](#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in)
-kind. The observer never adds that label itself. A run that opens three PRs makes four agent runs: the
-grouping run and one edit run each. With `mode: "issues"` every finding is an
-issue and a run makes one agent run.
+kind. The observer adds that label itself only with
+[`bench: true`](#benching-proposals). A run that opens three PRs makes four
+agent runs: the grouping run and one edit run each. With `mode: "issues"` every
+finding is an issue and a run makes one agent run.
+
+<a id="benching-proposals"></a>
+
+**Benching proposals.** With `bench: true` the observer adds `phoebe:bench` to
+each PR proposal when it opens it. The body then says that the observer
+requested a bench, and does not ask the reader to add the label. Proposals filed
+as issues get no label. The observer creates the label when the repository has
+none. It adds the label once, so new evidence on an open proposal does not start
+another bench. If it cannot add the label, it logs the failure and comments on
+the PR asking a person to add it. The proposal still counts as filed. The
+observer does nothing with the comparison, which the `bench` kind comments on
+the PR for a person to read.
+
+One observer run can start up to `maxProposals` benches, and the `bench` kind's
+`maxFixtures` and `repeat` set the size of each. Nothing else limits them, so set
+a [spend ceiling](configuration.md#spend-limits-spend) on the bench pipeline
+before you turn this on:
+
+```ts
+pipelines: {
+  observe: {
+    kinds: { observer: { path: "phoebe-agent/kinds/observer", every: "7d", bench: true } },
+  },
+  bench: {
+    kinds: { bench: { path: "phoebe-agent/kinds/bench", suite: "bench/suite.json" } },
+    spend: { ceiling: { usd7d: 50 } },
+  },
+},
+```
+
+A bench evaluates the PR head's `phoebe.config.ts` as code, without GitHub
+credentials or provider keys in its environment. With `bench: true` that happens
+before a person has read the PR.
 
 The run's summary is the `detail` of its unit record, so `phoebe history` shows
 what it did:
@@ -1285,12 +1348,13 @@ rotated out.
 
 ## `bench`, measure a PR's prompt and model against the default branch (opt-in)
 
-When a person adds the `phoebe:bench` label to an open PR, the kind replays the
-deployment's bench suite twice: once with the default branch's `issues` prompt,
-settings and guidance, and once with the PR head's. Guidance is every
-`AGENTS.md`, everything under `.agents/skills/` and `.claude/skills/`, and
-`skills-lock.json`. `CLAUDE.md` is not guidance. The kind then comments the two
-sets of figures on the PR. It runs in a pipeline of its own:
+When an open PR gets the `phoebe:bench` label, from a person or from an observer
+with [`bench: true`](#benching-proposals), the kind replays the deployment's
+bench suite twice: once with the default branch's `issues` prompt, settings and
+guidance, and once with the PR head's. Guidance is every `AGENTS.md`, everything
+under `.agents/skills/` and `.claude/skills/`, and `skills-lock.json`.
+`CLAUDE.md` is not guidance. The kind then comments the two sets of figures on
+the PR. It runs in a pipeline of its own:
 
 ```ts
 pipelines: {
@@ -2004,8 +2068,9 @@ What each tool refuses, whatever the agent asks:
   `researchLabel`, `prOptOutLabel`, `mergedLabel`, `featureLabel`, and anything
   under `phoebe:`, `wayfinder:` or `vouch:`. No tool removes a label.
 - `set_pr_description` refuses a body whose closing keywords name any issue but the
-  unit's own. It records the title and body and writes nothing. The engine uses them
-  when it opens or updates the PR.
+  unit's own, a tour note that does the same, and a tour of more than 8 stops. It
+  records the title, the body and the [review tour](#the-review-tour) and writes
+  nothing. The engine uses them when it opens or updates the PR.
 - `mark_blocked_by` and `resolve_research` edit an issue body by compare-and-swap.
   They read the body, read it again just before writing, write only if nothing moved,
   and read once more to confirm the edit stuck. A try that loses a race starts over,

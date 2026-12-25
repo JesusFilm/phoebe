@@ -7,6 +7,7 @@ import { resolveConfig, type PhoebeUserConfig } from "./config-schema.ts";
 import { kindUnitToolNames } from "./mcp/kind-tools.ts";
 import { emptyUnitToolOutcome, sharedUnitTools } from "./mcp/shared-tools.ts";
 import type { UnitToolGitHub } from "./mcp/unit-github.ts";
+import { MAX_TOUR_STOPS } from "./review-tour.ts";
 import { buildRegistry } from "./work-kinds/registry.ts";
 import {
   assertPromptFilesExist as assertPromptFilesExistRaw,
@@ -187,6 +188,17 @@ describe("shipped default prompts", () => {
     expect(rule).toContain("{{DEFAULT_BRANCH}}");
     expect(rule).toMatch(/commit or PR/i);
     expect(rule).toMatch(/do not close/i);
+  });
+
+  test("issues-prompt.md asks for a review tour and says what stays in the body", () => {
+    const template = readFileSync(join(promptsDir, "issues-prompt.md"), "utf8");
+    const ask = template.split("\n").find((line) => line.includes("`tour`"));
+    expect(ask, "no request for a tour").toBeDefined();
+    expect(ask).toMatch(/read first, in reading order/);
+    expect(ask).toMatch(/what was decided there and why/);
+    expect(ask).toMatch(/no line to point at.*goes in the body/);
+    expect(ask).toMatch(/Do not repeat the tour in the body/);
+    expect(ask).toContain(`at most ${MAX_TOUR_STOPS}`);
   });
 
   test("checks + conflict prompts document the baseline-breakage branch", () => {
