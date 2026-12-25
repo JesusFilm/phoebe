@@ -551,6 +551,11 @@ A fixture whose baseline fails in a given benchmark run. Its trials are skipped 
 run and never scored against any contender.
 _Avoid_: flaky fixture (flaky is a test that sometimes fails), broken fixture, stale fixture
 
+**Default-model bench**:
+A bench the `bench` kind starts on its own when the engine's shipped default model for the
+`issues` provider changes, comparing it with the model `issues` ran on before.
+_Avoid_: model sweep, sweep (that names the engine's cleanup passes), upgrade test
+
 ### Console
 
 **Console**:

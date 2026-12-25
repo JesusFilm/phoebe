@@ -68,6 +68,7 @@ describe("the catalogue", () => {
       "PHOEBE_BENCH_REPEAT",
       "PHOEBE_BENCH_JUDGE_PROVIDER",
       "PHOEBE_BENCH_JUDGE_MODEL",
+      "PHOEBE_BENCH_BENCH_NEW_DEFAULT",
     ]);
   });
 
@@ -78,6 +79,7 @@ describe("the catalogue", () => {
       ["kinds.bench.repeat", "PHOEBE_BENCH_REPEAT"],
       ["kinds.bench.judge.provider", "PHOEBE_BENCH_JUDGE_PROVIDER"],
       ["kinds.bench.judge.model", "PHOEBE_BENCH_JUDGE_MODEL"],
+      ["kinds.bench.benchNewDefault", "PHOEBE_BENCH_BENCH_NEW_DEFAULT"],
     ] as const) {
       expect(settingAt(path).env).toBe(name);
     }

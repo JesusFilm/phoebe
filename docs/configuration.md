@@ -629,7 +629,8 @@ and its judge. `phoebe bench run` from the shell writes no unit record, so it is
 neither counted nor limited. The limits are weighed when a unit record is
 written. A bench in flight therefore finishes, and one bench can take the spend
 past a ceiling. A held pipeline admits no bench, so a PR labelled `phoebe:bench`
-keeps its label and is benched once the hold lifts.
+keeps its label and is benched once the hold lifts. A pending
+[default-model bench](work-kinds.md#default-model-bench) waits the same way.
 
 Some of a cut-off bench's spend is not counted. When the run budget cuts a bench
 off, its record holds the runs of the trials that had finished. It leaves out the
@@ -1637,6 +1638,7 @@ bootstrapper-only setting never reaches an engine child.
 | `PHOEBE_BENCH_REPEAT`                     | `kinds.bench.repeat`             | engine       | Default 1.                                                                                                                                                   |
 | `PHOEBE_BENCH_JUDGE_PROVIDER`             | `kinds.bench.judge.provider`     | engine       | `claude` \| `cursor` \| `codex`. The judge is on once its provider and model are both set.                                                                   |
 | `PHOEBE_BENCH_JUDGE_MODEL`                | `kinds.bench.judge.model`        | engine       |                                                                                                                                                              |
+| `PHOEBE_BENCH_BENCH_NEW_DEFAULT`          | `kinds.bench.benchNewDefault`    | engine       | Default `false`. `true` runs a [default-model bench](work-kinds.md#default-model-bench) when a release changes the engine's default model.                   |
 | `PHOEBE_DEPLOYMENT_SLOT_CAP`              | `deployment.slotCap`             | bootstrapper | Default `max(concurrency)` across live pipelines. See [Concurrency](#concurrency-the-pipelines-knob-and-the-fleets-cap).                                     |
 | `PHOEBE_DEPLOYMENT_SLOT_FLOOR_BUDGET`     | `deployment.slotFloorBudget`     | bootstrapper | Default 1. `0` makes the cap a hard ceiling.                                                                                                                 |
 | `PHOEBE_DEPLOYMENT_RECONCILE_INTERVAL_MS` | `deployment.reconcileIntervalMs` | bootstrapper | Default 60000.                                                                                                                                               |
