@@ -20,6 +20,7 @@ import {
   type PhoebeUserConfig,
   type WorkKindOverride,
 } from "./config-schema.ts";
+import type { PrGradeFacts } from "./github-client.ts";
 import { stubGitHub, type GitHubStubOverrides } from "./github-stub.ts";
 import { createEngine } from "./main.ts";
 import type { UnitToolGitHub } from "./mcp/unit-github.ts";
@@ -289,6 +290,13 @@ export async function work(
     Object.assign(w.pr, { head: pr.head, base: pr.base, body: pr.body });
     return asPrNumber(70);
   };
+  const gradeFacts = (): PrGradeFacts => ({
+    number: asPrNumber(70),
+    headRefName: asBranchRef(w.pr.head),
+    baseRefName: asBranchRef(w.pr.base),
+    body: w.pr.body ?? "",
+    labels: [...w.pr.labels],
+  });
   const github: GitHubStubOverrides = {
     listReadyIssues: list,
     listLabeledIssues: (label) => (label === "phoebe:dependencies" ? list() : []),
@@ -342,21 +350,9 @@ export async function work(
       w.pr.labels = w.pr.labels.filter((name) => name !== label);
     },
     issueBody: () => issue.body,
-    prGradeFacts: () => ({
-      headRefName: asBranchRef(w.pr.head),
-      baseRefName: asBranchRef(w.pr.base),
-      body: w.pr.body ?? "",
-      labels: [...w.pr.labels],
-    }),
-    branchPrs: (branches) =>
-      new Map(
-        branches.map((branch) => [
-          branch,
-          branch === w.pr.head && w.pr.body !== null
-            ? [{ number: asPrNumber(70), createdAt: "2026-01-01T00:00:00Z", closedAt: null }]
-            : [],
-        ]),
-      ),
+    prGradeFacts: gradeFacts,
+    branchGradeFacts: (branch) =>
+      branch === w.pr.head && w.pr.body !== null ? [gradeFacts()] : [],
     ...opts.github,
   };
   const engine = createEngine({

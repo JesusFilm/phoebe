@@ -32,7 +32,14 @@ import { applyEnvOverlay } from "./load-config.ts";
 import { pipelineOwnedKinds } from "./pipeline.ts";
 import { providerKeyNames } from "./agent-env.ts";
 import { ENGINE_CREDENTIAL_KEYS } from "./shell-env.ts";
-import { envNames, kindEnvNames, SETTINGS, settingAt, type Setting } from "./settings-catalogue.ts";
+import {
+  envNames,
+  kindEnvNames,
+  readLowMaxLines,
+  SETTINGS,
+  settingAt,
+  type Setting,
+} from "./settings-catalogue.ts";
 import { SPEND_LEVELS, SPEND_LIMIT_KEYS } from "./spend.ts";
 
 /**
@@ -387,7 +394,7 @@ function globalFields(pass: Pass): EffectiveFields {
       entry: settingAt("risk.lowMaxLines"),
       user,
       configPath,
-      env,
+      env: readLowMaxLines(env) === undefined ? {} : env,
       layers,
     }),
   };

@@ -332,6 +332,16 @@ describe("risk rules (#1184)", () => {
     expect(leafAt(fields, "risk.low").value).toBeNull();
     expect(leafAt(fields, "risk.lowMaxLines")).toMatchObject({ value: 80, source: "overlay" });
   });
+
+  test("a lowMaxLines the grader ignores is not reported as the one that applies", () => {
+    for (const bad of ["0", "1.5", "many"]) {
+      const { fields } = compute({
+        user: { risk: { lowMaxLines: 50 } },
+        env: { process: { PHOEBE_RISK_LOW_MAX_LINES: bad } },
+      });
+      expect(leafAt(fields, "risk.lowMaxLines")).toMatchObject({ value: 50, source: "file" });
+    }
+  });
 });
 
 describe("spend limits (#990)", () => {

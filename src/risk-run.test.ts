@@ -204,7 +204,7 @@ describe("a pull request an issue unit opens (#1184)", () => {
     const { record, writes, log } = await work(w, [docs], {
       config,
       github: {
-        branchPrs: () => {
+        branchGradeFacts: () => {
           throw new Error("GraphQL is down");
         },
       },
@@ -437,6 +437,21 @@ describe("a pull request a catalog kind opens with a body of its own", () => {
     expect(record.risk?.grade).toBe("high");
   });
 
+  test("is still rewritten when its old body cannot be read", async () => {
+    const w = world();
+    const custom = kindRunning((ctx) => {
+      pushFrom(ctx, head, "docs/a.md");
+      ctx.github.createPullRequest({ head, base: "main", title: "t", body: "One." });
+      ctx.github.updatePrBody(asPrNumber(70), "Two.");
+    });
+    const prBody = () => {
+      throw new Error("read failed");
+    };
+    const { record } = await work(w, [], { custom, config, github: { prBody } });
+    expect(record.outcome).toBe("completed");
+    expect(w.pr.body).toBe("Two.");
+  });
+
   test("is graded again when the kind says it pushed", async () => {
     const w = world();
     const custom = kindRunning((ctx) => {
@@ -478,6 +493,30 @@ describe("a merge the engine pushes itself", () => {
     Object.assign(w.pr, { head: BRANCH, body: "Mine." });
     await work(w, [], { custom: catchUp(BRANCH), config });
     expect(w.pr.labels).toEqual(["phoebe:risk-high"]);
+  });
+
+  test("regrades every open pull request from the branch, and labels a new one by its base", async () => {
+    const w = world();
+    const facts = (number: number, baseRefName: string) => ({
+      number: asPrNumber(number),
+      headRefName: asBranchRef(BRANCH),
+      baseRefName: asBranchRef(baseRefName),
+      body: "Mine.",
+      labels: [],
+    });
+    const labelled: number[] = [];
+    const github: GitHubStubOverrides = {
+      branchGradeFacts: () => [facts(71, "release"), facts(70, "main")],
+      addUnitLabel: ({ id }) => void labelled.push(id),
+    };
+    git(w.origin, "branch", "release", "main");
+    await work(w, [docs], { config, github });
+    expect(labelled).toEqual([70]);
+    const later = world();
+    Object.assign(later.pr, { head: BRANCH, body: "Mine." });
+    git(later.origin, "branch", "release", "main");
+    await work(later, [], { custom: catchUp(BRANCH), config, github });
+    expect(labelled).toEqual([70, 71, 70]);
   });
 
   test("never grades a feature's integration pull request", async () => {

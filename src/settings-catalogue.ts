@@ -464,6 +464,11 @@ export function readNumber(
   return readNumberFrom(env, names, opts)?.value;
 }
 
+/** The `risk.lowMaxLines` the environment sets, or `undefined` for none or one that is no line count. */
+export function readLowMaxLines(env: NodeJS.ProcessEnv): number | undefined {
+  return readNumber(env, envNames(settingAt("risk.lowMaxLines")), { integer: true, min: 1 });
+}
+
 /**
  * Every env name the catalogue claims, tenant-level and kind-level, for the
  * kinds given. Read by the supervisor's child-env allowlist and by the guard

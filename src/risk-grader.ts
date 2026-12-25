@@ -1,16 +1,16 @@
 import { parseMarker } from "../kinds/dependencies/fingerprint.ts";
 import { readIssueCandidates, type FiledCandidate } from "../kinds/dependencies/issue-body.ts";
-import { asBranchRef, asPrNumber, type BranchRef, type PrNumber } from "./branded.ts";
+import { asBranchRef, type BranchRef, type PrNumber } from "./branded.ts";
 import type { PhoebeConfig } from "./config-schema.ts";
 import type { PreReviewResult, RiskGrade, RiskGradeResult } from "./contracts/unit-record.ts";
 import { parseFeatureIssueNumber } from "./feature-branch.ts";
-import type { GitHubClient } from "./github-client.ts";
+import type { GitHubClient, PrGradeFacts } from "./github-client.ts";
 import { addUnitLabelCreatingIfMissing, RISK_LABELS } from "./labels.ts";
 import { parseIssueNumberFromBranch } from "./orchestrator.ts";
 import { branchHeadOnOrigin, type OriginHub } from "./origin-hub.ts";
 import { preReviewResultOf } from "./pre-review.ts";
 import { gradeRisk, riskLine, riskLineOf, withRiskLine, type RiskRules } from "./risk-grade.ts";
-import { envNames, readNumber, settingAt } from "./settings-catalogue.ts";
+import { readLowMaxLines } from "./settings-catalogue.ts";
 import type { WorkKindGitHub } from "./work-kinds/definition.ts";
 
 /** What a unit knows of a pull request's inputs that the pull request itself may not show. */
@@ -36,7 +36,7 @@ export type UnitRisk = {
   /**
    * Grade an open pull request again after a push to it, and put its label and
    * line to the new answer. Passes over an integration pull request and one
-   * Phoebe did not open.
+   * Phoebe did not open. Given a branch, it grades every open pull request from it.
    */
   regrade(pr: PrNumber | { branch: BranchRef }, known?: KnownInputs): void;
   /** `client` with every pull request it opens graded, and the line kept when it rewrites a body. */
@@ -51,8 +51,7 @@ const GRADES: readonly RiskGrade[] = ["low", "medium", "high"];
 
 function rulesOf(config: PhoebeConfig, env: NodeJS.ProcessEnv): RiskRules | null {
   if (config.risk === undefined) return null;
-  const names = envNames(settingAt("risk.lowMaxLines"));
-  const lowMaxLines = readNumber(env, names, { integer: true, min: 1 });
+  const lowMaxLines = readLowMaxLines(env);
   return { ...config.risk, ...(lowMaxLines !== undefined ? { lowMaxLines } : {}) };
 }
 
@@ -125,12 +124,16 @@ export function createRiskGrader(opts: {
         });
       };
 
-      const openPrOn = (branch: BranchRef): PrNumber | null => {
-        const open = github
-          .branchPrs([branch])
-          .get(branch)
-          ?.find((pr) => pr.closedAt === null);
-        return open === undefined ? null : asPrNumber(Number(open.number));
+      const regradeOne = (facts: PrGradeFacts, known: KnownInputs): void => {
+        const { number: pr, headRefName, baseRefName, body, labels } = facts;
+        const openedByPhoebe =
+          headRefName.startsWith(config.branchPrefix) || riskLineOf(body) !== null;
+        if (!openedByPhoebe || parseFeatureIssueNumber(headRefName) !== null) return;
+        const graded = grade(headRefName, baseRefName, body, known);
+        show(pr, graded, labels);
+        attempt(`write the risk line on PR #${pr}`, () =>
+          github.updatePrBody(pr, withRiskLine(github.prBody(pr), graded.line, known.trailer)),
+        );
       };
 
       const openPr: UnitRisk["openPr"] = ({ branch, base, ...known }, create) => {
@@ -141,8 +144,9 @@ export function createRiskGrader(opts: {
         const created = create(graded?.line);
         if (graded === null) return;
         attempt(`find ${branch}'s pull request to label`, () => {
-          const pr = created ?? openPrOn(branch);
-          if (pr !== null) show(pr, graded, []);
+          const opened = (pr: PrGradeFacts): boolean => pr.baseRefName === base;
+          const pr = created ?? github.branchGradeFacts(branch).find(opened)?.number;
+          if (pr !== undefined) show(pr, graded, []);
         });
       };
 
@@ -150,22 +154,13 @@ export function createRiskGrader(opts: {
         openPr,
 
         regrade(target, known = {}) {
-          attempt("grade the risk of a pull request after a push", () => {
-            if (typeof target === "object" && parseFeatureIssueNumber(target.branch) !== null) {
-              return;
-            }
-            const pr = typeof target === "object" ? openPrOn(target.branch) : target;
-            if (pr === null) return;
-            const { headRefName, baseRefName, body, labels } = github.prGradeFacts(pr);
-            const openedByPhoebe =
-              headRefName.startsWith(config.branchPrefix) || riskLineOf(body) !== null;
-            if (!openedByPhoebe || parseFeatureIssueNumber(headRefName) !== null) return;
-            const graded = grade(headRefName, baseRefName, body, known);
-            show(pr, graded, labels);
-            attempt(`write the risk line on PR #${pr}`, () =>
-              github.updatePrBody(pr, withRiskLine(body, graded.line, known.trailer)),
-            );
-          });
+          const what = "grade the risk of a pull request after a push";
+          const found = attempt(what, () =>
+            typeof target === "object"
+              ? github.branchGradeFacts(target.branch)
+              : [github.prGradeFacts(target)],
+          );
+          for (const facts of found ?? []) attempt(what, () => regradeOne(facts, known));
         },
 
         gradingClient(client) {
@@ -188,7 +183,9 @@ export function createRiskGrader(opts: {
               return created!;
             },
             updatePrBody: (pr, body) => {
-              const line = riskLineOf(client.prBody(pr));
+              const line = attempt(`read the risk line on PR #${pr}`, () =>
+                riskLineOf(client.prBody(pr)),
+              );
               client.updatePrBody(pr, line === null ? body : withRiskLine(body, line));
             },
           };

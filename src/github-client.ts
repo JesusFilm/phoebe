@@ -45,6 +45,26 @@ const OBSERVED_PRS_PER_QUERY = 10;
 const BRANCH_PRS_PER_QUERY = 50;
 const MERGED_TITLE_POOLS = [100, 1000];
 
+const GRADE_FIELDS = "number,headRefName,baseRefName,body,labels";
+
+type GhGradeFacts = {
+  number: number;
+  headRefName: string;
+  baseRefName: string;
+  body: string | null;
+  labels: Array<{ name: string }>;
+};
+
+function toGradeFacts(pr: GhGradeFacts): PrGradeFacts {
+  return {
+    number: asPrNumber(pr.number),
+    headRefName: asBranchRef(pr.headRefName),
+    baseRefName: asBranchRef(pr.baseRefName),
+    body: pr.body ?? "",
+    labels: pr.labels.map((label) => label.name),
+  };
+}
+
 function chunksOf<T>(items: readonly T[], size: number): T[][] {
   const chunks: T[][] = [];
   for (let at = 0; at < items.length; at += size) chunks.push(items.slice(at, at + size));
@@ -148,6 +168,7 @@ export type PrMergeInfo = {
 
 /** One PR as risk grading reads it (#1184). */
 export type PrGradeFacts = {
+  number: PrNumber;
   headRefName: BranchRef;
   baseRefName: BranchRef;
   body: string;
@@ -446,6 +467,8 @@ export type GitHubClient = {
   prBody(prNumber: PrNumber): string;
   /** What a risk grade reads and rewrites on an open PR, in one fresh read. */
   prGradeFacts(prNumber: PrNumber): PrGradeFacts;
+  /** {@link prGradeFacts} for every open PR whose head is `branch` in this repository, not a fork's. */
+  branchGradeFacts(branch: BranchRef): PrGradeFacts[];
   /** A PR's title, read fresh. */
   prTitle(prNumber: PrNumber): string;
   /** Replace a PR's title (`gh pr edit --title`), leaving everything else alone. */
@@ -1666,20 +1689,22 @@ export function createGitHubClient({
       ghJson<{ body: string | null }>(["pr", "view", String(prNumber), "--json", "body"]).body ??
       "",
 
-    prGradeFacts: (prNumber) => {
-      const pr = ghJson<{
-        headRefName: string;
-        baseRefName: string;
-        body: string | null;
-        labels: Array<{ name: string }>;
-      }>(["pr", "view", String(prNumber), "--json", "headRefName,baseRefName,body,labels"]);
-      return {
-        headRefName: asBranchRef(pr.headRefName),
-        baseRefName: asBranchRef(pr.baseRefName),
-        body: pr.body ?? "",
-        labels: pr.labels.map((label) => label.name),
-      };
-    },
+    prGradeFacts: (prNumber) =>
+      toGradeFacts(ghJson<GhGradeFacts>(["pr", "view", String(prNumber), "--json", GRADE_FIELDS])),
+
+    branchGradeFacts: (branch) =>
+      ghJson<Array<GhGradeFacts & { isCrossRepository: boolean }>>([
+        "pr",
+        "list",
+        "--head",
+        branch,
+        "--state",
+        "open",
+        "--json",
+        `${GRADE_FIELDS},isCrossRepository`,
+      ])
+        .filter((pr) => !pr.isCrossRepository)
+        .map(toGradeFacts),
 
     prTitle: (prNumber) =>
       ghJson<{ title: string }>(["pr", "view", String(prNumber), "--json", "title"]).title,

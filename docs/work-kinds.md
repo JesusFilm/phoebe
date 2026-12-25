@@ -214,8 +214,9 @@ The table has to be the one the pull request was opened for. When the detector h
 refreshed the issue with other versions, the pull request is medium at the next push, or high
 when the path rules say so. The line of a medium one says the updates could not be read.
 
-A failure to grade never stops a push or a pull request. The engine logs it, and the label
-and the line stay as they were.
+A failure never stops a push or a pull request. The engine logs it and does not retry. When
+the grade cannot be computed, the label and the line stay as they were. When only one of the
+two cannot be written, they can disagree until Phoebe's next push.
 
 ## `issues`, start new work
 
