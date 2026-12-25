@@ -157,9 +157,11 @@ describe("the schedule", () => {
     ctxExtra: Partial<WorkKindCtx> = {},
   ) {
     const history = histories({ observe: own });
-    const kind = createObserverKind(config(), resolveObserverOptions(options, "kinds.observer"), {
-      readHistory: history.readHistory,
-    });
+    const kind = createObserverKind(
+      config(),
+      resolveObserverOptions(options, "kinds.observer", config()),
+      { readHistory: history.readHistory },
+    );
     const logged: string[] = [];
     const ctx = { ...baseCtx({}, logged), ...ctxExtra };
     const selection = kind.select(await kind.fetch(ctx), ctx);
@@ -330,6 +332,7 @@ describe("a run in issue mode", () => {
       resolveObserverOptions(
         { mode: "issues", ...(opts.options ?? { every: "7d" }) },
         "kinds.observer",
+        config(),
       ),
       { readHistory: history.readHistory, ...(opts.git ? { git: opts.git } : {}) },
     );

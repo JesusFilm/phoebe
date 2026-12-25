@@ -722,7 +722,8 @@ is never judged. A trial with commits that got no verdict counts as
 ## Benching a pull request: the `bench` kind
 
 A deployment that declares the [`bench`](work-kinds.md#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in)
-kind benches a PR when a person adds the `phoebe:bench` label to it. The kind
+kind benches a PR that gets the `phoebe:bench` label. A person adds it, or the
+observer does with [`bench: true`](work-kinds.md#benching-proposals). The kind
 replays the deployment's suite with two contenders. `main` has the default
 branch's `issues` prompt, provider, model, effort and guidance, and `pr` has the
 PR head's. Guidance is every `AGENTS.md`, the skills under `.agents/skills/` and

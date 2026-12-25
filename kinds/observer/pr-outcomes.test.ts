@@ -268,6 +268,9 @@ describe("observer proposals are never graded", () => {
     expect(isProposalUnit(unitRecord({ unit: { kind: "issues", id: "issue:4" } }), proposals)).toBe(
       false,
     );
+    expect(isProposalUnit(unitRecord({ unit: { kind: "bench", id: "pr:41" } }), proposals)).toBe(
+      true,
+    );
   });
 });
 

@@ -211,11 +211,15 @@ export function isProposalPr(pr: ObservedPr, proposalIssues: ReadonlySet<number>
   );
 }
 
-const ISSUE_REF_RE = /^issue:(\d+)$/;
+const ISSUE_OR_PR_REF_RE = /^(?:issue|pr):(\d+)$/;
 
-/** A unit that ran on an observer proposal's issue. */
+/**
+ * A unit that ran on an observer proposal, issue or PR. The record of an
+ * abandoned unit has no PR number, so a bench cut off by a restart is known
+ * only by its ref.
+ */
 export function isProposalUnit(record: UnitRecord, proposalIssues: ReadonlySet<number>): boolean {
-  const match = ISSUE_REF_RE.exec(record.unit.id);
+  const match = ISSUE_OR_PR_REF_RE.exec(record.unit.id);
   return match !== null && proposalIssues.has(Number(match[1]));
 }
 
