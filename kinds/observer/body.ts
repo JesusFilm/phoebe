@@ -4,6 +4,7 @@ import {
   type TitleConvention,
   type TitleIntent,
 } from "../../src/pr-title.ts";
+import { BENCH_LABEL } from "../bench/label.ts";
 import type { FlaggedUnit } from "./evidence.ts";
 import { ALLOWLIST_TEXT } from "./edit.ts";
 import { CATEGORY_TEXT, type Finding, type Omission } from "./findings.ts";
@@ -165,6 +166,11 @@ export function renderFoldComment(finding: Finding, units: readonly FlaggedUnit[
     "",
   ].join("\n");
 }
+
+/** The comment asking a person for the bench label the observer could not add. */
+export const BENCH_LABEL_COMMENT =
+  "This PR's description says the observer requested a bench, but it could not add the " +
+  `${code(BENCH_LABEL)} label. To run the bench, add the ${code(BENCH_LABEL)} label by hand.\n`;
 
 /** What one run did, counted for its summary. */
 export type RunTally = {

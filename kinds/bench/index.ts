@@ -30,7 +30,7 @@ import {
   renderNoSuiteComment,
   renderNothingToMeasureComment,
 } from "./comment.ts";
-import { BENCH_LABEL } from "./label.ts";
+import { BENCH_KIND_NAME, BENCH_LABEL } from "./label.ts";
 import { resolveBenchOptions, type BenchKindOptions } from "./options.ts";
 import {
   resolveSides,
@@ -40,9 +40,7 @@ import {
   type Side,
 } from "./sides.ts";
 
-export { BENCH_LABEL };
-
-export const BENCH_KIND_NAME = "bench";
+export { BENCH_KIND_NAME, BENCH_LABEL };
 
 /** The kind's placeholder prompt, an absolute path into the engine checkout. */
 export const BENCH_PROMPT_FILE = join(import.meta.dirname, "prompt.md");
