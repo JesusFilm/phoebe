@@ -6157,8 +6157,9 @@ describe("the review tour in an issue run's PR", () => {
     files?: Record<string, string>;
     credit?: boolean;
     openPr?: { base: string };
-    blocker?: { files: Record<string, string> };
+    blocker?: { files: Record<string, string>; stacking?: "unavailable" };
     pushedMeanwhile?: Record<string, string>;
+    branchHeadFails?: boolean;
   }) {
     const dataBase = tenantRoot();
     const paths = derivePaths(minimalUser().repoSlug, dataBase);
@@ -6197,6 +6198,18 @@ describe("the review tour in an issue run's PR", () => {
       }),
     ];
     const openPr = opts.openPr;
+    let createdPr: PrNumber | null = null;
+    let prBase = openPr?.base ?? "main";
+    const hub = createOriginHub(config, true, git);
+    const failingHead = (from: OriginHub): OriginHub => ({
+      ...from,
+      branchHead: (branch) => {
+        if (branch === issueBranch(7)) throw new Error("ls-remote timed out");
+        return from.branchHead(branch);
+      },
+      withOutput: (echo) => failingHead(from.withOutput(echo)),
+    });
+    const originHub = opts.branchHeadFails ? failingHead(hub) : hub;
     const engine = concurrentEngine({
       kinds: [],
       workOrder: ["issues"],
@@ -6204,7 +6217,7 @@ describe("the review tour in an issue run's PR", () => {
       dataBase,
       config: userConfig,
       git: () => git,
-      originHub: createOriginHub(config, true, git),
+      originHub,
       spawnAgent: describingAgent(opts.files ?? {}, opts.description, committed, () => {
         if (opts.pushedMeanwhile !== undefined) commitOn(issueBranch(7), opts.pushedMeanwhile);
       }),
@@ -6221,11 +6234,16 @@ describe("the review tour in an issue run's PR", () => {
           ready = [];
         },
         removeIssueLabel: () => {},
-        findIssuePr: () => (openPr === undefined ? null : asPrNumber(70)),
-        currentMergeInfo: () => ({ baseRefName: asBranchRef(openPr?.base ?? "main") }) as never,
+        findIssuePr: () => (openPr === undefined ? createdPr : asPrNumber(70)),
+        currentMergeInfo: () => ({ baseRefName: asBranchRef(prBase) }) as never,
         createPullRequest: (pr) => {
           bodies.push(pr.body);
-          return asPrNumber(71);
+          prBase = pr.base;
+          createdPr = asPrNumber(71);
+          return createdPr;
+        },
+        retargetPr: (_prNumber, base) => {
+          prBase = base;
         },
         updatePrBody: (_prNumber, body) => {
           bodies.push(body);
@@ -6235,7 +6253,10 @@ describe("the review tour in an issue run's PR", () => {
         postPrComment: () => {},
         prCommentBodies: () => [],
         postUnitComment: () => {},
-        stackPrOnto: () => ({ stacked: true, stackNumber: 1 }) as never,
+        stackPrOnto: () =>
+          (opts.blocker?.stacking === "unavailable"
+            ? { stacked: false, reason: "stacks are off" }
+            : { stacked: true, stackNumber: 1 }) as never,
         recentMergedPrTitles: () => [],
         issueAuthorLogin: () => "octocat",
         lookupUser: () => ({ login: "octocat", id: 583231, type: "User" }) as never,
@@ -6246,10 +6267,11 @@ describe("the review tour in an issue run's PR", () => {
     engine.drain.request();
     await loop;
     expect(records[0]).toMatchObject({ outcome: "completed" });
-    expect(bodies).toHaveLength(1);
+    expect(bodies).toHaveLength(opts.blocker?.stacking === "unavailable" ? 2 : 1);
     const pushed = git(["rev-parse", issueBranch(7)], { cwd: origin }).trim();
-    const body = bodies[0]!;
+    const body = bodies.at(-1)!;
     return {
+      bodies,
       body,
       committed,
       pushed,
@@ -6257,6 +6279,7 @@ describe("the review tour in an issue run's PR", () => {
         (m) => m.slice(1),
       ),
       dropped: engine.lines.filter((line) => line.includes("Dropped review tour stop")),
+      lines: engine.lines,
     };
   }
 
@@ -6320,6 +6343,40 @@ describe("the review tour in an issue run's PR", () => {
     expect(links.map(([, path]) => path)).toEqual(["a.ts"]);
     expect(dropped).toHaveLength(1);
     expect(dropped[0]).toContain("blocker.txt:1: the pull request does not change that file");
+  });
+
+  test("rebuilds the tour against the default branch when stacking falls back and retargets the PR", async () => {
+    const { bodies, links, dropped } = await tourRun({
+      blocker: { files: { "README.md": "changed\n" }, stacking: "unavailable" },
+      files: { "README.md": "hello\n", "own.ts": "1\n" },
+      description: {
+        title: "Fix the widget",
+        body: "Closes #7",
+        tour: [
+          { path: "README.md", line: 1, note: "Restored." },
+          { path: "own.ts", line: 1, note: "Ours." },
+        ],
+      },
+    });
+    expect(bodies[0]).toContain("README.md:1");
+    expect(links.map(([, path]) => path)).toEqual(["own.ts"]);
+    expect(dropped).toEqual([
+      expect.stringContaining("README.md:1: the pull request does not change that file"),
+    ]);
+  });
+
+  test("opens the PR without a tour when reading the branch head on origin fails", async () => {
+    const { body, lines } = await tourRun({
+      branchHeadFails: true,
+      files: { "a.ts": "1\n" },
+      description: {
+        title: "Fix the widget",
+        body: "Closes #7",
+        tour: [{ path: "a.ts", line: 1, note: "Ours." }],
+      },
+    });
+    expect(body).toBe("Closes #7");
+    expect(lines).toContainEqual(expect.stringContaining("ls-remote timed out"));
   });
 
   test("a later run's tour covers the whole open PR, at the branch head on origin when it adds no commits", async () => {

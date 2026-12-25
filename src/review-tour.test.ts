@@ -93,6 +93,16 @@ describe("renderReviewTour", () => {
     expect(section).toContain(`/blob/${COMMIT}/app/%28shop%29/%5Bid%5D/a%20b%231.tsx?plain=1#L1)`);
   });
 
+  test("fences a path holding backticks so its label stays one code span", () => {
+    const section = renderReviewTour({
+      stops: [stop("src/a`]b.ts", 2), stop("``x.ts", 1)],
+      commit: COMMIT,
+      repoSlug: "acme/widget",
+    });
+    expect(section).toContain("1. [``src/a`]b.ts:2``](");
+    expect(section).toContain("2. [``` ``x.ts:1 ```](");
+  });
+
   test("is null with no stops", () => {
     expect(renderReviewTour({ stops: [], commit: COMMIT, repoSlug: "acme/widget" })).toBeNull();
   });

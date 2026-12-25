@@ -87,6 +87,14 @@ function line(args: Record<string, unknown>, key: string, max = TITLE_MAX, name 
   return value;
 }
 
+function exactLine(args: Record<string, unknown>, key: string, max: number, name: string): string {
+  const value = typeof args[key] === "string" ? args[key] : "";
+  if (value.trim() === "") throw new UnitToolRefusal(`${name} must not be empty`);
+  if (value.length > max) throw new UnitToolRefusal(`${name} is over ${max} characters`);
+  if (/[\r\n]/.test(value)) throw new UnitToolRefusal(`${name} must be one line`);
+  return value;
+}
+
 function prose(args: Record<string, unknown>, key: string): string {
   const value = text(args, key, BODY_MAX);
   refuseEngineMarker(value, key);
@@ -199,7 +207,7 @@ function tourStops(tour: unknown, repo: string, issueNumber: number): TourStop[]
     );
   }
   return stops.map((stop, i) => {
-    const path = line(stop, "path", TOUR_PATH_MAX, `tour[${i}].path`);
+    const path = exactLine(stop, "path", TOUR_PATH_MAX, `tour[${i}].path`);
     const note = line(stop, "note", TOUR_NOTE_MAX, `tour[${i}].note`);
     refuseEngineMarker(note, `tour[${i}].note`);
     checkClosingReferences(note, repo, issueNumber);

@@ -277,6 +277,19 @@ describe("issues: set_pr_description", () => {
     ]);
   });
 
+  test("keeps a stop's path exactly as given, spaces and all", async () => {
+    const { github } = fakeGitHub({});
+    const { outcome, run } = toolsFor("issues", ISSUE, github);
+    await run("set_pr_description", {
+      title: "One",
+      body: "a",
+      tour: [stop({ path: "src/widget.ts ", note: "  Spaced.  " })],
+    });
+    expect(outcome.prDescription?.tour).toEqual([
+      { path: "src/widget.ts ", line: 12, note: "Spaced." },
+    ]);
+  });
+
   test("takes eight stops and refuses nine, naming the limit", async () => {
     const { github } = fakeGitHub({});
     const { outcome, run } = toolsFor("issues", ISSUE, github);
@@ -308,6 +321,7 @@ describe("issues: set_pr_description", () => {
 
   test.each([
     [{ title: "t", body: "b", tour: [stop({ path: " " })] }, /tour\[0\]\.path must not be empty/],
+    [{ title: "t", body: "b", tour: [stop({ path: "a\nb.ts" })] }, /tour\[0\]\.path must be one/],
     [
       { title: "t", body: "b", tour: [stop(), stop({ note: "a\nb" })] },
       /tour\[1\]\.note must be one/,

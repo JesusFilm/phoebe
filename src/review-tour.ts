@@ -57,6 +57,13 @@ function urlPath(path: string): string {
     .join("/");
 }
 
+function codeSpan(text: string): string {
+  const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longestRun + 1);
+  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
 /**
  * The `Review tour` section of a pull request body, or `null` with no stops.
  * Links carry `?plain=1`, without which GitHub renders a Markdown file and
@@ -68,7 +75,7 @@ export function renderReviewTour({ stops, commit, repoSlug }: ReviewTour): strin
   const repo = `https://github.com/${repoSlug}`;
   const items = stops.map(
     ({ path, line, note }, i) =>
-      `${i + 1}. [\`${path}:${line}\`](${repo}/blob/${commit}/${urlPath(path)}?plain=1#L${line}): ${note}`,
+      `${i + 1}. [${codeSpan(`${path}:${line}`)}](${repo}/blob/${commit}/${urlPath(path)}?plain=1#L${line}): ${note}`,
   );
   return [
     "## Review tour",
