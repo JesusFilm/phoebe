@@ -251,7 +251,7 @@ type Harness = {
   github: ReturnType<typeof fakeGitHub>;
   logged: string[];
   clock: { now: Date };
-  agent: { pass: AgentPass | null; calls: Record<string, string>[] };
+  agent: { pass: AgentPass | null; calls: Record<string, string>[]; regraded: number[] };
   cycle(): Promise<SkillUnit[]>;
 };
 
@@ -263,7 +263,7 @@ function harness(
   const github = fakeGitHub();
   const logged: string[] = [];
   const clock = { now: new Date("2026-11-17T00:00:00Z") };
-  const agent: Harness["agent"] = { pass: null, calls: [] };
+  const agent: Harness["agent"] = { pass: null, calls: [], regraded: [] };
   const kind = createSkillUpdatesKind(resolveSkillUpdatesOptions(block, "kinds.skill-updates"), {
     prs: () => github.seam,
     sourceUrl: () => `file://${fx.upstream}`,
@@ -309,6 +309,7 @@ function harness(
         issueWorkflow: async () => {},
         recordRun: () => {},
         cleanMerge: () => "pushed",
+        regradePr: (pr) => void agent.regraded.push(pr),
       },
     };
   };
@@ -509,6 +510,7 @@ describe("a tag-pinned source", () => {
     const ran = await h.cycle();
     expect(ran.map((u) => [u.action, u.to])).toEqual([["refresh", "v1.4.1"]]);
     expect(h.github.prs).toHaveLength(1);
+    expect(h.agent.regraded).toEqual([h.github.prs[0]!.number]);
     expect(parseMarker(h.github.prs[0]!.body)?.ref).toBe("v1.4.1");
     expect(h.github.prs[0]!.title).toContain("v1.4.1");
 

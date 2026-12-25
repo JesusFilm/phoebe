@@ -102,6 +102,7 @@ function noopOriginHub(): OriginHub {
     withOutput: () => noopOriginHub(),
     filesAt: () => ({ list: () => [], read: () => null }),
     changedFiles: () => [],
+    touchedFiles: () => [],
   };
 }
 

@@ -4,12 +4,13 @@ import { bundleKey, fingerprint, parseMarker } from "./fingerprint.ts";
 import type { Bundle } from "./grouping.ts";
 import {
   hasCriticalAdvisory,
+  readIssueCandidates,
   readIssueRows,
   renderAdvisories,
   renderIssueBody,
   renderIssueTitle,
 } from "./issue-body.ts";
-import { renderSecurityBody } from "../dependency-security/body.ts";
+import { renderSecurityBody, renderTransitiveBody } from "../dependency-security/body.ts";
 
 function candidate(pkg: string, overrides: Partial<Candidate> = {}): Candidate {
   return {
@@ -279,6 +280,68 @@ describe("readIssueRows", () => {
     expect(
       readIssueRows("Closed by hand.\n\n<!-- phoebe-dependencies bundle=x fingerprint=0 -->"),
     ).toEqual([]);
+  });
+});
+
+describe("readIssueCandidates", () => {
+  const filed = (
+    pkg: string,
+    updateType: Candidate["updateType"],
+    workspace = "package.json",
+    depType: Candidate["depType"] = "prod",
+  ) => ({ package: pkg, workspace, updateType, depType });
+  const minSeverity = { prod: "high", dev: "high" } as const;
+  const advisories = [{ id: "GHSA-9999-8888-7777", severity: "high" as const, fixedIn: "2.0.1" }];
+
+  test("reads every candidate of a rendered body back", () => {
+    expect(readIssueCandidates(renderIssueBody(bundle))).toEqual([
+      filed("left-pad", "digest"),
+      filed("react", "minor"),
+      filed("react-dom", "minor"),
+      filed("scheduler", "lockfile", "apps/web/package.json"),
+    ]);
+  });
+
+  test("sizes a security body's updates from their versions, and leaves out a row that stays", () => {
+    const body = renderSecurityBody(
+      {
+        manager: "npm",
+        group: "security:pkg",
+        candidates: [
+          candidate("pkg", { current: "2.0.0", target: "2.0.1", advisories }),
+          candidate("pkg", { current: "1.0.0", target: "2.0.1", workspace: "a", advisories }),
+          candidate("pkg", { current: "1.0.0", target: "1.0.0", workspace: "b", advisories }),
+        ],
+      },
+      { minSeverity, routingLabel: "phoebe:dependencies", routed: true },
+    );
+    expect(readIssueCandidates(body)).toEqual([filed("pkg", "major", "a"), filed("pkg", "patch")]);
+  });
+
+  test("reads each workspace and dependency type a transitive row names", () => {
+    const transitive = (workspace: string, depType: Candidate["depType"]) =>
+      candidate("pkg", { target: "18.4.0", workspace, depType, via: ["dep"], advisories });
+    const body = renderTransitiveBody(
+      {
+        manager: "npm",
+        group: "transitive",
+        candidates: [transitive("a", "dev"), transitive("b", "prod")],
+      },
+      { minSeverity },
+    );
+    expect(readIssueCandidates(body)).toEqual([
+      filed("pkg", "minor", "a", "dev"),
+      filed("pkg", "minor", "a"),
+      filed("pkg", "minor", "b", "dev"),
+      filed("pkg", "minor", "b"),
+    ]);
+  });
+
+  test("gives nothing for a body with no table, or one with a row it cannot read", () => {
+    expect(readIssueCandidates("Closed by hand.")).toEqual([]);
+    const body = renderIssueBody(bundle);
+    expect(readIssueCandidates(body.replace("| digest |", "| tiny |"))).toEqual([]);
+    expect(readIssueCandidates(body.replace("| `react` |", "| react |"))).toEqual([]);
   });
 });
 

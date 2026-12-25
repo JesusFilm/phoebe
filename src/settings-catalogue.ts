@@ -232,6 +232,12 @@ export const SETTINGS: readonly Setting[] = [
     overlay: "none",
   }),
   setting({
+    path: "risk.lowMaxLines",
+    reader: "engine",
+    type: "integer",
+    overlay: "none",
+  }),
+  setting({
     path: "pollIntervalMs",
     reader: "engine",
     type: "number",
@@ -456,6 +462,11 @@ export function readNumber(
   opts: { integer?: boolean; min?: number; above?: number } = {},
 ): number | undefined {
   return readNumberFrom(env, names, opts)?.value;
+}
+
+/** The `risk.lowMaxLines` the environment sets, or `undefined` for none or one that is no line count. */
+export function readLowMaxLines(env: NodeJS.ProcessEnv): number | undefined {
+  return readNumber(env, envNames(settingAt("risk.lowMaxLines")), { integer: true, min: 1 });
 }
 
 /**

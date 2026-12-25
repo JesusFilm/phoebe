@@ -163,6 +163,61 @@ Nothing in the engine reads the `Phoebe:` prefix to find Phoebe's work. It finds
 its PRs by their `branchPrefix` branch and the markers in their bodies, and the
 prompts list recent Phoebe PRs with `gh pr list --search "head:<branchPrefix>"`.
 
+## Risk grades
+
+A tenant with a [`risk`](configuration.md#risk-rules-risk) block has every pull request
+Phoebe opens graded low, medium or high. The grade comes from the tenant's rules. No unit
+tool and no prompt argument lets an agent set it.
+
+The engine grades the whole diff against the pull request's base:
+
+- when the pull request opens, whichever kind opens it. That includes `observer` and
+  `skill-updates`, which write bodies of their own.
+- each time Phoebe pushes to it, from any kind. That includes a catch-up merge no agent
+  took part in.
+
+A person's push does not change the grade, so the line in the body names the commit that
+was graded. A feature's integration pull request is never graded. A janitor with a wide
+[`prScope`](#which-prs-the-janitors-scan) may push to a pull request Phoebe did not open.
+That one is not graded either.
+The engine takes a pull request as its own when its branch starts with `branchPrefix` or its
+body already has a risk line.
+
+The label is `phoebe:risk-low`, `phoebe:risk-medium` or `phoebe:risk-high`. The engine
+creates one that is missing. At each grade it removes the other two, so a label changed by
+hand lasts until Phoebe's next push. The line comes last in the body, after the review tour
+and the pre-review:
+
+```text
+Risk: high. `src/scheduler/admit.ts` matches `src/scheduler/**`. Graded at `abc1234`.
+```
+
+A later `set_pr_description` keeps the line. The unit's record in `units.jsonl` has the
+grade and the rule that decided it in `risk`. A unit that graded several pull requests
+records the highest grade.
+
+**A pre-review can turn a low grade into medium.** That happens when the
+[pre-review](#pre-review-before-the-pull-request) left a rejected or unanswered objection, or
+did not finish. On a later push the engine reads the result from the body's `Pre-review`
+section. A pre-review never makes a pull request high.
+
+**A dependency pull request is graded on its updates.** On a pull request from the
+`dependencies` kind, manifests and lockfiles are left out of the path rules and the line
+count. They count as low when every update in the issue's table is a `lockfile`, `pin`,
+`digest` or `patch` one, or a `minor` one on a `dev` dependency. Any other update makes them
+medium. The path rules grade every other file, and the pull request takes the higher of the
+two grades. Advisories do not count.
+
+A file is a manifest when the issue's table names it as a workspace. `package.json`,
+`pnpm-workspace.yaml`, `Cargo.toml`, `pyproject.toml` and `requirements*.txt` always are.
+The table has to be the one the pull request was opened for. When the detector has since
+refreshed the issue with other versions, the pull request is medium at the next push, or high
+when the path rules say so. The line of a medium one says the updates could not be read.
+
+A failure never stops a push or a pull request. The engine logs it and does not retry. When
+the grade cannot be computed, the label and the line stay as they were. When only one of the
+two cannot be written, they can disagree until Phoebe's next push.
+
 ## `issues`, start new work
 
 The producer. Selection (`selectIssue`):
@@ -284,7 +339,7 @@ calls `ctx.agent.issueWorkflow`.
 5. The engine pushes and opens the pull request. Nobody reviews the fix, and there
    is no second round.
 
-The pull request's body ends with a `Pre-review` section. It names the reviewer's
+The pull request's body gets a `Pre-review` section after everything the agent wrote. It names the reviewer's
 provider and model and counts the objections. A rejected or unanswered objection
 appears in full, with the implementer's reason when there is one. A fixed one gets
 one line. A later `set_pr_description` keeps the section. A later run that adds
@@ -1984,7 +2039,8 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   for that one call), `recordRun` (below), the two skeletons the
   built-ins share — `prWorkflow` (the PR-fix shape) and `issueWorkflow` (the
   issue-producer shape; a prompt-only producer is a kind whose `run` is one
-  call to it) — and `cleanMerge` (the no-agent catch-up merge). Both merge
+  call to it) — `cleanMerge` (the no-agent catch-up merge), and `regradePr`
+  (below). Both merge
   helpers take the branch to catch up _with_: `cleanMerge`'s third argument and
   `prWorkflow`'s `baseBranch`, each defaulting to `defaultBranch`. Pass the
   PR's own base. Each helper passes `ctx.signal` to the agent subprocess
@@ -2000,6 +2056,11 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   holds the issue's claim: the issue is open and carries `processingLabel`, and
   this kind owns it. Without that claim the failure is recorded and nothing is
   counted.
+
+  `regradePr(prNumber)` puts a pull request's [risk grade](#risk-grades) to its
+  new diff. Call it after your kind pushes to an open pull request with git of its
+  own. The helpers here regrade after their own pushes, and `ctx.github` grades a
+  pull request as it opens it. It does nothing on a tenant with no `risk` block.
 
 ### The don't-push contract
 

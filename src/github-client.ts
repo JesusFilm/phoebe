@@ -45,6 +45,26 @@ const OBSERVED_PRS_PER_QUERY = 10;
 const BRANCH_PRS_PER_QUERY = 50;
 const MERGED_TITLE_POOLS = [100, 1000];
 
+const GRADE_FIELDS = "number,headRefName,baseRefName,body,labels";
+
+type GhGradeFacts = {
+  number: number;
+  headRefName: string;
+  baseRefName: string;
+  body: string | null;
+  labels: Array<{ name: string }>;
+};
+
+function toGradeFacts(pr: GhGradeFacts): PrGradeFacts {
+  return {
+    number: asPrNumber(pr.number),
+    headRefName: asBranchRef(pr.headRefName),
+    baseRefName: asBranchRef(pr.baseRefName),
+    body: pr.body ?? "",
+    labels: pr.labels.map((label) => label.name),
+  };
+}
+
 function chunksOf<T>(items: readonly T[], size: number): T[][] {
   const chunks: T[][] = [];
   for (let at = 0; at < items.length; at += size) chunks.push(items.slice(at, at + size));
@@ -144,6 +164,15 @@ export type PrMergeInfo = {
   headRefOid: Sha;
   mergeable: string;
   mergeStateStatus: string;
+};
+
+/** One PR as risk grading reads it (#1184). */
+export type PrGradeFacts = {
+  number: PrNumber;
+  headRefName: BranchRef;
+  baseRefName: BranchRef;
+  body: string;
+  labels: string[];
 };
 
 /**
@@ -398,7 +427,13 @@ export type GitHubClient = {
    * `gh pr create` prints. Never retried, like `createIssue`: a create that
    * succeeded and then failed to answer would be retried into a second PR.
    */
-  createPullRequest(opts: { head: string; base: string; title: string; body: string }): PrNumber;
+  createPullRequest(opts: {
+    head: string;
+    base: string;
+    title: string;
+    body: string;
+    draft?: boolean;
+  }): PrNumber;
   /**
    * Put a PR into its blocker PR's native stack — joining the blocker's
    * existing stack, or founding one (blocker at the bottom) when it has none.
@@ -430,6 +465,10 @@ export type GitHubClient = {
   updatePrBody(prNumber: PrNumber, body: string): void;
   /** A PR's body, read fresh. */
   prBody(prNumber: PrNumber): string;
+  /** What a risk grade reads and rewrites on an open PR, in one fresh read. */
+  prGradeFacts(prNumber: PrNumber): PrGradeFacts;
+  /** {@link prGradeFacts} for every open PR whose head is `branch` in this repository, not a fork's. */
+  branchGradeFacts(branch: BranchRef): PrGradeFacts[];
   /** A PR's title, read fresh. */
   prTitle(prNumber: PrNumber): string;
   /** Replace a PR's title (`gh pr edit --title`), leaving everything else alone. */
@@ -1461,6 +1500,7 @@ export function createGitHubClient({
           opts.title,
           "--body-file",
           "-",
+          ...(opts.draft === true ? ["--draft"] : []),
           "-R",
           config.repoSlug,
         ],
@@ -1648,6 +1688,23 @@ export function createGitHubClient({
     prBody: (prNumber) =>
       ghJson<{ body: string | null }>(["pr", "view", String(prNumber), "--json", "body"]).body ??
       "",
+
+    prGradeFacts: (prNumber) =>
+      toGradeFacts(ghJson<GhGradeFacts>(["pr", "view", String(prNumber), "--json", GRADE_FIELDS])),
+
+    branchGradeFacts: (branch) =>
+      ghJson<Array<GhGradeFacts & { isCrossRepository: boolean }>>([
+        "pr",
+        "list",
+        "--head",
+        branch,
+        "--state",
+        "open",
+        "--json",
+        `${GRADE_FIELDS},isCrossRepository`,
+      ])
+        .filter((pr) => !pr.isCrossRepository)
+        .map(toGradeFacts),
 
     prTitle: (prNumber) =>
       ghJson<{ title: string }>(["pr", "view", String(prNumber), "--json", "title"]).title,

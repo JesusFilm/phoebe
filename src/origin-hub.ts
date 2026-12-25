@@ -27,6 +27,7 @@ import { withGitHubAuth } from "./git-auth.ts";
 import type { PhoebeConfig } from "./config-schema.ts";
 import { leasePipeline, type WorktreeEntry } from "./worktree-lease.ts";
 import type { RepoFiles } from "./pr-title.ts";
+import type { TouchedFile } from "./risk-grade.ts";
 
 export type OriginHub = {
   fetch(): void;
@@ -39,6 +40,8 @@ export type OriginHub = {
    * the two diverged. A rename lists its old path and its new one.
    */
   changedFiles(base: string, head: string): string[];
+  /** {@link changedFiles} with each file's added plus deleted lines, and a rename as one file. */
+  touchedFiles(base: string, head: string): TouchedFile[];
   worktreeDirFor(branch: BranchRef): string;
   addWorktreeForNew(opts: { worktreeDir: string; branch: BranchRef; baseRef: string }): void;
   addWorktreeForExisting(opts: { worktreeDir: string; branch: BranchRef }): void;
@@ -126,6 +129,15 @@ export function createOriginHub(
         .split("\0")
         .filter((path) => path !== "");
     },
+    touchedFiles(base, head) {
+      const range = `${base}...${head}`;
+      return parseNumstat(
+        git(["diff", "--numstat", "--find-renames", "--no-ext-diff", "-z", range], {
+          cwd: repo,
+          stdio: "pipe",
+        }),
+      );
+    },
     worktreeDirFor(branch) {
       return worktreeDirForBranch(worktrees, branch);
     },
@@ -172,6 +184,19 @@ export function createOriginHub(
       return createOriginHub(config, inContainer, withOutputPrefix(rawGit, echo), opts);
     },
   };
+}
+
+function parseNumstat(output: string): TouchedFile[] {
+  const fields = output.split("\0");
+  const files: TouchedFile[] = [];
+  for (let i = 0; i < fields.length - 1; i++) {
+    const [added, deleted, ...rest] = fields[i]!.split("\t");
+    const lines = (Number(added) || 0) + (Number(deleted) || 0);
+    const path = rest.join("\t");
+    if (path !== "") files.push({ path, lines });
+    else files.push({ previousPath: fields[++i]!, path: fields[++i]!, lines });
+  }
+  return files;
 }
 
 type TreeEntry = { name: string; type: string };

@@ -114,6 +114,35 @@ describe("changedFiles", () => {
   });
 });
 
+describe("touchedFiles", () => {
+  test("counts each file's lines since the head diverged, with a rename as one file", () => {
+    const before = git(repoDir, "rev-parse", "HEAD").trim();
+    const base = `${Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n")}\n`;
+    const write = (path: string, data: string | Buffer) => writeFileSync(join(repoDir, path), data);
+    write("old\tname.md", base);
+    write("gone.md", "a\nb\n");
+    git(repoDir, "add", ".");
+    git(repoDir, "commit", "-m", "base");
+    git(repoDir, "branch", "touched-base");
+    git(repoDir, "mv", "old\tname.md", "new name.md");
+    write("new name.md", `${base}more\n`);
+    write("one.txt", "changed\n");
+    write("image.png", Buffer.from([0, 1, 2, 0]));
+    git(repoDir, "rm", "--quiet", "gone.md");
+    git(repoDir, "add", ".");
+    git(repoDir, "commit", "-m", "work");
+    const files = hub().touchedFiles("touched-base", "HEAD");
+    git(repoDir, "reset", "--quiet", "--hard", before);
+    git(repoDir, "branch", "-D", "touched-base");
+    expect(files).toEqual([
+      { path: "gone.md", lines: 2 },
+      { path: "image.png", lines: 0 },
+      { previousPath: "old\tname.md", path: "new name.md", lines: 1 },
+      { path: "one.txt", lines: 2 },
+    ]);
+  });
+});
+
 describe("branchHeadOnOrigin", () => {
   test("reads the head of a branch origin has", () => {
     const h = hub();

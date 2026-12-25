@@ -23,8 +23,6 @@ export type SkillPrs = {
 
 type PrRow = { number: number; state: string; body: string | null; isDraft: boolean };
 
-const PR_URL_RE = /\/pull\/(\d+)/;
-
 /** The real seam: `gh` with the kind's env, against the tenant's repository. */
 export function ghSkillPrs(ctx: Pick<WorkKindCtx, "config" | "env" | "github" | "log">): SkillPrs {
   const exec: GhExecutor = createGhExecutor({ ...ctx.env });
@@ -54,32 +52,10 @@ export function ghSkillPrs(ctx: Pick<WorkKindCtx, "config" | "env" | "github" | 
       }));
     },
     comments: (pr) => ctx.github.prCommentBodies(asPrNumber(pr)),
-    create: (opts) => {
-      const out = exec(
-        [
-          "pr",
-          "create",
-          ...repo,
-          "--head",
-          opts.branch,
-          "--base",
-          opts.base,
-          "--title",
-          opts.title,
-          "--body-file",
-          "-",
-          ...(opts.draft ? ["--draft"] : []),
-        ],
-        { input: opts.body },
-      );
-      const match = PR_URL_RE.exec(out);
-      if (match === null) throw new Error(`gh pr create printed no PR URL: ${out.trim()}`);
-      return Number(match[1]);
-    },
-    edit: (pr, opts) => {
-      exec(["pr", "edit", String(pr), ...repo, "--title", opts.title, "--body-file", "-"], {
-        input: opts.body,
-      });
+    create: ({ branch, ...opts }) => ctx.github.createPullRequest({ head: branch, ...opts }),
+    edit: (pr, { title, body }) => {
+      ctx.github.retitlePr(asPrNumber(pr), title);
+      ctx.github.updatePrBody(asPrNumber(pr), body);
     },
     markDraft: (pr) => {
       exec(["pr", "ready", String(pr), ...repo, "--undo"]);

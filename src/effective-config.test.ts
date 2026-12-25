@@ -322,6 +322,28 @@ describe("the bootstrapper's fields", () => {
   });
 });
 
+describe("risk rules (#1184)", () => {
+  test("the lists come from the file, and env wins for lowMaxLines", () => {
+    const fields = compute({
+      user: { risk: { high: ["src/**"], lowMaxLines: 50 } },
+      env: { process: { PHOEBE_RISK_LOW_MAX_LINES: "80" } },
+    }).fields;
+    expect(leafAt(fields, "risk.high")).toMatchObject({ value: ["src/**"], source: "file" });
+    expect(leafAt(fields, "risk.low").value).toBeNull();
+    expect(leafAt(fields, "risk.lowMaxLines")).toMatchObject({ value: 80, source: "overlay" });
+  });
+
+  test("a lowMaxLines the grader ignores is not reported as the one that applies", () => {
+    for (const bad of ["0", "1.5", "many"]) {
+      const { fields } = compute({
+        user: { risk: { lowMaxLines: 50 } },
+        env: { process: { PHOEBE_RISK_LOW_MAX_LINES: bad } },
+      });
+      expect(leafAt(fields, "risk.lowMaxLines")).toMatchObject({ value: 50, source: "file" });
+    }
+  });
+});
+
 describe("spend limits (#990)", () => {
   test("a tenant limit is a catalogued leaf the env beats, read by the bootstrapper", () => {
     const fields = compute({

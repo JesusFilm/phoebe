@@ -369,7 +369,10 @@ export type AgentHelpers = {
    * When `featureIssueNumber` is set the PR targets the feature branch instead
    * of the default branch. `prBodyTrailer` ends the body of a PR the engine
    * opens, after everything else it writes. A kind with `preReview` set has the
-   * new commits read, and the objections answered, before the push.
+   * new commits read, and the objections answered, before the push. `issueBody`
+   * is the issue's body as the kind picked it: the risk grade of a dependency
+   * pull request reads its moves there rather than from an issue the agent has
+   * since had the chance to change.
    */
   issueWorkflow(opts: {
     issueNumber: number;
@@ -378,6 +381,7 @@ export type AgentHelpers = {
     stacked: boolean;
     promptFile?: string;
     prBodyTrailer?: string;
+    issueBody?: string;
     blockerIssueNumber?: number;
     blockerPrNumber?: PrNumber;
     featureIssueNumber?: number;
@@ -399,6 +403,13 @@ export type AgentHelpers = {
     blockerPrNumbers?: readonly PrNumber[],
     baseBranch?: string,
   ): "pushed" | "conflicted" | "failed";
+  /**
+   * Put a pull request's risk grade to its new diff, for a kind that pushed to
+   * it without one of the helpers here (#1184). The helpers do this
+   * themselves, and `ctx.github` grades every pull request it opens. Does
+   * nothing when the tenant has no `risk` block.
+   */
+  regradePr(prNumber: PrNumber): void;
 };
 
 /** {@link WorkKindCtx} widened for `run`, once the workspace exists. */

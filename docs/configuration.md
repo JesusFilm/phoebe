@@ -569,6 +569,49 @@ ones. Set `kinds.<name>.disabled: true` instead. A config whose `workOrder`
 already listed every kind, which covers the shipped default and every config
 `phoebe init` writes, behaves exactly as before.
 
+## Risk rules (`risk`)
+
+A `risk` block has the engine grade every pull request Phoebe opens as low, medium or
+high risk:
+
+```ts
+risk: {
+  high: ["src/scheduler/**", ".github/workflows/**"],
+  low: ["docs/**", "**/*.md"],
+  lowMaxLines: 200,
+},
+```
+
+The grade is a label, `phoebe:risk-low`, `phoebe:risk-medium` or `phoebe:risk-high`, and
+one line at the end of the pull request body. With no block the engine grades nothing.
+There are no built-in patterns.
+
+| Field         | Default | Meaning                                                                                    |
+| ------------- | ------- | ------------------------------------------------------------------------------------------ |
+| `high`        | `[]`    | Glob patterns. A pull request that touches one matching path is high.                      |
+| `low`         | `[]`    | Glob patterns. A pull request is low only when every path it touches matches one of these. |
+| `lowMaxLines` | `200`   | The most added plus deleted lines, over the whole diff, that a low pull request may have.  |
+
+Every other pull request is medium. A path that matches both lists counts as high. A
+renamed file counts under its old path and its new one. A binary file counts no lines.
+
+A pattern has to match the whole path from the repository root, so `package.json` names
+the root one only and `**/package.json` names all of them. `*` and `?` stop at a `/`, and
+`**` as a whole path segment crosses them. A wildcard also matches a name that starts with
+a dot. `{a,b}` matches either word and `[abc]` matches one of those characters. A bracket
+group matches its own text too, so `app/[id]/**` covers a route folder named `[id]`. A
+backslash makes the next character literal. Other forms, such as `!(a)` and `@(a|b)`, are
+read as plain text.
+
+The block belongs to the tenant. No work kind can set its own, and a `risk` block on a
+workspace root is a config error. An unknown field, an empty pattern, or a `lowMaxLines`
+that is not a positive whole number is a config error that names the field.
+`PHOEBE_RISK_LOW_MAX_LINES` sets `lowMaxLines` from the environment. It does nothing on a
+tenant with no `risk` block. The lists are file-only.
+
+[Risk grades](work-kinds.md#risk-grades) says when a pull request is graded and how a
+dependency pull request and a pre-review count.
+
 ## Spend limits (`spend`)
 
 A `spend` block puts limits on what a tenant, or one of its pipelines, spends.
@@ -1679,6 +1722,7 @@ bootstrapper-only setting never reaches an engine child.
 | `PHOEBE_EFFORT`                           | `effort`                         | engine       | For the active provider; only `claude` honours it. Per kind: `PHOEBE_<KIND>_EFFORT`.                                                                         |
 | `PHOEBE_RUN_TIMEOUT_MS`                   | `runTimeoutMs`                   | engine       | Default 2700000 (45 min). Per kind: `PHOEBE_<KIND>_RUN_TIMEOUT_MS`.                                                                                          |
 | `PHOEBE_MAX_UNPRODUCTIVE_RUNS`            | `maxUnproductiveRuns`            | engine       | Default 3. Consecutive unproductive, failed or timed-out runs before a unit is quarantined.                                                                  |
+| `PHOEBE_RISK_LOW_MAX_LINES`               | `risk.lowMaxLines`               | engine       | Default 200. Read only when the tenant has a [`risk`](#risk-rules-risk) block.                                                                               |
 | `PHOEBE_POLL_INTERVAL_MS`                 | `pollIntervalMs`                 | engine       | Default 300000. Env-only: a pipeline's own `pollIntervalMs` is the file channel.                                                                             |
 | `PHOEBE_BASE`                             | `kinds.issues.base`              | engine       | Env-only. Forces the worktree base ref for issues, bypassing blocker resolution.                                                                             |
 | `PHOEBE_BENCH_SUITE`                      | `kinds.bench.suite`              | engine       | The [`bench`](work-kinds.md#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in) kind's suite file, relative to the deployment directory. |

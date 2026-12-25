@@ -279,6 +279,7 @@ function harness(opts: {
       },
       recordRun: () => {},
       cleanMerge: () => "failed",
+      regradePr: () => {},
     },
   };
   const kind = createObserverKind(

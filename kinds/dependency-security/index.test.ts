@@ -79,6 +79,7 @@ function ctxFor(github: GitHubStubOverrides, clock: Clock, logged: string[] = []
       issueWorkflow: async () => {},
       recordRun: () => {},
       cleanMerge: () => "pushed",
+      regradePr: () => {},
     },
   };
 }

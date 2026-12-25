@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { asPrNumber } from "../../src/branded.ts";
 import type { PhoebeConfig } from "../../src/config-schema.ts";
 import { parseSkillLock } from "../../src/skill-lock.ts";
 import {
@@ -339,6 +340,7 @@ export function createSkillUpdatesKind(
       ctx.log(`opened PR #${number}${flags !== null ? " as a draft, with flagged lines" : ""}.`);
     } else {
       prs.edit(open.number, { title, body });
+      ctx.agent.regradePr(asPrNumber(open.number));
       if (flags !== null && !open.isDraft) prs.markDraft(open.number);
       ctx.log(`refreshed PR #${open.number} to ${shortRef(unit.to)}.`);
     }

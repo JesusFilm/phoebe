@@ -141,6 +141,38 @@ export function preReviewSectionOf(body: string): string | null {
   return span === null ? null : body.slice(span.start, span.end);
 }
 
+const NO_COUNTS = {
+  fixed: 0,
+  fixedAnotherWay: 0,
+  rejected: 0,
+  unanswered: 0,
+} as const;
+
+const COUNTS_RE =
+  /^The pre-review by .+ raised \d+ objections?: (\d+) fixed, (\d+) fixed another way, (\d+) rejected, (\d+) unanswered\.$/m;
+const CLEAN_RE = /^The pre-review by .+ was clean and raised no objections\.$/m;
+
+/**
+ * The result `body`'s `Pre-review` section shows, or `null` when it holds no
+ * section. One that no longer reads as the engine wrote it counts as unfinished.
+ */
+export function preReviewResultOf(body: string): PreReviewResult | null {
+  const section = preReviewSectionOf(body);
+  if (section === null) return null;
+  const summary = section.replaceAll("\r\n", "\n").split("\n- ", 1)[0]!;
+  if (CLEAN_RE.test(summary)) return { state: "clean", ...NO_COUNTS };
+  const counts = COUNTS_RE.exec(summary);
+  if (counts === null) return { state: "unfinished", ...NO_COUNTS };
+  const [fixed, fixedAnotherWay, rejected, unanswered] = counts.slice(1).map(Number);
+  return {
+    state: "objected",
+    fixed: fixed!,
+    fixedAnotherWay: fixedAnotherWay!,
+    rejected: rejected!,
+    unanswered: unanswered!,
+  };
+}
+
 function fitted(section: string, room: number): string {
   if (section.length <= room) return section;
   const tail = `\n\n${CUT_NOTE}\n\n${SECTION_END}`;
