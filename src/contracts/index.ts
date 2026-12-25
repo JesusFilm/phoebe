@@ -146,6 +146,8 @@ export type {
   AgentRunUsage,
   CostBasis,
   PreReviewResult,
+  RiskGrade,
+  RiskGradeResult,
   UnitRecord,
   UnitRecordOutcome,
 } from "./unit-record.ts";

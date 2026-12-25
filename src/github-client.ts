@@ -146,6 +146,14 @@ export type PrMergeInfo = {
   mergeStateStatus: string;
 };
 
+/** One PR as risk grading reads it (#1184). */
+export type PrGradeFacts = {
+  headRefName: BranchRef;
+  baseRefName: BranchRef;
+  body: string;
+  labels: string[];
+};
+
 /**
  * One comment on an issue or PR. A deleted account has no login, which reads
  * here as `null`: nobody's login, so it can never compare equal to Phoebe's own
@@ -398,7 +406,13 @@ export type GitHubClient = {
    * `gh pr create` prints. Never retried, like `createIssue`: a create that
    * succeeded and then failed to answer would be retried into a second PR.
    */
-  createPullRequest(opts: { head: string; base: string; title: string; body: string }): PrNumber;
+  createPullRequest(opts: {
+    head: string;
+    base: string;
+    title: string;
+    body: string;
+    draft?: boolean;
+  }): PrNumber;
   /**
    * Put a PR into its blocker PR's native stack — joining the blocker's
    * existing stack, or founding one (blocker at the bottom) when it has none.
@@ -430,6 +444,8 @@ export type GitHubClient = {
   updatePrBody(prNumber: PrNumber, body: string): void;
   /** A PR's body, read fresh. */
   prBody(prNumber: PrNumber): string;
+  /** What a risk grade reads and rewrites on an open PR, in one fresh read. */
+  prGradeFacts(prNumber: PrNumber): PrGradeFacts;
   /** A PR's title, read fresh. */
   prTitle(prNumber: PrNumber): string;
   /** Replace a PR's title (`gh pr edit --title`), leaving everything else alone. */
@@ -1461,6 +1477,7 @@ export function createGitHubClient({
           opts.title,
           "--body-file",
           "-",
+          ...(opts.draft === true ? ["--draft"] : []),
           "-R",
           config.repoSlug,
         ],
@@ -1648,6 +1665,21 @@ export function createGitHubClient({
     prBody: (prNumber) =>
       ghJson<{ body: string | null }>(["pr", "view", String(prNumber), "--json", "body"]).body ??
       "",
+
+    prGradeFacts: (prNumber) => {
+      const pr = ghJson<{
+        headRefName: string;
+        baseRefName: string;
+        body: string | null;
+        labels: Array<{ name: string }>;
+      }>(["pr", "view", String(prNumber), "--json", "headRefName,baseRefName,body,labels"]);
+      return {
+        headRefName: asBranchRef(pr.headRefName),
+        baseRefName: asBranchRef(pr.baseRefName),
+        body: pr.body ?? "",
+        labels: pr.labels.map((label) => label.name),
+      };
+    },
 
     prTitle: (prNumber) =>
       ghJson<{ title: string }>(["pr", "view", String(prNumber), "--json", "title"]).title,

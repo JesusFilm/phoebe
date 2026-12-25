@@ -1758,6 +1758,21 @@ describe("issue filing surface (sentry kind)", () => {
     ).toThrow("did not print a PR URL");
   });
 
+  test("createPullRequest opens a draft when asked", () => {
+    const { github, calls } = clientWith(["https://github.com/acme/widget/pull/57\n"]);
+    github.createPullRequest({ head: "h", base: "main", title: "t", body: "b", draft: true });
+    expect(calls[0]?.args).toContain("--draft");
+  });
+
+  test("prGradeFacts reads the branches, the body and the label names in one call", () => {
+    const refs = { headRefName: "phoebe/issue-7", baseRefName: "main" };
+    const { github, calls } = clientWith([
+      JSON.stringify({ ...refs, body: null, labels: [{ name: "a" }] }),
+    ]);
+    expect(github.prGradeFacts(asPrNumber(57))).toEqual({ ...refs, body: "", labels: ["a"] });
+    expect(calls).toHaveLength(1);
+  });
+
   test("issueState reads the REST close reason", () => {
     const { github, calls } = clientWith([
       JSON.stringify({

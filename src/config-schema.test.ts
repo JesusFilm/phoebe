@@ -1197,6 +1197,40 @@ describe("the `remote` block (map #690)", () => {
   });
 });
 
+describe("the risk block (#1184)", () => {
+  const risk = (block: unknown) => ({ ...minimalUserConfig(), risk: block }) as PhoebeUserConfig;
+
+  test("is absent when undeclared, and fills what a declared one leaves out", () => {
+    expect(resolveConfig(minimalUserConfig())).not.toHaveProperty("risk");
+    expect(resolveConfig(risk({})).risk).toEqual({ high: [], low: [], lowMaxLines: 200 });
+    const full = { high: ["src/**"], low: ["docs/**"], lowMaxLines: 50 };
+    expect(resolveConfig(risk(full)).risk).toEqual(full);
+  });
+
+  test.each([
+    [["src/**"], /`risk` must be an object/],
+    [{ hihg: [] }, /`risk` names unknown field "hihg"/],
+    [{ high: "src/**" }, /`risk\.high` must be a list/],
+    [{ high: ["src/**", ""] }, /`risk\.high\[1\]` must be a non-empty glob pattern/],
+    [{ low: [7] }, /`risk\.low\[0\]` must be a non-empty glob pattern/],
+    [{ lowMaxLines: 0 }, /`risk\.lowMaxLines` must be a positive whole number/],
+    [{ lowMaxLines: -5 }, /`risk\.lowMaxLines` must be a positive whole number/],
+    [{ lowMaxLines: 1.5 }, /`risk\.lowMaxLines` must be a positive whole number/],
+    [{ lowMaxLines: "200" }, /`risk\.lowMaxLines` must be a positive whole number/],
+  ])("refuses %j", (block, message) => {
+    expect(() => validateUserConfig(risk(block))).toThrow(message);
+  });
+
+  test("is refused on a workspace root", () => {
+    expect(() =>
+      validateUserConfig({
+        workspace: { tenants: ["a"] },
+        risk: {},
+      } as unknown as PhoebeUserConfig),
+    ).toThrow(/`risk` on a workspace root/);
+  });
+});
+
 describe("the wake block (#1133)", () => {
   test("holds two optional whole-millisecond fields and nothing else", () => {
     expect(() =>

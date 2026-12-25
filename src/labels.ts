@@ -1,5 +1,6 @@
 import { isLabelAlreadyExistsError, isLabelNotFoundError } from "./gh-error.ts";
 import type { UnitTarget } from "./github-client.ts";
+import type { RiskGrade } from "./contracts/unit-record.ts";
 import { PHOEBE_QUARANTINE_LABEL } from "./quarantine.ts";
 
 /** A label Phoebe applies itself: the tenant's name for it, and what it means. */
@@ -48,6 +49,19 @@ export function quarantineLabelOf(): PhoebeLabel {
     description: "Phoebe stopped retrying this unit; a human takes over",
   };
 }
+
+/**
+ * The label a graded pull request wears (#1184), one per grade. The names are
+ * fixed, and only the engine writes them: it puts back one changed by hand.
+ */
+export const RISK_LABELS: Readonly<Record<RiskGrade, PhoebeLabel>> = {
+  low: { name: "phoebe:risk-low", description: "The repository's risk rules grade this PR low" },
+  medium: {
+    name: "phoebe:risk-medium",
+    description: "The repository's risk rules grade this PR medium",
+  },
+  high: { name: "phoebe:risk-high", description: "The repository's risk rules grade this PR high" },
+};
 
 /**
  * Add `label` to `issueNumber`, creating the label in the repository when it is

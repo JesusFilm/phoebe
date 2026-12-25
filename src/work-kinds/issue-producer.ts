@@ -172,6 +172,7 @@ export function issueProducerKind(opts: {
         issueTitle: issue.title,
         worktreeBase: resolution.worktreeBase,
         stacked: resolution.stacked,
+        issueBody: issue.body,
         ...(trailer !== null ? { prBodyTrailer: trailer } : {}),
         ...(resolution.blockerIssueNumber !== undefined
           ? { blockerIssueNumber: resolution.blockerIssueNumber }

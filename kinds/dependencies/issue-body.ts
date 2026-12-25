@@ -1,7 +1,17 @@
-import { byText, compareCandidates, repositoryWebUrl, type Candidate } from "./candidate.ts";
+import {
+  byText,
+  compareCandidates,
+  DEP_TYPES,
+  repositoryWebUrl,
+  UPDATE_TYPES,
+  type Candidate,
+  type DepType,
+  type UpdateType,
+} from "./candidate.ts";
 import { bundleKey, fingerprint, renderMarker } from "./fingerprint.ts";
 import type { Bundle } from "./grouping.ts";
 import { MATURITY_DEFAULTS, selectionReason, type MaturityPolicy } from "./policy.ts";
+import { moveOf } from "./sources/native.ts";
 
 /** One line of source-supplied text: no line break, and no `<`, `>` or `&` left to start markup. */
 export function plain(text: string): string {
@@ -237,6 +247,59 @@ function advisoriesByPackage(lines: readonly string[]): Map<string, Set<string>>
   return byPackage;
 }
 
+function issueTable(lines: readonly string[]): { header: string[]; rows: string[][] } | null {
+  const start = lines.findIndex((l) => l.startsWith("|") && cellsOf(l)[0] === "Package");
+  if (start < 0) return null;
+  const rows: string[][] = [];
+  for (const line of lines.slice(start + 2)) {
+    if (!line.startsWith("|")) break;
+    rows.push(cellsOf(line));
+  }
+  return { header: cellsOf(lines[start]!), rows };
+}
+
+/** One move a filed issue asks for, read back from its table. */
+export type FiledMove = Pick<Candidate, "package" | "workspace" | "updateType" | "depType">;
+
+/**
+ * The moves an issue body's table asks for: one per workspace and dependency
+ * type a row names. A body with no Update column gets the size of each move
+ * from its versions, as the security detector sizes it. A row that stays where
+ * it is has no move. Empty when there is no such table or a row cannot be
+ * read, since a list with a move missing would read as a smaller change.
+ */
+export function readIssueMoves(body: string): FiledMove[] {
+  const table = issueTable(body.split("\n"));
+  if (table === null) return [];
+  const moves: FiledMove[] = [];
+  for (const cells of table.rows) {
+    const at = (column: string): string => cells[table.header.indexOf(column)] ?? "";
+    if (at("To") === STAYS_CELL) continue;
+    const pkg = uncode(at("Package"));
+    const workspaces = codeList(at("Workspace"));
+    const depTypes = at("Type").split(", ");
+    const updateType = table.header.includes("Update")
+      ? at("Update")
+      : moveOf(unplain(at("From")), unplain(at("To")));
+    if (
+      pkg === null ||
+      workspaces === null ||
+      !depTypes.every((type): type is DepType => (DEP_TYPES as readonly string[]).includes(type)) ||
+      !isUpdateType(updateType)
+    ) {
+      return [];
+    }
+    for (const workspace of workspaces) {
+      for (const depType of depTypes) moves.push({ package: pkg, workspace, updateType, depType });
+    }
+  }
+  return moves;
+}
+
+function isUpdateType(text: string): text is UpdateType {
+  return (UPDATE_TYPES as readonly string[]).includes(text);
+}
+
 /**
  * The rows an issue body lists, as the person who read it saw them: the first
  * table with a Package, a Workspace and a To or Version column, each row with
@@ -248,9 +311,9 @@ function advisoriesByPackage(lines: readonly string[]): Map<string, Set<string>>
  */
 export function readIssueRows(body: string): FiledRow[] {
   const lines = body.split("\n");
-  const start = lines.findIndex((l) => l.startsWith("|") && cellsOf(l)[0] === "Package");
-  if (start < 0) return [];
-  const header = cellsOf(lines[start]!);
+  const table = issueTable(lines);
+  if (table === null) return [];
+  const { header } = table;
   const workspaceAt = header.indexOf("Workspace");
   const fromAt = header.indexOf("From");
   const targetAt = header.includes("To") ? header.indexOf("To") : header.indexOf("Version");
@@ -258,9 +321,7 @@ export function readIssueRows(body: string): FiledRow[] {
 
   const advisories = advisoriesByPackage(lines);
   const rows: FiledRow[] = [];
-  for (const line of lines.slice(start + 2)) {
-    if (!line.startsWith("|")) break;
-    const cells = cellsOf(line);
+  for (const cells of table.rows) {
     const pkg = uncode(cells[0] ?? "");
     const workspaces = codeList(cells[workspaceAt] ?? "");
     const to = cells[targetAt];

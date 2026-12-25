@@ -293,6 +293,12 @@ A unit a person now owns, recorded by its kind in the external system so selecti
 it. The engine stores none of them; a handover reaches it as a skip reason from `select`.
 _Avoid_: escalation (that is the quarantine comment), parked
 
+**Risk grade**:
+How much review attention a tenant's rules say a pull request needs: low, medium or high.
+The engine computes it from what the pull request touches, and the agent that wrote the
+change has no say.
+_Avoid_: risk score, tier, severity (that is an advisory's), priority (that is an issue's)
+
 **Review tour**:
 The ordered list of places in a pull request that its author says to read first, each with
 a note on what was decided there.

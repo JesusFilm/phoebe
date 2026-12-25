@@ -237,6 +237,8 @@ import {
 } from "./orchestrator.ts";
 import { featureBranch, resolveFeature, type Feature } from "./feature-branch.ts";
 import { checkTourStops, type ReviewTour, type TourStop } from "./review-tour.ts";
+import { riskLineOf } from "./risk-grade.ts";
+import { createRiskGrader, type KnownInputs, type UnitRisk } from "./risk-grader.ts";
 import {
   cachedTitleConvention,
   commitlintTitle,
@@ -627,6 +629,8 @@ export function createEngine(options: EngineOptions): Engine {
     opts?: { stdio?: "inherit" | "ignore" | "pipe"; echo?: (line: string) => void },
   ): string => runGitInWorktree(worktreeGit, worktreeDir, args, opts);
 
+  const riskGrader = createRiskGrader({ config, env, github });
+
   const titleConvention: () => TitleConvention = cachedTitleConvention({
     head: () => hub.branchHead(asBranchRef(config.defaultBranch)),
     files: () => hub.filesAt(`origin/${config.defaultBranch}`),
@@ -652,6 +656,7 @@ export function createEngine(options: EngineOptions): Engine {
     pause: PendingPause | null;
     preReview: PreReviewReport | null;
     preReviewBudget: AbortController | null;
+    risk: UnitRisk | null;
   };
 
   function unitScope(
@@ -664,12 +669,13 @@ export function createEngine(options: EngineOptions): Engine {
   ): UnitScope {
     const owner = unitOwner(pipeline, ref);
     const echo = prefixedWriter(`${log.tag}[${ref.kind} ${ref.id}]`, (line) => console.log(line));
+    const unitHub = hub.withOutput(echo);
     return {
       ref,
       owner,
       leaseReason: formatLeaseReason({ owner, pid: process.pid }),
       echo,
-      hub: hub.withOutput(echo),
+      hub: unitHub,
       agentRuns: [],
       head: null,
       toolOutcome: emptyUnitToolOutcome(),
@@ -683,6 +689,7 @@ export function createEngine(options: EngineOptions): Engine {
       pause: null,
       preReview: null,
       preReviewBudget: null,
+      risk: riskGrader?.forUnit({ hub: unitHub, log: echo }) ?? null,
     };
   }
 
@@ -1669,7 +1676,7 @@ export function createEngine(options: EngineOptions): Engine {
         ref: picked.unit.ref,
         target,
         env,
-        github: withFreshMergeInfo(github.forCycle(), github),
+        github: unitGitHub(scope, withFreshMergeInfo(github.forCycle(), github)),
       },
       log: scope.echo,
       pause: kindPauseRecorder({
@@ -1839,8 +1846,7 @@ export function createEngine(options: EngineOptions): Engine {
       parentEnv: env,
       provider: provider.name,
       providerEnv: config.providerEnv,
-      gitHubToken:
-        config.legacyAgentGitHubToken || opts.picked.definition.legacyAgentGitHubToken === true,
+      gitHubToken: agentHoldsToken(opts.picked),
       ...(opts.picked.definition.agentEnv !== undefined
         ? { agentEnv: opts.picked.definition.agentEnv }
         : {}),
@@ -2179,6 +2185,14 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
+  function unitGitHub(scope: UnitScope, client: WorkKindCtx["github"]): WorkKindCtx["github"] {
+    return scope.risk?.gradingClient(client) ?? client;
+  }
+
+  function agentHoldsToken(picked: PickedWorkUnit): boolean {
+    return config.legacyAgentGitHubToken || picked.definition.legacyAgentGitHubToken === true;
+  }
+
   function readTreeHead(dir: string): { branch: string | null; sha: string | null } {
     const read = (args: string[]): string | null => {
       try {
@@ -2209,6 +2223,7 @@ export function createEngine(options: EngineOptions): Engine {
     try {
       runMergeOrder(scope, worktreeDir, mergedBlockerPrNumbers, baseBranch);
       scope.hub.pushBranch(worktreeDir, branch);
+      scope.risk?.regrade({ branch });
       releaseWorktree(worktreeDir, scope);
       return "pushed";
     } catch {
@@ -2310,6 +2325,13 @@ export function createEngine(options: EngineOptions): Engine {
         return;
       }
       const localCommitCount = scope.hub.commitCount(worktreeDir, `origin/${branch}..HEAD`);
+      if (
+        localCommitCount === 0 &&
+        originShaAfter !== originShaBefore &&
+        agentHoldsToken(opts.picked)
+      ) {
+        scope.risk?.regrade(opts.pr.prNumber);
+      }
 
       await opts.onResult({
         worktreeDir,
@@ -2317,7 +2339,10 @@ export function createEngine(options: EngineOptions): Engine {
         originShaBefore,
         originShaAfter,
         localCommitCount,
-        push: () => scope.hub.pushBranch(worktreeDir, branch),
+        push: () => {
+          scope.hub.pushBranch(worktreeDir, branch);
+          scope.risk?.regrade(opts.pr.prNumber);
+        },
         unitTools: scope.toolOutcome,
       });
     } finally {
@@ -2410,6 +2435,7 @@ export function createEngine(options: EngineOptions): Engine {
     stacked: boolean;
     promptFile: string;
     prBodyTrailer?: string;
+    issueBody?: string;
     blockerIssueNumber?: number;
     blockerPrNumber?: PrNumber;
     featureIssueNumber?: number;
@@ -2484,6 +2510,7 @@ export function createEngine(options: EngineOptions): Engine {
         description: PrDescription,
         existingPr: PrNumber | null,
         section: PreReviewReport | string | null,
+        risk: string | null,
       ): string => {
         const tour =
           description.tour === undefined
@@ -2502,6 +2529,7 @@ export function createEngine(options: EngineOptions): Engine {
           ...(tour !== null ? { tour } : {}),
           ...(opts.prBodyTrailer !== undefined ? { trailer: opts.prBodyTrailer } : {}),
           ...(section !== null ? { preReview: section } : {}),
+          ...(risk !== null ? { risk } : {}),
         });
       };
       const describedTitle =
@@ -2512,17 +2540,28 @@ export function createEngine(options: EngineOptions): Engine {
         if (preReview === null) return;
         try {
           const body = github.prBody(prNumber);
-          github.updatePrBody(prNumber, withPreReviewSection(body, preReview, opts.prBodyTrailer));
+          const before = riskLineOf(body) ?? opts.prBodyTrailer;
+          github.updatePrBody(prNumber, withPreReviewSection(body, preReview, before));
         } catch (error) {
           log.warn(`Could not write the pre-review on PR #${prNumber} — ${errorText(error)}`);
         }
       };
       const describeOpenPr = (prNumber: PrNumber): void => {
         if (described === null) return showPreReview(prNumber);
-        const section = preReview ?? preReviewSectionOf(github.prBody(prNumber));
-        github.updatePrBody(prNumber, describedBodyAtHead(described, prNumber, section));
+        const body = github.prBody(prNumber);
+        const section = preReview ?? preReviewSectionOf(body);
+        github.updatePrBody(
+          prNumber,
+          describedBodyAtHead(described, prNumber, section, riskLineOf(body)),
+        );
         if (describedTitle !== null) github.retitlePr(prNumber, describedTitle);
         log.say(`Updated PR #${prNumber} with the agent's description.`);
+      };
+
+      const riskInputs: KnownInputs = {
+        ...(opts.issueBody !== undefined ? { issueBody: opts.issueBody } : {}),
+        ...(opts.prBodyTrailer !== undefined ? { trailer: opts.prBodyTrailer } : {}),
+        ...(preReview !== null ? { preReview: preReviewResult(preReview) } : {}),
       };
 
       if (newCommitCount > 0) {
@@ -2542,37 +2581,49 @@ export function createEngine(options: EngineOptions): Engine {
               dependencyGroup,
               echo: scope.echo,
             });
-          if (described === null) {
-            const prBody = buildInitialPrBody({
-              issueNumber,
-              commitCount: newCommitCount,
-              ...(stackedOn ? { stacked: stackedOn } : {}),
-              ...(opts.prBodyTrailer !== undefined ? { trailer: opts.prBodyTrailer } : {}),
-              ...(preReview !== null ? { preReview } : {}),
-            });
-            github.createPr({
-              head: agentBranch,
-              base: intendedPrBase,
-              title,
-              body: prBody,
-            });
-          } else {
+          const openIssuePr = (risk?: string): PrNumber | null => {
+            if (described === null) {
+              const prBody = buildInitialPrBody({
+                issueNumber,
+                commitCount: newCommitCount,
+                ...(stackedOn ? { stacked: stackedOn } : {}),
+                ...(opts.prBodyTrailer !== undefined ? { trailer: opts.prBodyTrailer } : {}),
+                ...(preReview !== null ? { preReview } : {}),
+                ...(risk !== undefined ? { risk } : {}),
+              });
+              github.createPr({
+                head: agentBranch,
+                base: intendedPrBase,
+                title,
+                body: prBody,
+              });
+              return null;
+            }
             const prNumber = github.createPullRequest({
               head: agentBranch,
               base: intendedPrBase,
               title,
-              body: describedBodyAtHead(described, null, preReview),
+              body: describedBodyAtHead(described, null, preReview, risk ?? null),
             });
             log.say(`Opened PR #${prNumber} for #${issueNumber} with the agent's description.`);
             github.postUnitComment(
               { objectType: "issue", id: issueNumber },
               addressedByPhoebeComment(prNumber),
             );
+            return prNumber;
+          };
+          if (scope.risk === null) openIssuePr();
+          else {
+            scope.risk.openPr(
+              { branch: agentBranch, base: intendedPrBase, ...riskInputs },
+              openIssuePr,
+            );
           }
         } else {
           log.say(`PR #${existingPr} already exists for ${agentBranch} — posting follow-up note.`);
           github.postPrComment(existingPr, followUpPrComment(issueNumber, newCommitCount));
           describeOpenPr(existingPr);
+          scope.risk?.regrade(existingPr, riskInputs);
           conformPrTitle({
             convention,
             prNumber: existingPr,
@@ -2588,12 +2639,21 @@ export function createEngine(options: EngineOptions): Engine {
             stackedOn,
             ...(featureIssueNumber !== undefined ? { featureIssueNumber } : {}),
           });
-          if (retargeted !== null && described?.tour !== undefined) describeOpenPr(retargeted);
+          if (retargeted !== null) {
+            if (described?.tour !== undefined) describeOpenPr(retargeted);
+            scope.risk?.regrade(retargeted, riskInputs);
+          }
         }
       } else {
         log.say("No commits — skipping PR creation.");
         if (openPr !== null) {
           describeOpenPr(openPr);
+          if (
+            agentHoldsToken(opts.picked) &&
+            branchHeadOnOrigin(scope.hub, agentBranch) !== prHead
+          ) {
+            scope.risk?.regrade(openPr, riskInputs);
+          }
           conformPrTitle({
             convention,
             prNumber: openPr,
@@ -2655,6 +2715,7 @@ export function createEngine(options: EngineOptions): Engine {
           stacked: opts.stacked,
           promptFile: opts.promptFile ?? defaultPromptFile,
           ...(opts.prBodyTrailer !== undefined ? { prBodyTrailer: opts.prBodyTrailer } : {}),
+          ...(opts.issueBody !== undefined ? { issueBody: opts.issueBody } : {}),
           ...(opts.blockerIssueNumber !== undefined
             ? { blockerIssueNumber: opts.blockerIssueNumber }
             : {}),
@@ -2666,6 +2727,7 @@ export function createEngine(options: EngineOptions): Engine {
         }),
       cleanMerge: (branch, blockerPrNumbers = [], baseBranch) =>
         tryCleanMerge(scope, branch, blockerPrNumbers, baseBranch),
+      regradePr: (prNumber) => scope.risk?.regrade(prNumber),
     };
   }
 
@@ -2783,6 +2845,7 @@ export function createEngine(options: EngineOptions): Engine {
         work: (signal) => {
           const runCtx: WorkKindRunCtx = {
             ...ctx,
+            github: unitGitHub(scope, ctx.github),
             log: unitLog(picked),
             workspace: workspace.handle,
             signal,
@@ -2880,6 +2943,7 @@ export function createEngine(options: EngineOptions): Engine {
     const { recordUnit } = options;
     if (recordUnit === undefined) return;
     const { picked, scope } = opts;
+    const risk = scope.risk?.result() ?? null;
     try {
       const settledAt = clock.now();
       const { provider, model, effort, stepUp } = scope.settings();
@@ -2904,6 +2968,7 @@ export function createEngine(options: EngineOptions): Engine {
           "meter" in run ? agentRunRecord(run, settledAt) : run,
         ),
         ...(scope.preReview !== null ? { preReview: preReviewResult(scope.preReview) } : {}),
+        ...(risk !== null ? { risk } : {}),
       });
     } catch (error) {
       log.warn(

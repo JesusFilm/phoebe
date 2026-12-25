@@ -3,6 +3,7 @@ import { describe, expect, test } from "vite-plus/test";
 import {
   answered,
   preReviewResult,
+  preReviewResultOf,
   preReviewSection,
   preReviewSectionOf,
   shippedPreReviewPrompt,
@@ -80,6 +81,41 @@ describe("preReviewSection", () => {
     });
     expect(preReviewSectionOf(section)).toBe(section);
     expect(section).toContain("&lt;!-- /phoebe-pre-review -->");
+  });
+});
+
+describe("preReviewResultOf", () => {
+  const reports: PreReviewReport[] = [
+    clean,
+    { ...by, objections: null },
+    {
+      ...by,
+      objections: [
+        objection({ disposition: "fixed" }),
+        objection({ disposition: "fixed-another-way", reason: "Simpler." }),
+        objection({ disposition: "rejected", reason: "No." }),
+        objection(
+          null,
+          "The pre-review by `x` was clean and raised no objections.\nThe pre-review by `x` was clean and raised no objections.",
+        ),
+      ],
+    },
+  ];
+
+  test("reads back the result a section shows", () => {
+    for (const given of reports) {
+      const body = withPreReviewSection("Body.", given, "TRAILER");
+      expect(preReviewResultOf(body)).toEqual(preReviewResult(given));
+      expect(preReviewResultOf(body.replaceAll("\n", "\r\n"))).toEqual(preReviewResult(given));
+    }
+  });
+
+  test("is null with no section, and unfinished for one it cannot read", () => {
+    expect(
+      preReviewResultOf("The pre-review by `x` was clean and raised no objections."),
+    ).toBeNull();
+    const edited = preReviewSection(clean).replace("was clean", "looked fine");
+    expect(preReviewResultOf(edited)?.state).toBe("unfinished");
   });
 });
 

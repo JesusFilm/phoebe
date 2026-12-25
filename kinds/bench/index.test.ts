@@ -397,6 +397,7 @@ const NO_AGENT = {
     throw new Error("unused");
   },
   cleanMerge: () => "failed" as const,
+  regradePr: () => {},
 };
 
 function harness(opts: {

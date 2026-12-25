@@ -7,6 +7,7 @@ import { derivePaths } from "./paths.ts";
 import { parseDurationMs } from "./duration.ts";
 import { normalizeSpendField, validateSpendField } from "./spend.ts";
 import type { SpendField } from "./contracts/spend.ts";
+import type { RiskRules } from "./risk-grade.ts";
 import type { AnyWorkKindDefinition } from "./work-kinds/definition.ts";
 
 export const PROVIDER_NAMES = ["claude", "cursor", "codex"] as const;
@@ -1079,10 +1080,29 @@ export type PhoebeConfig = {
    */
   spend?: SpendField;
   /**
+   * The rules a pull request's risk grade comes from (#1184). Absent when the
+   * tenant declares no `risk` block, which means nothing is graded.
+   */
+  risk?: RiskRules;
+  /**
    * Per-tenant filesystem layout. Not user-supplied: derived from `repoSlug`
    * and the deployment data base by `resolveConfig` (see src/paths.ts, #58/#62).
    */
   paths: PathsConfig;
+};
+
+/** The most changed lines a low-risk pull request may have, when `risk.lowMaxLines` is absent. */
+export const DEFAULT_LOW_MAX_LINES = 200;
+
+/**
+ * The `risk` block. `high` and `low` are glob patterns over repo-relative
+ * paths. `lowMaxLines` counts added plus deleted lines over the whole diff.
+ */
+export type RiskField = {
+  high?: readonly string[];
+  low?: readonly string[];
+  /** Default {@link DEFAULT_LOW_MAX_LINES}. */
+  lowMaxLines?: number;
 };
 
 /**
@@ -1268,6 +1288,12 @@ export type PhoebeUserConfig = {
    * Tenant-only, like `pipelines`. Hot. No block means no limits.
    */
   spend?: SpendField;
+  /**
+   * Rules that grade every pull request Phoebe opens as low, medium or high
+   * risk (#1184), shown as a label and a line in its body. Tenant-only, like
+   * `pipelines`. No block means nothing is graded.
+   */
+  risk?: RiskField;
 };
 
 /**
@@ -1462,6 +1488,15 @@ export function validateUserConfig(user: PhoebeUserConfig): void {
     }
     validateSpendField(user.spend, "spend");
   }
+  if (user.risk !== undefined) {
+    if (user.workspace !== undefined) {
+      throw new Error(
+        `phoebe.config.ts declares \`risk\` on a workspace root. Risk rules are about one ` +
+          `repository's paths, so the block goes on a tenant config.`,
+      );
+    }
+    validateRiskField(user.risk);
+  }
   if (user.workspace !== undefined) {
     validateWorkspaceField(user.workspace);
   }
@@ -1482,6 +1517,50 @@ export function validateUserConfig(user: PhoebeUserConfig): void {
   }
   if (user.wake !== undefined) {
     validateWakeField(user.wake);
+  }
+}
+
+const RISK_FIELDS: readonly string[] = ["high", "low", "lowMaxLines"] satisfies (keyof RiskField)[];
+
+/** Reject a malformed `risk` block: two lists of glob patterns and a line count, and nothing else. */
+export function validateRiskField(risk: unknown): void {
+  if (typeof risk !== "object" || risk === null || Array.isArray(risk)) {
+    throw new Error(
+      `phoebe.config.ts \`risk\` must be an object with optional \`high\`, \`low\` and ` +
+        `\`lowMaxLines\` (got ${JSON.stringify(risk)}).`,
+    );
+  }
+  for (const key of Object.keys(risk)) {
+    if (RISK_FIELDS.includes(key)) continue;
+    throw new Error(
+      `phoebe.config.ts \`risk\` names unknown field "${key}". The block holds only \`high\`, ` +
+        `\`low\` and \`lowMaxLines\`.`,
+    );
+  }
+  const block = risk as Record<string, unknown>;
+  for (const key of ["high", "low"]) {
+    const patterns = block[key];
+    if (patterns === undefined) continue;
+    if (!Array.isArray(patterns)) {
+      throw new Error(
+        `phoebe.config.ts \`risk.${key}\` must be a list of glob patterns ` +
+          `(got ${JSON.stringify(patterns)}).`,
+      );
+    }
+    for (const [i, pattern] of patterns.entries()) {
+      if (typeof pattern === "string" && pattern.trim() !== "") continue;
+      throw new Error(
+        `phoebe.config.ts \`risk.${key}[${i}]\` must be a non-empty glob pattern ` +
+          `(got ${JSON.stringify(pattern)}).`,
+      );
+    }
+  }
+  const lines = block["lowMaxLines"];
+  if (lines !== undefined && (!Number.isInteger(lines) || (lines as number) < 1)) {
+    throw new Error(
+      `phoebe.config.ts \`risk.lowMaxLines\` must be a positive whole number ` +
+        `(got ${JSON.stringify(lines)}).`,
+    );
   }
 }
 
@@ -2183,8 +2262,15 @@ export function resolveConfig(
     legacyAgentGitHubToken: user.legacyAgentGitHubToken === true,
     disabled: user.disabled ?? CONFIG_DEFAULTS.disabled,
     ...spendOf(user),
+    ...riskOf(user),
     paths: derivePaths(user.repoSlug, opts.dataBase),
   };
+}
+
+function riskOf({ risk }: PhoebeUserConfig): { risk?: RiskRules } {
+  if (risk === undefined) return {};
+  const { high = [], low = [], lowMaxLines = DEFAULT_LOW_MAX_LINES } = risk;
+  return { risk: { high, low, lowMaxLines } };
 }
 
 function spendOf(user: PhoebeUserConfig): { spend?: SpendField } {

@@ -89,6 +89,12 @@ export type PreReviewResult = {
   unanswered: number;
 };
 
+/** How much review attention a tenant's `risk` rules say a pull request needs (#1184). */
+export type RiskGrade = "low" | "medium" | "high";
+
+/** A risk grade and the rule that decided it, as the pull request body words it. */
+export type RiskGradeResult = { grade: RiskGrade; rule: string };
+
 /** One spawn of a provider CLI inside a unit. */
 export type AgentRunRecord = AgentRunUsage & {
   /** Absent on an implementer's run. */
@@ -138,6 +144,11 @@ export type UnitRecord = {
   agentRuns: AgentRunRecord[];
   /** Absent when the unit had no pre-review. */
   preReview?: PreReviewResult;
+  /**
+   * The grade of the pull request the unit opened or pushed to, the highest one
+   * when it graded several. Absent when it graded none.
+   */
+  risk?: RiskGradeResult;
 };
 
 /** Token sums over a window. A `null` the provider left is counted as nothing. */

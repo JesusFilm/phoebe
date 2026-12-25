@@ -22,7 +22,8 @@
     "templates",
     "!**/*.test.ts",
     "!src/test-setup.ts",
-    "!src/github-stub.ts"
+    "!src/github-stub.ts",
+    "!src/issue-run-harness.ts"
   ],
   "type": "module",
   "main": "./bootstrap/index.mjs",

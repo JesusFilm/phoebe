@@ -338,6 +338,7 @@ describe("run", () => {
         },
         recordRun: () => {},
         cleanMerge: () => "failed",
+        regradePr: () => {},
       },
     };
     return {

@@ -232,6 +232,12 @@ export const SETTINGS: readonly Setting[] = [
     overlay: "none",
   }),
   setting({
+    path: "risk.lowMaxLines",
+    reader: "engine",
+    type: "integer",
+    overlay: "none",
+  }),
+  setting({
     path: "pollIntervalMs",
     reader: "engine",
     type: "number",

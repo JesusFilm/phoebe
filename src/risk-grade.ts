@@ -1,0 +1,263 @@
+import type { Candidate } from "../kinds/dependencies/candidate.ts";
+import type { PreReviewResult, RiskGradeResult } from "./contracts/unit-record.ts";
+import { codeSpan } from "./review-tour.ts";
+
+/** A tenant's `risk` block with its defaults filled. */
+export type RiskRules = {
+  high: readonly string[];
+  low: readonly string[];
+  lowMaxLines: number;
+};
+
+/** One file a pull request changes. `lines` is added plus deleted, 0 for a binary file. */
+export type TouchedFile = {
+  path: string;
+  /** The path a rename moved the file from. */
+  previousPath?: string;
+  lines: number;
+};
+
+/** What a grade reads of one dependency move. */
+export type GradedCandidate = Pick<Candidate, "package" | "workspace" | "updateType" | "depType">;
+
+const SECTION_START = "<!-- phoebe-risk -->";
+const SECTION_END = "<!-- /phoebe-risk -->";
+const SECTION_RE = /<!-- phoebe-risk -->[\s\S]*?<!-- \/phoebe-risk -->/g;
+const DEPENDENCY_MARKER_AT_END_RE = /<!--\s*phoebe-dependencies\s[^>]*-->\s*$/;
+const SHOWN_MAX = 120;
+
+const MANIFEST_NAMES: ReadonlySet<string> = new Set([
+  "package.json",
+  "pnpm-workspace.yaml",
+  "Cargo.toml",
+  "pyproject.toml",
+]);
+const REQUIREMENTS_RE = /^requirements[\w.-]*\.txt$/;
+const LOCKFILE_NAMES: ReadonlySet<string> = new Set([
+  "Cargo.lock",
+  "Gemfile.lock",
+  "Pipfile.lock",
+  "bun.lock",
+  "bun.lockb",
+  "composer.lock",
+  "deno.lock",
+  "go.sum",
+  "npm-shrinkwrap.json",
+  "package-lock.json",
+  "pdm.lock",
+  "pnpm-lock.yaml",
+  "poetry.lock",
+  "uv.lock",
+  "yarn.lock",
+]);
+
+function closingBracket(pattern: string, open: number): number {
+  const first = pattern[open + 1] === "!" || pattern[open + 1] === "^" ? open + 2 : open + 1;
+  return pattern.indexOf("]", first + 1);
+}
+
+function literal(char: string): string {
+  return char.replace(/[\\^$.*+?()[\]{}|/]/, "\\$&");
+}
+
+function globRegExp(pattern: string): RegExp {
+  let source = "";
+  let braces = 0;
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i]!;
+    const atSegmentStart = i === 0 || "/{,".includes(pattern[i - 1]!);
+    if (char === "\\" && i + 1 < pattern.length) {
+      source += literal(pattern[++i]!);
+    } else if (atSegmentStart && pattern.startsWith("**/", i)) {
+      source += "(?:.*/)?";
+      i += 2;
+    } else if (char === "*") {
+      let end = i;
+      while (pattern[end + 1] === "*") end++;
+      const wholeSegment = atSegmentStart && end > i && /^(?:$|[,}])/.test(pattern.slice(end + 1));
+      source += wholeSegment ? ".*" : "[^/]*";
+      i = end;
+    } else if (char === "?") {
+      source += "[^/]";
+    } else if (char === "[" && closingBracket(pattern, i) !== -1) {
+      const close = closingBracket(pattern, i);
+      const body = pattern
+        .slice(i + 1, close)
+        .replaceAll("\\", "\\\\")
+        .replaceAll("[", "\\[");
+      source += `(?!/)[${body.replace(/^!/, "^")}]`;
+      i = close;
+    } else if (char === "{" && pattern.includes("}", i)) {
+      source += "(?:";
+      braces++;
+    } else if (char === "," && braces > 0) {
+      source += "|";
+    } else if (char === "}" && braces > 0) {
+      source += ")";
+      braces--;
+    } else {
+      source += literal(char);
+    }
+  }
+  return new RegExp(`^${source}${")".repeat(braces)}$`, "s");
+}
+
+function firstMatch(path: string, patterns: readonly string[]): string | null {
+  return patterns.find((pattern) => globRegExp(pattern).test(path)) ?? null;
+}
+
+function shown(text: string): string {
+  const line = text
+    .replace(/\p{Cc}+/gu, " ")
+    .replaceAll("<!--", "<!-")
+    .replaceAll("-->", "->");
+  const cut =
+    line.length <= SHOWN_MAX
+      ? line
+      : `${line.slice(0, SHOWN_MAX / 2)}…${line.slice(1 - SHOWN_MAX / 2)}`;
+  return codeSpan(cut);
+}
+
+function counted(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function pathsOf({ path, previousPath }: TouchedFile): string[] {
+  return previousPath === undefined ? [path] : [previousPath, path];
+}
+
+function gradePaths(files: readonly TouchedFile[], rules: RiskRules): RiskGradeResult {
+  const paths = files.flatMap(pathsOf);
+  for (const path of paths) {
+    const pattern = firstMatch(path, rules.high);
+    if (pattern !== null)
+      return { grade: "high", rule: `${shown(path)} matches ${shown(pattern)}` };
+  }
+  const outside = paths.filter((path) => firstMatch(path, rules.low) === null);
+  if (outside.length === paths.length) {
+    return { grade: "medium", rule: "No rule placed this pull request" };
+  }
+  if (outside.length > 0) {
+    return { grade: "medium", rule: `${shown(outside[0]!)} matches no \`low\` pattern` };
+  }
+  const lines = files.reduce((sum, file) => sum + file.lines, 0);
+  if (lines > rules.lowMaxLines) {
+    return {
+      grade: "medium",
+      rule: `${counted(lines, "changed line")} is over the \`lowMaxLines\` of ${rules.lowMaxLines}`,
+    };
+  }
+  return {
+    grade: "low",
+    rule: `Every path matches a \`low\` pattern, in ${counted(lines, "changed line")}`,
+  };
+}
+
+function isSmallMove({ updateType, depType }: GradedCandidate): boolean {
+  return updateType === "minor" ? depType === "dev" : updateType !== "major";
+}
+
+function gradeCandidates(candidates: readonly GradedCandidate[]): RiskGradeResult {
+  if (candidates.length === 0) {
+    return { grade: "medium", rule: "The dependency moves could not be read from the issue" };
+  }
+  const big = candidates.find((candidate) => !isSmallMove(candidate));
+  if (big !== undefined) {
+    return {
+      grade: "medium",
+      rule: `${shown(big.package)} is a \`${big.updateType}\` move on a \`${big.depType}\` dependency`,
+    };
+  }
+  return {
+    grade: "low",
+    rule:
+      "Every dependency move is a `lockfile`, `pin`, `digest` or `patch` one, or a `minor` one " +
+      "on a `dev` dependency",
+  };
+}
+
+function isManifestOrLockfile(path: string, candidates: readonly GradedCandidate[]): boolean {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return (
+    MANIFEST_NAMES.has(name) ||
+    LOCKFILE_NAMES.has(name) ||
+    REQUIREMENTS_RE.test(name) ||
+    candidates.some(({ workspace }) => workspace === path)
+  );
+}
+
+function gradeDependencies(
+  files: readonly TouchedFile[],
+  rules: RiskRules,
+  candidates: readonly GradedCandidate[],
+): RiskGradeResult {
+  const moves = gradeCandidates(candidates);
+  const others = files.filter(
+    (file) => !pathsOf(file).every((path) => isManifestOrLockfile(path, candidates)),
+  );
+  if (others.length === 0) return moves;
+  const rest = gradePaths(others, rules);
+  if (rest.grade === "high" || moves.grade === "low") {
+    return rest.grade === "low" ? { grade: "low", rule: `${moves.rule}. ${rest.rule}` } : rest;
+  }
+  return moves;
+}
+
+function openObjections({ state, rejected, unanswered }: PreReviewResult): string | null {
+  if (state === "unfinished") return "Its pre-review did not finish";
+  const left = [
+    ...(rejected > 0 ? [`${rejected} rejected`] : []),
+    ...(unanswered > 0 ? [`${unanswered} unanswered`] : []),
+  ];
+  if (left.length === 0) return null;
+  return `Its pre-review left ${left.join(" and ")} objection${rejected + unanswered === 1 ? "" : "s"}`;
+}
+
+/**
+ * Grade a pull request from its whole diff. `candidates` is given only for a
+ * pull request of the `dependencies` kind, and is empty when its moves could
+ * not be read. `preReview` can turn a low into a medium and nothing else.
+ */
+export function gradeRisk(opts: {
+  files: readonly TouchedFile[];
+  rules: RiskRules;
+  candidates?: readonly GradedCandidate[];
+  preReview?: PreReviewResult;
+}): RiskGradeResult {
+  const { files, rules, candidates, preReview } = opts;
+  const result =
+    candidates === undefined
+      ? gradePaths(files, rules)
+      : gradeDependencies(files, rules, candidates);
+  const objections = preReview === undefined ? null : openObjections(preReview);
+  return result.grade === "low" && objections !== null
+    ? { grade: "medium", rule: objections }
+    : result;
+}
+
+/** The pull request body's risk line, between the markers the engine finds it by. */
+export function riskLine({ grade, rule }: RiskGradeResult, commit: string): string {
+  const text = `Risk: ${grade}. ${rule}. Graded at \`${commit.slice(0, 7)}\`.`;
+  return `${SECTION_START}\n\n${text}\n\n${SECTION_END}`;
+}
+
+/** The risk line `body` holds, markers included, or `null` when it holds none. */
+export function riskLineOf(body: string): string | null {
+  return body.match(SECTION_RE)?.[0] ?? null;
+}
+
+/**
+ * `body` with `line` as its one risk line. A line already there is replaced
+ * where it stands. A new one goes before `trailer`, or before a dependency
+ * marker that ends the body, or last.
+ */
+export function withRiskLine(body: string, line: string, trailer?: string): string {
+  const standing = body.search(SECTION_RE);
+  const trailing =
+    trailer === undefined ? body.search(DEPENDENCY_MARKER_AT_END_RE) : body.lastIndexOf(trailer);
+  const at = standing !== -1 ? standing : trailing !== -1 ? trailing : body.length;
+  const without = (part: string): string => part.replaceAll(SECTION_RE, "").trim();
+  return [without(body.slice(0, at)), line, without(body.slice(at))]
+    .filter((part) => part !== "")
+    .join("\n\n");
+}

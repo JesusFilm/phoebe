@@ -14,6 +14,7 @@ import type {
 import {
   PR_SCOPED_KINDS,
   CONFIG_DEFAULTS,
+  DEFAULT_LOW_MAX_LINES,
   DEFAULT_PIPELINE_NAME,
   DEFAULT_PROMPT_FILE_BY_KIND,
   DEPRECATED_PIPELINE_ALIASES,
@@ -92,6 +93,7 @@ const EXTRA_DEFAULTS: Readonly<Record<string, unknown>> = {
   pollIntervalMs: PIPELINE_DEFAULTS.pollIntervalMs,
   "deployment.slotFloorBudget": DEFAULT_SLOT_FLOOR_BUDGET,
   "deployment.reconcileIntervalMs": DEFAULT_RECONCILE_INTERVAL_MS,
+  "risk.lowMaxLines": DEFAULT_LOW_MAX_LINES,
 };
 
 const BOOTSTRAPPER_BLOCKS = [
@@ -377,6 +379,18 @@ function globalFields(pass: Pass): EffectiveFields {
     spend[level] = branch;
   }
   fields["spend"] = spend;
+
+  fields["risk"] = {
+    high: leafFrom(fileCandidate(user.risk?.high, configPath), "engine"),
+    low: leafFrom(fileCandidate(user.risk?.low, configPath), "engine"),
+    lowMaxLines: catalogueLeaf({
+      entry: settingAt("risk.lowMaxLines"),
+      user,
+      configPath,
+      env,
+      layers,
+    }),
+  };
 
   const paths: EffectiveFields = {};
   for (const [name, value] of Object.entries(config.paths)) {

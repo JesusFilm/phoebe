@@ -1,0 +1,416 @@
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import { afterAll, beforeAll, onTestFinished } from "vite-plus/test";
+import { createDependenciesKind } from "../kinds/dependencies-work/index.ts";
+import { asBranchRef, asPrNumber } from "./branded.ts";
+import {
+  CONFIG_DEFAULTS,
+  resolveConfig,
+  type PhoebeUserConfig,
+  type WorkKindOverride,
+} from "./config-schema.ts";
+import { stubGitHub, type GitHubStubOverrides } from "./github-stub.ts";
+import { createEngine } from "./main.ts";
+import type { UnitToolGitHub } from "./mcp/unit-github.ts";
+import type { Issue } from "./orchestrator.ts";
+import { derivePaths } from "./paths.ts";
+import type { AgentChild, SpawnAgent } from "./providers/types.ts";
+import { buildUnitTimeoutMarker } from "./quarantine.ts";
+import type { UnitRecordInput } from "./unit-record.ts";
+import type { AnyWorkKindDefinition } from "./work-kinds/definition.ts";
+import { buildRegistry, type LoadedCustomKind } from "./work-kinds/registry.ts";
+
+/** The issue every unit here works, or whose pull request it works. */
+export const ISSUE = 7;
+/** That issue's branch. */
+export const BRANCH = `${CONFIG_DEFAULTS.branchPrefix}issue-${ISSUE}`;
+const LOGIN = "phoebe-bot";
+/** The marker of the dependency bundle the issue names under `dependencies`. */
+export const MARKER = "<!-- phoebe-dependencies bundle=npm%3Aprod fingerprint=0123456789ab -->";
+
+type ToolReply = { isError?: boolean; content: Array<{ text: string }> };
+
+/** One agent spawn, as a scripted {@link Turn} drives it. */
+export type Run = {
+  file: string;
+  args: readonly string[];
+  env: Record<string, string>;
+  cwd: string;
+  prompt: string;
+  tools: string[];
+  call: (name: string, args: Record<string, unknown>) => Promise<ToolReply>;
+  commit: (files: Record<string, string>, message: string) => void;
+  killed: Promise<void>;
+  session: string | null;
+};
+
+/** What one scripted agent does with its run. A number is its exit code. */
+export type Turn = (run: Run) => Promise<number | void> | number | void;
+
+/** Run git in `cwd` under a test identity. */
+export function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@e", ...args], {
+    cwd,
+    encoding: "utf8",
+    stdio: "pipe",
+  }).trim();
+}
+
+function mcpUrl(args: readonly string[], env: Record<string, string>): string {
+  const codex = args.find((arg) => arg.startsWith("mcp_servers.phoebe.url="));
+  if (codex !== undefined) return JSON.parse(codex.slice(codex.indexOf("=") + 1)) as string;
+  const at = args.indexOf("--mcp-config");
+  const file = at === -1 ? join(env["HOME"]!, ".cursor", "mcp.json") : args[at + 1]!;
+  const config = JSON.parse(readFileSync(file, "utf8")) as {
+    mcpServers: { phoebe: { url: string } };
+  };
+  return config.mcpServers.phoebe.url;
+}
+
+function scripted(turns: readonly Turn[], runs: Run[]): SpawnAgent {
+  return (file, args, opts) => {
+    const n = runs.length;
+    const turn = turns[n];
+    if (turn === undefined) throw new Error(`no turn ${n + 1} was scripted`);
+    const events = new EventEmitter();
+    const url = mcpUrl(args, opts.env);
+    let id = 0;
+    const rpc = async (method: string, params?: unknown): Promise<Record<string, unknown>> => {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${opts.env["PHOEBE_MCP_TOKEN"]!}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }),
+      });
+      return ((await response.json()) as { result: Record<string, unknown> }).result;
+    };
+    let kill = (): void => {};
+    const run: Run = {
+      file,
+      args,
+      env: opts.env,
+      cwd: opts.cwd,
+      prompt: file === "agent" ? args.at(-1)! : "",
+      tools: [],
+      call: async (name, input) =>
+        (await rpc("tools/call", { name, arguments: input })) as unknown as ToolReply,
+      commit: (files, message) => {
+        for (const [name, text] of Object.entries(files)) {
+          mkdirSync(dirname(join(opts.cwd, name)), { recursive: true });
+          writeFileSync(join(opts.cwd, name), text);
+        }
+        git(opts.cwd, "add", "-A");
+        git(opts.cwd, "commit", "--quiet", "-m", message);
+      },
+      killed: new Promise((done) => {
+        kill = done;
+      }),
+      session: `sess-${n + 1}`,
+    };
+    runs.push(run);
+    const line = (value: unknown): void => {
+      events.emit("stdout", `${JSON.stringify(value)}\n`);
+    };
+    void (async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      run.tools = ((await rpc("tools/list"))["tools"] as Array<{ name: string }>).map(
+        (t) => t.name,
+      );
+      const code = await turn(run);
+      if (run.session !== null) {
+        line(
+          file === "codex"
+            ? { type: "thread.started", thread_id: run.session }
+            : {
+                type: "system",
+                subtype: "init",
+                session_id: run.session,
+                mcp_servers: [{ name: "phoebe", status: "connected" }],
+              },
+        );
+      }
+      if (file === "claude") {
+        line({
+          type: "result",
+          result: "done",
+          total_cost_usd: 1,
+          modelUsage: { m: { inputTokens: 100, outputTokens: 10 } },
+        });
+      }
+      events.emit("close", code ?? 0);
+    })();
+    return {
+      stdout: { on: (_event, listener) => events.on("stdout", listener) },
+      stderr: { on: () => {} },
+      stdin: {
+        write: (data: string) => {
+          run.prompt += data;
+        },
+        end: () => {},
+      },
+      on: (event: string, listener: (...a: unknown[]) => void) => events.on(event, listener),
+      kill: () => {
+        kill();
+        return true;
+      },
+    } as AgentChild;
+  };
+}
+
+let template = "";
+
+beforeAll(() => {
+  template = mkdtempSync(join(tmpdir(), "phoebe-pre-review-template-"));
+  const origin = join(template, "origin.git");
+  const repo = join(template, "repo");
+  git(template, "init", "--quiet", "--bare", "--initial-branch=main", origin);
+  git(template, "clone", "--quiet", origin, repo);
+  writeFileSync(join(repo, "app.ts"), "export const a = 1;\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "--quiet", "-m", "base");
+  git(repo, "push", "--quiet", "origin", "HEAD:main");
+});
+
+afterAll(() => rmSync(template, { recursive: true, force: true }));
+
+/** One tenant's disk, with its origin and the one pull request GitHub holds for it. */
+export function world() {
+  const root = mkdtempSync(join(tmpdir(), "phoebe-pre-review-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const origin = join(root, "origin.git");
+  const { repoDir } = derivePaths("acme/widget", root);
+  cpSync(join(template, "origin.git"), origin, { recursive: true });
+  cpSync(join(template, "repo"), repoDir, { recursive: true });
+  const gitConfig = join(repoDir, ".git", "config");
+  writeFileSync(gitConfig, readFileSync(gitConfig, "utf8").replaceAll(template, root));
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "gh"), "#!/bin/sh\necho 'ISSUE TEXT: export b as well'\n");
+  chmodSync(join(bin, "gh"), 0o755);
+  writeFileSync(join(root, "issue.md"), "IMPLEMENT #{{ISSUE_NUMBER}}");
+  const pr = { body: null as string | null, base: "main", head: BRANCH, labels: [] as string[] };
+  return { root, origin, bin, pr };
+}
+
+/** What {@link world} makes. */
+export type World = ReturnType<typeof world>;
+
+const unused = (): never => {
+  throw new Error("not in this test");
+};
+
+const unitToolGitHub = new Proxy({} as UnitToolGitHub, { get: () => unused });
+
+/** Run the engine over `w` until one unit settles, with `turns` as its agents, in order. */
+export async function work(
+  w: World,
+  turns: readonly Turn[],
+  opts: {
+    kind?: WorkKindOverride;
+    config?: Partial<PhoebeUserConfig>;
+    dependencies?: boolean;
+    custom?: AnyWorkKindDefinition;
+    builtIn?: "checks";
+    issueBody?: string;
+    github?: GitHubStubOverrides;
+    badRuns?: number;
+    onTimer?: (fire: () => void, ms: number) => void;
+    env?: NodeJS.ProcessEnv;
+  } = {},
+) {
+  if (opts.builtIn !== undefined) writeFileSync(join(w.root, "pr.md"), "FIX PR #{{PR_NUMBER}}");
+  const runs: Run[] = [];
+  const records: UnitRecordInput[] = [];
+  const writes: string[] = [];
+  const lines: string[] = [];
+  const name =
+    opts.custom?.name ?? opts.builtIn ?? (opts.dependencies === true ? "dependencies" : "issues");
+  const config = resolveConfig(
+    {
+      repoSlug: "acme/widget",
+      repoUrl: w.origin,
+      installCommand: "true",
+      checkCommand: "npm run check",
+      testCommand: "npm test",
+      readyCommand: "npm run ready",
+      creditIssueAuthor: false,
+      workOrder: [name],
+      workKinds: {
+        [name]: {
+          promptFile: join(w.root, opts.builtIn === undefined ? "issue.md" : "pr.md"),
+          ...(opts.dependencies === true ? { path: "phoebe-agent/kinds/dependencies-work" } : {}),
+          ...(opts.custom !== undefined ? { path: "./custom.ts" } : {}),
+          ...opts.kind,
+        },
+      },
+      ...opts.config,
+    },
+    { dataBase: w.root },
+  );
+  const customs: LoadedCustomKind[] =
+    opts.dependencies === true
+      ? [
+          {
+            name,
+            options: undefined,
+            definition: createDependenciesKind({ label: "phoebe:dependencies" }),
+          },
+        ]
+      : opts.custom !== undefined
+        ? [{ name, options: undefined, definition: opts.custom }]
+        : [];
+  const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 1));
+  const giveUpAt = Date.now() + 10_000;
+  let offered = true;
+  let claimed = false;
+  const issue: Issue = {
+    number: ISSUE,
+    title: "Export b",
+    body: opts.issueBody ?? (opts.dependencies === true ? `Bumps.\n\n${MARKER}` : ""),
+    labels: [],
+    createdAt: "2026-01-01T00:00:00Z",
+  };
+  const list = (): Issue[] => (offered ? [issue] : []);
+  const open = (pr: { head: string; base: string; body: string }) => {
+    writes.push("open");
+    Object.assign(w.pr, { head: pr.head, base: pr.base, body: pr.body });
+    return asPrNumber(70);
+  };
+  const github: GitHubStubOverrides = {
+    listReadyIssues: list,
+    listLabeledIssues: (label) => (label === "phoebe:dependencies" ? list() : []),
+    listQuarantinedIssues: () => [],
+    listNativelyStackedPrs: () => [],
+    listFeatureIntegrationPrs: () => [],
+    issueLabels: () => (claimed ? ["processing"] : []),
+    issueState: () => ({ state: "open", stateReason: null, closedAt: null }),
+    blockerPrState: () => ({ hasOpenPr: w.pr.body !== null, hasMergedPr: false }),
+    issueTimeoutInputs: () => ({
+      comments:
+        opts.badRuns === undefined
+          ? []
+          : [
+              {
+                body: buildUnitTimeoutMarker(opts.badRuns),
+                createdAt: "2026-01-01T00:00:00Z",
+                authorLogin: LOGIN,
+              },
+            ],
+      extraActivityAt: null,
+      baseline: "b",
+    }),
+    addIssueLabel: () => {
+      claimed = true;
+      offered = false;
+    },
+    removeIssueLabel: () => {},
+    createLabel: () => {},
+    resolveLogin: () => LOGIN,
+    newestUnitMarkerAuthor: () => LOGIN,
+    recentMergedPrTitles: () => [],
+    findIssuePr: () => (w.pr.body === null ? null : asPrNumber(70)),
+    createPr: (pr) => void open(pr),
+    createPullRequest: open,
+    prBody: () => w.pr.body ?? "",
+    updatePrBody: (_pr, body) => {
+      writes.push("edit");
+      w.pr.body = body;
+    },
+    prTitle: () => "Phoebe: Export b",
+    retitlePr: () => {},
+    postPrComment: () => {},
+    postUnitComment: (_target, body) => void writes.push(`comment ${body}`),
+    addUnitLabel: (_target, label) => {
+      writes.push(`label ${label}`);
+      w.pr.labels.push(label);
+    },
+    removeUnitLabel: (_target, label) => {
+      writes.push(`unlabel ${label}`);
+      w.pr.labels = w.pr.labels.filter((name) => name !== label);
+    },
+    issueBody: () => issue.body,
+    prGradeFacts: () => ({
+      headRefName: asBranchRef(w.pr.head),
+      baseRefName: asBranchRef(w.pr.base),
+      body: w.pr.body ?? "",
+      labels: [...w.pr.labels],
+    }),
+    branchPrs: (branches) =>
+      new Map(
+        branches.map((branch) => [
+          branch,
+          branch === w.pr.head && w.pr.body !== null
+            ? [{ number: asPrNumber(70), createdAt: "2026-01-01T00:00:00Z", closedAt: null }]
+            : [],
+        ]),
+      ),
+    ...opts.github,
+  };
+  const engine = createEngine({
+    config,
+    registry: buildRegistry(config, customs),
+    env: { GH_TOKEN: "t", PATH: `${w.bin}${delimiter}${process.env["PATH"]}`, ...opts.env },
+    inContainer: true,
+    github: stubGitHub(github),
+    unitToolGitHub,
+    clock: { sleep: tick, now: () => new Date("2026-08-19T00:00:00Z") },
+    drain: {
+      get requested() {
+        return records.length > 0 || Date.now() > giveUpAt;
+      },
+      wait: tick,
+      dispose: () => {},
+    },
+    slotClient: null,
+    credentialClient: null,
+    ...(opts.onTimer !== undefined
+      ? {
+          deadlineTimers: {
+            setTimer: (fire: () => void, ms: number) => opts.onTimer!(fire, ms),
+            clearTimer: () => {},
+          },
+        }
+      : {}),
+    spawnAgent: scripted(turns, runs),
+    emitUnitEvent: () => {},
+    recordUnit: (record) => void records.push(record),
+    run: { runOnce: false, dryRun: false, pollIntervalMs: 1 },
+  });
+  const original = { log: console.log, warn: console.warn, error: console.error };
+  const say = (...args: unknown[]): void => void lines.push(args.map(String).join(" "));
+  Object.assign(console, { log: say, warn: say, error: say });
+  try {
+    await engine.runLoop();
+  } finally {
+    Object.assign(console, original);
+  }
+  if (records[0] === undefined) throw new Error(`no unit was recorded:\n${lines.join("\n")}`);
+  return { runs, record: records[0], writes, log: lines.join("\n") };
+}
+
+/** `name` as origin's issue branch has it, or `null`. */
+export function pushedFile(w: World, name: string): string | null {
+  try {
+    return git(w.origin, "show", `${BRANCH}:${name}`);
+  } catch {
+    return null;
+  }
+}
+
+/** The subjects origin's issue branch adds to main, newest first. */
+export function pushedLog(w: World): string[] {
+  return git(w.origin, "log", "--format=%s", `main..${BRANCH}`).split("\n");
+}

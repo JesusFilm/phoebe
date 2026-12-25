@@ -84,6 +84,7 @@ function ctxFor(
       },
       recordRun: () => {},
       cleanMerge: () => "pushed",
+      regradePr: () => {},
     },
   };
 }

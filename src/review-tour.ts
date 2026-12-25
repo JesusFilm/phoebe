@@ -57,7 +57,8 @@ function urlPath(path: string): string {
     .join("/");
 }
 
-function codeSpan(text: string): string {
+/** `text` as inline code, in a fence longer than any backtick run inside it. */
+export function codeSpan(text: string): string {
   const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
   const fence = "`".repeat(longestRun + 1);
   const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";

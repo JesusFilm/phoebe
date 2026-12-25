@@ -67,6 +67,7 @@ function harness(opts: { writes?: string; throws?: Error } = {}): Harness {
       },
       recordRun: () => {},
       cleanMerge: () => "failed",
+      regradePr: () => {},
     },
   };
   return {

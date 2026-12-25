@@ -325,6 +325,7 @@ describe("a run in issue mode", () => {
         },
         recordRun: () => {},
         cleanMerge: () => "failed",
+        regradePr: () => {},
       },
     };
     const kind = createObserverKind(

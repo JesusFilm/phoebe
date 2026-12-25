@@ -74,6 +74,7 @@ function makeCtx(cleanMergeOutcome: ReturnType<AgentHelpers["cleanMerge"]>): {
         recorded.cleanMerge.push({ branch, base });
         return cleanMergeOutcome;
       },
+      regradePr: () => {},
     },
   } as unknown as WorkKindRunCtx;
   return { ctx, recorded };
