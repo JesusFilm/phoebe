@@ -271,7 +271,7 @@ it.
 
 An agent run of a pausable kind gets the `ask_human` tool on its MCP server
 when its provider can resume a session (`claude` and `codex`; not `cursor`).
-The `issues`, `research`, `reviews` and `dependencies` kinds are pausable.
+The `issues`, `research`, `reviews`, `dependencies` and `plan` kinds are pausable.
 Any other kind pauses only when its definition or its config block sets
 `pausable: true`, and `pausable: false` in a kind block turns it off.
 `--run-once` never pauses. A custom kind's own tool can pause its unit the
@@ -747,7 +747,7 @@ than the provider one.
 | `promptFile`   | the kind's own        | cold | Where this kind's prompt template lives, relative to the runtime root. Replaces the [`promptFiles`](#prompt-files) block.                                                                                                                                                                                                                                                                                     |
 | `runTimeoutMs` | tenant `runTimeoutMs` | cold | This kind's whole-unit wall-clock budget. Ladder: `PHOEBE_<KIND>_RUN_TIMEOUT_MS`, then this field, then `PHOEBE_RUN_TIMEOUT_MS`, then the tenant field.                                                                                                                                                                                                                                                       |
 | `prScope`      | tenant `prScope`      | cold | Which open PRs _this_ janitor scans ([PR-scan scope](#the-array-form-and-per-kind-scope)). Read only by `conflicts`, `checks` and `reviews`. Ladder: `PHOEBE_<KIND>_PR_SCOPE` (enum only), then this field, then the tenant's.                                                                                                                                                                                |
-| `pausable`     | the kind's own        | cold | Whether this kind's runs may stop to ask a person a question and resume once answered ([paused units](#questions-for-a-person-paused-units)). On for `issues`, `research`, `reviews` and `dependencies`.                                                                                                                                                                                                      |
+| `pausable`     | the kind's own        | cold | Whether this kind's runs may stop to ask a person a question and resume once answered ([paused units](#questions-for-a-person-paused-units)). On for `issues`, `research`, `reviews`, `dependencies` and `plan`.                                                                                                                                                                                              |
 | `stepUps`      | none                  | cold | The settings for the runs that follow a bad run of the same unit. See [Step-ups](#step-ups-stronger-settings-on-a-retry).                                                                                                                                                                                                                                                                                     |
 | `disabled`     | `false`               | hot  | The only off-switch for a kind. Since `order` is priority rather than membership, leaving a kind out of it no longer stops it running.                                                                                                                                                                                                                                                                        |
 | `path`         | the shipped built-in  | cold | **Replace this built-in's definition** with a tenant module (#465), loaded exactly like a [custom kind](#custom-work-kinds)'s. The tuning knobs keep applying to whatever definition lands under the name. `issues: "./kinds/my-issues.ts"` is string sugar for `{ path: … }`. The module's definition must name itself after the key. Same trust posture as any kind module: registering it is executing it. |
@@ -864,7 +864,9 @@ kinds: {
   [`sentry`](work-kinds.md#sentry-triage-production-errors-opt-in) and the
   three [dependency kinds](#the-dependency-kinds),
   [`skill-updates`](work-kinds.md#skill-updates-propose-newer-upstream-skills-opt-in),
-  and [`observer`](work-kinds.md#observer-propose-fixes-for-what-keeps-going-wrong-opt-in).
+  [`observer`](work-kinds.md#observer-propose-fixes-for-what-keeps-going-wrong-opt-in),
+  [`bench`](work-kinds.md#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in),
+  and [`plan`](work-kinds.md#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in).
 - **Options are the block's own root fields.** Everything beside `path` and
   the tuning knobs reaches the kind unvalidated as `ctx.options` (the kind
   validates); `path` and the knob names are reserved words a kind's options

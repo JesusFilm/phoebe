@@ -3583,6 +3583,7 @@ export function createEngine(options: EngineOptions): Engine {
     paused: (kind: string) => new Set(pausedRefsOf(kind)),
     ...(manualRuns !== null ? { takeManualRun: (kind: string) => manualRuns.take(kind) } : {}),
     titleConvention,
+    dryRun,
   });
 
   function kindReported(kind: string, fallback: string, produce: () => string | undefined): string {

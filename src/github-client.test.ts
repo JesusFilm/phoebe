@@ -1083,6 +1083,32 @@ describe("unitTitle", () => {
   });
 });
 
+test("the newest issues come from the issue list, not search, without its pull requests", () => {
+  const { github, calls } = clientWith([
+    JSON.stringify([
+      { number: 9, body: "<!-- marker -->" },
+      { number: 8, body: "a PR", pull_request: {} },
+      { number: 7, body: null },
+    ]),
+  ]);
+  expect(github.listNewestIssues()).toEqual([
+    { number: 9, body: "<!-- marker -->" },
+    { number: 7, body: "" },
+  ]);
+  expect(calls[0]!.args).toEqual([
+    "api",
+    "repos/acme/widget/issues?state=all&sort=created&direction=desc&per_page=100",
+  ]);
+});
+
+test("a unit comment longer than one argument may be goes to gh on stdin", () => {
+  const { github, calls } = clientWith([""]);
+  const body = "計".repeat(60_000);
+  github.postUnitComment({ objectType: "issue", id: 1 }, body);
+  expect(calls[0]!.args.join(" ")).not.toContain("計");
+  expect(calls[0]!.input).toBe(body);
+});
+
 describe("issueGraphNode", () => {
   function restIssue(overrides: Record<string, unknown> = {}): string {
     return JSON.stringify({
@@ -1117,6 +1143,12 @@ describe("issueGraphNode", () => {
   test("a closed issue reads as closed", () => {
     const { github } = clientWith([restIssue({ state: "closed" })]);
     expect(github.issueGraphNode(12).closed).toBe(true);
+  });
+
+  test("a pull request's number is told apart from an issue's", () => {
+    const { github } = clientWith([restIssue({ pull_request: { url: "u" } }), restIssue()]);
+    expect(github.issueGraphNode(12).isPullRequest).toBe(true);
+    expect(github.issueGraphNode(12).isPullRequest).toBeUndefined();
   });
 
   test("an issue with no parent and a null body reads as parentless and empty", () => {

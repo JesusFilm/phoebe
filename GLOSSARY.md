@@ -187,6 +187,11 @@ research issues. The work a person does before Phoebe can start, because a facto
 running unattended has nobody to ask.
 _Avoid_: grooming, refinement, backlog prep
 
+**Plan**:
+The tickets and their blocking order that the `plan` kind proposes for one spec issue, and
+creates once a person approves.
+_Avoid_: DAG, breakdown, roadmap
+
 ### Work
 
 **Work unit**:

@@ -498,6 +498,12 @@ export type GitHubClient = {
    */
   listIssuesMentioning(text: string): MentioningIssue[];
   /**
+   * The issues among the 100 newest issues and PRs, open and closed, with no search behind it: a read
+   * that sees an issue the moment it exists, where `listIssuesMentioning` can
+   * lag it.
+   */
+  listNewestIssues(): Array<{ number: number; body: string }>;
+  /**
    * Every PR of this repository whose body mentions `text`, across all states,
    * newest first: `listIssuesMentioning`'s twin for a marker a PR body carries.
    */
@@ -1103,6 +1109,7 @@ export function createGitHubClient({
         body: string | null;
         labels: Array<{ name: string }>;
         parent_issue_url?: string | null;
+        pull_request?: unknown;
       };
       const raw = ghApiJson<RestIssue>(`repos/${config.repoSlug}/issues/${issueNumber}`);
       return {
@@ -1112,6 +1119,7 @@ export function createGitHubClient({
         body: raw.body ?? "",
         closed: raw.state.toLowerCase() === "closed",
         parentNumber: parseParentIssueUrl(raw.parent_issue_url, config.repoSlug),
+        ...(raw.pull_request !== undefined ? { isPullRequest: true } : {}),
       };
     },
 
@@ -1705,7 +1713,9 @@ export function createGitHubClient({
     },
 
     postUnitComment: (target, body) => {
-      ghWrite([target.objectType, "comment", String(target.id), "--body", body]);
+      ghWrite([target.objectType, "comment", String(target.id), "--body-file", "-"], {
+        input: body,
+      });
     },
 
     addUnitLabel: (target, label) => {
@@ -1862,6 +1872,13 @@ export function createGitHubClient({
         closedAt: hit.closed_at ?? null,
         labels: (hit.labels ?? []).map((label) => label.name),
       })),
+
+    listNewestIssues: () =>
+      ghApiJson<Array<{ number: number; body: string | null; pull_request?: unknown }>>(
+        `repos/${config.repoSlug}/issues?state=all&sort=created&direction=desc&per_page=100`,
+      )
+        .filter((row) => row.pull_request === undefined)
+        .map((row) => ({ number: row.number, body: row.body ?? "" })),
 
     listPrsMentioning: (text) =>
       searchMentioning(text, "pr").map((hit) => ({

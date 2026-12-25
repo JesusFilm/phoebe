@@ -16,7 +16,7 @@ A kind is one registered **definition** — name, prompt, eligibility, reporting
 and a `fetch`/`select`/`run` triple. Five ship built-in: three **janitors** that
 keep open PRs moving (`conflicts`, `checks`, `reviews`) and two **producers**
 that start new work (`issues`, and `research` for wayfinder research tickets).
-Seven more ship as **catalog kinds**, registered only when a tenant declares them:
+Eight more ship as **catalog kinds**, registered only when a tenant declares them:
 [`sentry`](#sentry-triage-production-errors-opt-in), which turns production
 errors into agent-ready issues,
 [`dependency-updates`](#dependency-updates-file-dependency-tickets-opt-in), which
@@ -27,10 +27,12 @@ files the severe advisories among them, and
 them, and [`skill-updates`](#skill-updates-propose-newer-upstream-skills-opt-in),
 which opens PRs for newer upstream skills, and
 [`observer`](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in), which
-reads unit history and files proposals for what keeps going wrong, and
+reads unit history and files proposals for what keeps going wrong,
 [`bench`](#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in),
 which benches a labelled PR's prompt, model, `AGENTS.md` and skills against the default branch's, and the
-engine's new default model when `benchNewDefault` is on. A tenant may
+engine's new default model when `benchNewDefault` is on, and
+[`plan`](#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in), which proposes
+the tickets for a labelled spec issue and creates them after approval. A tenant may
 register more directly under
 [`pipelines.<pipeline>.kinds`](configuration.md#custom-work-kinds)
 (see [Writing your own kind](#writing-your-own-kind)). Field references point at
@@ -1540,6 +1542,106 @@ PR to label, so at the limit the engine stops offering it until the process
 restarts. Its trials count toward unit history and spend limits as a PR
 bench's do.
 
+## `plan`, turn a spec into tickets once a person approves (opt-in)
+
+When a person puts the `phoebe:plan` label on an open issue, the kind reads it as a spec.
+An agent proposes the tickets that build it and the order they depend on each other. A
+person approves the [plan](../GLOSSARY.md) in a comment, and the engine creates the
+tickets:
+
+```ts
+pipelines: {
+  work: {
+    kinds: {
+      plan: {
+        path: "phoebe-agent/kinds/plan",
+        // label: "phoebe:plan", maxTickets: 12, applyReadyLabel: false,
+      },
+    },
+  },
+},
+```
+
+| Option            | Default         | Meaning                                                                                                                      |
+| ----------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `label`           | `"phoebe:plan"` | The label that asks for a plan. The first poll that finds no issue wearing it creates it in the repository if it is missing. |
+| `maxTickets`      | `12`            | The most tickets one plan proposes.                                                                                          |
+| `applyReadyLabel` | `false`         | Whether every ticket the kind creates gets the `readyLabel`. Off, a person adds it.                                          |
+
+The tuning knobs and `PHOEBE_PLAN_*` apply as for any kind. An unknown option fails
+registration. The kind pauses for approval and resumes its session for a revision, so it
+needs a provider that can resume one: `claude` or `codex`. If the kind resolves to `cursor`,
+on its first run or on a step-up, `phoebe pipelines` and the pipeline's boot fail with a
+message that names the provider. `pausable: false` fails them too. The kind never runs under
+`--run-once`, which cannot pause.
+
+Do not leave the `readyLabel` on a spec. The `issues` kind would work the spec itself.
+
+**Fetch and select.** Each poll lists the open issues with the label and takes the oldest. It
+skips one that wears `phoebe:blocked`, `phoebe:quarantined` or the `processingLabel`, and one
+that is paused on a question.
+
+**The run.** The agent works in a read-only checkout of the default branch and commits
+nothing. It reads `AGENTS.md`, the glossary and the ADRs, then the spec, its comments, and the
+spec's sub-issues, open and closed. If the repository has a `to-tickets` skill, the agent
+slices by its rules, and otherwise by the prompt's: each ticket is one pull request, covers
+every layer it needs, and names its blockers. The prompt is
+[`kinds/plan/prompt.md`](../kinds/plan/prompt.md). Copy it and point `promptFile` at the copy
+to change it.
+
+**The plan.** The agent hands every ticket to one unit tool, `propose_plan`. Each ticket
+has a title, what to build, acceptance criteria, what is out of scope, and its blockers. A
+blocker is another ticket of the plan or an issue already in the repository. The tool refuses a
+plan and tells the agent why when it:
+
+- has no tickets, or more than `maxTickets`
+- has a blocker that is no ticket of the plan and no issue in the repository, or is a pull
+  request or the spec itself
+- has blockers that form a cycle
+- carries a `<!-- phoebe… -->` marker
+- does not fit in one GitHub comment, 65,536 characters
+
+**Approval.** An accepted plan pauses the unit like any
+[question for a person](configuration.md#questions-for-a-person-paused-units). The comment
+on the spec lists the tickets in blocking order as `T1`, `T2` and so on, with each ticket's
+full body folded below. It offers `1. Approve` and `2. Revise`.
+
+- A reply of `1` or `Approve` and nothing else approves the plan. The engine creates the
+  tickets it posted. No agent runs.
+- Any other reply asks for a revision, including "approve, but drop the second ticket". The
+  engine creates nothing, resumes the agent's session with the reply, and the agent proposes
+  again.
+
+Plans and `ask_human` questions share `maxQuestionsPerUnit`. When the budget is used up,
+the next plan is posted and the spec is parked as `phoebe:blocked`.
+
+**What approval creates.** The engine creates the tickets in blocking order. For each one it:
+
+1. Creates the issue, with a `Blocked by #N` line in the body for each blocker. A tenant that
+   changed `blockedByPattern` needs one that still reads that line.
+2. Makes it a native sub-issue of the spec.
+3. Records each blocker as a native blocking edge.
+4. Adds the `readyLabel` when `applyReadyLabel` is on. Selection holds a blocked ticket back
+   by its `Blocked by #N` lines, so every ticket gets the label at once.
+
+It then takes the kind's label off the spec and comments with the created tickets in order.
+The spec stays open. The unit's record says `completed` and names the tickets.
+
+**When creation fails**, the next pass tries again and creates only what is missing. The
+engine records each ticket in `state/<pipeline>/plans/<spec>.json` as it creates it, and each
+ticket's body carries a hidden marker that finds one whose creation was never recorded. After
+`maxUnproductiveRuns` failures in a row the engine parks the spec as `phoebe:blocked`, with a
+comment that says which tickets exist, which do not, and what failed. If you then remove
+`phoebe:blocked`, the kind plans the spec again, and tells the agent about the tickets that are
+its sub-issues.
+
+**A spec that is not ready.** The agent asks through `ask_human` for a decision the spec
+leaves open. It parks the spec with `mark_blocked` when a decision is missing that it cannot
+ask for, or when the work needs more than `maxTickets` tickets. The comment says which.
+
+**Planning again.** Put the label back on a spec to plan what its sub-issues do not cover. The
+kind never edits, closes or relinks a ticket that already exists.
+
 ## Watermarks
 
 Janitors record their progress as **hidden HTML-comment markers** on the PR so
@@ -1770,6 +1872,8 @@ resolve. Everything arrives on `ctx` (types via `import type` from
 - `ctx.takeManualRun?.()` returns the manual run the bootstrapper forwarded
   for this kind and removes it, or null. Only the observer is ever asked
   (`phoebe observe`), and the member is absent outside a supervised engine.
+- `ctx.dryRun` is `true` under `--dry-run` and absent otherwise. A `fetch` that would
+  write anything has to check it first.
 - `ctx.log(message)` — logs with the uniform `[phoebe][<kind> <ref>]` prefix.
 
 `run` receives the same surface widened with:
