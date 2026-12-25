@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { providerKeySource } from "./agent-env.ts";
 import type { PhoebeConfig, ProviderName } from "./config-schema.ts";
 import {
+  selectPreReviewer,
   selectProviderForKind,
   stepUpsOf,
   type KindDefinitionDefaults,
@@ -104,8 +105,9 @@ export type ProviderKeyUse = {
  * is resolved the way the engine resolves it for a unit
  * (`selectProviderForKind`), so a kind block's `provider` and a `PHOEBE_AGENT`
  * flip in `env` both count. So does every provider the kind's step-ups name,
- * whether or not `maxUnproductiveRuns` lets a run reach it. Throws what that resolution throws on a provider
- * name outside the closed set.
+ * whether or not `maxUnproductiveRuns` lets a run reach it, and the one its
+ * pre-review runs on. Throws what that resolution throws on a provider name
+ * outside the closed set.
  *
  * Never reads a value further than asking whether it is blank.
  */
@@ -146,6 +148,8 @@ function providersOf(
   for (let badRuns = 0; badRuns <= stepUpsOf(scheduled).length; badRuns++) {
     providers.add(selectProviderForKind({ ...scheduled, env, badRuns }).provider);
   }
+  const reviewer = selectPreReviewer({ ...scheduled, env });
+  if (reviewer !== null) providers.add(reviewer.provider);
   return providers;
 }
 

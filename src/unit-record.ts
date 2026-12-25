@@ -5,6 +5,7 @@ import {
   UNIT_RECORD_DETAIL_MAX,
   UNIT_RECORD_VERSION,
   type AgentRunRecord,
+  type AgentRunRole,
   type AgentRunUsage,
   type CostBasis,
   type UnitRecord,
@@ -95,6 +96,8 @@ export function readEngineCommit(srcDir: string, git: GitRunner = defaultGit): s
  * record written before the child exits — a timeout's — can still read it.
  */
 export type AgentRunTrack = {
+  /** Set on a run of the unit's pre-review. */
+  role?: AgentRunRole;
   startedAt: Date;
   promptSha: string;
   /** What a cost figure from this run would be, from its credential. */
@@ -122,6 +125,7 @@ export function agentRunRecord(track: AgentRunTrack, now: Date): AgentRunRecord 
     track.priorUsage === undefined ? metered : subtractPriorUsage(metered, track.priorUsage);
   const end = track.endedAt ?? now;
   return {
+    ...(track.role !== undefined ? { role: track.role } : {}),
     startedAt: track.startedAt.toISOString(),
     durationMs: Math.max(0, end.getTime() - track.startedAt.getTime()),
     exitCode: track.endedAt === null ? null : track.exitCode,

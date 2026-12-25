@@ -2,6 +2,7 @@ import {
   PROVIDER_NAMES,
   workKindOverride,
   type PhoebeConfig,
+  type PreReviewOptions,
   type ProviderName,
   type StepUp,
 } from "./config-schema.ts";
@@ -26,6 +27,7 @@ export type KindDefinitionDefaults = {
   model?: string;
   effort?: string;
   stepUps?: readonly StepUp[];
+  preReview?: boolean | PreReviewOptions;
 };
 
 /** The per-kind settings: one env name per knob a kind block holds. */
@@ -200,4 +202,57 @@ export function selectProviderForKind(opts: {
           config.defaultEfforts[provider]);
 
   return { provider, model, effort, ...(usedEntry !== undefined ? { stepUp } : {}) };
+}
+
+/** What {@link selectPreReviewer} answers: the reviewer's settings, and its prompt when one is named. */
+export type PreReviewSelection = Omit<ProviderSelection, "stepUp"> & { promptFile?: string };
+
+/** The `preReview` of `kind`: its config block's, else its definition's. `null` when it is off. */
+export function preReviewOf(opts: {
+  kind: string;
+  config: Pick<PhoebeConfig, "workKinds">;
+  definitionDefaults?: KindDefinitionDefaults;
+}): PreReviewOptions | null {
+  const declared =
+    workKindOverride(opts.config.workKinds, opts.kind)?.preReview ??
+    opts.definitionDefaults?.preReview ??
+    false;
+  if (declared === false) return null;
+  return declared === true ? {} : declared;
+}
+
+/**
+ * Resolve what the pre-review of one unit of `kind` runs on, or `null` when the
+ * kind has none. It starts from the kind's first-run settings, whatever step-up
+ * the unit is on. A provider of its own brings that provider's defaults. A
+ * `model` or `effort` set without a provider speaks for the provider the block
+ * does, and stays silent when the env runs the kind on another.
+ */
+export function selectPreReviewer(
+  opts: Omit<Parameters<typeof selectProviderForKind>[0], "badRuns">,
+): PreReviewSelection | null {
+  const options = preReviewOf(opts);
+  if (options === null) return null;
+  const { config } = opts;
+  const { stepUp: _stepUp, ...own } = selectProviderForKind(opts);
+  const provider = options.provider ?? own.provider;
+  const base =
+    provider === own.provider
+      ? own
+      : {
+          provider,
+          model: config.defaultModels[provider],
+          effort: config.defaultEfforts[provider],
+        };
+  const block = workKindOverride(config.workKinds, opts.kind);
+  const speaks =
+    options.provider !== undefined ||
+    providerSpokenFor(undefined, block, config.defaultProvider) === provider;
+  const named = speaks ? options : {};
+  return {
+    provider,
+    model: named.model ?? base.model,
+    effort: named.effort === null ? undefined : (named.effort ?? base.effort),
+    ...(options.promptFile !== undefined ? { promptFile: options.promptFile } : {}),
+  };
 }

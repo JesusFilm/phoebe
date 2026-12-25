@@ -6000,6 +6000,7 @@ describe("PR titles under the repository's title rule", () => {
           postUnitComment: (target, body) => {
             writes.push(`comment ${target.objectType} #${target.id} ${body}`);
           },
+          prBody: () => "Closes #7\n\nFirst pass.",
           updatePrBody: (prNumber, body) => {
             writes.push(`body #${prNumber} ${body}`);
           },
@@ -6248,6 +6249,7 @@ describe("the review tour in an issue run's PR", () => {
         updatePrBody: (_prNumber, body) => {
           bodies.push(body);
         },
+        prBody: () => bodies.at(-1) ?? "",
         prTitle: () => "Fix the widget",
         retitlePr: () => {},
         postPrComment: () => {},

@@ -142,8 +142,10 @@ export type {
 } from "./bench-report.ts";
 export type {
   AgentRunRecord,
+  AgentRunRole,
   AgentRunUsage,
   CostBasis,
+  PreReviewResult,
   UnitRecord,
   UnitRecordOutcome,
 } from "./unit-record.ts";

@@ -8,7 +8,7 @@ import {
 } from "../config-schema.ts";
 import { assertNoEnvNameCollisions } from "../settings-catalogue.ts";
 import type { AnyWorkKindDefinition } from "./definition.ts";
-import { validateWorkKindDefinition } from "./validate.ts";
+import { assertTakesPreReview, validateWorkKindDefinition } from "./validate.ts";
 import { conflictsKind } from "./conflicts.ts";
 import { checksKind } from "./checks.ts";
 import { reviewsKind } from "./reviews.ts";
@@ -99,6 +99,11 @@ export function buildRegistry(
     return { definition: withDeclaredPrompt(custom.name, definition), options: custom.options };
   };
 
+  const assertBlockFits = (name: string, definition: AnyWorkKindDefinition): void => {
+    if (workKindOverride(config.workKinds, name)?.preReview === undefined) return;
+    assertTakesPreReview(definition, `kinds.${name}`);
+  };
+
   const loaded = new Map(customs.map((custom) => [custom.name, custom]));
   for (const name of registeredKindNames([...loaded.keys()])) {
     const custom = loaded.get(name);
@@ -106,6 +111,7 @@ export function buildRegistry(
     else if (custom !== undefined) registry.set(name, registerCustom(custom));
   }
 
+  for (const [name, { definition }] of registry) assertBlockFits(name, definition);
   assertNoEnvNameCollisions([...registry.keys()]);
 
   return registry;

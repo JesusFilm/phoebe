@@ -127,6 +127,12 @@ const BRANCHES: Record<string, Record<string, string>> = {
       '  pipelines: { work: { kinds: { issues: { stepUps: [{ model: "claude-opus-5-6" }] } } } },\n',
     ),
   },
+  "pre-review-only": {
+    "phoebe.config.ts": governingConfig(
+      "claude-sonnet-5-5",
+      "  pipelines: { work: { kinds: { issues: { preReview: true } } } },\n",
+    ),
+  },
   "agents-only": { "AGENTS.md": "# AGENTS.md\n\nRead the tests.\n" },
 };
 
@@ -737,8 +743,11 @@ describe("run", () => {
     expect(result).toEqual({ summary: "PR #42: every fixture's PR changed guidance, nothing ran" });
   });
 
-  test("a PR that changes only a kind's step-ups has nothing to measure (#1170)", async () => {
-    const h = harness({ branch: "step-ups-only" });
+  test.each([
+    ["step-ups", "step-ups-only"],
+    ["pre-review", "pre-review-only"],
+  ])("a PR that changes only a kind's %s has nothing to measure", async (_name, branch) => {
+    const h = harness({ branch });
     const result = await h.run();
 
     expect(h.bench.calls).toEqual([]);

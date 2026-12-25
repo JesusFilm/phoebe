@@ -1,6 +1,7 @@
-import { stepUpsProblem } from "../config-schema.ts";
+import { preReviewProblem, stepUpsProblem } from "../config-schema.ts";
 import { ASK_HUMAN_TOOL_NAME, SHARED_UNIT_TOOL_NAMES } from "../mcp/shared-tools.ts";
 import { kindUnitToolNames } from "../mcp/kind-tools.ts";
+import { PRE_REVIEW_TOOL_NAMES } from "../mcp/pre-review-tools.ts";
 import { validateUnitTools } from "../mcp/unit-tool.ts";
 import { validateDeclaredEnv } from "./declared-env.ts";
 import type { AnyWorkKindDefinition, WorkspaceMode, WorkUnitKey } from "./definition.ts";
@@ -15,6 +16,19 @@ const UNIT_KEY_VALUES = ["issue", "pr", "none"] as const satisfies readonly Work
 
 function fail(at: string, problem: string): never {
   throw new Error(`${at}: ${problem}`);
+}
+
+/** Refuse `preReview` on a kind whose units are not issues, which opens no pull request from one. */
+export function assertTakesPreReview(
+  definition: Pick<AnyWorkKindDefinition, "name" | "unitKey">,
+  at: string,
+): void {
+  if (definition.unitKey === "issue") return;
+  fail(
+    at,
+    `the ${definition.name} kind cannot take \`preReview\`: only a kind that opens a pull request ` +
+      `from an issue does, and says so with \`unitKey: "issue"\`.`,
+  );
 }
 
 export function validateWorkKindDefinition(
@@ -83,6 +97,11 @@ export function validateWorkKindDefinition(
     const problem = stepUpsProblem(def["stepUps"], "stepUps");
     if (problem !== null) fail(at, `the definition's ${problem}`);
   }
+  if (def["preReview"] !== undefined) {
+    const problem = preReviewProblem(def["preReview"], "preReview");
+    if (problem !== null) fail(at, `the definition's ${problem}`);
+    assertTakesPreReview(candidate as AnyWorkKindDefinition, at);
+  }
 
   const report = def["report"];
   if (typeof report !== "object" || report === null) {
@@ -112,6 +131,7 @@ export function validateWorkKindDefinition(
   if (def["mcpTools"] !== undefined) {
     validateUnitTools(def["mcpTools"], at, [
       ...SHARED_UNIT_TOOL_NAMES,
+      ...PRE_REVIEW_TOOL_NAMES,
       ...(def["pausable"] === true ? [ASK_HUMAN_TOOL_NAME] : []),
       ...(typeof def["name"] === "string" ? kindUnitToolNames(def["name"]) : []),
     ]);

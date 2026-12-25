@@ -12,6 +12,7 @@ import type {
   TenantEffectiveConfig,
 } from "./contracts/effective-config.ts";
 import {
+  PR_SCOPED_KINDS,
   CONFIG_DEFAULTS,
   DEFAULT_PIPELINE_NAME,
   DEFAULT_PROMPT_FILE_BY_KIND,
@@ -28,7 +29,6 @@ import {
 } from "./config-schema.ts";
 import { applyEnvOverlay } from "./load-config.ts";
 import { pipelineOwnedKinds } from "./pipeline.ts";
-import { PR_SCOPED_KINDS } from "./pr-scope.ts";
 import { providerKeyNames } from "./agent-env.ts";
 import { ENGINE_CREDENTIAL_KEYS } from "./shell-env.ts";
 import { envNames, kindEnvNames, SETTINGS, settingAt, type Setting } from "./settings-catalogue.ts";

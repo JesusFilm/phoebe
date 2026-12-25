@@ -362,6 +362,23 @@ function askHuman(
 }
 
 /**
+ * The read tools every run gets, chosen by its target: `get_unit` always, the
+ * thread for any issue or PR, and checks and logs for a PR.
+ */
+export function readUnitTools(opts: {
+  github: UnitToolGitHub;
+  target: UnitToolTarget | null;
+}): ServedUnitTool[] {
+  const { github, target } = opts;
+  if (target === null) return [getUnit(github)];
+  return [
+    getUnit(github),
+    getThread(github),
+    ...(target.objectType === "pr" ? [listChecks(github), getCheckLog(github)] : []),
+  ];
+}
+
+/**
  * The tools every run gets, chosen by its target: `get_unit` always, the
  * thread for any issue or PR, checks and logs for a PR, and `mark_blocked`
  * for an issue. A pausable run also gets `ask_human`, whatever its target.
@@ -374,12 +391,8 @@ export function sharedUnitTools(opts: {
   askHuman?: AskHumanAllowance | null;
 }): ServedUnitTool[] {
   const { github, target, outcome } = opts;
-  const tools = [getUnit(github)];
-  if (target !== null) {
-    tools.push(getThread(github));
-    if (target.objectType === "pr") tools.push(listChecks(github), getCheckLog(github));
-    else tools.push(markBlocked(github, outcome));
-  }
+  const tools = readUnitTools({ github, target });
+  if (target?.objectType === "issue") tools.push(markBlocked(github, outcome));
   if (opts.askHuman != null) tools.push(askHuman(github, outcome, opts.askHuman));
   return tools;
 }

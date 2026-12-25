@@ -253,8 +253,65 @@ issue number).
    feature member gets the banner and keeps its base: it waits on its blocker,
    and GitHub carries it onto the feature branch when that blocker merges.
 
+With `preReview` set, a [pre-review](#pre-review-before-the-pull-request) runs
+between steps 3 and 4.
+
 The issue prompt has the agent claim the issue first, swapping `readyLabel` for
 `processingLabel`, so parallel operators and humans see it is in flight.
+
+### Pre-review before the pull request
+
+A kind that opens a pull request from an issue can have a second agent run read
+the unit's commits first, with none of the implementer's context. Turn it on with
+[`preReview`](configuration.md#pre-review-a-second-reader-before-the-pull-request).
+It works the same for `issues`, `research`, `dependencies` and a custom kind that
+calls `ctx.agent.issueWorkflow`.
+
+1. The implementer's run ends. With no new commits there is no pass.
+2. The reviewer runs in the same worktree on a session of its own. Its prompt
+   holds the issue and the diff of the whole branch against the pull request's
+   base. It gets the read tools and `report_objections`, no GitHub token, and no
+   way to ask a person. If it changes a file or moves the branch, the engine puts
+   both back. When a file cannot be put back, there is no fix run.
+3. It reports every objection in one call, each with a file, a line and a
+   description. An objection is a bug, something the issue asks for that the
+   change misses, or a broken rule from `AGENTS.md`.
+4. With at least one objection, the implementer runs once more on the provider,
+   model and effort it already used. The engine resumes its session when the
+   provider can, and otherwise starts the kind's prompt again with the objections
+   attached. The implementer fixes or rejects each one, runs the gate, commits,
+   and reports through `answer_objections`.
+5. The engine pushes and opens the pull request. Nobody reviews the fix, and there
+   is no second round.
+
+The pull request's body ends with a `Pre-review` section. It names the reviewer's
+provider and model and counts the objections. A rejected or unanswered objection
+appears in full, with the implementer's reason when there is one. A fixed one gets
+one line. A later `set_pr_description` keeps the section. A later run that adds
+commits gets a new pass over the whole branch, and its result replaces the
+section.
+
+A pre-review that fails never stops the pull request from opening:
+
+- A reviewer that crashes, cannot start or never reports leaves a section saying
+  the pre-review did not finish.
+- A fix run that ends without its answer keeps its commits, and every objection is
+  listed as unanswered.
+- Both runs share the unit's `runTimeoutMs`. When it runs out during the reviewer's
+  run, the pull request opens from the implementer's commits. When it runs out
+  during the fix run, the engine drops what that run did and lists every objection
+  as unanswered.
+
+None of these changes the unit's outcome or counts toward quarantine.
+
+The unit's record in `units.jsonl` lists both runs in `agentRuns`, with `role` set
+to `pre-review` or `fix`, and their cost counts toward spend limits. Its
+`preReview` field holds the state (`clean`, `objected` or `unfinished`) and the
+number of objections fixed, fixed another way, rejected and unanswered.
+
+A `dependencies` agent opens its own pull request during its run, so there the
+pass runs after the pull request opens. The engine pushes the fix and adds the
+section above the ticket's marker.
 
 ### The review tour
 
@@ -1715,6 +1772,7 @@ export default {
   pausable: true,               // may its units pause on a question for a person?
   model: "…", effort: "…",      // optional agent defaults (see tuning below)
   stepUps: [{ model: "…" }],    // settings for the runs after a bad run (see tuning below)
+  preReview: true,              // with unitKey "issue" only: a second reader before the PR (see tuning below)
   report: {
     noun: "…(s)",               // idle-report noun
     describe: (unit) => "…",    // one line naming a unit in logs
@@ -2047,6 +2105,10 @@ printed.
   ([`configuration.md`](configuration.md#step-ups-stronger-settings-on-a-retry)).
   An inline definition sets it here. A `stepUps` in the kind's config block
   replaces the definition's list.
+- **`preReview`** has a second agent run read the commits before `issueWorkflow`
+  opens the pull request ([Pre-review](#pre-review-before-the-pull-request)). It
+  needs `unitKey: "issue"`. An inline definition sets it here, and a `preReview` in
+  the kind's config block replaces it.
 - **`runTimeoutMs` is per kind.** The whole-unit wall-clock budget is settable
   on the kind's tuning block, not only on the tenant. A ninety-second triage
   pass and a forty-five-minute implementation run share a pipeline without either
@@ -2165,6 +2227,11 @@ and `research` it opens the PR as well.
 | `reviews`   | `list_review_threads`, `reply_to_review_thread`, `resolve_review_thread`, `finish_review`            |
 | `checks`    | `retitle_pr`, `add_pr_label`, `rerun_failed_check`, `file_baseline_failure_issue`, `comment_on_unit` |
 | `conflicts` | `comment_on_unit`, `file_baseline_failure_issue`                                                     |
+
+During a [pre-review](#pre-review-before-the-pull-request) the reviewer gets
+`get_unit`, `get_thread` and `report_objections`, and nothing else. The run that
+answers it gets the kind's tools and `answer_objections`, without `ask_human`,
+`mark_blocked` and `mark_blocked_by`.
 
 What each tool refuses, whatever the agent asks:
 

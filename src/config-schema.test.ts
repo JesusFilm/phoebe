@@ -1025,6 +1025,47 @@ describe("a kind's step-ups (#1170)", () => {
   });
 });
 
+describe("a kind's pre-review (#1182)", () => {
+  const withPreReview = (kind: string, preReview: unknown) =>
+    minimalUserConfig({
+      pipelines: {
+        work: {
+          kinds: {
+            [kind]: kind === "nudge" ? { path: "./kinds/nudge.ts", preReview } : { preReview },
+          },
+        },
+      },
+    } as never);
+
+  test("a boolean, or an object of any of its fields, is accepted", () => {
+    const full = { provider: "codex", model: "m", effort: null, promptFile: "p.md" };
+    for (const preReview of [true, false, {}, full]) {
+      for (const kind of ["issues", "research", "nudge"]) {
+        expect(() => validateUserConfig(withPreReview(kind, preReview))).not.toThrow();
+      }
+    }
+  });
+
+  test("anything else is rejected, naming the kind and the field", () => {
+    const reject = (preReview: unknown, pattern: RegExp) =>
+      expect(() => validateUserConfig(withPreReview("issues", preReview))).toThrow(pattern);
+    reject("codex", /`pipelines\.work\.kinds\.issues\.preReview` must be a boolean or an object/);
+    reject([], /kinds\.issues\.preReview` must be a boolean or an object/);
+    reject(null, /kinds\.issues\.preReview` must be a boolean or an object/);
+    reject({ severity: "high" }, /kinds\.issues\.preReview` names unknown field "severity"/);
+    reject({ provider: "gemini" }, /kinds\.issues\.preReview\.provider` must be one of .*"gemini"/);
+    reject({ model: 4 }, /kinds\.issues\.preReview\.model` must be a string/);
+    reject({ effort: 4 }, /kinds\.issues\.preReview\.effort` must be a string or null/);
+    reject({ promptFile: " " }, /kinds\.issues\.preReview\.promptFile` must be a path string/);
+  });
+
+  test.each(["conflicts", "checks", "reviews"])("%s takes none", (kind) => {
+    expect(() => validateUserConfig(withPreReview(kind, true))).toThrow(
+      new RegExp(`kinds\\.${kind}\\.preReview\` cannot be set: the ${kind} kind`),
+    );
+  });
+});
+
 describe("the built-in kinds' default prompt paths (#419)", () => {
   test("every kind has one, and it is what the deprecated promptFiles block defaults to", () => {
     for (const [kind, key] of Object.entries(PROMPT_FILE_KEY_BY_KIND)) {

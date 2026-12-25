@@ -303,14 +303,16 @@ function runSpan(
   const errorType =
     run.exitCode === null ? "no_exit" : run.exitCode !== 0 ? String(run.exitCode) : null;
   const toolCalls = Object.values(run.toolCalls).reduce((sum, count) => sum + count, 0);
+  const onUnitSettings = run.role !== "pre-review";
   const attributes = new Attributes()
     .string("gen_ai.operation.name", "invoke_agent")
     .string("gen_ai.agent.name", record.unit.kind)
     .string(
       "gen_ai.provider.name",
-      record.provider === null ? null : genAiProvider(record.provider),
+      record.provider === null || !onUnitSettings ? null : genAiProvider(record.provider),
     )
-    .string("gen_ai.request.model", record.model)
+    .string("gen_ai.request.model", onUnitSettings ? record.model : null)
+    .string("phoebe.agent_run.role", run.role ?? null)
     .int("gen_ai.usage.input_tokens", inputTokens(run))
     .int("gen_ai.usage.output_tokens", run.outputTokens)
     .int("gen_ai.usage.cache_read.input_tokens", nonZero(run.cacheReadTokens))

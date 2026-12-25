@@ -1,5 +1,5 @@
 import type { BranchRef, PrNumber, Sha } from "../branded.ts";
-import type { PhoebeConfig, StepUp } from "../config-schema.ts";
+import type { PhoebeConfig, PreReviewOptions, StepUp } from "../config-schema.ts";
 import type { AgentRunRecord } from "../contracts/unit-record.ts";
 import type { Feature } from "../feature-branch.ts";
 import type { CycleGitHubClient, GitHubClient } from "../github-client.ts";
@@ -368,7 +368,8 @@ export type AgentHelpers = {
    * rewritten to them, and a PR the engine opens is linked from the issue.
    * When `featureIssueNumber` is set the PR targets the feature branch instead
    * of the default branch. `prBodyTrailer` ends the body of a PR the engine
-   * opens, after everything else it writes.
+   * opens, after everything else it writes. A kind with `preReview` set has the
+   * new commits read, and the objections answered, before the push.
    */
   issueWorkflow(opts: {
     issueNumber: number;
@@ -511,6 +512,13 @@ export type WorkKindDefinition<G = unknown, U extends WorkUnitShape = WorkUnitSh
    * global env and the repo defaults, as a config block does.
    */
   stepUps?: readonly StepUp[];
+  /**
+   * Have a second agent run read the unit's commits before `issueWorkflow` opens
+   * its pull request, for a kind declared inline, which has no config block to
+   * hold it. Needs `unitKey: "issue"`. A `preReview` in the kind's config block
+   * replaces this one.
+   */
+  preReview?: boolean | PreReviewOptions;
   /**
    * Unit tools every agent run of this kind gets, served by the engine's MCP
    * server beside the shared ones (`get_unit`, `get_thread`, `list_checks`,

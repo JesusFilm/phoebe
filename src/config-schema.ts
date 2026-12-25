@@ -83,6 +83,18 @@ export function assertPrScope(value: unknown, at: string): void {
 export type StepUp = Pick<WorkKindOverride, "provider" | "model" | "effort">;
 
 /**
+ * What a kind's pre-review runs on (#1182). A field left out takes the kind's own
+ * first-run value, except that `model` and `effort` follow `provider` to that
+ * provider's defaults when it is not the kind's. `effort: null` clears the
+ * effort. `promptFile` replaces the shipped pre-review prompt and resolves
+ * against the runtime root.
+ */
+export type PreReviewOptions = Pick<
+  WorkKindOverride,
+  "provider" | "model" | "effort" | "promptFile"
+>;
+
+/**
  * One work kind's tuning block (#300, widened by #415): each knob optional,
  * each falling back to the repo-level defaults when unset. The block
  * speaks for one provider — its own `provider`, else `defaultProvider` — and
@@ -144,6 +156,13 @@ export type WorkKindOverride = {
    * definition's own `stepUps`.
    */
   stepUps?: readonly StepUp[];
+  /**
+   * Have a second agent run read the unit's commits before its pull request
+   * opens (#1182). `true` runs it on the kind's own provider and model. Only for
+   * a kind that opens a pull request from an issue. Replaces a definition's own
+   * `preReview`.
+   */
+  preReview?: boolean | PreReviewOptions;
   /**
    * The sole off-switch for a kind (#415). `order` is priority, not
    * membership — every registered kind a pipeline owns runs, named there or
@@ -236,6 +255,7 @@ const WORK_KIND_KNOBS = [
   "prScope",
   "pausable",
   "stepUps",
+  "preReview",
   "disabled",
 ] as const satisfies readonly (keyof WorkKindOverride)[];
 
@@ -1860,21 +1880,71 @@ export function stepUpsProblem(value: unknown, at: string): string | null {
         `${STEP_UP_FIELDS.map((field) => `\`${field}\``).join(", ")}.`
       );
     }
-    const { provider, model, effort } = entry as Record<string, unknown>;
-    if (provider !== undefined && !(PROVIDER_NAMES as readonly unknown[]).includes(provider)) {
-      return (
-        `\`${entryAt}.provider\` must be one of ${PROVIDER_NAMES.join(", ")} ` +
-        `(got ${JSON.stringify(provider)}).`
-      );
-    }
-    if (!isStringOrAbsent(model)) {
-      return `\`${entryAt}.model\` must be a string — got ${JSON.stringify(model)}.`;
-    }
-    if (effort !== null && !isStringOrAbsent(effort)) {
-      return `\`${entryAt}.effort\` must be a string or null — got ${JSON.stringify(effort)}.`;
-    }
+    const problem = runSettingsProblem(entry as Record<string, unknown>, entryAt);
+    if (problem !== null) return problem;
   }
   return null;
+}
+
+function runSettingsProblem(settings: Record<string, unknown>, at: string): string | null {
+  const { provider, model, effort } = settings;
+  if (provider !== undefined && !(PROVIDER_NAMES as readonly unknown[]).includes(provider)) {
+    return (
+      `\`${at}.provider\` must be one of ${PROVIDER_NAMES.join(", ")} ` +
+      `(got ${JSON.stringify(provider)}).`
+    );
+  }
+  if (!isStringOrAbsent(model)) {
+    return `\`${at}.model\` must be a string — got ${JSON.stringify(model)}.`;
+  }
+  if (effort !== null && !isStringOrAbsent(effort)) {
+    return `\`${at}.effort\` must be a string or null — got ${JSON.stringify(effort)}.`;
+  }
+  return null;
+}
+
+/**
+ * The kinds that read `prScope`: the three janitors, whose shared
+ * scan (src/work-kinds/pr-stack.ts) is where the field is applied. A custom kind
+ * keyed by PRs reads no scope, since it lists its own PRs however it likes.
+ */
+export const PR_SCOPED_KINDS = ["conflicts", "checks", "reviews"] as const;
+
+const PRE_REVIEW_FIELDS = [
+  "provider",
+  "model",
+  "effort",
+  "promptFile",
+] as const satisfies readonly (keyof PreReviewOptions)[];
+
+/**
+ * What is wrong with a `preReview` value, as a sentence that opens with the path
+ * at fault, or `null` when it is well-formed. `at` is the field's own path.
+ */
+export function preReviewProblem(value: unknown, at: string): string | null {
+  if (typeof value === "boolean") return null;
+  const fields = PRE_REVIEW_FIELDS.map((field) => `\`${field}\``).join(", ");
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return (
+      `\`${at}\` must be a boolean or an object with any of ${fields} — ` +
+      `got ${JSON.stringify(value)}.`
+    );
+  }
+  const unknownField = Object.keys(value).find(
+    (field) => !(PRE_REVIEW_FIELDS as readonly string[]).includes(field),
+  );
+  if (unknownField !== undefined) {
+    return `\`${at}\` names unknown field "${unknownField}". It holds only ${fields}.`;
+  }
+  const settings = value as Record<string, unknown>;
+  const { promptFile } = settings;
+  if (
+    promptFile !== undefined &&
+    (typeof promptFile !== "string" || promptFile.trim().length === 0)
+  ) {
+    return `\`${at}.promptFile\` must be a path string — got ${JSON.stringify(promptFile)}.`;
+  }
+  return runSettingsProblem(settings, at);
 }
 
 function validateKnobValues(block: Record<string, unknown>, at: string): void {
@@ -1916,6 +1986,10 @@ function validateKnobValues(block: Record<string, unknown>, at: string): void {
   }
   if (knobs.stepUps !== undefined) {
     const problem = stepUpsProblem(knobs.stepUps, `${at}.stepUps`);
+    if (problem !== null) throw new Error(`phoebe.config.ts ${problem}`);
+  }
+  if (knobs.preReview !== undefined) {
+    const problem = preReviewProblem(knobs.preReview, `${at}.preReview`);
     if (problem !== null) throw new Error(`phoebe.config.ts ${problem}`);
   }
   const provider = knobs.provider;
@@ -1976,6 +2050,16 @@ function validateWorkKindsField(
       }
     }
     validateKnobValues(block as Record<string, unknown>, `${at}.${kind}`);
+    if (
+      (PR_SCOPED_KINDS as readonly string[]).includes(kind) &&
+      (block as WorkKindOverride).preReview !== undefined
+    ) {
+      throw new Error(
+        `phoebe.config.ts \`${at}.${kind}.preReview\` cannot be set: the ${kind} kind works on ` +
+          `pull requests that are already open. Only a kind that opens one from an issue takes ` +
+          `\`preReview\`.`,
+      );
+    }
   }
 }
 

@@ -343,6 +343,15 @@ describe("runBench", () => {
     expect(trials[0]!.wouldHave.map((write) => write.command)).toEqual(["pr create"]);
   });
 
+  test("a trial spawns its implementer alone, whatever preReview says (#1182)", async () => {
+    config = { ...config, workKinds: { issues: { preReview: true } } };
+    const spawned: number[] = [];
+    const { trials } = await run([7], { 7: "commit" }, { onSpawn: (issue) => spawned.push(issue) });
+    expect(spawned).toEqual([7]);
+    expect(trials[0]!.agentRuns).toHaveLength(1);
+    expect(trials[0]!.agentRuns[0]).not.toHaveProperty("role");
+  });
+
   test("records each trial with bench's own gate results, its diff and its patch", async () => {
     const { runDir, trials, report } = await run([7, 8], { 7: "commit", 8: "none" });
 

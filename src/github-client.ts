@@ -9,7 +9,7 @@ import {
   type Sha,
 } from "./branded.ts";
 import type { GitHubUser } from "./co-author.ts";
-import type { PhoebeConfig } from "./config-schema.ts";
+import { PR_SCOPED_KINDS, type PhoebeConfig } from "./config-schema.ts";
 import {
   featureBranch,
   parseFeatureIssueNumber,
@@ -18,7 +18,7 @@ import {
 } from "./feature-branch.ts";
 import type { MergedMemberPr } from "./feature-closes.ts";
 import { classifyGhError, describeGhError, isTransientGhError } from "./gh-error.ts";
-import { PR_SCOPED_KINDS, resolvePrScopeForKind, widestPrScope } from "./pr-scope.ts";
+import { resolvePrScopeForKind, widestPrScope } from "./pr-scope.ts";
 import {
   isCompletedBlockerIssue,
   isPrInScope,
@@ -428,6 +428,8 @@ export type GitHubClient = {
 
   /** Replace a PR's body wholesale (`gh pr edit --body-file -`). */
   updatePrBody(prNumber: PrNumber, body: string): void;
+  /** A PR's body, read fresh. */
+  prBody(prNumber: PrNumber): string;
   /** A PR's title, read fresh. */
   prTitle(prNumber: PrNumber): string;
   /** Replace a PR's title (`gh pr edit --title`), leaving everything else alone. */
@@ -1642,6 +1644,10 @@ export function createGitHubClient({
     updatePrBody: (prNumber, body) => {
       ghWrite(["pr", "edit", String(prNumber), "--body-file", "-"], { input: body });
     },
+
+    prBody: (prNumber) =>
+      ghJson<{ body: string | null }>(["pr", "view", String(prNumber), "--json", "body"]).body ??
+      "",
 
     prTitle: (prNumber) =>
       ghJson<{ title: string }>(["pr", "view", String(prNumber), "--json", "title"]).title,

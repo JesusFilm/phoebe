@@ -10,6 +10,7 @@ import { config } from "./resolved-config.ts";
 import { PHOEBE_QUARANTINE_LABEL } from "./quarantine.ts";
 import { PHOEBE_BLOCKED_LABEL } from "./blocked.ts";
 import type { Feature } from "./feature-branch.ts";
+import { withPreReviewSection, type PreReviewReport } from "./pre-review.ts";
 import { renderReviewTour, type ReviewTour } from "./review-tour.ts";
 
 export type Issue = {
@@ -969,6 +970,7 @@ export function buildInitialPrBody(opts: {
   commitCount: number;
   stacked?: StackedOn;
   trailer?: string;
+  preReview?: PreReviewReport | string;
 }): string {
   const parts = [`Closes #${opts.issueNumber}`, "", "Automated PR from Phoebe.", ""];
   if (opts.stacked) {
@@ -979,14 +981,25 @@ export function buildInitialPrBody(opts: {
   }
   parts.push(`Commits: ${opts.commitCount}`);
   if (opts.trailer !== undefined) parts.push("", opts.trailer);
-  return parts.join("\n");
+  return withPreReview(parts.join("\n"), opts);
+}
+
+function withPreReview(
+  body: string,
+  opts: { preReview?: PreReviewReport | string; trailer?: string },
+): string {
+  return opts.preReview === undefined
+    ? body
+    : withPreReviewSection(body, opts.preReview, opts.trailer);
 }
 
 /**
  * The body of a PR opened or updated from the agent's `set_pr_description`:
  * its text, with `Closes #<issue>` put first when the text does not already
  * close the issue, then the parts the engine owns: the stacked banner, the
- * review tour and the trailer. A tour with no stops writes no section.
+ * review tour, the `Pre-review` section and the trailer. A tour with no stops
+ * writes no section. `preReview` is a pass's result, or the section the pull
+ * request already shows.
  */
 export function buildDescribedPrBody(opts: {
   issueNumber: number;
@@ -994,6 +1007,7 @@ export function buildDescribedPrBody(opts: {
   stacked?: StackedOn;
   tour?: ReviewTour;
   trailer?: string;
+  preReview?: PreReviewReport | string;
 }): string {
   const closes = new RegExp(
     String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+#${opts.issueNumber}\b`,
@@ -1011,7 +1025,7 @@ export function buildDescribedPrBody(opts: {
   const tour = opts.tour === undefined ? null : renderReviewTour(opts.tour);
   if (tour !== null) parts.push("", tour);
   if (opts.trailer !== undefined) parts.push("", opts.trailer);
-  return parts.join("\n");
+  return withPreReview(parts.join("\n"), opts);
 }
 
 /** The pointer the engine leaves on an issue once it opens the issue's PR. */

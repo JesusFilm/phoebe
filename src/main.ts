@@ -12,13 +12,37 @@ import {
   ASK_HUMAN_TOOL_NAME,
   SHARED_UNIT_TOOL_NAMES,
   kindPauseRecorder,
+  readUnitTools,
   sharedUnitTools,
   type AskHumanAllowance,
+  type PrDescription,
   type UnitToolOutcome,
 } from "./mcp/shared-tools.ts";
 import { kindUnitToolNames, kindUnitTools, type KindToolPolicy } from "./mcp/kind-tools.ts";
 import { createAsyncGh, createUnitToolGitHub, type UnitToolGitHub } from "./mcp/unit-github.ts";
-import { validateUnitTools, type UnitToolDefinition } from "./mcp/unit-tool.ts";
+import {
+  answerObjectionsTool,
+  reportObjectionsTool,
+  WITHHELD_FROM_FIX_RUN,
+} from "./mcp/pre-review-tools.ts";
+import {
+  validateUnitTools,
+  type ServedUnitTool,
+  type UnitToolDefinition,
+} from "./mcp/unit-tool.ts";
+import {
+  answered,
+  objectionsPrompt,
+  PRE_REVIEW_OVERTIME_MS,
+  preReviewResult,
+  preReviewSectionOf,
+  shippedPreReviewPrompt,
+  withPreReviewSection,
+  type Objection,
+  type ObjectionAnswer,
+  type PreReviewReport,
+} from "./pre-review.ts";
+import { restoreWorktree, snapshotWorktree, type WorktreeSnapshot } from "./worktree-snapshot.ts";
 import {
   ASK_HUMAN_STOP_GRACE_MS,
   baseDriftNote,
@@ -68,12 +92,15 @@ import {
   type PausedGitHubChannel,
 } from "./paused-github.ts";
 import { parseDurationMs } from "./duration.ts";
-import type { AgentRunRecord, AgentRunUsage } from "./contracts/unit-record.ts";
+import type { AgentRunRecord, AgentRunRole, AgentRunUsage } from "./contracts/unit-record.ts";
 import { DEFAULT_PIPELINE_NAME, workKindOverride, type PhoebeConfig } from "./config-schema.ts";
 import {
+  preReviewOf,
+  selectPreReviewer,
   selectProviderForKind,
   stepUpsOf,
   type KindDefinitionDefaults,
+  type PreReviewSelection,
   type ProviderSelection,
 } from "./provider-selection.ts";
 import { assertProviderKeysPresent, loginFileProbe } from "./provider-key.ts";
@@ -356,6 +383,19 @@ type PendingPause = {
   baseSha: string | null;
 };
 
+type ImplementerRun = {
+  provider: Provider;
+  model: string;
+  effort: string | undefined;
+  agentEnv: Record<string, string>;
+  promptSha: string;
+  sessionId: string | null;
+  usageTotals: AgentRunUsage;
+  renderPrompt: (signal: AbortSignal) => Promise<string>;
+};
+
+type PreReviewDuty = { role: AgentRunRole; tool: ServedUnitTool };
+
 const DEFAULT_MAX_PAUSE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 const defaultClock: Clock = {
@@ -610,6 +650,8 @@ export function createEngine(options: EngineOptions): Engine {
     restoreFailed: boolean;
     checkpointFailed: boolean;
     pause: PendingPause | null;
+    preReview: PreReviewReport | null;
+    preReviewBudget: AbortController | null;
   };
 
   function unitScope(
@@ -639,6 +681,8 @@ export function createEngine(options: EngineOptions): Engine {
       restoreFailed: false,
       checkpointFailed: false,
       pause: null,
+      preReview: null,
+      preReviewBudget: null,
     };
   }
 
@@ -1563,6 +1607,7 @@ export function createEngine(options: EngineOptions): Engine {
     askHumanOff: string | null,
     worktreeDir: string,
     onRunEnding: () => void,
+    duty: PreReviewDuty | null,
   ): Promise<McpSession> {
     const kindTools = picked.definition.mcpTools ?? [];
     const askHuman = askHumanOff === null;
@@ -1590,24 +1635,33 @@ export function createEngine(options: EngineOptions): Engine {
         return paths.length > 0 ? submoduleWorkMessage(paths) : null;
       },
     };
+    const implementerTools = (): ServedUnitTool[] => [
+      ...sharedUnitTools({
+        github: unitToolGitHub,
+        target,
+        outcome: scope.toolOutcome,
+        askHuman: askHuman ? allowance : null,
+      }),
+      ...kindUnitTools({
+        kind: picked.kind,
+        target,
+        github: unitToolGitHub,
+        outcome: scope.toolOutcome,
+        policy: kindToolPolicy,
+      }),
+      ...kindTools,
+      ...extraTools,
+    ];
+    const servedTools = (): ServedUnitTool[] => {
+      if (duty === null) return implementerTools();
+      const others =
+        duty.role === "pre-review"
+          ? readUnitTools({ github: unitToolGitHub, target })
+          : implementerTools().filter((tool) => !WITHHELD_FROM_FIX_RUN.has(tool.name));
+      return [...others, duty.tool];
+    };
     return host.openSession({
-      tools: [
-        ...sharedUnitTools({
-          github: unitToolGitHub,
-          target,
-          outcome: scope.toolOutcome,
-          askHuman: askHuman ? allowance : null,
-        }),
-        ...kindUnitTools({
-          kind: picked.kind,
-          target,
-          github: unitToolGitHub,
-          outcome: scope.toolOutcome,
-          policy: kindToolPolicy,
-        }),
-        ...kindTools,
-        ...extraTools,
-      ],
+      tools: servedTools(),
       context: {
         repo: config.repoSlug,
         pipeline,
@@ -1656,6 +1710,7 @@ export function createEngine(options: EngineOptions): Engine {
     askHumanOff: string | null;
     resumeSessionId?: string;
     priorUsage?: AgentRunUsage | null;
+    duty?: PreReviewDuty;
   }): Promise<AgentPass> {
     const { provider, scope } = opts;
     const stopper = new AbortController();
@@ -1671,6 +1726,7 @@ export function createEngine(options: EngineOptions): Engine {
             () => {
               void clock.sleep(ASK_HUMAN_STOP_GRACE_MS).then(() => stopper.abort());
             },
+            opts.duty ?? null,
           );
     if (session === null) {
       scope.echo(`Provider ${provider.name} cannot take MCP servers; this run has no unit tools.`);
@@ -1694,6 +1750,7 @@ export function createEngine(options: EngineOptions): Engine {
     }
     const meter = provider.meterUsage();
     const track: AgentRunTrack = {
+      ...(opts.duty !== undefined ? { role: opts.duty.role } : {}),
       startedAt: clock.now(),
       promptSha: opts.promptSha,
       costBasis: costBasisFor(provider.name, opts.agentEnv),
@@ -1760,12 +1817,12 @@ export function createEngine(options: EngineOptions): Engine {
     signal: AbortSignal;
     mcpTools?: readonly UnitToolDefinition[];
     baseBranch?: string;
-  }): Promise<void> {
+  }): Promise<ImplementerRun> {
     const { scope, worktreeDir } = opts;
     const { model, effort, stepUp, ...selected } = scope.settings();
     const provider = PROVIDERS[selected.provider];
     const template = loadPromptTemplate(opts.promptFile);
-    const renderOriginalPrompt = (): Promise<string> =>
+    const renderOriginalPrompt = (signal: AbortSignal = opts.signal): Promise<string> =>
       renderPrompt(
         template,
         {
@@ -1773,7 +1830,7 @@ export function createEngine(options: EngineOptions): Engine {
           ...opts.promptArgs,
         },
         promptShell(worktreeDir, env, providerKeyNames(config.providerEnv), pipelineDeclaredEnv),
-        opts.signal,
+        signal,
       );
     const resume = scope.resume !== null && !scope.resumeTaken ? scope.resume : null;
     scope.resumeTaken = true;
@@ -1881,7 +1938,18 @@ export function createEngine(options: EngineOptions): Engine {
     scope.head = readTreeHead(worktreeDir);
 
     const asked = scope.toolOutcome.paused;
-    if (asked === null) return;
+    if (asked === null) {
+      return {
+        provider,
+        model,
+        effort,
+        agentEnv,
+        promptSha: promptShaOf(template),
+        sessionId: last.result.sessionId,
+        usageTotals: last.track.meter.read(),
+        renderPrompt: renderOriginalPrompt,
+      };
+    }
     const baseBranch = opts.baseBranch ?? resume?.baseBranch ?? config.defaultBranch;
     let checkpoint: PausedCheckpoint | null = null;
     if (isGitWorktree(git, worktreeDir)) {
@@ -1906,6 +1974,209 @@ export function createEngine(options: EngineOptions): Engine {
       baseSha: baseShaOf(baseBranch),
     };
     throw new UnitPausedError(asked.question);
+  }
+
+  async function runPreReviewer(opts: {
+    picked: PickedWorkUnit;
+    scope: UnitScope;
+    worktreeDir: string;
+    issueNumber: number;
+    baseBranch: string;
+    selection: PreReviewSelection;
+    signal: AbortSignal;
+    report: (objections: Objection[]) => void;
+  }): Promise<void> {
+    const { picked, scope, worktreeDir, issueNumber, selection, signal } = opts;
+    const template = loadPromptTemplate(selection.promptFile ?? shippedPreReviewPrompt());
+    await runAgentPass({
+      picked,
+      scope,
+      worktreeDir,
+      provider: PROVIDERS[selection.provider],
+      model: selection.model,
+      effort: selection.effort,
+      prompt: await renderPrompt(
+        template,
+        {
+          ...buildDefaultPromptArgs(config, titleConvention()),
+          ISSUE_NUMBER: String(issueNumber),
+          PR_BASE: opts.baseBranch,
+        },
+        promptShell(worktreeDir, env, providerKeyNames(config.providerEnv), pipelineDeclaredEnv),
+        signal,
+      ),
+      promptSha: promptShaOf(template),
+      agentEnv: buildAgentEnv({
+        parentEnv: env,
+        provider: selection.provider,
+        providerEnv: config.providerEnv,
+        gitHubToken: false,
+      }),
+      signal,
+      mcpTools: [],
+      askHumanOff: "a pre-review never asks a person",
+      duty: {
+        role: "pre-review",
+        tool: reportObjectionsTool({ issueNumber, report: opts.report }),
+      },
+    });
+  }
+
+  async function runObjectionFix(opts: {
+    picked: PickedWorkUnit;
+    scope: UnitScope;
+    worktreeDir: string;
+    issueNumber: number;
+    implementer: ImplementerRun;
+    objections: readonly Objection[];
+    signal: AbortSignal;
+    answer: (answers: ObjectionAnswer[]) => void;
+  }): Promise<void> {
+    const { scope, implementer, objections, issueNumber, signal } = opts;
+    const { provider, sessionId } = implementer;
+    const attached = objectionsPrompt({ objections, readyCommand: config.readyCommand });
+    const pass = (overrides: {
+      prompt: string;
+      resumeSessionId?: string;
+      priorUsage?: AgentRunUsage;
+    }): Promise<AgentPass> =>
+      runAgentPass({
+        picked: opts.picked,
+        scope,
+        worktreeDir: opts.worktreeDir,
+        provider,
+        model: implementer.model,
+        effort: implementer.effort,
+        promptSha: implementer.promptSha,
+        agentEnv: implementer.agentEnv,
+        signal,
+        mcpTools: [],
+        askHumanOff: "a run that answers a pre-review never asks a person",
+        duty: {
+          role: "fix",
+          tool: answerObjectionsTool({
+            issueNumber,
+            count: objections.length,
+            answer: opts.answer,
+          }),
+        },
+        ...overrides,
+      });
+
+    if (provider.capabilities.sessionResume && sessionId !== null) {
+      scope.echo(`Resuming ${provider.name} session ${sessionId} with the objections.`);
+      let problem: string;
+      try {
+        const { result } = await pass({
+          prompt: attached,
+          resumeSessionId: sessionId,
+          priorUsage: implementer.usageTotals,
+        });
+        if (result.exitCode === 0 || result.sessionId !== null) return;
+        problem = `exit ${result.exitCode}`;
+      } catch (error) {
+        problem = errorText(error);
+      }
+      if (signal.aborted) return;
+      scope.echo(
+        `Could not resume session ${sessionId} (${problem}); starting a fresh run with the ` +
+          `objections attached.`,
+      );
+    }
+    await pass({ prompt: `${await implementer.renderPrompt(signal)}\n\n${attached}` });
+  }
+
+  async function preReviewIssue(opts: {
+    picked: PickedWorkUnit;
+    scope: UnitScope;
+    worktreeDir: string;
+    issueNumber: number;
+    baseBranch: string;
+    startSha: string;
+    implementer: ImplementerRun;
+    signal: AbortSignal;
+  }): Promise<PreReviewReport | null> {
+    const { picked, scope, worktreeDir } = opts;
+    const commitsMade = (): number => scope.hub.commitCount(worktreeDir, `${opts.startSha}..HEAD`);
+    const selection = selectPreReviewer({
+      kind: picked.kind,
+      env,
+      config,
+      definitionDefaults: picked.definition,
+    });
+    if (selection === null || opts.signal.aborted || commitsMade() === 0) return null;
+
+    const budget = new AbortController();
+    const signal = AbortSignal.any([opts.signal, budget.signal]);
+    scope.preReviewBudget = budget;
+    const attempt = async (what: string, run: () => Promise<void>): Promise<void> => {
+      try {
+        await run();
+      } catch (error) {
+        scope.echo(`${what} did not finish — ${errorText(error)}.`);
+      }
+    };
+    const reported = (objections: PreReviewReport["objections"]): PreReviewReport => {
+      const report = { provider: selection.provider, model: selection.model, objections };
+      const { state, ...counts } = preReviewResult(report);
+      scope.echo(`Pre-review ${state}: ${JSON.stringify(counts)}.`);
+      return report;
+    };
+    try {
+      let committed: WorktreeSnapshot;
+      try {
+        committed = snapshotWorktree(git, worktreeDir);
+      } catch (error) {
+        scope.echo(`Not pre-reviewing: could not record the worktree — ${errorText(error)}.`);
+        return reported(null);
+      }
+      scope.echo(`Pre-reviewing the commits with ${selection.provider} (${selection.model}).`);
+      let objections: Objection[] | null = null;
+      await attempt("The pre-review", () =>
+        runPreReviewer({
+          ...opts,
+          selection,
+          signal,
+          report: (given) => {
+            objections = given;
+          },
+        }),
+      );
+      const putBack = restoreWorktree(git, worktreeDir, committed);
+      if (putBack === "restored") {
+        scope.echo("The pre-review changed the worktree or its branch; put both back.");
+      } else if (putBack === "partial") {
+        scope.echo("The pre-review left files that could not be removed; not running a fix.");
+      }
+      const raised = objections as Objection[] | null;
+      if (raised === null) return reported(null);
+      if (raised.length === 0 || signal.aborted || putBack === "partial") {
+        return reported(answered(raised, null));
+      }
+
+      const { prDescription } = scope.toolOutcome;
+      let answers: ObjectionAnswer[] | null = null;
+      await attempt("The run that answers the pre-review", () =>
+        runObjectionFix({
+          ...opts,
+          objections: raised,
+          signal,
+          answer: (given) => {
+            answers = given;
+          },
+        }),
+      );
+      if (signal.aborted || commitsMade() === 0) {
+        restoreWorktree(git, worktreeDir, committed);
+        scope.toolOutcome.prDescription = prDescription;
+        scope.echo("Dropped what the run that answers the pre-review left.");
+        answers = null;
+      }
+      return reported(answered(raised, answers));
+    } finally {
+      scope.preReviewBudget = null;
+      scope.head = readTreeHead(worktreeDir);
+    }
   }
 
   function readTreeHead(dir: string): { branch: string | null; sha: string | null } {
@@ -2179,7 +2450,7 @@ export function createEngine(options: EngineOptions): Engine {
         scope.echo,
       );
 
-      await runAgentInWorktree({
+      const implementer = await runAgentInWorktree({
         picked: opts.picked,
         scope,
         worktreeDir,
@@ -2189,19 +2460,36 @@ export function createEngine(options: EngineOptions): Engine {
         baseBranch: intendedPrBase,
       });
 
-      const newCommitCount = scope.hub.commitCount(worktreeDir, `${startRef}..HEAD`);
+      const startSha = prHead ?? worktreeBase;
+      const preReview = await preReviewIssue({
+        picked: opts.picked,
+        scope,
+        worktreeDir,
+        issueNumber,
+        baseBranch: intendedPrBase,
+        startSha,
+        implementer,
+        signal: opts.signal,
+      });
+      scope.preReview = preReview;
+
+      const newCommitsSince = preReview === null ? startRef : startSha;
+      const newCommitCount = scope.hub.commitCount(worktreeDir, `${newCommitsSince}..HEAD`);
       const convention = titleConvention();
       const dependencyGroup =
         opts.prBodyTrailer === undefined ? null : dependencyGroupOf(opts.prBodyTrailer);
 
       const described = scope.toolOutcome.prDescription;
-      const describedBodyAtHead = (existingPr: PrNumber | null): string | null => {
-        if (described === null) return null;
+      const describedBodyAtHead = (
+        description: PrDescription,
+        existingPr: PrNumber | null,
+        section: PreReviewReport | string | null,
+      ): string => {
         const tour =
-          described.tour === undefined
+          description.tour === undefined
             ? null
             : reviewTourAtHead({
-                stops: described.tour,
+                stops: description.tour,
                 branch: agentBranch,
                 existingPr,
                 intendedPrBase,
@@ -2209,27 +2497,37 @@ export function createEngine(options: EngineOptions): Engine {
               });
         return buildDescribedPrBody({
           issueNumber,
-          description: described.body,
+          description: description.body,
           ...(stackedOn ? { stacked: stackedOn } : {}),
           ...(tour !== null ? { tour } : {}),
           ...(opts.prBodyTrailer !== undefined ? { trailer: opts.prBodyTrailer } : {}),
+          ...(section !== null ? { preReview: section } : {}),
         });
       };
       const describedTitle =
         described === null || (newCommitCount === 0 && openPr === null)
           ? null
           : passingDescribedTitle(convention, worktreeDir, described.title, scope.echo);
+      const showPreReview = (prNumber: PrNumber): void => {
+        if (preReview === null) return;
+        try {
+          const body = github.prBody(prNumber);
+          github.updatePrBody(prNumber, withPreReviewSection(body, preReview, opts.prBodyTrailer));
+        } catch (error) {
+          log.warn(`Could not write the pre-review on PR #${prNumber} — ${errorText(error)}`);
+        }
+      };
       const describeOpenPr = (prNumber: PrNumber): void => {
-        const describedBody = describedBodyAtHead(prNumber);
-        if (describedBody === null) return;
-        github.updatePrBody(prNumber, describedBody);
+        if (described === null) return showPreReview(prNumber);
+        const section = preReview ?? preReviewSectionOf(github.prBody(prNumber));
+        github.updatePrBody(prNumber, describedBodyAtHead(described, prNumber, section));
         if (describedTitle !== null) github.retitlePr(prNumber, describedTitle);
         log.say(`Updated PR #${prNumber} with the agent's description.`);
       };
 
       if (newCommitCount > 0) {
         if (config.creditIssueAuthor) {
-          stampIssueAuthorCredit({ issueNumber, worktreeDir, baseRef: startRef, scope });
+          stampIssueAuthorCredit({ issueNumber, worktreeDir, baseRef: newCommitsSince, scope });
         }
         scope.hub.pushBranchWithLease(worktreeDir, agentBranch);
         const existingPr = github.findIssuePr(issueNumber);
@@ -2244,13 +2542,13 @@ export function createEngine(options: EngineOptions): Engine {
               dependencyGroup,
               echo: scope.echo,
             });
-          const describedBody = describedBodyAtHead(null);
-          if (describedBody === null) {
+          if (described === null) {
             const prBody = buildInitialPrBody({
               issueNumber,
               commitCount: newCommitCount,
               ...(stackedOn ? { stacked: stackedOn } : {}),
               ...(opts.prBodyTrailer !== undefined ? { trailer: opts.prBodyTrailer } : {}),
+              ...(preReview !== null ? { preReview } : {}),
             });
             github.createPr({
               head: agentBranch,
@@ -2263,7 +2561,7 @@ export function createEngine(options: EngineOptions): Engine {
               head: agentBranch,
               base: intendedPrBase,
               title,
-              body: describedBody,
+              body: describedBodyAtHead(described, null, preReview),
             });
             log.say(`Opened PR #${prNumber} for #${issueNumber} with the agent's description.`);
             github.postUnitComment(
@@ -2318,8 +2616,8 @@ export function createEngine(options: EngineOptions): Engine {
   ): AgentHelpers {
     const defaultPromptFile = picked.definition.promptFile;
     return {
-      run: (opts = {}) =>
-        runAgentInWorktree({
+      run: async (opts = {}) => {
+        await runAgentInWorktree({
           picked,
           scope,
           worktreeDir: opts.worktreeDir ?? workspaceDir(),
@@ -2327,7 +2625,8 @@ export function createEngine(options: EngineOptions): Engine {
           promptArgs: opts.promptArgs ?? {},
           signal: opts.signal !== undefined ? AbortSignal.any([signal, opts.signal]) : signal,
           ...(opts.mcpTools !== undefined ? { mcpTools: opts.mcpTools } : {}),
-        }),
+        });
+      },
       recordRun: (run) => {
         scope.agentRuns.push(run);
       },
@@ -2466,6 +2765,14 @@ export function createEngine(options: EngineOptions): Engine {
         ms: runTimeoutMsFor(picked.kind),
         ...(options.deadlineTimers !== undefined ? { timers: options.deadlineTimers } : {}),
         overtimeMs: () => {
+          if (scope.preReviewBudget !== null) {
+            log.say(
+              `${describeUnit(picked)} ran out of its budget during its pre-review — opening its ` +
+                `pull request from the commits it has.`,
+            );
+            scope.preReviewBudget.abort();
+            return PRE_REVIEW_OVERTIME_MS;
+          }
           if (scope.toolOutcome.paused === null) return 0;
           log.say(
             `${describeUnit(picked)} ran out of its budget while stopping to ask a person — ` +
@@ -2596,6 +2903,7 @@ export function createEngine(options: EngineOptions): Engine {
         agentRuns: scope.agentRuns.map((run) =>
           "meter" in run ? agentRunRecord(run, settledAt) : run,
         ),
+        ...(scope.preReview !== null ? { preReview: preReviewResult(scope.preReview) } : {}),
       });
     } catch (error) {
       log.warn(
@@ -3936,10 +4244,20 @@ export async function runEngine(
   assertPromptFilesExist({
     repoSlug: config.repoSlug,
     runtimeRoot: process.cwd(),
-    kinds: workOrder.map((kind) => ({
-      name: kind,
-      promptFile: registeredKind(registry, kind).definition.promptFile,
-    })),
+    kinds: workOrder.flatMap((kind) => {
+      const { definition } = registeredKind(registry, kind);
+      const reviewPrompt = preReviewOf({
+        kind,
+        config,
+        definitionDefaults: definition,
+      })?.promptFile;
+      return [
+        { name: kind, promptFile: definition.promptFile },
+        ...(reviewPrompt !== undefined
+          ? [{ name: `${kind}.preReview`, promptFile: reviewPrompt }]
+          : []),
+      ];
+    }),
   });
 
   const runOnce = argv.includes("--run-once");

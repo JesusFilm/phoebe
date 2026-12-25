@@ -1088,11 +1088,12 @@ ${extra}};
     ]);
   });
 
-  test("a step-up's provider is reported against its kind (#1170)", async () => {
+  test.each([
+    ["step-up's", `stepUps: [{ provider: "codex" }]`],
+    ["pre-review's", `preReview: { provider: "codex" }`],
+  ])("a %s provider is reported against its kind (#1170, #1182)", async (_name, knob) => {
     const scan = await scanProviderKeys({
-      configPath: write(
-        `  pipelines: { work: { kinds: { issues: { stepUps: [{ provider: "codex" }] } } } },\n`,
-      ),
+      configPath: write(`  pipelines: { work: { kinds: { issues: { ${knob} } } } },\n`),
       env: { ANTHROPIC_API_KEY: "sk-test" },
       loginFile: () => false,
     });
