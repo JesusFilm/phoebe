@@ -251,6 +251,7 @@ export const SETTINGS: readonly Setting[] = [
   benchOption("repeat", "repeat", "integer"),
   { ...benchOption("judge.provider", "judgeProvider", "enum"), values: PROVIDER_NAMES },
   benchOption("judge.model", "judgeModel", "string"),
+  benchOption("benchNewDefault", "benchNewDefault", "boolean"),
   setting({
     path: "deployment.slotCap",
     aliases: ["PHOEBE_MAX_CONCURRENT_AGENTS"],

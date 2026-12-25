@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { asBranchRef } from "./branded.ts";
 import { resolveConfig } from "./config-schema.ts";
-import type { GitRunner } from "./git-model.ts";
+import { defaultGit, type GitRunner } from "./git-model.ts";
 import {
   branchHeadOnOrigin,
   breakOwnLeases,
@@ -89,6 +89,28 @@ describe("commitsBehind", () => {
 
   test("reads zero for a branch level with its upstream", () => {
     expect(hub().commitsBehind(asBranchRef("main"), "main")).toBe(0);
+  });
+});
+
+describe("filesAt", () => {
+  test("reads a file past Node's 1 MiB default output limit", () => {
+    const text = "line\n".repeat(300_000);
+    writeFileSync(join(repoDir, "big.txt"), text);
+    git(repoDir, "add", "big.txt");
+    const tree = git(repoDir, "write-tree").trim();
+    git(repoDir, "reset", "--quiet", "--hard");
+    const files = createOriginHub(hubConfig(), true, defaultGit).filesAt(tree);
+    expect(files.read("big.txt")).toHaveLength(text.length);
+  });
+});
+
+describe("changedFiles", () => {
+  test("lists what the head changed since it diverged, not what the base gained", () => {
+    expect(hub().changedFiles(`origin/${FEATURE}`, "origin/main").sort()).toEqual([
+      "one.txt",
+      "two.txt",
+    ]);
+    expect(hub().changedFiles("origin/main", `origin/${FEATURE}`)).toEqual([]);
   });
 });
 

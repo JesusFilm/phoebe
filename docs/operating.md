@@ -722,7 +722,8 @@ is never judged. A trial with commits that got no verdict counts as
 ## Benching a pull request: the `bench` kind
 
 A deployment that declares the [`bench`](work-kinds.md#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in)
-kind benches a PR when a person adds the `phoebe:bench` label to it. The kind
+kind benches a PR that gets the `phoebe:bench` label. A person adds it, or the
+observer does with [`bench: true`](work-kinds.md#benching-proposals). The kind
 replays the deployment's suite with two contenders. `main` has the default
 branch's `issues` prompt, provider, model, effort and guidance, and `pr` has the
 PR head's. Guidance is every `AGENTS.md`, the skills under `.agents/skills/` and
@@ -749,6 +750,39 @@ fails nothing, because ten fixtures run once each can differ by a fixture or
 two by chance. The comment names the guidance files that differ between the two
 sides. If it says the PR is behind the default branch, merge the default branch
 into the PR and bench again to measure the PR's own change alone.
+
+### When the engine's default model changes
+
+A release can change the model the engine ships as a provider's default. If you
+name no model for `issues`, it moves to the new one with the next engine ref. If
+you name one, nothing changes for you. Set `benchNewDefault: true` on the `bench`
+kind to have either case measured. The kind notices the change on its first cycle
+after the engine moves, benches the model `issues` ran on before against the new
+default, and files one issue with the figures. The first cycle with the option on
+only records the current models, so turn it on before the release you want
+measured.
+
+The issue does not hold the change back or undo it. It shows the config line that
+keeps the old model or adopts the new one, and it wears no label.
+
+Two things to check:
+
+- An issue that opens with a warning means every trial of one model failed or
+  timed out. If none of them left commits, the figures say nothing about that model.
+  The provider CLI comes from your image, not from the engine, so an engine that
+  moved ahead of the image can name a model the CLI does not know. Rebuild the
+  image with a current CLI. The model may also be one the provider no longer offers.
+  Trials that left commits did reach the model and failed your checks.
+- An issue that says bench did not run means there was no readable suite. Pin one
+  with `phoebe bench select` for the next change. This change is not tried again,
+  so compare the two models with `phoebe bench run` if you still want the figures.
+
+A bench that keeps failing files no issue. After `maxUnproductiveRuns` failures
+that each had a recorded trial, or timeouts, the engine stops trying until it
+restarts. A bench that fails before its first trial, for example on a missing
+provider key, is tried again every cycle. Either way, `phoebe history` shows the failed
+units as `default-model:<before>:<after>`. The kind's full rules are under
+[Default-model bench](work-kinds.md#default-model-bench).
 
 ### By hand: a two-contender bench config
 

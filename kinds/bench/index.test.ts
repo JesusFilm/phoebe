@@ -43,6 +43,11 @@ import benchKind, {
   trimSuite,
   type BenchUnit,
 } from "./index.ts";
+import {
+  defaultModelStatePath,
+  readDefaultModelState,
+  writeDefaultModelState,
+} from "./default-model-state.ts";
 import { resolveBenchOptions } from "./options.ts";
 import { defaultRunSettingsChild, type RunSettingsChild } from "./sides.ts";
 import { FREE_TITLES } from "../../src/pr-title.ts";
@@ -269,13 +274,14 @@ function fakeBench(opts: { interrupted?: boolean; failAfterTrials?: number } = {
     calls.push(run);
     const benchConfig = run.benchConfig!;
     const contenders: BenchContender[] = benchConfig.contenders.map((spec) => {
-      prompts[spec.name] = readFileSync(spec.promptFile!, "utf8");
+      const promptFile = spec.promptFile ?? "prompts/issues-prompt.md";
+      if (spec.promptFile !== undefined) prompts[spec.name] = readFileSync(promptFile, "utf8");
       return {
         name: spec.name,
         provider: spec.provider ?? "claude",
         model: spec.model ?? "tenant-model",
         effort: spec.effort ?? null,
-        promptFile: spec.promptFile!,
+        promptFile,
         promptSha: "s".repeat(64),
         ...(run.guidance !== undefined ? { guidanceSha: run.guidance.contenders[spec.name]! } : {}),
       };
@@ -563,7 +569,7 @@ describe("fetch and select", () => {
     const gathered = await kind.fetch(ctx);
 
     expect(kind.select(gathered, ctx).unit?.ref).toBe("pr:9");
-    expect(kind.select({ units: gathered.units.slice(0, 1) }, ctx)).toEqual({
+    expect(kind.select({ ...gathered, units: gathered.units.slice(0, 1) }, ctx)).toEqual({
       unit: null,
       skipped: [{ reason: "phoebe:quarantined", count: 1 }],
       total: 1,
@@ -882,9 +888,24 @@ describe("a bench's spend, through the engine and the supervisor", () => {
     bench: typeof runBench;
     pipelines?: SupervisedPipeline[];
     env?: NodeJS.ProcessEnv;
+    lastBuiltInModel?: string;
   }) {
     const fx = fixture();
     const cfg = config(fx.dataBase);
+    const statePath = defaultModelStatePath(cfg.paths.stateDir, "bench");
+    if (opts.lastBuiltInModel !== undefined) {
+      writeDefaultModelState(statePath, {
+        v: 1,
+        seen: {
+          provider: "claude",
+          issuesModel: opts.lastBuiltInModel,
+          builtInModel: opts.lastBuiltInModel,
+        },
+        pending: null,
+        compared: [],
+      });
+    }
+    const filed: string[] = [];
     let now = Date.parse("2026-11-26T12:00:00.000Z");
     const labels = new Map(opts.prs.map((pr) => [pr, ["phoebe:bench"]]));
     const comments: { number: number; body: string; createdAt: string; authorLogin: string }[] = [];
@@ -927,7 +948,15 @@ describe("a bench's spend, through the engine and the supervisor", () => {
           options: undefined,
           definition: createBenchKind(
             cfg,
-            resolveBenchOptions({ ...BENCH_BLOCK_OPTIONS, judge: JUDGE }, "kinds.bench", {}),
+            resolveBenchOptions(
+              {
+                ...BENCH_BLOCK_OPTIONS,
+                judge: JUDGE,
+                benchNewDefault: opts.lastBuiltInModel !== undefined,
+              },
+              "kinds.bench",
+              {},
+            ),
             {
               runBench: opts.bench,
               runtimeRoot: fx.runtimeRoot,
@@ -941,6 +970,7 @@ describe("a bench's spend, through the engine and the supervisor", () => {
       git: (args, gitOpts) => (args.includes("clone") ? "" : defaultGit(args, gitOpts)),
       github: stubGitHub({
         resolveLogin: () => "phoebe-bot",
+        createIssue: ({ title }) => filed.push(title),
         listLabeledPrs: () =>
           [...labels]
             .filter(([, worn]) => worn.includes("phoebe:bench"))
@@ -996,6 +1026,8 @@ describe("a bench's spend, through the engine and the supervisor", () => {
       drain,
       said,
       labels,
+      filed,
+      pendingChange: () => readDefaultModelState(statePath)!.pending,
       historyOf,
       records: () => readUnitHistory(cfg.paths.stateDir, "bench"),
       cell,
@@ -1152,5 +1184,56 @@ describe("a bench's spend, through the engine and the supervisor", () => {
     w.drain.request();
     await w.loop;
     expect(w.records()[0]).toMatchObject({ outcome: "completed", agentRuns: [] });
+  }, 30_000);
+
+  test("a spend hold keeps a default-model bench waiting, and it runs once the hold lifts", async () => {
+    const w = world({
+      prs: [42],
+      bench: fakeBench().bench,
+      pipelines: [supervised("bench", { spend: { ceiling: { usd24h: 1 } } })],
+      lastBuiltInModel: "claude-sonnet-5-5",
+    });
+    await waitUntil(() => w.records().length === 1, "the labelled PR's bench");
+    for (let pass = 0; pass < 3; pass++) {
+      w.drain.tick();
+      await new Promise((done) => setTimeout(done, 20));
+    }
+    expect(w.holds()).toEqual(["/t#bench"]);
+    expect(w.records().map((record) => record.unit.id)).toEqual(["pr:42"]);
+    expect(w.filed).toEqual([]);
+
+    w.advance(25 * HOUR);
+    await waitUntil(() => w.records().length === 2, "the default-model bench");
+    w.drain.request();
+    await w.loop;
+    const record = w.records()[1]!;
+    expect(record).toMatchObject({ outcome: "completed", prNumber: null });
+    expect(record.unit.id).toMatch(/^default-model:claude-sonnet-5-5:/);
+    expect(record.agentRuns).toHaveLength(12);
+    expect(w.filed).toHaveLength(1);
+    expect(w.pendingChange()).toBeNull();
+  }, 30_000);
+
+  test("a default-model bench that keeps failing is quarantined in memory and stays pending", async () => {
+    const w = world({
+      prs: [],
+      bench: failingAfter(1),
+      env: { PHOEBE_MAX_UNPRODUCTIVE_RUNS: "2" },
+      lastBuiltInModel: "claude-sonnet-5-5",
+    });
+    await waitUntil(() => w.records().length === 2, "two failed benches");
+    for (let pass = 0; pass < 3; pass++) {
+      w.drain.tick();
+      await new Promise((done) => setTimeout(done, 20));
+    }
+    w.drain.request();
+    await w.loop;
+
+    expect(w.records().map((r) => [r.outcome, r.quarantined, r.agentRuns.length])).toEqual([
+      ["failed", false, 2],
+      ["failed", true, 2],
+    ]);
+    expect(w.filed).toEqual([]);
+    expect(w.pendingChange()).toMatchObject({ before: "claude-sonnet-5-5" });
   }, 30_000);
 });
