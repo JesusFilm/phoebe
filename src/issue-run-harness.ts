@@ -173,7 +173,7 @@ function scripted(turns: readonly Turn[], runs: Run[]): SpawnAgent {
 let template = "";
 
 beforeAll(() => {
-  template = mkdtempSync(join(tmpdir(), "phoebe-pre-review-template-"));
+  template = mkdtempSync(join(tmpdir(), "phoebe-issue-run-template-"));
   const origin = join(template, "origin.git");
   const repo = join(template, "repo");
   git(template, "init", "--quiet", "--bare", "--initial-branch=main", origin);
@@ -188,7 +188,7 @@ afterAll(() => rmSync(template, { recursive: true, force: true }));
 
 /** One tenant's disk, with its origin and the one pull request GitHub holds for it. */
 export function world() {
-  const root = mkdtempSync(join(tmpdir(), "phoebe-pre-review-"));
+  const root = mkdtempSync(join(tmpdir(), "phoebe-issue-run-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const origin = join(root, "origin.git");
   const { repoDir } = derivePaths("acme/widget", root);

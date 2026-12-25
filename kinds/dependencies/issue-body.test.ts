@@ -4,7 +4,7 @@ import { bundleKey, fingerprint, parseMarker } from "./fingerprint.ts";
 import type { Bundle } from "./grouping.ts";
 import {
   hasCriticalAdvisory,
-  readIssueMoves,
+  readIssueCandidates,
   readIssueRows,
   renderAdvisories,
   renderIssueBody,
@@ -283,8 +283,8 @@ describe("readIssueRows", () => {
   });
 });
 
-describe("readIssueMoves", () => {
-  const move = (
+describe("readIssueCandidates", () => {
+  const filed = (
     pkg: string,
     updateType: Candidate["updateType"],
     workspace = "package.json",
@@ -293,16 +293,16 @@ describe("readIssueMoves", () => {
   const minSeverity = { prod: "high", dev: "high" } as const;
   const advisories = [{ id: "GHSA-9999-8888-7777", severity: "high" as const, fixedIn: "2.0.1" }];
 
-  test("reads every move of a rendered body back", () => {
-    expect(readIssueMoves(renderIssueBody(bundle))).toEqual([
-      move("left-pad", "digest"),
-      move("react", "minor"),
-      move("react-dom", "minor"),
-      move("scheduler", "lockfile", "apps/web/package.json"),
+  test("reads every candidate of a rendered body back", () => {
+    expect(readIssueCandidates(renderIssueBody(bundle))).toEqual([
+      filed("left-pad", "digest"),
+      filed("react", "minor"),
+      filed("react-dom", "minor"),
+      filed("scheduler", "lockfile", "apps/web/package.json"),
     ]);
   });
 
-  test("sizes a security body's moves from their versions, and leaves out a row that stays", () => {
+  test("sizes a security body's updates from their versions, and leaves out a row that stays", () => {
     const body = renderSecurityBody(
       {
         manager: "npm",
@@ -315,7 +315,7 @@ describe("readIssueMoves", () => {
       },
       { minSeverity, routingLabel: "phoebe:dependencies", routed: true },
     );
-    expect(readIssueMoves(body)).toEqual([move("pkg", "major", "a"), move("pkg", "patch")]);
+    expect(readIssueCandidates(body)).toEqual([filed("pkg", "major", "a"), filed("pkg", "patch")]);
   });
 
   test("reads each workspace and dependency type a transitive row names", () => {
@@ -329,19 +329,19 @@ describe("readIssueMoves", () => {
       },
       { minSeverity },
     );
-    expect(readIssueMoves(body)).toEqual([
-      move("pkg", "minor", "a", "dev"),
-      move("pkg", "minor", "a"),
-      move("pkg", "minor", "b", "dev"),
-      move("pkg", "minor", "b"),
+    expect(readIssueCandidates(body)).toEqual([
+      filed("pkg", "minor", "a", "dev"),
+      filed("pkg", "minor", "a"),
+      filed("pkg", "minor", "b", "dev"),
+      filed("pkg", "minor", "b"),
     ]);
   });
 
   test("gives nothing for a body with no table, or one with a row it cannot read", () => {
-    expect(readIssueMoves("Closed by hand.")).toEqual([]);
+    expect(readIssueCandidates("Closed by hand.")).toEqual([]);
     const body = renderIssueBody(bundle);
-    expect(readIssueMoves(body.replace("| digest |", "| tiny |"))).toEqual([]);
-    expect(readIssueMoves(body.replace("| `react` |", "| react |"))).toEqual([]);
+    expect(readIssueCandidates(body.replace("| digest |", "| tiny |"))).toEqual([]);
+    expect(readIssueCandidates(body.replace("| `react` |", "| react |"))).toEqual([]);
   });
 });
 

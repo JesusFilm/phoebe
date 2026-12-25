@@ -177,8 +177,9 @@ The engine grades the whole diff against the pull request's base:
   took part in.
 
 A person's push does not change the grade, so the line in the body names the commit that
-was graded. A feature's integration pull request is never graded. Neither is one Phoebe did
-not open, which a janitor with a wide [`prScope`](#which-prs-the-janitors-scan) may push to.
+was graded. A feature's integration pull request is never graded. A janitor with a wide
+[`prScope`](#which-prs-the-janitors-scan) may push to a pull request Phoebe did not open.
+That one is not graded either.
 The engine takes a pull request as its own when its branch starts with `branchPrefix` or its
 body already has a risk line.
 
@@ -195,23 +196,23 @@ A later `set_pr_description` keeps the line. The unit's record in `units.jsonl` 
 grade and the rule that decided it in `risk`. A unit that graded several pull requests
 records the highest grade.
 
-**A pre-review can hold a low back.** A pull request that would be low is medium when its
+**A pre-review can turn a low grade into medium.** That happens when the
 [pre-review](#pre-review-before-the-pull-request) left a rejected or unanswered objection, or
 did not finish. On a later push the engine reads the result from the body's `Pre-review`
 section. A pre-review never makes a pull request high.
 
-**A dependency pull request is graded on its moves.** On a pull request from the
+**A dependency pull request is graded on its updates.** On a pull request from the
 `dependencies` kind, manifests and lockfiles are left out of the path rules and the line
-count. They count as low when every move in the issue's table is a `lockfile`, `pin`,
-`digest` or `patch` one, or a `minor` one on a `dev` dependency. Any other move makes them
+count. They count as low when every update in the issue's table is a `lockfile`, `pin`,
+`digest` or `patch` one, or a `minor` one on a `dev` dependency. Any other update makes them
 medium. The path rules grade every other file, and the pull request takes the higher of the
 two grades. Advisories do not count.
 
 A file is a manifest when the issue's table names it as a workspace. `package.json`,
 `pnpm-workspace.yaml`, `Cargo.toml`, `pyproject.toml` and `requirements*.txt` always are.
 The table has to be the one the pull request was opened for. When the detector has since
-refreshed the issue with other versions, the next push grades the moves medium, and the line
-says they could not be read.
+refreshed the issue with other versions, the pull request is medium at the next push, or high
+when the path rules say so. The line of a medium one says the updates could not be read.
 
 A failure to grade never stops a push or a pull request. The engine logs it, and the label
 and the line stay as they were.

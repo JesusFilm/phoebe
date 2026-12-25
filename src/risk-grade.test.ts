@@ -1,10 +1,10 @@
 import { describe, expect, test } from "vite-plus/test";
+import type { FiledCandidate } from "../kinds/dependencies/issue-body.ts";
 import {
   gradeRisk,
   riskLine,
   riskLineOf,
   withRiskLine,
-  type GradedCandidate,
   type RiskRules,
   type TouchedFile,
 } from "./risk-grade.ts";
@@ -16,10 +16,10 @@ const RULES: RiskRules = {
 };
 
 const file = (path: string, lines = 1): TouchedFile => ({ path, lines });
-const move = (
-  updateType: GradedCandidate["updateType"],
-  depType: GradedCandidate["depType"] = "prod",
-): GradedCandidate => ({ package: "react", workspace: "package.json", updateType, depType });
+const candidate = (
+  updateType: FiledCandidate["updateType"],
+  depType: FiledCandidate["depType"] = "prod",
+): FiledCandidate => ({ package: "react", workspace: "package.json", updateType, depType });
 const grade = (files: TouchedFile[], rest: Partial<Parameters<typeof gradeRisk>[0]> = {}) =>
   gradeRisk({ files, rules: RULES, ...rest });
 
@@ -100,6 +100,11 @@ describe("the patterns", () => {
     ["v[0-9]/a", "v3/a", true],
     ["v[!0-9]/a", "v3/a", false],
     ["app/\\[id\\]/a", "app/[id]/a", true],
+    ["app/\\[id\\]/a", "app/i/a", false],
+    ["app/[id]/a", "app/[id]/a", true],
+    ["app/[user-id]/**", "app/[user-id]/page.tsx", true],
+    ["app/[...slug]/**", "app/[...slug]/page.tsx", true],
+    ["app/[user-id]/**", "docs/a.md", false],
     ["a+b(c).{x", "a+b(c).{x", true],
     ["package.json", "packageXjson", false],
     ["package.json", "apps/package.json", false],
@@ -121,20 +126,20 @@ describe("gradeRisk on a dependency pull request", () => {
     ["minor", "optional", "medium"],
     ["minor", "peer", "medium"],
     ["major", "dev", "medium"],
-  ] as const)("a %s move on a %s dependency is %s", (updateType, depType, expected) => {
-    expect(grade(manifests, { candidates: [move(updateType, depType)] }).grade).toBe(expected);
+  ] as const)("a %s update of a %s dependency is %s", (updateType, depType, expected) => {
+    expect(grade(manifests, { candidates: [candidate(updateType, depType)] }).grade).toBe(expected);
   });
 
   test("names the candidate that kept it from low", () => {
-    expect(grade(manifests, { candidates: [move("patch"), move("minor")] }).rule).toBe(
-      "`react` is a `minor` move on a `prod` dependency",
+    expect(grade(manifests, { candidates: [candidate("patch"), candidate("minor")] }).rule).toBe(
+      "`react` is a `minor` update of a `prod` dependency",
     );
   });
 
   test("grades manifests from the candidates and not from paths", () => {
     const rules = { ...RULES, high: ["package.json", ".github/workflows/**"] };
-    const workflow = { ...move("digest"), workspace: ".github/workflows/ci.yml" };
-    expect(grade(manifests, { rules, candidates: [move("patch")] }).grade).toBe("low");
+    const workflow = { ...candidate("digest"), workspace: ".github/workflows/ci.yml" };
+    expect(grade(manifests, { rules, candidates: [candidate("patch")] }).grade).toBe("low");
     expect(grade([file(".github/workflows/ci.yml")], { rules, candidates: [workflow] }).grade).toBe(
       "low",
     );
@@ -144,9 +149,9 @@ describe("gradeRisk on a dependency pull request", () => {
   });
 
   test("takes the higher of the candidates' grade and the other files' grade", () => {
-    const candidates = [move("patch")];
-    const withFile = (other: TouchedFile, moves = candidates) =>
-      grade([...manifests, other], { candidates: moves });
+    const candidates = [candidate("patch")];
+    const withFile = (other: TouchedFile, updates = candidates) =>
+      grade([...manifests, other], { candidates: updates });
     expect(withFile(file("docs/deps.md", 10)).grade).toBe("low");
     expect(withFile(file("src/app.ts"))).toEqual({
       grade: "medium",
@@ -155,14 +160,19 @@ describe("gradeRisk on a dependency pull request", () => {
     expect(withFile(file("docs/deps.md", 201)).rule).toBe(
       "201 changed lines is over the `lowMaxLines` of 200",
     );
-    expect(withFile(file("docs/deps.md", 10), [move("major")]).grade).toBe("medium");
-    expect(withFile(file("src/scheduler/admit.ts"), [move("major")]).grade).toBe("high");
+    expect(withFile(file("docs/deps.md", 10), [candidate("major")]).grade).toBe("medium");
+    expect(withFile(file("src/scheduler/admit.ts"), [candidate("major")]).grade).toBe("high");
+  });
+
+  test("still puts a manifest under high when no candidate could be read", () => {
+    const rules = { ...RULES, high: ["package.json"] };
+    expect(grade(manifests, { rules, candidates: [] }).grade).toBe("high");
   });
 
   test("is medium when no candidate could be read", () => {
     expect(grade(manifests, { candidates: [] })).toEqual({
       grade: "medium",
-      rule: "The dependency moves could not be read from the issue",
+      rule: "The dependency updates could not be read from the issue",
     });
   });
 });

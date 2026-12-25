@@ -1,5 +1,5 @@
 import { parseMarker } from "../kinds/dependencies/fingerprint.ts";
-import { readIssueMoves } from "../kinds/dependencies/issue-body.ts";
+import { readIssueCandidates, type FiledCandidate } from "../kinds/dependencies/issue-body.ts";
 import { asBranchRef, asPrNumber, type BranchRef, type PrNumber } from "./branded.ts";
 import type { PhoebeConfig } from "./config-schema.ts";
 import type { PreReviewResult, RiskGrade, RiskGradeResult } from "./contracts/unit-record.ts";
@@ -9,14 +9,7 @@ import { addUnitLabelCreatingIfMissing, RISK_LABELS } from "./labels.ts";
 import { parseIssueNumberFromBranch } from "./orchestrator.ts";
 import { branchHeadOnOrigin, type OriginHub } from "./origin-hub.ts";
 import { preReviewResultOf } from "./pre-review.ts";
-import {
-  gradeRisk,
-  riskLine,
-  riskLineOf,
-  withRiskLine,
-  type GradedCandidate,
-  type RiskRules,
-} from "./risk-grade.ts";
+import { gradeRisk, riskLine, riskLineOf, withRiskLine, type RiskRules } from "./risk-grade.ts";
 import { envNames, readNumber, settingAt } from "./settings-catalogue.ts";
 import type { WorkKindGitHub } from "./work-kinds/definition.ts";
 
@@ -73,18 +66,19 @@ export function createRiskGrader(opts: {
   const rules = rulesOf(config, env);
   if (rules === null) return null;
 
-  function movesOf(
+  function candidatesOf(
     branch: BranchRef,
     markerText: string,
     issueBody: string | undefined,
-  ): GradedCandidate[] | undefined {
+  ): FiledCandidate[] | undefined {
     const marker = parseMarker(markerText);
     const issueNumber = parseIssueNumberFromBranch(branch);
     if (marker === null || issueNumber === null) return undefined;
     const body = issueBody ?? github.issueBody(issueNumber);
     const listed = parseMarker(body);
-    const sameBundle = listed?.key === marker.key && listed.fingerprint === marker.fingerprint;
-    return sameBundle ? readIssueMoves(body) : [];
+    if (listed === null) return undefined;
+    const sameBundle = listed.key === marker.key && listed.fingerprint === marker.fingerprint;
+    return sameBundle ? readIssueCandidates(body) : [];
   }
 
   return {
@@ -105,7 +99,7 @@ export function createRiskGrader(opts: {
         attempt("fetch before grading, so grading the refs from before it", () => hub.fetch());
         const commit = branchHeadOnOrigin(hub, branch);
         if (commit === null) throw new Error(`origin has no ${branch}`);
-        const candidates = movesOf(branch, known.trailer ?? body, known.issueBody);
+        const candidates = candidatesOf(branch, known.trailer ?? body, known.issueBody);
         const preReview = known.preReview ?? preReviewResultOf(body);
         const result = gradeRisk({
           files: hub.touchedFiles(`origin/${base}`, commit),

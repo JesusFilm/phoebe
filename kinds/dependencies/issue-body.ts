@@ -258,20 +258,20 @@ function issueTable(lines: readonly string[]): { header: string[]; rows: string[
   return { header: cellsOf(lines[start]!), rows };
 }
 
-/** One move a filed issue asks for, read back from its table. */
-export type FiledMove = Pick<Candidate, "package" | "workspace" | "updateType" | "depType">;
+/** What a filed issue's table says of one candidate. */
+export type FiledCandidate = Pick<Candidate, "package" | "workspace" | "updateType" | "depType">;
 
 /**
- * The moves an issue body's table asks for: one per workspace and dependency
- * type a row names. A body with no Update column gets the size of each move
- * from its versions, as the security detector sizes it. A row that stays where
- * it is has no move. Empty when there is no such table or a row cannot be
- * read, since a list with a move missing would read as a smaller change.
+ * The candidates an issue body's table lists, one per workspace and dependency
+ * type a row names. A body with no Update column gets each update type from the
+ * row's versions, as the security detector does. A row that stays where it is
+ * is left out. Empty when there is no such table or a row cannot be read, since
+ * a list with a candidate missing would read as a smaller change.
  */
-export function readIssueMoves(body: string): FiledMove[] {
+export function readIssueCandidates(body: string): FiledCandidate[] {
   const table = issueTable(body.split("\n"));
   if (table === null) return [];
-  const moves: FiledMove[] = [];
+  const candidates: FiledCandidate[] = [];
   for (const cells of table.rows) {
     const at = (column: string): string => cells[table.header.indexOf(column)] ?? "";
     if (at("To") === STAYS_CELL) continue;
@@ -290,10 +290,11 @@ export function readIssueMoves(body: string): FiledMove[] {
       return [];
     }
     for (const workspace of workspaces) {
-      for (const depType of depTypes) moves.push({ package: pkg, workspace, updateType, depType });
+      for (const depType of depTypes)
+        candidates.push({ package: pkg, workspace, updateType, depType });
     }
   }
-  return moves;
+  return candidates;
 }
 
 function isUpdateType(text: string): text is UpdateType {

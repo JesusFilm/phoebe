@@ -270,18 +270,18 @@ describe("a dependency pull request", () => {
   const bump = commit({ "package.json": "{}\n", "pnpm-lock.yaml": lines(5000) });
   const patches = table(["patch", "prod"], ["minor", "dev"]);
 
-  test("is graded from the issue's moves, with the marker still last", async () => {
+  test("is graded from the issue's candidates, with the marker still last", async () => {
     const w = world();
     await work(w, [bump], { dependencies: true, config, issueBody: patches });
     expect(w.pr.labels).toEqual(["phoebe:risk-low"]);
     expect(w.pr.body!.endsWith(`<!-- /phoebe-risk -->\n\n${MARKER}`)).toBe(true);
   });
 
-  test("is medium for a minor move on a prod dependency, and high for a file under high", async () => {
+  test("is medium for a minor update of a prod dependency, and high for a file under high", async () => {
     const issueBody = table(["patch", "prod"], ["minor", "prod"]);
     const w = world();
     await work(w, [bump], { dependencies: true, config, issueBody });
-    expect(riskText(w)).toContain("Risk: medium. `p1` is a `minor` move on a `prod` dependency.");
+    expect(riskText(w)).toContain("Risk: medium. `p1` is a `minor` update of a `prod` dependency.");
     const high = world();
     const both: Turn = async (run) => {
       await bump(run);
@@ -291,7 +291,7 @@ describe("a dependency pull request", () => {
     expect(high.pr.labels).toEqual(["phoebe:risk-high"]);
   });
 
-  test("keeps its moves on a later push, until the issue lists another bundle", async () => {
+  test("keeps its candidates on a later push, until the issue lists another bundle", async () => {
     const w = world();
     await work(w, [bump], { dependencies: true, config, issueBody: patches });
     await fixChecks(w, commit({ "pnpm-lock.yaml": lines(6000) }), patches);
@@ -299,7 +299,30 @@ describe("a dependency pull request", () => {
     const refreshed = patches.replace("0123456789ab", "ba9876543210");
     await fixChecks(w, commit({ "pnpm-lock.yaml": lines(7000) }), refreshed);
     expect(w.pr.labels).toEqual(["phoebe:risk-medium"]);
-    expect(riskText(w)).toContain("The dependency moves could not be read from the issue.");
+    expect(riskText(w)).toContain("The dependency updates could not be read from the issue.");
+  });
+});
+
+describe("an agent that holds a GitHub token", () => {
+  const legacy = { ...config, legacyAgentGitHubToken: true };
+
+  test("cannot lower its grade with a dependency marker the issue does not carry", async () => {
+    const w = world();
+    const risk = { ...RISK, high: ["**/package.json"] };
+    const opensItself: Turn = (run) => {
+      run.commit({ "package.json": "{}\n" }, "work");
+      w.pr.body = `Closes #7\n\n${MARKER}`;
+    };
+    await work(w, [opensItself], { config: { ...legacy, risk } });
+    expect(w.pr.labels).toEqual(["phoebe:risk-high"]);
+  });
+
+  test("has a pull request an earlier run left ungraded graded by the next one", async () => {
+    const w = world();
+    await work(w, [docs]);
+    expect(riskText(w)).toBeUndefined();
+    await work(w, [() => {}], { config: legacy });
+    expect(w.pr.labels).toEqual(["phoebe:risk-low"]);
   });
 });
 

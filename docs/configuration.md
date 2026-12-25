@@ -597,9 +597,11 @@ renamed file counts under its old path and its new one. A binary file counts no 
 
 A pattern has to match the whole path from the repository root, so `package.json` names
 the root one only and `**/package.json` names all of them. `*` and `?` stop at a `/`, and
-`**` as a whole path segment crosses them. `{a,b}` and `[abc]` work, and a backslash makes
-the next character literal, as in `app/\\[id\\]/**` in a TypeScript string. A wildcard also
-matches a name that starts with a dot.
+`**` as a whole path segment crosses them. A wildcard also matches a name that starts with
+a dot. `{a,b}` matches either word and `[abc]` matches one of those characters. A bracket
+group matches its own text too, so `app/[id]/**` covers a route folder named `[id]`. A
+backslash makes the next character literal. Other forms, such as `!(a)` and `@(a|b)`, are
+read as plain text.
 
 The block belongs to the tenant. No work kind can set its own, and a `risk` block on a
 workspace root is a config error. An unknown field, an empty pattern, or a `lowMaxLines`

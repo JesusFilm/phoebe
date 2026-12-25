@@ -2648,11 +2648,10 @@ export function createEngine(options: EngineOptions): Engine {
         log.say("No commits — skipping PR creation.");
         if (openPr !== null) {
           describeOpenPr(openPr);
-          if (
-            agentHoldsToken(opts.picked) &&
-            branchHeadOnOrigin(scope.hub, agentBranch) !== prHead
-          ) {
-            scope.risk?.regrade(openPr, riskInputs);
+          if (scope.risk !== null && agentHoldsToken(opts.picked)) {
+            const agentPushed = branchHeadOnOrigin(scope.hub, agentBranch) !== prHead;
+            const ungraded = riskLineOf(github.prBody(openPr)) === null;
+            if (agentPushed || ungraded) scope.risk.regrade(openPr, riskInputs);
           }
           conformPrTitle({
             convention,

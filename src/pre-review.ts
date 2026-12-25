@@ -141,13 +141,12 @@ export function preReviewSectionOf(body: string): string | null {
   return span === null ? null : body.slice(span.start, span.end);
 }
 
-const UNREADABLE: PreReviewResult = {
-  state: "unfinished",
+const NO_COUNTS = {
   fixed: 0,
   fixedAnotherWay: 0,
   rejected: 0,
   unanswered: 0,
-};
+} as const;
 
 const COUNTS_RE =
   /^The pre-review by .+ raised \d+ objections?: (\d+) fixed, (\d+) fixed another way, (\d+) rejected, (\d+) unanswered\.$/m;
@@ -161,9 +160,9 @@ export function preReviewResultOf(body: string): PreReviewResult | null {
   const section = preReviewSectionOf(body);
   if (section === null) return null;
   const summary = section.replaceAll("\r\n", "\n").split("\n- ", 1)[0]!;
-  if (CLEAN_RE.test(summary)) return { ...UNREADABLE, state: "clean" };
+  if (CLEAN_RE.test(summary)) return { state: "clean", ...NO_COUNTS };
   const counts = COUNTS_RE.exec(summary);
-  if (counts === null) return UNREADABLE;
+  if (counts === null) return { state: "unfinished", ...NO_COUNTS };
   const [fixed, fixedAnotherWay, rejected, unanswered] = counts.slice(1).map(Number);
   return {
     state: "objected",

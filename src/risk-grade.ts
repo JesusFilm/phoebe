@@ -1,4 +1,5 @@
-import type { Candidate } from "../kinds/dependencies/candidate.ts";
+import { MARKER_TEXT } from "../kinds/dependencies/fingerprint.ts";
+import type { FiledCandidate } from "../kinds/dependencies/issue-body.ts";
 import type { PreReviewResult, RiskGradeResult } from "./contracts/unit-record.ts";
 import { codeSpan } from "./review-tour.ts";
 
@@ -17,13 +18,10 @@ export type TouchedFile = {
   lines: number;
 };
 
-/** What a grade reads of one dependency move. */
-export type GradedCandidate = Pick<Candidate, "package" | "workspace" | "updateType" | "depType">;
-
 const SECTION_START = "<!-- phoebe-risk -->";
 const SECTION_END = "<!-- /phoebe-risk -->";
 const SECTION_RE = /<!-- phoebe-risk -->[\s\S]*?<!-- \/phoebe-risk -->/g;
-const DEPENDENCY_MARKER_AT_END_RE = /<!--\s*phoebe-dependencies\s[^>]*-->\s*$/;
+const DEPENDENCY_MARKER_AT_END_RE = new RegExp(`<!--\\s*${MARKER_TEXT}\\s[^>]*-->\\s*$`);
 const SHOWN_MAX = 120;
 
 const MANIFEST_NAMES: ReadonlySet<string> = new Set([
@@ -36,17 +34,24 @@ const REQUIREMENTS_RE = /^requirements[\w.-]*\.txt$/;
 const LOCKFILE_NAMES: ReadonlySet<string> = new Set([
   "Cargo.lock",
   "Gemfile.lock",
+  "Package.resolved",
   "Pipfile.lock",
+  "Podfile.lock",
   "bun.lock",
   "bun.lockb",
   "composer.lock",
   "deno.lock",
+  "flake.lock",
   "go.sum",
+  "gradle.lockfile",
+  "mix.lock",
   "npm-shrinkwrap.json",
   "package-lock.json",
+  "packages.lock.json",
   "pdm.lock",
   "pnpm-lock.yaml",
   "poetry.lock",
+  "pubspec.lock",
   "uv.lock",
   "yarn.lock",
 ]);
@@ -56,8 +61,19 @@ function closingBracket(pattern: string, open: number): number {
   return pattern.indexOf("]", first + 1);
 }
 
-function literal(char: string): string {
-  return char.replace(/[\\^$.*+?()[\]{}|/]/, "\\$&");
+function literal(text: string): string {
+  return text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+}
+
+function bracketSource(group: string): string {
+  const body = group.slice(1, -1).replaceAll("\\", "\\\\").replaceAll("[", "\\[");
+  const oneChar = `(?!/)[${body.replace(/^!/, "^")}]`;
+  try {
+    new RegExp(oneChar);
+    return `(?:${oneChar}|${literal(group)})`;
+  } catch {
+    return literal(group);
+  }
 }
 
 function globRegExp(pattern: string): RegExp {
@@ -81,11 +97,7 @@ function globRegExp(pattern: string): RegExp {
       source += "[^/]";
     } else if (char === "[" && closingBracket(pattern, i) !== -1) {
       const close = closingBracket(pattern, i);
-      const body = pattern
-        .slice(i + 1, close)
-        .replaceAll("\\", "\\\\")
-        .replaceAll("[", "\\[");
-      source += `(?!/)[${body.replace(/^!/, "^")}]`;
+      source += bracketSource(pattern.slice(i, close + 1));
       i = close;
     } else if (char === "{" && pattern.includes("}", i)) {
       source += "(?:";
@@ -153,30 +165,30 @@ function gradePaths(files: readonly TouchedFile[], rules: RiskRules): RiskGradeR
   };
 }
 
-function isSmallMove({ updateType, depType }: GradedCandidate): boolean {
+function isSmallUpdate({ updateType, depType }: FiledCandidate): boolean {
   return updateType === "minor" ? depType === "dev" : updateType !== "major";
 }
 
-function gradeCandidates(candidates: readonly GradedCandidate[]): RiskGradeResult {
+function gradeCandidates(candidates: readonly FiledCandidate[]): RiskGradeResult {
   if (candidates.length === 0) {
-    return { grade: "medium", rule: "The dependency moves could not be read from the issue" };
+    return { grade: "medium", rule: "The dependency updates could not be read from the issue" };
   }
-  const big = candidates.find((candidate) => !isSmallMove(candidate));
+  const big = candidates.find((candidate) => !isSmallUpdate(candidate));
   if (big !== undefined) {
     return {
       grade: "medium",
-      rule: `${shown(big.package)} is a \`${big.updateType}\` move on a \`${big.depType}\` dependency`,
+      rule: `${shown(big.package)} is a \`${big.updateType}\` update of a \`${big.depType}\` dependency`,
     };
   }
   return {
     grade: "low",
     rule:
-      "Every dependency move is a `lockfile`, `pin`, `digest` or `patch` one, or a `minor` one " +
+      "Every dependency update is a `lockfile`, `pin`, `digest` or `patch` one, or a `minor` one " +
       "on a `dev` dependency",
   };
 }
 
-function isManifestOrLockfile(path: string, candidates: readonly GradedCandidate[]): boolean {
+function isManifestOrLockfile(path: string, candidates: readonly FiledCandidate[]): boolean {
   const name = path.slice(path.lastIndexOf("/") + 1);
   return (
     MANIFEST_NAMES.has(name) ||
@@ -189,18 +201,22 @@ function isManifestOrLockfile(path: string, candidates: readonly GradedCandidate
 function gradeDependencies(
   files: readonly TouchedFile[],
   rules: RiskRules,
-  candidates: readonly GradedCandidate[],
+  candidates: readonly FiledCandidate[],
 ): RiskGradeResult {
-  const moves = gradeCandidates(candidates);
+  const updates = gradeCandidates(candidates);
+  if (candidates.length === 0) {
+    const all = gradePaths(files, rules);
+    return all.grade === "high" ? all : updates;
+  }
   const others = files.filter(
     (file) => !pathsOf(file).every((path) => isManifestOrLockfile(path, candidates)),
   );
-  if (others.length === 0) return moves;
+  if (others.length === 0) return updates;
   const rest = gradePaths(others, rules);
-  if (rest.grade === "high" || moves.grade === "low") {
-    return rest.grade === "low" ? { grade: "low", rule: `${moves.rule}. ${rest.rule}` } : rest;
+  if (rest.grade === "high" || updates.grade === "low") {
+    return rest.grade === "low" ? { grade: "low", rule: `${updates.rule}. ${rest.rule}` } : rest;
   }
-  return moves;
+  return updates;
 }
 
 function openObjections({ state, rejected, unanswered }: PreReviewResult): string | null {
@@ -215,13 +231,13 @@ function openObjections({ state, rejected, unanswered }: PreReviewResult): strin
 
 /**
  * Grade a pull request from its whole diff. `candidates` is given only for a
- * pull request of the `dependencies` kind, and is empty when its moves could
- * not be read. `preReview` can turn a low into a medium and nothing else.
+ * pull request of the `dependencies` kind. It is empty when none could be read,
+ * and the path rules can then still make the grade high. `preReview` can turn a low into a medium and nothing else.
  */
 export function gradeRisk(opts: {
   files: readonly TouchedFile[];
   rules: RiskRules;
-  candidates?: readonly GradedCandidate[];
+  candidates?: readonly FiledCandidate[];
   preReview?: PreReviewResult;
 }): RiskGradeResult {
   const { files, rules, candidates, preReview } = opts;
