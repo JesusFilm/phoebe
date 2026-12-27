@@ -21,4 +21,4 @@ Two of these names are also Phoebe config defaults on this repo. The meanings li
 - `ready-for-agent` is Phoebe's `readyLabel`. Applying it queues the issue for the `issues` kind, so apply it only once the agent brief is posted.
 - `ready-for-human` is Phoebe's `prOptOutLabel`. On a PR it takes the PR out of every Phoebe scan. On an issue Phoebe ignores it.
 
-`triaged` is not a triage state. The `sentry` kind applies it when it has located a cause, and a person flips it to `ready-for-agent`. Leave it alone during triage.
+`triaged` is not a triage state. The `sentry` and `flaky-tests` kinds apply it when they have located a cause, and a person flips it to `ready-for-agent`. Leave it alone during triage.

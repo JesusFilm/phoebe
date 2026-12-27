@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { engineNodeArgs } from "../bootstrap/compile-cache.mjs";
 import { engineBaseDir } from "../bootstrap/engine-base-dir.mjs";
 import { readEngineSource, type ResolvedEngineSource } from "../bootstrap/engine-source.ts";
 import {
@@ -590,9 +591,11 @@ function defaultRunMigrations(opts: {
   });
   const migrationsIndex = join(dirname(entry), "migrations", "index.ts");
   if (!existsSync(migrationsIndex)) return null;
-  const result = spawnSync(process.execPath, [entry, "migrate", "--config", opts.configPath], {
-    stdio: "inherit",
-  });
+  const result = spawnSync(
+    process.execPath,
+    engineNodeArgs(entry, ["migrate", "--config", opts.configPath]),
+    { stdio: "inherit" },
+  );
   return result.status;
 }
 

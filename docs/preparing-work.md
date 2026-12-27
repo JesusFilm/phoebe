@@ -72,6 +72,8 @@ a text editor on a Sunday, the output has to be an issue that clears this bar:
   [`sentry`](work-kinds.md#sentry-triage-production-errors-opt-in) applies the
   label itself only where a tenant opted in with `applyReadyLabel`, and
   otherwise leaves a `triaged` label for a person to flip.
+  [`flaky-tests`](work-kinds.md#flaky-tests-find-tests-that-fail-on-and-off-opt-in)
+  follows the same rule for a flaky test whose cause it found.
   The dependency detectors follow the same rule: declaring
   [`dependency-updates`](work-kinds.md#dependency-updates-file-dependency-tickets-opt-in)
   or `dependency-security` is the standing decision that lets them apply the
