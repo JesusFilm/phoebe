@@ -83,9 +83,7 @@ export function DevicesPanel({
                     {row.label}
                     {mine ? <span className="chip src">this device</span> : null}
                   </td>
-                  <td>
-                    {row.deviceType} · {row.os}
-                  </td>
+                  <td>{[row.deviceType, row.os].filter((part) => part !== "").join(" · ")}</td>
                   <td>{row.pairedAs === null ? <span className="muted">—</span> : row.pairedAs}</td>
                   <td>
                     {row.scopes.map((scope) => (

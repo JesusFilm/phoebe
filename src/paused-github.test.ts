@@ -235,6 +235,17 @@ describe("the comments an answer or cancel outside GitHub leaves (#1142)", () =>
     );
   });
 
+  test("both name the agent session they came through (#1199)", () => {
+    const through = 'by device:laptop outside GitHub, through the agent session "laptop". Phoebe ';
+    const agentSession = "laptop";
+    expect(pausedAnsweredComment({ question: QUESTION, answer, agentSession })).toContain(
+      `**Answered** ${through}`,
+    );
+    expect(
+      pausedCancelledComment({ question: QUESTION, by: "device:laptop", agentSession }),
+    ).toContain(`**Cancelled** ${through}`);
+  });
+
   test("neither is ever read as the question, or as an answer to it", () => {
     const audit = pausedAnsweredComment({ question: QUESTION, answer });
     expect(parsePausedMarker(audit)).toBeNull();

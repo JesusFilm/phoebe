@@ -34,11 +34,14 @@ export function pausedAckDir(dataBase: string): string {
   return join(dataBase, "state", "paused-ack");
 }
 
-/** One ask to answer a paused unit. `by` is who answered: the session's name, or `shell`. */
-export type PausedAnswerAsk = { questionId: string; text: string; by: string };
+/**
+ * One ask to cancel a paused unit. `by` is who asked: the session's name, or
+ * `shell`. `agentSession` is the session's label when an agent client holds it.
+ */
+export type PausedCancelAsk = { questionId: string; by: string; agentSession?: string };
 
-/** One ask to cancel a paused unit. */
-export type PausedCancelAsk = { questionId: string; by: string };
+/** One ask to answer a paused unit. */
+export type PausedAnswerAsk = PausedCancelAsk & { text: string };
 
 export type PausedRouter = {
   /** A pipeline's child spawned: asks for its paused units go here now. Call once per spawn. */
@@ -313,12 +316,7 @@ export function createPausedRouter(deps: PausedRouterDeps): PausedRouter {
       if (answer.text.trim() === "") {
         return { outcome: "refused", questionId: answer.questionId, detail: "the answer is empty" };
       }
-      const { response, place } = await run(answer.questionId, {
-        verb: "answer",
-        questionId: answer.questionId,
-        text: answer.text,
-        by: answer.by,
-      });
+      const { response, place } = await run(answer.questionId, { verb: "answer", ...answer });
       const recorded =
         response.outcome === "answered" ||
         (response.outcome === "conflict" && response.winner !== undefined);
@@ -338,11 +336,7 @@ export function createPausedRouter(deps: PausedRouterDeps): PausedRouter {
     },
 
     async cancel(cancel) {
-      const { response } = await run(cancel.questionId, {
-        verb: "cancel",
-        questionId: cancel.questionId,
-        by: cancel.by,
-      });
+      const { response } = await run(cancel.questionId, { verb: "cancel", ...cancel });
       if (response.outcome === "cancelled") changed();
       log(
         `[phoebe] boot: ${cancel.by} cancelled question ${cancel.questionId} — ${response.outcome}.`,

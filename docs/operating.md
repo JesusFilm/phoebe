@@ -863,6 +863,7 @@ an API account, and the suite. The deployment already has all four. Use the
   the host, that the arm's overlay files exist, that the running services and
   published ports match the arm, and on the host arm the same read-only Serve
   inspection `phoebe start` runs. The line says which vantage point answered.
+  Where it knows the deployment's URL, it names the MCP URL beside it.
 - **telemetry.** Whether unit records go to an OpenTelemetry collector, and the
   URL they go to ([below](#forwarding-unit-records-to-opentelemetry)). It names
   any headers set but never prints their values. A `*_PROTOCOL` of `grpc` or
@@ -1136,6 +1137,7 @@ with its value, the thing that supplied it, and whatever it beat. See
 | See what a setting resolves to, and why       | `phoebe config` (add `--json` for a machine).                                                                                                                                   |
 | Change one setting without an editor          | `phoebe config set <path> <value>` — one literal, in place, validated first.                                                                                                    |
 | See the deployment from another machine       | Add a `remote` block, `phoebe stop`, `phoebe start`, then `phoebe pair` and paste the link into the companion ([`remote.md`](remote.md)).                                       |
+| Reach the deployment from an agent client     | Add a `remote` block, then `phoebe pair --mcp --label <name>` and paste the entry it prints into the client ([`remote.md`](remote.md#agent-clients-over-mcp)).                  |
 | See who is paired, or end a session           | `phoebe sessions`; `phoebe sessions revoke <id>` or `--all`.                                                                                                                    |
 | See which units ran, failed, or cost the most | `phoebe history`, with `--outcome failed`, `--since <date>` or `--json`.                                                                                                        |
 | Run the observer now, outside its schedule    | `phoebe observe`, with `--tenant <owner/repo>` when several tenants declare it and `--lookback <period>` for this run only.                                                     |

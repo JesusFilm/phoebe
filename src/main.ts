@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync } from "node:fs";
+import { MCP_SERVER_NAME } from "./mcp/protocol.ts";
 import {
-  MCP_SERVER_NAME,
   MCP_TOKEN_ENV,
   redactSecretText,
   startMcpServer,
@@ -132,7 +132,7 @@ import type { ReportClient } from "./report-client.ts";
 import type { ManualRunInbox } from "./manual-run.ts";
 import type { SpendHoldState } from "./spend-hold.ts";
 import type { WakeListener } from "./wake.ts";
-import type { PausedVerbResult, PausedVerbServer } from "./paused-verbs.ts";
+import type { PausedVerbAsk, PausedVerbResult, PausedVerbServer } from "./paused-verbs.ts";
 import { createEngineIpc, processChannel } from "./engine-ipc.ts";
 import { mergeOrderPlan } from "./merge-order.ts";
 import { agentCredential, type AgentCredential } from "./agent-credential.ts";
@@ -3763,7 +3763,8 @@ export function createEngine(options: EngineOptions): Engine {
     };
   }
 
-  function answerPausedUnit(questionId: string, text: string, by: string): PausedVerbResult {
+  function answerPausedUnit(ask: Extract<PausedVerbAsk, { verb: "answer" }>): PausedVerbResult {
+    const { questionId, text, by, agentSession } = ask;
     if (text.trim() === "") return { outcome: "refused", detail: "the answer is empty" };
     const found = findPausedForVerb(questionId);
     if (!("unit" in found)) return found;
@@ -3789,7 +3790,14 @@ export function createEngine(options: EngineOptions): Engine {
     if (target !== null) {
       const where = describeUnitTarget(target);
       try {
-        github.postUnitComment(target, pausedAnsweredComment({ question: state.question, answer }));
+        github.postUnitComment(
+          target,
+          pausedAnsweredComment({
+            question: state.question,
+            answer,
+            ...(agentSession !== undefined ? { agentSession } : {}),
+          }),
+        );
         mirrored = ` and noted on ${where}`;
       } catch (error) {
         log.warn(
@@ -3810,7 +3818,10 @@ export function createEngine(options: EngineOptions): Engine {
     };
   }
 
-  function cancelPausedByQuestion(questionId: string, by: string): PausedVerbResult {
+  function cancelPausedByQuestion(
+    ask: Extract<PausedVerbAsk, { verb: "cancel" }>,
+  ): PausedVerbResult {
+    const { questionId, by, agentSession } = ask;
     const found = findPausedForVerb(questionId);
     if (!("unit" in found)) return found;
     const state = found;
@@ -3824,7 +3835,14 @@ export function createEngine(options: EngineOptions): Engine {
     if (target !== null) {
       if (githubChannelOf(state.channel, state.question.id) !== null) {
         try {
-          github.postUnitComment(target, pausedCancelledComment({ question: state.question, by }));
+          github.postUnitComment(
+            target,
+            pausedCancelledComment({
+              question: state.question,
+              by,
+              ...(agentSession !== undefined ? { agentSession } : {}),
+            }),
+          );
         } catch (error) {
           log.warn(
             `Could not note on ${describeUnitTarget(target)} that ${by} cancelled question ` +
@@ -3845,9 +3863,7 @@ export function createEngine(options: EngineOptions): Engine {
     if (!pausingAllowed) {
       return { outcome: "unavailable", detail: "this engine does not keep paused units" };
     }
-    return ask.verb === "answer"
-      ? answerPausedUnit(ask.questionId, ask.text, ask.by)
-      : cancelPausedByQuestion(ask.questionId, ask.by);
+    return ask.verb === "answer" ? answerPausedUnit(ask) : cancelPausedByQuestion(ask);
   });
 
   function lazyPhoebeLogin(): () => string | null {

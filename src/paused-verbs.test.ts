@@ -45,6 +45,8 @@ describe("the messages", () => {
         ask: { verb: "cancel", questionId: "q1", by: "shell", text: "ignored" },
       }),
     ).toEqual({ requestId: "r2", ask: { verb: "cancel", questionId: "q1", by: "shell" } });
+    const agent = { ...ANSWER, ask: { ...ANSWER.ask, agentSession: "laptop" } };
+    expect(parsePausedVerbRequest(agent)?.ask).toEqual(agent.ask);
     for (const message of [
       { type: "wake" },
       { ...ANSWER, requestId: "" },

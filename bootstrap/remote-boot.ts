@@ -8,11 +8,13 @@ import type {
 } from "../src/contracts/deployment.ts";
 import {
   REMOTE_PROTOCOL,
+  REMOTE_ROUTES,
   type PausedListResponse,
   type RemoteDescriptor,
 } from "../src/contracts/remote-protocol.ts";
 import { readRemoteUrl } from "../src/remote-url.ts";
 import { historySourcesOf, queryHistory } from "../src/history.ts";
+import { parseAgentSessionAsk, type AgentSessionReceipt } from "./agent-session-mint.ts";
 import { readOrMintDeploymentId } from "./deployment-id.ts";
 import { deploymentReportPath } from "./deployment-report.ts";
 import type { DeploymentState } from "./deployment-state.ts";
@@ -60,7 +62,11 @@ export type PrepareRemoteOptions = {
   warn?: (message: string) => void;
   /** Injected by the tests; production opens a real listener. */
   deps?: {
-    api?: (verbs: RemoteVerbs, logs: ApiLogs | undefined) => RemoteApi;
+    api?: (
+      verbs: RemoteVerbs,
+      logs: ApiLogs | undefined,
+      descriptor: () => RemoteDescriptor,
+    ) => RemoteApi;
     localApi?: LocalApiGet;
     readHostUrl?: () => string | null;
     setInterval?: (fn: () => void, ms: number) => { clear: () => void };
@@ -127,6 +133,7 @@ export function prepareRemote(options: PrepareRemoteOptions): PreparedRemote {
     protocol: REMOTE_PROTOCOL,
     version: options.version,
     arm: remote?.arm ?? "host",
+    mcp: REMOTE_ROUTES.mcp,
   });
 
   return {
@@ -192,7 +199,7 @@ export function prepareRemote(options: PrepareRemoteOptions): PreparedRemote {
             now,
             log,
           }));
-      api = build(verbs, logs);
+      api = build(verbs, logs, descriptor);
       publish();
       try {
         const { where } = await api.listen(
@@ -217,6 +224,30 @@ export function prepareRemote(options: PrepareRemoteOptions): PreparedRemote {
           requireUid: 0,
           log,
           onFile: ({ content }) => {
+            const agent = parseAgentSessionAsk(content);
+            if (agent !== null) {
+              const row = store.adopt(
+                agent.tokenHash,
+                {
+                  scopes: agent.scopes,
+                  label: agent.label,
+                  deviceType: "agent",
+                  os: "",
+                  pairedAs: null,
+                },
+                new Date(now()),
+              );
+              log(
+                `[phoebe] boot: made an agent session for ${row.label} (${row.scopes.join("+")}, until ${row.expiresAt}).`,
+              );
+              publish();
+              const receipt: AgentSessionReceipt = {
+                sessionId: row.id,
+                label: row.label,
+                expiresAt: row.expiresAt,
+              };
+              return `ok ${JSON.stringify(receipt)}`;
+            }
             const code = parsePendingCode(content);
             if (code === null) throw new Error("the drop file is not a pending code");
             if (!pending.add(code, now())) {

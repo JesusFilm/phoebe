@@ -7,10 +7,14 @@ export const PAUSED_VERB = "phoebe:paused-verb";
 /** The engine's answer to a {@link PAUSED_VERB}, carrying the ask's `requestId`. */
 export const PAUSED_VERB_REPLY = "phoebe:paused-verb-reply";
 
-/** Answer or cancel one paused unit, named by its question. `by` is who asked. */
-export type PausedVerbAsk =
-  | { verb: "answer"; questionId: string; text: string; by: string }
-  | { verb: "cancel"; questionId: string; by: string };
+/**
+ * Answer or cancel one paused unit, named by its question. `by` is who asked,
+ * and `agentSession` the label of the agent session they asked through.
+ */
+export type PausedVerbAsk = { questionId: string; by: string; agentSession?: string } & (
+  | { verb: "answer"; text: string }
+  | { verb: "cancel" }
+);
 
 /** What the engine answers: the outcome, without the routing the bootstrapper adds. */
 export type PausedVerbResult = {
@@ -47,11 +51,12 @@ export function parsePausedVerbRequest(
   const requestId = message["requestId"];
   const ask = message["ask"];
   if (!nonEmpty(requestId) || !isRecord(ask)) return null;
-  const { verb, questionId, by, text } = ask;
+  const { verb, questionId, by, text, agentSession } = ask;
   if (!nonEmpty(questionId) || typeof by !== "string") return null;
-  if (verb === "cancel") return { requestId, ask: { verb, questionId, by } };
+  const who = { questionId, by, ...(nonEmpty(agentSession) ? { agentSession } : {}) };
+  if (verb === "cancel") return { requestId, ask: { verb, ...who } };
   if (verb === "answer" && typeof text === "string") {
-    return { requestId, ask: { verb, questionId, text, by } };
+    return { requestId, ask: { verb, text, ...who } };
   }
   return null;
 }

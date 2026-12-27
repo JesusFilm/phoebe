@@ -455,6 +455,12 @@ build installs when you next quit. The macOS updater is switched off until there
 is a Developer ID to notarise with, and that row says so, with the release page
 to download from by hand.
 
+## What stays in an agent client
+
+Chat, planning and review are not part of the companion. They happen in the
+agent client you already use, and that client reaches a deployment through MCP
+([`remote.md`](remote.md#agent-clients-over-mcp)).
+
 ## What stays at a shell
 
 The console is deliberately narrower than the CLI, and the line is not where you

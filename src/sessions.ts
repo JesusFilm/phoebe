@@ -167,12 +167,13 @@ export function formatSessions(outcome: SessionsOutcome): string {
 
 function formatSessionRow(row: SessionRow, now: number): string {
   const expired = isExpired(row, new Date(now));
+  const device = [row.deviceType, row.os].filter((part) => part !== "").join(", ");
   const who = row.pairedAs === null ? "" : `  ${row.pairedAs}`;
   const seen = `last seen ${formatAge(Math.max(0, now - Date.parse(row.lastSeenAt)))} ago`;
   const expiry = expired
     ? "expired"
     : `expires in ${formatAge(Math.max(0, Date.parse(row.expiresAt) - now))}`;
-  return `  ${row.id}  ${row.label} (${row.deviceType}, ${row.os})${who}  ${row.scopes.join("+")}  ${seen}  ${expiry}`;
+  return `  ${row.id}  ${row.label} (${device})${who}  ${row.scopes.join("+")}  ${seen}  ${expiry}`;
 }
 
 /** `phoebe sessions` entry. */
