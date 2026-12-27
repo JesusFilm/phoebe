@@ -16,13 +16,16 @@ export type GithubGrant = {
   why: string;
   /**
    * `granted` and `missing` are the two answers the probe can stand behind.
+   * `limited` is enough to run Phoebe with one feature off, named in `note`.
    * `unknown` is everything else: a rate limit, SSO in the way, GitHub down.
    * Never a colour, because a wrong red sends someone re-minting a token that
    * was fine.
    */
-  state: "granted" | "missing" | "unknown";
+  state: "granted" | "limited" | "missing" | "unknown";
   /** The status code and, for `unknown`, what the body said. */
   detail: string;
+  /** What is off and which permission turns it on, for a `limited` grant only. */
+  note?: string;
 };
 
 /** What the token's prefix says it is. Only the fine-grained PAT is what Phoebe is built for. */
@@ -39,6 +42,6 @@ export type GithubTokenVerdict = {
   slug: string;
   kind: GithubTokenKind;
   grants: GithubGrant[];
-  /** Every grant answered `granted`. */
+  /** Every grant answered `granted` or `limited`. */
   ok: boolean;
 };

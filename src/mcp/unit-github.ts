@@ -8,7 +8,11 @@ export type AsyncGh = (
   opts: { signal: AbortSignal; input?: string },
 ) => Promise<string>;
 
-/** The real {@link AsyncGh}: `gh` as a child process with the engine's live `env`. */
+/**
+ * The real {@link AsyncGh}: `gh` as a child process with the engine's live `env`.
+ * A failure carries `gh`'s `stderr`, which `classifyGhError` reads. A `gh` that
+ * exits before it reads its input is judged by its exit, not by the broken pipe.
+ */
 export function createAsyncGh(env: NodeJS.ProcessEnv): AsyncGh {
   return (args, { signal, input }) =>
     new Promise((resolve, reject) => {
@@ -36,9 +40,12 @@ export function createAsyncGh(env: NodeJS.ProcessEnv): AsyncGh {
           return;
         }
         const stderr = Buffer.concat(err).toString("utf8").trim();
-        reject(new Error(`gh ${args[0] ?? ""} failed: ${stderr || `exit ${code ?? "signal"}`}`));
+        const message = `gh ${args[0] ?? ""} failed: ${stderr || `exit ${code ?? "signal"}`}`;
+        reject(Object.assign(new Error(message), { stderr }));
       });
-      child.stdin.on("error", reject);
+      child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EPIPE") reject(error);
+      });
       child.stdin.end(input ?? "");
     });
 }

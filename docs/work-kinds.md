@@ -2441,7 +2441,10 @@ What each tool refuses, whatever the agent asks:
 - `reply_to_review_thread` and `resolve_review_thread` act only on a thread of the
   unit's PR. `list_review_threads` fetches every page.
 - `rerun_failed_check` reruns only a workflow run on the PR's head commit, and each
-  workflow run only once per unit.
+  workflow run only once per unit. A call that GitHub did not accept does not count.
+  It needs `Actions: write`. When GitHub refuses for lack of it, the tool says that
+  nothing was re-run and gives the workflow run's URL, and the agent asks a person on
+  the PR to re-run the failed jobs.
 - `file_baseline_failure_issue` opens at most one issue per unit, with no labels.
 - A comment, reply or body carrying a `<!-- phoebe… -->` marker is refused. Those
   markers are the engine's to write.

@@ -46,7 +46,8 @@ export type ReviewFinish = { handled: boolean };
  * ends. One outcome lives for the whole unit, across every agent run in it.
  * A typed outcome here wins over the legacy markers and headings the agent may
  * also have written: the engine reads those only when the matching field is
- * unset. `baselineIssueFiled` and `reranWorkflowRuns` are the per-unit caps.
+ * unset. `baselineIssueFiled`, `reranWorkflowRuns` and
+ * `unconfirmedReruns` hold the per-unit caps.
  */
 export type UnitToolOutcome = {
   blocked: { reason: string } | null;
@@ -58,6 +59,8 @@ export type UnitToolOutcome = {
   review: ReviewFinish | null;
   baselineIssueFiled: boolean;
   reranWorkflowRuns: number[];
+  /** Workflow runs asked to rerun that GitHub has neither accepted nor rejected. */
+  unconfirmedReruns: number[];
 };
 
 export function emptyUnitToolOutcome(): UnitToolOutcome {
@@ -69,6 +72,7 @@ export function emptyUnitToolOutcome(): UnitToolOutcome {
     review: null,
     baselineIssueFiled: false,
     reranWorkflowRuns: [],
+    unconfirmedReruns: [],
   };
 }
 

@@ -10,7 +10,7 @@ export const APP_PERMISSIONS: Readonly<Record<string, "read" | "write">> = {
   contents: "write",
   pull_requests: "write",
   issues: "write",
-  actions: "read",
+  actions: "write",
   workflows: "write",
 };
 
