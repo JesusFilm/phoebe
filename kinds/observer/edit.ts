@@ -79,6 +79,11 @@ export function checkEdit(
   return { action: "pr", changed: paths };
 }
 
+/** What every observer PR's branch starts with. */
+export function observerBranches(branchPrefix: string): string {
+  return `${branchPrefix}observer/`;
+}
+
 /**
  * The branch a proposal's PR sits on: under the branch prefix, so the
  * janitors treat it as an ordinary Phoebe PR, and unique per key so two
@@ -92,5 +97,5 @@ export function proposalBranch(branchPrefix: string, key: string): string {
     .slice(0, 60)
     .replace(/-+$/, "");
   const hash = createHash("sha1").update(key).digest("hex").slice(0, 7);
-  return `${branchPrefix}observer/${slug === "" ? "finding" : slug}-${hash}`;
+  return `${observerBranches(branchPrefix)}${slug === "" ? "finding" : slug}-${hash}`;
 }

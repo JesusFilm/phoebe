@@ -2258,6 +2258,10 @@ details.why > summary::marker {
   color: var(--ok);
 }
 
+.token-verdict li.limited {
+  color: var(--warn);
+}
+
 .token-verdict li.missing {
   color: var(--fail);
 }
