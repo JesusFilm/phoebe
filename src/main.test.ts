@@ -917,6 +917,9 @@ describe("an empty cycle", () => {
 });
 
 describe("the un-stick sweep", () => {
+  const LABELLED_AT = "2026-01-01T00:00:00Z";
+  const ESCALATED_AT = "2026-01-01T00:00:01Z";
+
   function sweepCycle(github: GitHubStubOverrides, config?: Partial<PhoebeUserConfig>) {
     return runCycle({
       env: { GH_TOKEN: "a-token" },
@@ -930,7 +933,7 @@ describe("the un-stick sweep", () => {
     return {
       target: { objectType: "issue", id },
       currentBaseline,
-      comments: [{ body: buildQuarantineBaselineMarker(baseline) }],
+      comments: [{ body: buildQuarantineBaselineMarker(baseline), createdAt: ESCALATED_AT }],
     };
   }
 
@@ -939,6 +942,7 @@ describe("the un-stick sweep", () => {
     return {
       writes,
       overrides: {
+        quarantineLabelledAt: () => LABELLED_AT,
         removeQuarantineLabel: (target) => {
           writes.push(`remove-label ${target.objectType} #${target.id}`);
         },
@@ -988,6 +992,48 @@ describe("the un-stick sweep", () => {
 
     expect(writes).toEqual([]);
     expect(result.lines.join("\n")).toContain("Could not un-quarantine issue #7");
+  });
+
+  test.each([false, true])(
+    "a label removal that failed is retried without a second comment (tenant disabled: %s)",
+    async (disabled) => {
+      const { writes, overrides } = writeRecorder();
+      const unit = quarantined(7, "body:old", "body:new");
+      const github: GitHubStubOverrides = {
+        ...overrides,
+        postUnitComment: (_target, body) => {
+          writes.push("comment");
+          unit.comments.push({ body, createdAt: "2026-01-02T00:00:00Z" });
+        },
+        listQuarantinedIssues: () => [unit],
+        listQuarantinedPrs: () => [],
+      };
+      await sweepCycle(
+        {
+          ...github,
+          removeQuarantineLabel: () => {
+            throw new Error("gh: Bad Gateway (HTTP 502)");
+          },
+        },
+        { disabled },
+      );
+      expect(writes).toEqual(["comment"]);
+
+      await sweepCycle(github, { disabled });
+      expect(writes).toEqual(["comment", "remove-label issue #7"]);
+    },
+  );
+
+  test("a label newer than the baseline is left for a person", async () => {
+    const { writes, overrides } = writeRecorder();
+    await sweepCycle({
+      ...overrides,
+      quarantineLabelledAt: () => "2026-01-03T00:00:00Z",
+      listQuarantinedIssues: () => [quarantined(7, "body:old", "body:new")],
+      listQuarantinedPrs: () => [],
+    });
+
+    expect(writes).toEqual([]);
   });
 
   test("a disabled tenant clears the same unit the live sweep would leave", async () => {

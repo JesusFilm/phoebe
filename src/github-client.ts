@@ -229,7 +229,7 @@ export type QuarantinedUnit = {
   target: UnitTarget;
   /** The unit's content right now — a PR head SHA, or an issue body fingerprint. */
   currentBaseline: string;
-  comments: Array<{ body: string }>;
+  comments: Array<{ body: string; createdAt: string }>;
 };
 
 /** A merged PR as `phoebe bench select` lists them (#939). */
@@ -460,6 +460,8 @@ export type GitHubClient = {
 
   listQuarantinedIssues(): QuarantinedUnit[];
   listQuarantinedPrs(): QuarantinedUnit[];
+  /** When `phoebe:quarantined` last went onto the unit, or `null` when no label event says. */
+  quarantineLabelledAt(target: UnitTarget): string | null;
   issueTimeoutInputs(issueNumber: number): UnitTimeoutInputs;
   prTimeoutInputs(prNumber: PrNumber): UnitTimeoutInputs;
 
@@ -625,6 +627,16 @@ export function restLogin(author: GhAuthor | null | undefined): string | null {
   if (!isBot) return author.login;
   return `${author.login.replace(/^app\//, "").replace(/\[bot\]$/, "")}[bot]`;
 }
+
+const LABELLED_EVENTS_QUERY = `query($owner:String!,$repo:String!,$number:Int!) {
+  repository(owner:$owner,name:$repo) {
+    issueOrPullRequest(number:$number) {
+      ... on Issue { timelineItems(last:100, itemTypes:[LABELED_EVENT]) { nodes { ...labelled } } }
+      ... on PullRequest { timelineItems(last:100, itemTypes:[LABELED_EVENT]) { nodes { ...labelled } } }
+    }
+  }
+}
+fragment labelled on LabeledEvent { createdAt label { name } }`;
 
 const THREAD_COMMENTS_QUERY = `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String) {
   repository(owner:$owner,name:$repo) {
@@ -1665,7 +1677,7 @@ export function createGitHubClient({
     },
 
     listQuarantinedIssues: () => {
-      type Row = { number: number; body: string; comments: Array<{ body: string }> };
+      type Row = { number: number; body: string; comments: QuarantinedUnit["comments"] };
       return ghJson<Row[]>([
         "issue",
         "list",
@@ -1685,7 +1697,7 @@ export function createGitHubClient({
     },
 
     listQuarantinedPrs: () => {
-      type Row = { number: number; headRefOid: string; comments: Array<{ body: string }> };
+      type Row = { number: number; headRefOid: string; comments: QuarantinedUnit["comments"] };
       return ghJson<Row[]>([
         "pr",
         "list",
@@ -1702,6 +1714,20 @@ export function createGitHubClient({
         currentBaseline: row.headRefOid,
         comments: row.comments,
       }));
+    },
+
+    quarantineLabelledAt: (target) => {
+      type LabelledEvent = { createdAt: string; label: { name: string } | null };
+      type Raw = {
+        data: {
+          repository: { issueOrPullRequest: { timelineItems: { nodes: LabelledEvent[] } } };
+        };
+      };
+      const { nodes } = ghGraphql<Raw>(LABELLED_EVENTS_QUERY, { number: target.id }).data.repository
+        .issueOrPullRequest.timelineItems;
+      return (
+        nodes.findLast((event) => event.label?.name === PHOEBE_QUARANTINE_LABEL)?.createdAt ?? null
+      );
     },
 
     issueTimeoutInputs: (issueNumber) => {

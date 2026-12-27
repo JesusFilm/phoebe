@@ -1075,15 +1075,15 @@ export function createEngine(options: EngineOptions): Engine {
     }
     for (const unit of quarantined) {
       if (targetInFlight(unit.target)) continue;
-      if (
-        reason === "content-advanced" &&
-        !decideAutoUnstick({ comments: unit.comments, currentBaseline: unit.currentBaseline })
-      ) {
-        continue;
-      }
       const label = describeUnitTarget(unit.target);
       try {
-        github.postUnitComment(unit.target, buildUnstickComment());
+        const decision = decideAutoUnstick({
+          comments: unit.comments,
+          currentBaseline: unit.currentBaseline,
+          labelledAt: () => github.quarantineLabelledAt(unit.target),
+        });
+        if (decision === "hold" && reason === "content-advanced") continue;
+        if (decision !== "finish") github.postUnitComment(unit.target, buildUnstickComment());
         github.removeQuarantineLabel(unit.target);
         log.say(`Un-quarantined ${label} — ${because}`);
       } catch (error) {

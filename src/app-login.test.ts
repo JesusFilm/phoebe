@@ -50,7 +50,12 @@ function githubWithThread(thread: readonly Posted[], prAuthor: Account = APP): G
       return JSON.stringify({ data: { repository: { pullRequest: { reviewThreads } } } });
     }
     if (query !== "") {
+      const everyPage =
+        args.includes("--paginate") &&
+        query.includes("after:$endCursor") &&
+        query.includes("pageInfo { hasNextPage endCursor }");
       return comments(query)
+        .slice(0, everyPage ? undefined : 100)
         .map((comment) => `${JSON.stringify(comment)}\n`)
         .join("");
     }
@@ -127,6 +132,14 @@ describe("an App login against the author shapes GitHub returns", () => {
     ["a PR", (github) => github.prTimeoutInputs(asPrNumber(7))],
   ])("the App's own comments do not reset the quarantine count on %s", (_what, read) => {
     expect(runsUntilQuarantine({ account: APP, login: APP_LOGIN, read })).toBe(3);
+  });
+
+  test("a thread of more than one page is read to its end", () => {
+    const thread = Array.from({ length: 150 }, (_, n) => commentAt(n, APP, `comment ${n}`));
+    const github = githubWithThread(thread);
+
+    expect(github.issueTimeoutInputs(7).comments.at(-1)?.body).toBe("comment 149");
+    expect(github.prTimeoutInputs(asPrNumber(7)).comments).toHaveLength(150);
   });
 
   test("a PAT login still counts to quarantine the same way", () => {

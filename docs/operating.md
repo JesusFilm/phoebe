@@ -1415,8 +1415,9 @@ There are two ways out, and both give the unit a **fresh** allowance of
 - **Remove the label by hand.** Phoebe treats that as a deliberate "try again"
   and starts the timeout count over.
 
-Phoebe only ever auto-removes a label it applied itself (it looks for its own
-escalation comment first), so a `phoebe:quarantined` you add by hand stays until
-you take it off.
+Phoebe only ever auto-removes a label it applied itself. It looks for its own
+escalation comment, posted after the label went on, so a `phoebe:quarantined` you
+add by hand stays until you take it off. If GitHub fails the label's removal
+after Phoebe has posted its comment, the next cycle tries the removal again.
 
 </content>

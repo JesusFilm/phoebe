@@ -1089,6 +1089,31 @@ test("a unit comment longer than one argument may be goes to gh on stdin", () =>
   expect(calls[0]!.input).toBe(body);
 });
 
+test("quarantineLabelledAt reads the newest quarantine label event", () => {
+  const events = (names: readonly string[]) =>
+    JSON.stringify({
+      data: {
+        repository: {
+          issueOrPullRequest: {
+            timelineItems: {
+              nodes: names.map((name, i) => ({
+                createdAt: `2026-01-0${i + 1}T00:00:00Z`,
+                label: { name },
+              })),
+            },
+          },
+        },
+      },
+    });
+  const { github } = clientWith([
+    events(["phoebe:quarantined", "phoebe:quarantined", "processing"]),
+    events(["processing"]),
+  ]);
+
+  expect(github.quarantineLabelledAt({ objectType: "issue", id: 7 })).toBe("2026-01-02T00:00:00Z");
+  expect(github.quarantineLabelledAt({ objectType: "pr", id: 7 })).toBeNull();
+});
+
 test("a refused unit comment throws with gh's stderr on it, after one attempt", () => {
   const calls: Call[] = [];
   const refusal = Object.assign(new Error("Command failed: gh issue comment"), {

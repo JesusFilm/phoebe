@@ -11,7 +11,7 @@ import {
   DEFAULT_MAX_UNPRODUCTIVE_RUNS,
   DEFAULT_MAX_UNIT_TIMEOUTS,
   issueContentBaseline,
-  latestQuarantineBaseline,
+  latestQuarantineNote,
   latestTimeoutMarker,
   loginMismatchWarning,
   newestForeignCommentAt,
@@ -335,86 +335,108 @@ describe("issueContentBaseline", () => {
   });
 });
 
-describe("latestQuarantineBaseline", () => {
-  const escalation = (baseline: string) => ({
-    body: buildQuarantineComment({ kind: "issues", id: 1, k: 3, baseline }),
-  });
+describe("latestQuarantineNote", () => {
+  const at = (day: number, body: string) => ({ body, createdAt: `2026-01-0${day}T00:00:00Z` });
+  const escalation = (baseline: string) =>
+    buildQuarantineComment({ kind: "issues", id: 1, k: 3, baseline });
 
-  test("null when no escalation comment carries a baseline", () => {
-    expect(latestQuarantineBaseline([{ body: "a human comment" }])).toBeNull();
-    expect(latestQuarantineBaseline([])).toBeNull();
+  test("null when no comment speaks of a quarantine", () => {
+    expect(latestQuarantineNote([at(1, "a human comment")])).toBeNull();
+    expect(latestQuarantineNote([])).toBeNull();
   });
 
   test("the newest baseline wins when a unit has been quarantined twice", () => {
-    const comments = [escalation("old"), { body: "human note" }, escalation("new")];
-    expect(latestQuarantineBaseline(comments)).toBe("new");
+    const comments = [at(1, escalation("old")), at(2, "human note"), at(3, escalation("new"))];
+    expect(latestQuarantineNote(comments)).toEqual({
+      baseline: "new",
+      createdAt: "2026-01-03T00:00:00Z",
+    });
   });
 
   test("a baseline behind the un-stick comment is spent and does not count", () => {
-    const comments = [escalation("aaa"), { body: buildUnstickComment() }];
-    expect(latestQuarantineBaseline(comments)).toBeNull();
+    const comments = [at(1, escalation("aaa")), at(2, buildUnstickComment())];
+    expect(latestQuarantineNote(comments)?.baseline).toBeNull();
   });
 
   test("a re-quarantine after an un-stick is in force again", () => {
-    const comments = [escalation("aaa"), { body: buildUnstickComment() }, escalation("bbb")];
-    expect(latestQuarantineBaseline(comments)).toBe("bbb");
+    const comments = [
+      at(1, escalation("aaa")),
+      at(2, buildUnstickComment()),
+      at(3, escalation("bbb")),
+    ];
+    expect(latestQuarantineNote(comments)?.baseline).toBe("bbb");
   });
 
   test("a quoted escalation comment does not resurrect its baseline", () => {
     const quoted = escalation("aaa")
-      .body.split("\n")
+      .split("\n")
       .map((line) => `> ${line}`)
       .join("\n");
-    expect(latestQuarantineBaseline([{ body: `${quoted}\n\nagreed` }])).toBeNull();
+    expect(latestQuarantineNote([at(1, `${quoted}\n\nagreed`)])).toBeNull();
   });
 });
 
 describe("decideAutoUnstick (the sweep's core)", () => {
-  const escalation = (baseline: string) => ({
-    body: buildQuarantineComment({ kind: "conflicts", id: 7, k: 3, baseline }),
-  });
+  const LABELLED = "2026-01-02T00:00:00Z";
+  const at = (day: number, body: string) => ({ body, createdAt: `2026-01-0${day}T00:00:00Z` });
+  const escalation = (baseline: string) =>
+    buildQuarantineComment({ kind: "conflicts", id: 7, k: 3, baseline });
+  const decide = (
+    comments: { body: string; createdAt: string }[],
+    currentBaseline: string,
+    labelledAt: string | null = LABELLED,
+  ) => decideAutoUnstick({ comments, currentBaseline, labelledAt: () => labelledAt });
 
   test("a PR clears once its head SHA advanced past the recorded baseline", () => {
-    expect(
-      decideAutoUnstick({ comments: [escalation("aaa")], currentBaseline: asSha("bbb") }),
-    ).toBe(true);
-    expect(
-      decideAutoUnstick({ comments: [escalation("aaa")], currentBaseline: asSha("aaa") }),
-    ).toBe(false);
+    expect(decide([at(2, escalation("aaa"))], asSha("bbb"))).toBe("release");
+    expect(decide([at(2, escalation("aaa"))], asSha("aaa"))).toBe("hold");
   });
 
   test("an issue clears once its body fingerprint changed", () => {
-    const comments = [escalation(issueContentBaseline("original"))];
-    expect(decideAutoUnstick({ comments, currentBaseline: issueContentBaseline("edited") })).toBe(
-      true,
-    );
-    expect(decideAutoUnstick({ comments, currentBaseline: issueContentBaseline("original") })).toBe(
-      false,
-    );
+    const comments = [at(2, escalation(issueContentBaseline("original")))];
+    expect(decide(comments, issueContentBaseline("edited"))).toBe("release");
+    expect(decide(comments, issueContentBaseline("original"))).toBe("hold");
   });
 
   test("holds when no Phoebe escalation comment exists — a human's label is theirs to remove", () => {
-    expect(
-      decideAutoUnstick({ comments: [{ body: "labelled this by hand" }], currentBaseline: "bbb" }),
-    ).toBe(false);
+    expect(decide([at(3, "labelled this by hand")], "bbb")).toBe("hold");
   });
 
   test("Phoebe's own later writes do not move the baseline", () => {
-    const comments = [escalation("aaa"), { body: buildUnitTimeoutMarker(3) }];
-    expect(decideAutoUnstick({ comments, currentBaseline: "aaa" })).toBe(false);
+    const comments = [at(2, escalation("aaa")), at(3, buildUnitTimeoutMarker(3))];
+    expect(decide(comments, "aaa")).toBe("hold");
   });
 
   test("a bare comment cannot re-arm a unit: only the fingerprint counts", () => {
-    const body = "unchanged body";
-    const comments = [escalation(issueContentBaseline(body)), { body: "any news?" }];
-    expect(decideAutoUnstick({ comments, currentBaseline: issueContentBaseline(body) })).toBe(
-      false,
-    );
+    const comments = [at(2, escalation("aaa")), at(3, "any news?")];
+    expect(decide(comments, "aaa")).toBe("hold");
   });
 
-  test("holds after an un-stick when a human re-applies the label by hand", () => {
-    const comments = [escalation("aaa"), { body: buildUnstickComment() }];
-    expect(decideAutoUnstick({ comments, currentBaseline: "bbb" })).toBe(false);
+  test("holds when the label went on after the escalation or un-stick comment", () => {
+    expect(decide([at(1, escalation("aaa"))], "bbb")).toBe("hold");
+    expect(decide([at(1, buildUnstickComment())], "bbb")).toBe("hold");
+  });
+
+  test("finishes a release that was announced but whose label is still on", () => {
+    const comments = [at(2, escalation("aaa")), at(3, buildUnstickComment())];
+    expect(decide(comments, "bbb")).toBe("finish");
+  });
+
+  test("holds when nothing says when the label went on", () => {
+    expect(decide([at(2, escalation("aaa"))], "bbb", null)).toBe("hold");
+  });
+
+  test("asks when the label went on only when that decides", () => {
+    const labelledAt = () => {
+      throw new Error("not needed");
+    };
+    expect(
+      decideAutoUnstick({
+        comments: [at(2, escalation("aaa"))],
+        currentBaseline: "aaa",
+        labelledAt,
+      }),
+    ).toBe("hold");
   });
 });
 
