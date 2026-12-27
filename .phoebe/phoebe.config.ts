@@ -19,6 +19,29 @@ export const config = defineConfig({
 
   providerEnv: { claude: "ANTHROPIC_AUTH_TOKEN" },
 
+  risk: {
+    high: [
+      ".github/**",
+      ".phoebe/phoebe.config.ts",
+      "phoebe.config.ts",
+      "bootstrap/{boot,crash-loop,engine-child-env,engine-source,reconcile,supervise-fleet}.ts",
+      "bootstrap/{compile-cache,compile-cache-preload,materialize,spawn-engine}.mjs",
+      "bootstrap/{credential,remote,secret}-*.ts",
+      "bootstrap/{agent-session-mint,deployment-tools,file-drop,github-app,mint-drop,pairing-codes,redact-output}.ts",
+      "src/{agent-credential,agent-env,gh-app,git-auth,pair}.ts",
+      "src/secret-*.ts",
+      "src/{path-glob,risk-*}.ts",
+      "src/mcp/{kind-tools,protocol,server,shared-tools,unit-github}.ts",
+      "src/migrations/**",
+      "src/providers/credential-proxy.ts",
+      "apps/desktop/src/{env-access,github-app,github-token}.ts",
+      "apps/desktop/src/secret-*.ts",
+      "docs/ai-install.md",
+    ],
+    low: ["docs/*.md", "docs/assets/**", "docs/research/**", "README.md", ".changeset/*.md"],
+    lowMaxLines: 200,
+  },
+
   pipelines: {
     dependencies: {
       pollIntervalMs: 600_000,
