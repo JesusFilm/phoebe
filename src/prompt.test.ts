@@ -231,6 +231,21 @@ describe("shipped default prompts", () => {
     expect(template).toMatch(/`rerun_failed_check` with the failing check run's id/);
   });
 
+  test("the checks prompt reruns first and comments once it has the answer", () => {
+    const template = readFileSync(join(promptsDir, "checks-prompt.md"), "utf8");
+    const step = template.slice(
+      template.indexOf("7. **Flaky escape hatch**"),
+      template.indexOf("8. **Give up**"),
+    );
+    const rerun = step.indexOf("First call `rerun_failed_check`");
+    const comment = step.indexOf("`comment_on_unit`");
+    expect(rerun).toBeGreaterThan(-1);
+    expect(comment).toBeGreaterThan(rerun);
+    expect(step).toMatch(/Do not comment before you have its answer/);
+    expect(step).toMatch(/Say so only when the tool did/);
+    expect(step).toMatch(/one comment .*links the workflow run.*asks a person to rerun/);
+  });
+
   test("the conflict prompt finishes the merge order after a blocker conflict", () => {
     const template = readFileSync(join(promptsDir, "conflict-prompt.md"), "utf8");
     expect(template).toMatch(/run the whole merge order above again/);

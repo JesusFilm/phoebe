@@ -1,7 +1,7 @@
 import { createSign } from "node:crypto";
 
 /**
- * @typedef {"granted" | "missing" | "unknown"} GrantState
+ * @typedef {"granted" | "limited" | "missing" | "unknown"} GrantState
  * @typedef {{ id: string, ui: string, state: GrantState, status?: number | null }} Grant
  * @typedef {{ raw: string, iso: string | null, daysLeft: number | null, expired: boolean | null, warn: boolean, unparsed: boolean }} Expiry
  * @typedef {{ id: string, label: string, note: string | null }} TokenKind
@@ -48,7 +48,8 @@ function atLeastLevel(actual, required) {
 /**
  * Map the `permissions` object from a GitHub App installation to the existing
  * grant array format, ready for {@link diagnose}. An absent or insufficient
- * permission becomes `"missing"`; a sufficient one becomes `"granted"`.
+ * permission becomes `"missing"`; a sufficient one becomes `"granted"`. Actions
+ * at "read" is `"limited"`: Phoebe runs, and cannot re-run a flaky check.
  * `status` is always `null` — these grants come from the API response body,
  * not from status-code probes.
  *
@@ -64,11 +65,16 @@ export function parseInstallationGrants(permissions) {
   return PERMISSION_PROBES.map((probe) => ({
     id: probe.id,
     ui: probe.ui,
-    state: atLeastLevel(permissions[probe.id], APP_REQUIRED_LEVEL[probe.id])
-      ? "granted"
-      : "missing",
+    state: installationGrantState(probe, permissions[probe.id]),
     status: null,
   }));
+}
+
+/** @returns {GrantState} */
+function installationGrantState(probe, level) {
+  if (!atLeastLevel(level, APP_REQUIRED_LEVEL[probe.id])) return "missing";
+  if (probe.optional !== undefined && !atLeastLevel(level, probe.optional.level)) return "limited";
+  return "granted";
 }
 
 /**
@@ -77,6 +83,13 @@ export function parseInstallationGrants(permissions) {
  * without writing anything.
  */
 export const ABSENT_NUMBER = 999999999;
+
+/**
+ * Workflow run the re-run probe names. Run ids are counted across all of GitHub
+ * and passed {@link ABSENT_NUMBER} years ago, so that number could be a real
+ * run. This one is the largest integer JavaScript holds exactly.
+ */
+export const ABSENT_RUN_ID = Number.MAX_SAFE_INTEGER;
 
 /**
  * The all-zero git object id. `POST /git/refs` validates the `sha` refers to a
@@ -120,6 +133,12 @@ export const PROBE_WORKFLOW_PATH = ".github/workflows/phoebe-token-probe-never-c
  * of a workflow file that does not exist, on a branch that does not exist. A
  * token allowed to change workflow files is told the branch is missing (404); a
  * token that is not is refused first (403).
+ *
+ * Actions has a second, `optional` call. Reading runs is what Phoebe needs, and
+ * re-running a flaky job needs write. {@link probeGrant} makes that call only
+ * once the first is granted, and a refusal there is `limited`, not `missing`.
+ * Nobody has yet seen what GitHub answers it for a read-only token:
+ * docs/operating.md, "Proving the Actions probe".
  *
  * Verified against a live token on 2026-08-10, and the workflows probe on
  * 2026-11-12. docs/operating.md, "Proving the Workflows probe", says what was
@@ -167,12 +186,22 @@ export const PERMISSION_PROBES = [
   },
   {
     id: "actions",
-    ui: "Actions: Read-only",
-    why: "`gh run list` — the check-state source for the `checks` janitor.",
+    ui: "Actions: Read and write",
+    why: "Read check state with `gh run list`, and re-run flaky jobs.",
     method: "GET",
     path: (slug) => `/repos/${slug}/actions/runs?per_page=1`,
     granted: [200],
     missing: [403],
+    optional: {
+      level: "write",
+      note:
+        "Flaky re-runs are off, because this token has no write access to Actions. " +
+        "Everything else works. Grant Actions: Read and write to turn them on.",
+      method: "POST",
+      path: (slug) => `/repos/${slug}/actions/runs/${ABSENT_RUN_ID}/rerun-failed-jobs`,
+      granted: [404],
+      missing: [403],
+    },
   },
   {
     id: "workflows",
@@ -218,6 +247,35 @@ export function classifyProbe(probe, status, context = {}) {
     return status === 403 && isAmbiguousRefusal(context) ? "unknown" : "missing";
   }
   return "unknown";
+}
+
+/**
+ * Probe one permission, its `optional` call included. `ask` sends one call and
+ * says what its answer means. The optional call is made only when the first is
+ * granted, and a refusal of it leaves the grant `limited`.
+ *
+ * @template {{ state: GrantState }} Answer
+ * @param {(typeof PERMISSION_PROBES)[number]} probe
+ * @param {(call: { method: string, path: (slug: string) => string, granted: number[], missing: number[], body?: object }) => Promise<Answer>} ask
+ * @returns {Promise<Answer>}
+ */
+export async function probeGrant(probe, ask) {
+  const answer = await ask(probe);
+  if (answer.state !== "granted" || probe.optional === undefined) return answer;
+  const optionalAnswer = await ask(probe.optional);
+  return optionalAnswer.state === "missing"
+    ? { ...optionalAnswer, state: "limited" }
+    : optionalAnswer;
+}
+
+/**
+ * What a `limited` grant turns off, or null for a permission that is never limited.
+ *
+ * @param {string} id
+ * @returns {string | null}
+ */
+export function limitedNote(id) {
+  return PERMISSION_PROBES.find((probe) => probe.id === id)?.optional?.note ?? null;
 }
 
 /**
@@ -355,6 +413,7 @@ export function describeExpiry(header, nowMs) {
  * grant is green": an `unknown` grant does not certify either, because a wrong
  * green is worse than a blank — but it is reported as its own state, so an
  * operator can tell "this checkbox is missing" from "this could not be proven".
+ * A `limited` grant does certify, and its note goes into the advice.
  *
  * @param {{
  *   grants: Grant[],
@@ -407,6 +466,11 @@ export function diagnose({ grants, metadataStatus, expiry = null, tokenKind = nu
     verdict = "ok";
   }
 
+  for (const grant of grants) {
+    const note = grant.state === "limited" ? limitedNote(grant.id) : null;
+    if (note !== null) advice.push(note);
+  }
+
   if (unknown.length > 0 && verdict !== "invalid-credential" && verdict !== "no-access") {
     advice.push(
       `Could not judge: ${unknown.join(", ")} — the probe returned a status this script does ` +
@@ -447,7 +511,7 @@ export function redact(text, token) {
   return text.split(token).join("[redacted]");
 }
 
-const STATE_MARK = { granted: "✓", missing: "✗", unknown: "?" };
+const STATE_MARK = { granted: "✓", limited: "!", missing: "✗", unknown: "?" };
 
 /** One tenant's findings as an operator-readable block. */
 export function renderReport(report) {

@@ -120,6 +120,29 @@ npm install -g phoebe-agent@<version>
 you can see the skew before it bites. An engine whose `package.json` has no
 `phoebe.minBootstrap` declares no floor and runs under any launcher.
 
+## Permissions an upgrade does not change
+
+An upgrade moves code. It never changes a GitHub token or App, so when a release
+asks for a wider permission, a person has to grant it.
+
+**Actions: Read and write, where it used to be Read-only.** The `checks` kind
+re-runs the failed jobs of a check that looks flaky, and GitHub requires write
+access for that. If you change nothing, Phoebe keeps working with read access. It
+cannot re-run a flaky check, and comments to ask a person to do it.
+
+- **Fine-grained token:** open it under **Settings → Developer settings →
+  Fine-grained tokens**, choose **Edit**, set **Actions** to **Read and write**,
+  and save. An org-owned token may need an org owner's approval. The token's
+  value stays the same, so `.env` does not change.
+- **GitHub App:** set **Actions** to **Read and write** under **Permissions &
+  events** in the App's settings. Each installation then has to approve the
+  change. One that has not approved keeps working with read access.
+
+Write access also lets the token cancel runs, delete logs and start manual
+workflows. [Onboarding §2](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat)
+covers staying on Read-only. `node scripts/verify-tenant-token.mjs` says which
+level a tenant has.
+
 ## Upgrading
 
 Edit `engine.ref` in `phoebe.config.ts`, by hand or with the command that does

@@ -147,7 +147,7 @@ RUN ln -s ../lib/node_modules/renovate/dist/renovate.js /usr/local/bin/renovate
 # after it ("Claude Code <v> does not support this model"). Move it in the
 # same change as a model bump in phoebe.config.ts. Opus 5.6 and Sonnet 5.6 need
 # 2.1.354 or newer.
-ARG CLAUDE_CODE_VERSION=2.1.355
+ARG CLAUDE_CODE_VERSION=2.1.358
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
  && claude_bin="$(npm root -g)/@anthropic-ai/claude-code/bin/claude.exe" \
  && test -f "$claude_bin" \
