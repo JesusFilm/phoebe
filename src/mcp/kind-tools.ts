@@ -1,5 +1,5 @@
 import { REVIEWS_FAILURE_HEADING } from "../config-schema.ts";
-import { classifyGhError } from "../gh-error.ts";
+import { classifyGhError, ghFailureText, isRejectedRequestError } from "../gh-error.ts";
 import { MAX_TOUR_STOPS, type TourStop } from "../review-tour.ts";
 import { describeTarget, requireTarget, type UnitToolOutcome } from "./shared-tools.ts";
 import type { UnitReviewThread, UnitToolGitHub } from "./unit-github.ts";
@@ -607,7 +607,6 @@ function addPrLabel({ github, policy }: KindToolDeps): ServedUnitTool {
 }
 
 function rerunFailedCheck({ github, outcome }: KindToolDeps): ServedUnitTool {
-  const asking = new Set<number>();
   return {
     name: "rerun_failed_check",
     description:
@@ -638,24 +637,35 @@ function rerunFailedCheck({ github, outcome }: KindToolDeps): ServedUnitTool {
           `workflow run ${job.runId} was already rerun in this unit; comment on the PR instead`,
         );
       }
-      if (asking.has(job.runId)) {
+      const runUrl = `https://github.com/${ctx.repo}/actions/runs/${job.runId}`;
+      if (outcome.unconfirmedReruns.includes(job.runId)) {
         throw new UnitToolRefusal(
-          `another call is already asking GitHub to rerun workflow run ${job.runId}; go by its answer`,
+          `a rerun of workflow run ${job.runId} was already asked for and GitHub has not confirmed it, ` +
+            `so it may have started; do not call again. The workflow run is ${runUrl}`,
         );
       }
-      asking.add(job.runId);
+      const release = () => {
+        outcome.unconfirmedReruns.splice(outcome.unconfirmedReruns.indexOf(job.runId), 1);
+      };
+      outcome.unconfirmedReruns.push(job.runId);
       try {
         await github.rerunFailedJobs(job.runId, ctx.signal);
       } catch (error) {
+        if (!isRejectedRequestError(error)) {
+          throw new UnitToolRefusal(
+            `GitHub did not confirm the rerun of workflow run ${job.runId}, so it may have started; ` +
+              `do not call again. The workflow run is ${runUrl}. The failure was: ${ghFailureText(error)}`,
+          );
+        }
+        release();
         if (classifyGhError(error)?.kind !== "permission") throw error;
         throw new UnitToolRefusal(
           `this token cannot rerun jobs: GitHub refused it for lack of the Actions write permission. ` +
             `Nothing was rerun, and trying again will not help. ` +
-            `The workflow run is https://github.com/${ctx.repo}/actions/runs/${job.runId}`,
+            `The workflow run is ${runUrl}`,
         );
-      } finally {
-        asking.delete(job.runId);
       }
+      release();
       outcome.reranWorkflowRuns.push(job.runId);
       return `Rerunning the failed jobs of workflow run ${job.runId}.`;
     },

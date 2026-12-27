@@ -117,6 +117,15 @@ const GITHUB_ANSWERED_RE = /\bGraphQL: |\bHTTP 4\d\d\b/i;
 const PASSING_ANSWER_RE = /HTTP (?:401|408|409|429)\b|bad credentials|submitted too quickly/i;
 
 /**
+ * Whether GitHub answered a request with a 4xx, so it did not act on it. False
+ * for a server error or a lost answer, where the write may still have happened.
+ */
+export function isRejectedRequestError(error: unknown): boolean {
+  const stderr = stderrText(error);
+  return stderr !== null && /\bHTTP 4\d\d\b/.test(stderr);
+}
+
+/**
  * Whether GitHub answered a comment post with a no that asking again will not
  * change: a thread past its 2500-comment limit, a locked conversation, a token
  * without the grant. False for a rate limit, a rejected token, a server error,

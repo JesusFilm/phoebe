@@ -108,7 +108,9 @@ async function runCall(
     try {
       const body = (await response.json()) as { message?: unknown };
       if (typeof body.message === "string") message = body.message;
-    } catch {}
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
     const state = classifyProbe(call, response.status, {
       ...(message === undefined ? {} : { message }),
       ssoHeader: response.headers.get("x-github-sso"),

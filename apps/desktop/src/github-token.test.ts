@@ -31,6 +31,25 @@ const SLUG = "JesusFilm/phoebe";
 const TOKEN = "github_pat_11AAAA_example";
 
 describe("verifyGithubToken", () => {
+  test("a refusal whose body is cut off by the deadline is unknown, not limited", async () => {
+    const { fetchFn } = github({ "/repos/JesusFilm/phoebe": { status: 200 } });
+    const cutOff: typeof fetch = async (input, init) => {
+      if (!(typeof input === "string" && input.endsWith("/rerun-failed-jobs"))) {
+        return fetchFn(input, init);
+      }
+      const response = new Response(null, { status: 403 });
+      const aborted = new DOMException("aborted", "AbortError");
+      Object.defineProperty(response, "json", { value: () => Promise.reject(aborted) });
+      return response;
+    };
+
+    const verdict = await verifyGithubToken(SLUG, TOKEN, { fetchFn: cutOff });
+
+    const actions = verdict.grants.find((grant) => grant.id === "actions")!;
+    expect(actions.state).toBe("unknown");
+    expect(verdict.ok).toBe(false);
+  });
+
   test("a token with every grant is ok, and no probe writes anything real", async () => {
     const { fetchFn, asked } = github({
       "/repos/JesusFilm/phoebe/git/refs": {

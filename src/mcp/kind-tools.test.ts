@@ -722,6 +722,22 @@ describe("checks tools", () => {
       expect(writes).toEqual(["rerun 110"]);
     });
 
+    test.each([
+      ["lost answer", new Error("timed out")],
+      ["server error", failure("gh: Server Error (HTTP 502)")],
+    ])("a %s blocks another request without counting a rerun", async (_name, error) => {
+      const { github, writes } = failingOnce(error);
+      const { outcome, run } = toolsFor("checks", PR, github);
+      await expect(run("rerun_failed_check", { check_run_id: 11 })).rejects.toThrow(
+        /did not confirm .* may have started/,
+      );
+      await expect(run("rerun_failed_check", { check_run_id: 11 })).rejects.toThrow(
+        /has not confirmed it/,
+      );
+      expect(writes).toEqual([]);
+      expect(outcome.reranWorkflowRuns).toEqual([]);
+    });
+
     test("two calls at once for one workflow run ask GitHub once", async () => {
       const { github, writes } = fakeGitHub({});
       const { run } = toolsFor("checks", PR, github);
