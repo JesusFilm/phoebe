@@ -406,6 +406,104 @@ describe("deleted comment authors", () => {
   });
 });
 
+describe("prDiscoveryFacts", () => {
+  function rawPr(number: number, over: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      number,
+      headRefName: `phoebe/issue-${number}`,
+      baseRefName: "main",
+      headRefOid: "deadbeef",
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "CLEAN",
+      comments: { pageInfo: { hasNextPage: false }, nodes: [{ body: "first" }, { body: "last" }] },
+      reviewThreads: {
+        pageInfo: { hasNextPage: false },
+        nodes: [
+          {
+            isResolved: false,
+            isOutdated: true,
+            comments: {
+              nodes: [
+                {
+                  createdAt: "2026-01-01T00:00:00Z",
+                  author: { __typename: "Bot", login: "rabbit" },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      ...over,
+    };
+  }
+
+  const reply = (prs: ReadonlyArray<Record<string, unknown> | null>): string =>
+    JSON.stringify({
+      data: { repository: Object.fromEntries(prs.map((pr, index) => [`p${index}`, pr])) },
+    });
+
+  test("reads merge state, comments and threads of several PRs in one call", () => {
+    const { github, calls } = clientWith([reply([rawPr(5), rawPr(6)])]);
+
+    const facts = github.prDiscoveryFacts([asPrNumber(5), asPrNumber(6)]);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.args).toEqual(expect.arrayContaining(["n0=5", "n1=6"]));
+    expect([...facts.keys()]).toEqual([5, 6]);
+    expect(facts.get(asPrNumber(5))).toEqual({
+      mergeInfo: {
+        number: 5,
+        headRefName: "phoebe/issue-5",
+        baseRefName: "main",
+        headRefOid: "deadbeef",
+        mergeable: "MERGEABLE",
+        mergeStateStatus: "CLEAN",
+      },
+      commentBodies: ["first", "last"],
+      reviewThreads: [
+        {
+          isResolved: false,
+          isOutdated: true,
+          comments: [{ createdAt: "2026-01-01T00:00:00Z", authorLogin: "rabbit[bot]" }],
+        },
+      ],
+    });
+  });
+
+  test("a list longer than the query reads is null, never a truncated answer", () => {
+    const more = { pageInfo: { hasNextPage: true }, nodes: [] };
+    const { github } = clientWith([
+      reply([rawPr(5, { comments: more }), rawPr(6, { reviewThreads: more })]),
+    ]);
+
+    const facts = github.prDiscoveryFacts([asPrNumber(5), asPrNumber(6)]);
+
+    expect(facts.get(asPrNumber(5))!.commentBodies).toBeNull();
+    expect(facts.get(asPrNumber(5))!.reviewThreads).toHaveLength(1);
+    expect(facts.get(asPrNumber(6))!.commentBodies).toHaveLength(2);
+    expect(facts.get(asPrNumber(6))!.reviewThreads).toBeNull();
+  });
+
+  test("splits a long list into queries of 25 and leaves out a PR GitHub does not have", () => {
+    const numbers = Array.from({ length: 26 }, (_, index) => asPrNumber(index + 1));
+    const { github, calls } = clientWith([
+      reply([null, ...numbers.slice(1, 25).map((n) => rawPr(n))]),
+      reply([rawPr(26)]),
+    ]);
+
+    expect([...github.prDiscoveryFacts(numbers).keys()]).toEqual(numbers.slice(1));
+    expect(calls).toHaveLength(2);
+  });
+
+  test("asks for no CI state, which a fine-grained PAT cannot read over GraphQL", () => {
+    const { github, calls } = clientWith([reply([rawPr(5)])]);
+
+    github.prDiscoveryFacts([asPrNumber(5)]);
+
+    expect(calls[0]!.args.join(" ")).not.toMatch(/statusCheckRollup|checkSuites|checkRuns/);
+  });
+});
+
 describe("the per-cycle client", () => {
   const openPrsReply = JSON.stringify([
     {
