@@ -344,17 +344,19 @@ pipelines, with the `questionId` each one is answered by. `phoebe answer
 <questionId> <text>` answers one, and `phoebe cancel-paused <questionId>`
 drops one. A paired device does the same through `GET /api/paused`,
 `POST /api/paused/:id/answer` and `POST /api/paused/:id/cancel`
-([`remote.md`](remote.md)). Each verb is sent to the pipeline that owns the
-unit, so it fails with `unavailable` while that pipeline is not running.
+([`remote.md`](remote.md)), and an agent client through the `answer_paused` and
+`cancel_paused` tools ([`remote.md`](remote.md#agent-clients-over-mcp)). Each
+verb is sent to the pipeline that owns the unit, so it fails with `unavailable` while that pipeline is not running.
 
 The first answer wins. Before it records yours, the pipeline reads the issue or
 PR the same way a pass does. If an authorized reply is already there, that
 reply becomes the answer, and yours is refused with a `conflict` that names
 the reply. Otherwise your answer goes on the state file, and a comment
 records it on the issue or PR: who answered, the question and the answer,
-ending in a hidden `<!-- phoebe-paused-answered id=<questionId> -->` line.
-Then `phoebe:paused` comes off. Either way the bootstrapper wakes the
-pipeline, and the unit resumes within seconds. An answer that starts with a
+ending in a hidden `<!-- phoebe-paused-answered id=<questionId> -->` line. When
+the answer came through an agent client's session, the comment says so and names
+the session's label. Then `phoebe:paused` comes off. Either way the
+bootstrapper wakes the pipeline, and the unit resumes within seconds. An answer that starts with a
 choice number picks that choice, as a reply on GitHub does.
 
 A cancel takes `phoebe:paused` off, comments on the issue or PR that the

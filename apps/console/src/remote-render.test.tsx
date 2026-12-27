@@ -415,6 +415,17 @@ describe("the Devices panel", () => {
       expiresAt: ago(60),
       lastSeenAt: ago(3600),
     },
+    {
+      id: "ses_agent",
+      scopes: ["read"],
+      label: "planning laptop",
+      deviceType: "agent",
+      os: "",
+      pairedAs: null,
+      issuedAt: ago(60),
+      expiresAt: new Date(NOW.getTime() + 86_400_000).toISOString(),
+      lastSeenAt: ago(5),
+    },
   ];
   const panel = (canOperate: boolean, tampered = false) =>
     renderToStaticMarkup(
@@ -436,6 +447,8 @@ describe("the Devices panel", () => {
     expect(markup).toContain("Mike&#x27;s MacBook");
     expect(markup).toContain("this device");
     expect(markup).toContain("desktop · macOS 15");
+    expect(markup).toContain("planning laptop");
+    expect(markup).toContain("<td>agent</td>");
     expect(markup).toContain("mike@github");
     expect(markup).toContain("1 active, 1 expired");
     expect(markup).toMatch(/>sign out</);

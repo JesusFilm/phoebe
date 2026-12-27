@@ -109,7 +109,12 @@ export type {
   InitTenantOutcome,
 } from "./init-report.ts";
 export type { ServeOutcome, StartOutcome } from "./start-outcome.ts";
-export type { PairOutcome, SessionsOutcome } from "./pair-outcome.ts";
+export type {
+  AgentSessionOutcome,
+  McpServerEntry,
+  PairOutcome,
+  SessionsOutcome,
+} from "./pair-outcome.ts";
 export type {
   BenchBaselineGate,
   BenchComment,

@@ -17,6 +17,29 @@ export type PairOutcome = {
   deploymentId: string;
 };
 
+/** An MCP server entry in the JSON shape agent clients read their servers from. */
+export type McpServerEntry = {
+  mcpServers: Record<string, { type: "http"; url: string; headers: { Authorization: string } }>;
+};
+
+/**
+ * The session `phoebe pair --mcp` made for an agent client. The token is here
+ * and nowhere else: the deployment keeps its hash.
+ */
+export type AgentSessionOutcome = {
+  /** The deployment's MCP endpoint, `https://<node>.ts.net[:port]/mcp`. */
+  url: string;
+  token: string;
+  sessionId: string;
+  label: string;
+  scopes: RemoteScope[];
+  /** ISO; 30 days from now. */
+  expiresAt: string;
+  deploymentId: string;
+  /** The entry to paste into the client's MCP configuration, token included. */
+  serverEntry: McpServerEntry;
+};
+
 /** What `phoebe sessions` answers: the rows after the action, and how many went. */
 export type SessionsOutcome = {
   sessions: SessionRow[];

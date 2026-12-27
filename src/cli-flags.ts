@@ -41,6 +41,11 @@ const PIPELINE_FLAG: ValueFlagSpec = {
   requirement: "a pipeline name (e.g. `--pipeline work`)",
 };
 
+const LABEL_FLAG: ValueFlagSpec = {
+  long: "--label",
+  requirement: "a name (e.g. `--label laptop`)",
+};
+
 /** `--config <path>` / `-c <path>` / `--config=<path>` at `argv[index]`. */
 export function matchConfigFlag(argv: readonly string[], index: number): FlagMatch | undefined {
   return matchValueFlag(CONFIG_FLAG, argv, index);
@@ -49,4 +54,9 @@ export function matchConfigFlag(argv: readonly string[], index: number): FlagMat
 /** `--pipeline <name>` / `--pipeline=<name>` at `argv[index]`. */
 export function matchPipelineFlag(argv: readonly string[], index: number): FlagMatch | undefined {
   return matchValueFlag(PIPELINE_FLAG, argv, index);
+}
+
+/** `--label <name>` / `--label=<name>` at `argv[index]`. */
+export function matchLabelFlag(argv: readonly string[], index: number): FlagMatch | undefined {
+  return matchValueFlag(LABEL_FLAG, argv, index);
 }

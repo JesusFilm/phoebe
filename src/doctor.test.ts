@@ -1947,6 +1947,7 @@ describe("remoteCheck (map #690)", () => {
     expect(check.detail).toContain("listener answers on /var/run/phoebe/api.sock");
     expect(check.detail).toContain("node phoebe.tail4f2c.ts.net");
     expect(check.detail).toContain("https://phoebe.tail4f2c.ts.net");
+    expect(check.detail).toContain("MCP at https://phoebe.tail4f2c.ts.net/mcp");
   });
 
   test("sidecar with LocalAPI down fails and names the sidecar service", () => {
@@ -2025,6 +2026,7 @@ describe("remoteCheck (map #690)", () => {
     expect(check.state).toBe("ok");
     expect(check.detail).toContain("host arm, from the host");
     expect(check.detail).toContain("https://beast.tail4f2c.ts.net serves this deployment");
+    expect(check.detail).toContain("MCP at https://beast.tail4f2c.ts.net/mcp");
   });
 
   test("host arm with a foreign mapping fails with the mapping named", () => {
