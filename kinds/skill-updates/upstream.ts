@@ -4,6 +4,7 @@ import { dirname, posix } from "node:path";
 import type { BranchCommit } from "./plan.ts";
 
 const GIT_TIMEOUT_MS = 5 * 60_000;
+const GIT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 /** Run git and return stdout; throw with git's stderr on failure. */
 export function git(args: readonly string[], cwd?: string): string {
@@ -12,6 +13,7 @@ export function git(args: readonly string[], cwd?: string): string {
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     timeout: GIT_TIMEOUT_MS,
+    maxBuffer: GIT_MAX_OUTPUT_BYTES,
     ...(cwd !== undefined ? { cwd } : {}),
   });
 }
