@@ -4,14 +4,18 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { deploymentReportPath } from "../bootstrap/deployment-report.ts";
 import { hashCode, normalizeCode } from "../bootstrap/pairing-codes.ts";
+import { hashToken } from "../bootstrap/remote-sessions.ts";
 import type { CommandResult, CommandRunner } from "./deployment-compose.ts";
 import { writeRemoteUrl } from "./remote-url.ts";
 import {
+  formatAgentSessionOutcome,
   formatPairOutcome,
   pairingLink,
   parsePairArgs,
   runPair,
   runPairInContainer,
+  runPairMcp,
+  runPairMcpInContainer,
 } from "./pair.ts";
 
 const dirs: string[] = [];
@@ -45,13 +49,24 @@ const SIDECAR_UP = {
 
 describe("parsePairArgs", () => {
   test("flags", () => {
-    expect(parsePairArgs([])).toEqual({ help: false, operate: false, json: false });
-    expect(parsePairArgs(["--operate", "--json"])).toEqual({
-      help: false,
-      operate: true,
-      json: true,
-    });
+    const none = { help: false, operate: false, json: false, mcp: false, label: null };
+    expect(parsePairArgs([])).toEqual(none);
+    expect(parsePairArgs(["--operate", "--json"])).toEqual({ ...none, operate: true, json: true });
+    for (const label of [["--label", "my laptop"], ["--label=my laptop"]]) {
+      expect(parsePairArgs(["--mcp", ...label])).toEqual({
+        ...none,
+        mcp: true,
+        label: "my laptop",
+      });
+    }
     expect(() => parsePairArgs(["--read"])).toThrow(/Unknown flag/);
+  });
+
+  test("--mcp needs a label, and --label needs --mcp", () => {
+    expect(() => parsePairArgs(["--mcp"])).toThrow(/needs a label/);
+    expect(() => parsePairArgs(["--mcp", "--label", "  "])).toThrow(/needs a label/);
+    expect(() => parsePairArgs(["--label", "laptop"])).toThrow(/goes with `--mcp`/);
+    expect(parsePairArgs(["--mcp", "--help"]).help).toBe(true);
   });
 });
 
@@ -332,6 +347,121 @@ describe("on the host", () => {
         },
       }),
     ).rejects.toThrow(/^the sidecar has not joined the tailnet yet$/);
+  });
+});
+
+describe("--mcp (#1199)", () => {
+  const SESSION = {
+    url: "https://beast.ts.net/mcp",
+    token: "example-token",
+    sessionId: "s1",
+    label: "laptop",
+    scopes: ["read" as const, "operate" as const],
+    expiresAt: "2026-11-15T12:00:00.000Z",
+    deploymentId: "dep_X",
+    serverEntry: {
+      mcpServers: {
+        phoebe: {
+          type: "http" as const,
+          url: "https://beast.ts.net/mcp",
+          headers: { Authorization: "Bearer example-token" },
+        },
+      },
+    },
+  };
+
+  test("in the container: uid 10001 is refused, and only the token's hash is dropped", async () => {
+    const base = tmp();
+    withReport(base, SIDECAR_UP);
+    const deps = { cwd: "/", bootAlive: true, env: { PHOEBE_DATA_DIR: base } };
+    const opts = { operate: true, label: "laptop" };
+    await expect(runPairMcpInContainer(opts, { ...deps, uid: 10001 })).rejects.toThrow(
+      /only as root/,
+    );
+
+    const dropped: string[] = [];
+    const outcome = await runPairMcpInContainer(opts, {
+      ...deps,
+      uid: 0,
+      ask: async (_nonce, content) => {
+        dropped.push(content);
+        const receipt = { sessionId: "s1", label: "laptop", expiresAt: SESSION.expiresAt };
+        return { kind: "ok", detail: JSON.stringify(receipt) };
+      },
+    });
+    expect(JSON.parse(dropped[0]!)).toEqual({
+      tokenHash: hashToken(outcome.token),
+      label: "laptop",
+      scopes: ["read", "operate"],
+    });
+    const url = "https://phoebe.tail1.ts.net/mcp";
+    expect(outcome).toMatchObject({ url, sessionId: "s1", scopes: ["read", "operate"] });
+    expect(outcome.serverEntry.mcpServers).toEqual({
+      phoebe: { type: "http", url, headers: { Authorization: `Bearer ${outcome.token}` } },
+    });
+    await expect(
+      runPairMcpInContainer(opts, {
+        ...deps,
+        uid: 0,
+        ask: async () => ({ kind: "refused", detail: "the drop file is not a pending code" }),
+      }),
+    ).rejects.toThrow(/refused the session/);
+  });
+
+  test("on the host: execs the root half, and refuses under a deployment block", async () => {
+    const { runner, calls } = scriptedRunner([
+      ps("running"),
+      { code: 0, stdout: `${JSON.stringify(SESSION)}\n`, stderr: "" },
+    ]);
+    const lines: string[] = [];
+    const outcome = await runPairMcp({
+      operate: true,
+      label: "my laptop",
+      deps: {
+        cwd: "/deploy",
+        inContainer: false,
+        dockerAvailable: true,
+        exists,
+        runner,
+        remote: { arm: "sidecar" },
+        io: { stdout: (line) => lines.push(line), stderr: (line) => lines.push(line) },
+      },
+    });
+    expect(outcome).toEqual(SESSION);
+    expect(calls[1]!.args.slice(-9)).toEqual([
+      "-u",
+      "root",
+      "phoebe",
+      "phoebe",
+      "pair",
+      "--mcp",
+      "--label=my laptop",
+      "--operate",
+      "--json",
+    ]);
+    expect(lines.join("\n")).not.toContain(SESSION.token);
+
+    await expect(
+      runPairMcp({
+        operate: false,
+        label: "laptop",
+        deps: {
+          cwd: "/deploy",
+          inContainer: false,
+          deploymentCommands: { startCommand: "x", stopCommand: "y" },
+          remote: { arm: "sidecar" },
+        },
+      }),
+    ).rejects.toThrow(/docker exec -u root <container> phoebe pair --mcp --label <name>`/);
+  });
+
+  test("prints the URL, the token, and an entry that parses", () => {
+    const text = formatAgentSessionOutcome(SESSION);
+    expect(text.split("\n")[0]).toBe("https://beast.ts.net/mcp");
+    expect(text).toContain("token    example-token");
+    expect(text).toContain("scopes   read, operate");
+    expect(text).toContain("expires  2026-11-15");
+    expect(JSON.parse(text.slice(text.indexOf("{")))).toEqual(SESSION.serverEntry);
   });
 });
 

@@ -80,7 +80,9 @@ scope; a leaked App key covers the whole installation set. See
 When you add a permission to the App after the initial install, the new
 permission takes effect only after each installation approves it. Until an
 installation approves, minting a token with the new permission fails with a
-422, loudly rather than silently. But if you run a fleet of N tenants, a
+422, loudly rather than silently. Phoebe names no permissions when it mints, so
+that 422 does not reach it. An installation that has not approved a change keeps
+working with the permissions it had. But if you run a fleet of N tenants, a
 permission change walks the fleet through a mixed period where some tenants have the new
 grant and others do not. Any preflight must read the **installation's** grants,
 not the App's. See [Registering the App](#3-registering-the-app) for the
@@ -100,14 +102,14 @@ The App needs the same six grants that §2 of
 [`phoebe-core-onboarding.md`](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat)
 requires for a fine-grained PAT:
 
-| Permission    | Access         | Why                                                             |
-| ------------- | -------------- | --------------------------------------------------------------- |
-| Metadata      | Read-only      | Mandatory for every other permission.                           |
-| Contents      | Read and write | Clone the repo, push branches.                                  |
-| Pull requests | Read and write | Open/update PRs, post PR comments and watermarks.               |
-| Issues        | Read and write | Read `readyLabel`, swap in `processingLabel`, comment.          |
-| Actions       | Read-only      | `gh run list`, the check-state source for the `checks` janitor. |
-| Workflows     | Read and write | Push a branch that changes anything under `.github/workflows/`. |
+| Permission    | Access         | Why                                                                                                         |
+| ------------- | -------------- | ----------------------------------------------------------------------------------------------------------- |
+| Metadata      | Read-only      | Mandatory for every other permission.                                                                       |
+| Contents      | Read and write | Clone the repo, push branches.                                                                              |
+| Pull requests | Read and write | Open/update PRs, post PR comments and watermarks.                                                           |
+| Issues        | Read and write | Read `readyLabel`, swap in `processingLabel`, comment.                                                      |
+| Actions       | Read and write | Read check state with `gh run list`, read the runs and job logs `flaky-tests` needs, and re-run flaky jobs. |
+| Workflows     | Read and write | Push a branch that changes anything under `.github/workflows/`.                                             |
 
 Leave everything else at _No access_.
 
@@ -118,6 +120,14 @@ App registered before this was on the list gets it under **Permissions &
 events** in the App's settings, and then each installation has to approve the
 change
 ([what the fleet looks like in between](#permission-widening-needs-per-installation-approval)).
+
+Actions at _Read-only_ is enough to run Phoebe. Phoebe uses write access
+only to re-run the failed jobs of a check that looks flaky. GitHub has no narrower
+permission for that. Write access also lets the App's tokens cancel runs, delete
+logs and start manual workflows. With _Read-only_ you lose only the flaky
+re-runs, and Phoebe asks a person to re-run the jobs in a comment instead. An
+App registered while this table said _Read-only_ is changed in the same place as
+Workflows, and needs the same approval from each installation.
 
 ### Install on the repos you serve
 

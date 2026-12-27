@@ -45,6 +45,10 @@ is empty.
   `remote` check looks for.
 - A pending code lives only in the bootstrapper's memory, so a relaunch between
   mint and redeem voids it; the person mints again.
+- `phoebe pair --mcp` makes a session for an agent client through the same drop
+  (#1199). The root process generates the token and drops its SHA-256 with the
+  label and scopes, and the bootstrapper writes the session row. No code exists to
+  spend, and the token never leaves the root process except on its stdout.
 - The gate defends against a child using what it legitimately has. It does not
   defend against a child that has already subverted the bootstrapper through
   `/data/engine`, and the sessions store itself stays forgeable in this model:

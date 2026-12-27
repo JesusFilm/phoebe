@@ -130,7 +130,7 @@ RUN ln -s ../lib/node_modules/renovate/dist/renovate.js /usr/local/bin/renovate
 # it is made execute-only for the same reason as Cursor's `node` (#61): a
 # same-uid sibling tenant cannot read its /proc/<pid>/environ. The `test`
 # fails the build if a release moves the binary.
-ARG CLAUDE_CODE_VERSION=2.1.355
+ARG CLAUDE_CODE_VERSION=2.1.358
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
  && claude_bin="$(npm root -g)/@anthropic-ai/claude-code/bin/claude.exe" \
  && test -f "$claude_bin" \

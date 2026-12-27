@@ -65,7 +65,7 @@ paths under `phoebe-data` are derived from `repoSlug` rather than configured:
 | Volume          | Mount          | Holds                                                                                                                                                                                                                                                                 |
 | --------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `phoebe-data`   | `/data/repos`  | Every tenant's state, nested as `/data/repos/<owner>/<repo>/{repo,worktrees,state,scratch}`. Each pipeline owns `state/<pipeline>/` under that; scratch and read-only trees are keyed by kind and unit ([`pipelines.md`](pipelines.md#what-a-pipeline-owns-on-disk)). |
-| `phoebe-engine` | `/data/engine` | The shared engine checkout and the crash-loop record, so a restart re-fetches instead of re-cloning.                                                                                                                                                                  |
+| `phoebe-engine` | `/data/engine` | The shared engine checkout, the crash-loop record and Node's compile cache, so a restart re-fetches instead of re-cloning and loads the engine already compiled.                                                                                                      |
 
 `PHOEBE_DATA_DIR` overrides the `/data/repos` base for host and dev runs. See
 [`configuration.md`](configuration.md#container-paths-derived-not-configured)

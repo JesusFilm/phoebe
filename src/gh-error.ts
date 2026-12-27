@@ -38,6 +38,8 @@ export type GhPermissionClassification = {
 
 export type GhErrorClassification = GhRateLimitClassification | GhPermissionClassification;
 
+const RATE_LIMIT_MESSAGE = "GitHub rate limit exhausted";
+
 const RATE_LIMIT_RE = /rate[\s_-]?limit/i;
 
 const PERMISSION_RE = /Resource not accessible by/i;
@@ -83,10 +85,23 @@ export function describeGhError(c: GhErrorClassification): string {
   if (c.kind === "permission") {
     return "GitHub 403: permission not granted — check the token's repository access and scope";
   }
-  const parts: string[] = ["GitHub rate limit exhausted"];
+  const parts: string[] = [RATE_LIMIT_MESSAGE];
   if (c.resource) parts[0] += ` (${c.resource})`;
   if (c.resetAt) parts.push(`resets at ${c.resetAt.toISOString()}`);
   return parts.join(" — ");
+}
+
+/**
+ * Whether an error a `GitHubClient` read threw says the rate limit is used up,
+ * so a caller reading one thing after another can stop.
+ */
+export function isRateLimitedRead(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith(RATE_LIMIT_MESSAGE);
+}
+
+/** Whether an error a `GitHubClient` read threw says what it asked for is not there, or no longer. */
+export function isGoneRead(error: unknown): boolean {
+  return error instanceof Error && /\bHTTP (?:404|410)\b/.test(error.message);
 }
 
 const TRANSIENT_RES = [
@@ -115,6 +130,15 @@ export function isTransientGhError(error: unknown): boolean {
 const GITHUB_ANSWERED_RE = /\bGraphQL: |\bHTTP 4\d\d\b/i;
 
 const PASSING_ANSWER_RE = /HTTP (?:401|408|409|429)\b|bad credentials|submitted too quickly/i;
+
+/**
+ * Whether GitHub answered a request with a 4xx, so it did not act on it. False
+ * for a server error or a lost answer, where the write may still have happened.
+ */
+export function isRejectedRequestError(error: unknown): boolean {
+  const stderr = stderrText(error);
+  return stderr !== null && /\bHTTP 4\d\d\b/.test(stderr);
+}
 
 /**
  * Whether GitHub answered a comment post with a no that asking again will not

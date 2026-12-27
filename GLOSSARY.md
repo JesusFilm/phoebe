@@ -316,6 +316,12 @@ ended. Phoebe neither works nor repairs it; a person closes it or strips the lab
 re-route it. Reported by `phoebe doctor`.
 _Avoid_: stranded (that is a claim with no pull request), orphaned, abandoned, leftover
 
+**Flake**:
+A test file whose tests fail in CI for a reason other than the change under test, shown by
+a pass on a re-run of the same commit, or by failures across branches that share no broken
+commit.
+_Avoid_: flaky failure, intermittent, baseline failure (that one fails every time)
+
 ### Dependencies
 
 **Candidate**:
@@ -384,6 +390,12 @@ _Avoid_: pack, registry, Source (that is a dependency detector's input or a sett
 The `AGENTS.md` files and skills an agent reads from the repository it works in, vendored
 skills included.
 _Avoid_: conventions (that is an observer category, and narrower), instructions, rules
+
+### Docs
+
+**Doc drift**:
+A statement in a covered doc that merged code has made false.
+_Avoid_: stale docs (**Stale** is on-disk state no pipeline owns), outdated docs
 
 ### Running
 
@@ -661,8 +673,18 @@ _Avoid_: manifest, version endpoint
 
 **Session**:
 One paired device's standing with one deployment: a bearer token, a scope, a 30-day
-expiry. The deployment keeps only the token's hash.
+expiry. Its device type is `desktop`, `mobile`, or `agent` for an agent client. The
+deployment keeps only the token's hash.
 _Avoid_: device token, login, connection
+
+**Agent client**:
+A program a person drives an AI agent through, outside Phoebe, that reaches a deployment
+over MCP.
+_Avoid_: IDE, T3 Code (that is one of them), MCP client (an agent run is one too)
+
+**Deployment tool**:
+One MCP tool a deployment serves to an agent client, limited by the session's scope.
+_Avoid_: unit tool (that is served to an agent run and bound to its work unit), API tool
 
 **Scope**:
 What a session may do: `read` sees, `operate` changes the deployment's files or store.

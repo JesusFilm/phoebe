@@ -18,17 +18,19 @@ With no `remote` block the container is byte for byte the container it was.
 ## What a remote deployment is
 
 A **remote** is a deployment the companion reaches over the deployment API
-instead of over `compose exec`. The deployment serves two things and nothing
+instead of over `compose exec`. The deployment serves three things and nothing
 else:
 
 - An open **descriptor** at `/.well-known/phoebe/deployment`, so a device can
   tell what answers at a link before it spends a code.
 - `/api`, every route behind a bearer token the device got by pairing.
+- `/mcp`, the same deployment as MCP tools, behind the same bearer token
+  ([Agent clients over MCP](#agent-clients-over-mcp)).
 
 There is no console served from the deployment, no sign-in page, and no cookie.
 A browser that opens the deployment's URL gets one plain line saying what it is.
-The companion is the client; a mobile companion is a later effort and will
-speak the same API.
+The companion is the client of the API; a mobile companion is a later effort and
+will speak the same API. An agent client uses `/mcp`.
 
 A **route** is one way of reaching a deployment. A folder on this machine is the
 local route, read over `compose exec`. A paired record is the remote route, read
@@ -251,17 +253,21 @@ notified you about.
 
 ## Scopes and sessions
 
-A **session** is one paired device's standing with one deployment: a bearer
-token, a scope, an expiry. Scopes are fixed when the code is minted:
+A **session** is one paired device's or agent client's standing with one
+deployment: a bearer token, a scope, an expiry. Scopes are fixed when the code
+or the session is made:
 
 | Scope     | May                                                                                                               |
 | --------- | ----------------------------------------------------------------------------------------------------------------- |
 | `read`    | Read the report and the stream, see its own session, sign out.                                                    |
 | `operate` | Everything `read` may, plus edit a config field, set or clear a secret, run doctor, and list and revoke sessions. |
 
-A session lasts 30 days. The token exists once, in the pair response; the
-deployment keeps its SHA-256 in `state/sessions.json` on the data volume, and
-the companion keeps the token in the OS keyring. From three days before expiry
+Over MCP, a scope decides which [deployment tools](#the-deployment-tools) the
+session is offered.
+
+A session lasts 30 days. The token exists once, in the pair response or in what
+`phoebe pair --mcp` prints; the deployment keeps its SHA-256 in
+`state/sessions.json` on the data volume, and the companion keeps the token in the OS keyring. From three days before expiry
 the row says so; after it, the row is blocked until you pair again.
 
 A device changes its scopes by pairing again with a new code: **Pair again**
@@ -276,7 +282,8 @@ on its own.
 Every session shows in the **Devices** panel on the deployment's overview, on
 remote routes and on local installs that carry a `remote` block: label, device
 and OS, who paired (the Tailscale login Serve supplied, when it did), scopes,
-last seen, expiry. Each row has a revoke, which needs `operate`; your own row
+last seen, expiry. A session `phoebe pair --mcp` made has the device type
+`agent` and no OS. Each row has a revoke, which needs `operate`; your own row
 has sign out instead. Expired rows stay listed until the next write, greyed,
 and can still be revoked.
 
@@ -311,6 +318,119 @@ list, so a forged one is on the page you look at.
 [`trust.md`](trust.md#one-container--one-trust-domain) records it beside the
 other model-A limits.
 
+## Agent clients over MCP
+
+An **agent client** is a program you drive an AI agent through, outside Phoebe.
+A deployment with a `remote` block serves MCP to one at `/mcp`, on the same URL
+as the API. A thread there can read what the factory is doing, answer a paused
+unit and wake a pipeline. The endpoint has no setting of its own. A deployment
+with no `remote` block serves no MCP.
+
+The machine the client runs on must be on your tailnet.
+
+### Making a session for one
+
+```sh
+phoebe pair --mcp --label laptop              # the reading tools
+phoebe pair --mcp --label laptop --operate    # the changing tools too
+```
+
+This makes the session itself, so there is no code to spend. It prints the
+endpoint, the token, and an MCP server entry to paste:
+
+```text
+https://beast.tail4f2c.ts.net/mcp
+
+  token    <token>
+  label    laptop
+  scopes   read
+  expires  2027-01-26
+
+The token is not shown again. Add this to your agent client's MCP servers:
+
+{
+  "mcpServers": {
+    "phoebe": {
+      "type": "http",
+      "url": "https://beast.tail4f2c.ts.net/mcp",
+      "headers": {
+        "Authorization": "Bearer <token>"
+      }
+    }
+  }
+}
+```
+
+`--json` prints the same as one object, with the entry under `serverEntry`.
+`--label` is required. The devices list shows the label, and so does the comment
+that an answer through the session leaves on the issue or pull request.
+
+The verb has the root-only gate the [pairing code](#from-a-shell) has, and it
+refuses the same way under custom lifecycle commands. The token is generated in
+the root process. Only its hash reaches the bootstrapper.
+
+The session lasts 30 days and does not renew. When it expires, run the verb
+again and replace the token in the client. To end it sooner, revoke it like any
+other session. The client's next call then gets a 401.
+
+A session made by pairing a companion works on `/mcp` too, with its own scopes.
+
+### Two examples
+
+Any client that can send a header to an MCP server over HTTP can use the entry.
+If you add more than one deployment, give each its own name in place of
+`phoebe`.
+
+**Claude Code.** Add it for every project on this machine:
+
+```sh
+claude mcp add --transport http --scope user phoebe https://beast.tail4f2c.ts.net/mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+Do not commit the token in a repository's `.mcp.json`.
+
+**T3 Code.** Add the server under **Settings → Tools** with the URL and an
+`Authorization` header of `Bearer <token>`. Mark the value **Secret** so T3 Code
+keeps it in its secret store. Agent sessions pick the server up when they next
+start.
+
+### The deployment tools
+
+| Tool            | Scope     | Takes                                                                      | Returns what this route returns |
+| --------------- | --------- | -------------------------------------------------------------------------- | ------------------------------- |
+| `get_report`    | `read`    | nothing                                                                    | `GET /api/report`               |
+| `query_history` | `read`    | `cell`, `kind`, `outcome`, `provider`, `model`, `since`, `before`, `limit` | `GET /api/history`              |
+| `list_paused`   | `read`    | nothing                                                                    | `GET /api/paused`               |
+| `answer_paused` | `operate` | `questionId`, `text`                                                       | `POST /api/paused/:id/answer`   |
+| `cancel_paused` | `operate` | `questionId`                                                               | `POST /api/paused/:id/cancel`   |
+| `wake`          | `operate` | `tenant?`, `pipeline?`                                                     | `POST /api/wake`                |
+| `observe`       | `operate` | `tenant?`, `lookback?`                                                     | `POST /api/observe`             |
+
+Each tool runs its route's code and returns the route's JSON body as text. A
+`conflict`, `refused` or `unavailable` outcome is a normal result. The call is an
+error only when the request itself was turned away, such as for a bad argument.
+
+`query_history` returns at most 50 records a call, whatever `limit` says. When
+`nextBefore` is not null, call again with the same filters and `before` set to it.
+
+A `read` session is not offered the changing tools, and a call to one by name is
+refused. There are no tools for config, secrets, doctor, stopping or starting
+the fleet, sessions, logs or bench.
+
+**Who answers a question.** A paused unit's question is for a person. The
+description of `answer_paused` tells the agent to put the question to you and
+to send what you said. Nothing enforces that. If an agent must not be able to
+answer, give it a `read` session. An answer or a cancel through an `agent`
+session leaves a comment that says so and names the session's label.
+
+### The transport
+
+MCP's Streamable HTTP, with requests and responses only. A `POST` gets JSON
+back. A `GET` or a `DELETE` gets 405, because the deployment pushes nothing to a
+client and holds no stream open for one. A missing, unknown, revoked or expired
+token gets the API's 401. Bodies are capped at 64 KiB.
+
 ## The API, for another client
 
 Everything is JSON. The descriptor is open; everything under `/api` takes
@@ -318,7 +438,7 @@ Everything is JSON. The descriptor is open; everything under `/api` takes
 
 | Route                                | Scope     | Answers                                                                                                                    |
 | ------------------------------------ | --------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `GET /.well-known/phoebe/deployment` | open      | `{ deploymentId, name, protocol, version, arm }`                                                                           |
+| `GET /.well-known/phoebe/deployment` | open      | `{ deploymentId, name, protocol, version, arm, mcp }`                                                                      |
 | `POST /api/pair`                     | open      | `{ token, expiresAt, scopes, deploymentId }`, or `400 { error: "code-rejected" }`                                          |
 | `GET /api/report`                    | `read`    | `{ report, builtAt }`; `report` is null before the first write                                                             |
 | `GET /api/events`                    | `read`    | Server-sent events: the latest report on connect, one per change, a comment every 25 s                                     |
@@ -339,7 +459,10 @@ Everything is JSON. The descriptor is open; everything under `/api` takes
 | `POST /api/paused/:id/answer`        | `operate` | `{ outcome, questionId, detail, tenant?, pipeline?, winner?, wake? }` for `{ text }`                                       |
 | `POST /api/paused/:id/cancel`        | `operate` | The same shape as an answer, for an empty body                                                                             |
 
-The pair body is `{ code, client: { label, deviceType: "desktop" | "mobile", os } }`.
+The descriptor's `mcp` is the path the deployment serves MCP at, `/mcp`. A
+deployment from before it has no such field.
+The pair body is
+`{ code, client: { label, deviceType: "desktop" | "mobile" | "agent", os } }`.
 A missing, malformed, unknown, revoked or expired bearer is
 `401 { error: "unauthenticated", reason: "expired" | "unknown" }` with
 `WWW-Authenticate: Bearer`; the right token on the wrong scope is
@@ -433,6 +556,9 @@ One check, from whichever side you run it, with `detail` saying which:
 | No block         | `unknown`: nothing listens, read locally.                                                                                                                                                                                                                         |
 | In the container | The listener answers the descriptor; on the sidecar arm, LocalAPI answers on the shared socket, the node is `Running`, Serve proxies to the socket; `/run/phoebe-mint` exists and is root's; the sessions file is not tampered; the pair budget is not exhausted. |
 | From the host    | The arm's overlay files exist; the running services and published ports match the arm (a sidecar left from the other arm, or a port the arm never publishes, is named); on the host arm the same Serve inspection `phoebe start` runs, reading only.              |
+
+Where the check knows the deployment's URL, it names the MCP URL beside it. On
+the sidecar arm only the check in the container knows it.
 
 A block that will not parse fails rather than reading as "no block", so a typo
 does not hide behind the behaviour it causes.

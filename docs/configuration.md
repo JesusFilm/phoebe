@@ -344,17 +344,19 @@ pipelines, with the `questionId` each one is answered by. `phoebe answer
 <questionId> <text>` answers one, and `phoebe cancel-paused <questionId>`
 drops one. A paired device does the same through `GET /api/paused`,
 `POST /api/paused/:id/answer` and `POST /api/paused/:id/cancel`
-([`remote.md`](remote.md)). Each verb is sent to the pipeline that owns the
-unit, so it fails with `unavailable` while that pipeline is not running.
+([`remote.md`](remote.md)), and an agent client through the `answer_paused` and
+`cancel_paused` tools ([`remote.md`](remote.md#agent-clients-over-mcp)). Each
+verb is sent to the pipeline that owns the unit, so it fails with `unavailable` while that pipeline is not running.
 
 The first answer wins. Before it records yours, the pipeline reads the issue or
 PR the same way a pass does. If an authorized reply is already there, that
 reply becomes the answer, and yours is refused with a `conflict` that names
 the reply. Otherwise your answer goes on the state file, and a comment
 records it on the issue or PR: who answered, the question and the answer,
-ending in a hidden `<!-- phoebe-paused-answered id=<questionId> -->` line.
-Then `phoebe:paused` comes off. Either way the bootstrapper wakes the
-pipeline, and the unit resumes within seconds. An answer that starts with a
+ending in a hidden `<!-- phoebe-paused-answered id=<questionId> -->` line. When
+the answer came through an agent client's session, the comment says so and names
+the session's label. Then `phoebe:paused` comes off. Either way the
+bootstrapper wakes the pipeline, and the unit resumes within seconds. An answer that starts with a
 choice number picks that choice, as a reply on GitHub does.
 
 A cancel takes `phoebe:paused` off, comments on the issue or PR that the
@@ -954,8 +956,10 @@ kinds: {
   three [dependency kinds](#the-dependency-kinds),
   [`skill-updates`](work-kinds.md#skill-updates-propose-newer-upstream-skills-opt-in),
   [`observer`](work-kinds.md#observer-propose-fixes-for-what-keeps-going-wrong-opt-in),
+  [`doc-updates`](work-kinds.md#doc-updates-correct-docs-that-merged-code-made-false-opt-in),
   [`bench`](work-kinds.md#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in),
-  and [`plan`](work-kinds.md#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in).
+  [`plan`](work-kinds.md#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in),
+  and [`flaky-tests`](work-kinds.md#flaky-tests-find-tests-that-fail-on-and-off-opt-in).
 - **Options are the block's own root fields.** Everything beside `path` and
   the tuning knobs reaches the kind unvalidated as `ctx.options` (the kind
   validates); `path` and the knob names are reserved words a kind's options
@@ -1126,12 +1130,12 @@ receives no prompt improvement you later merge.
 tenant's on-disk layout can never drift from its identity. Every tenant nests
 under one slug-keyed root on the `phoebe-data` volume:
 
-| Derived path                           | Holds                                                                                                                                    |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `/data/repos/<owner>/<repo>/repo`      | The private clone (origin hub).                                                                                                          |
-| `/data/repos/<owner>/<repo>/worktrees` | Per-unit git worktrees.                                                                                                                  |
-| `/data/repos/<owner>/<repo>/state`     | Per-tenant state: one `<pipeline>/status.json` per pipeline, plus the clone lock.                                                        |
-| `/data/engine`                         | The **shared** engine checkout + the crash-loop record (`engine-crash-loop.json`), deployment-global, on its own `phoebe-engine` volume. |
+| Derived path                           | Holds                                                                                                                                                                                              |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/data/repos/<owner>/<repo>/repo`      | The private clone (origin hub).                                                                                                                                                                    |
+| `/data/repos/<owner>/<repo>/worktrees` | Per-unit git worktrees.                                                                                                                                                                            |
+| `/data/repos/<owner>/<repo>/state`     | Per-tenant state: one `<pipeline>/status.json` per pipeline, plus the clone lock.                                                                                                                  |
+| `/data/engine`                         | The **shared** engine checkout + the crash-loop record (`engine-crash-loop.json`) + Node's compile cache (`compile-cache/`, safe to delete), deployment-global, on its own `phoebe-engine` volume. |
 
 The base is `/data/repos` in the container; `PHOEBE_DATA_DIR` overrides it for
 host/dev. These map to the two named volumes in `compose.yml`. See
@@ -1466,7 +1470,18 @@ pins an exact commit. The clone authenticates with `GH_TOKEN`; the scaffolded
 later boots fetch instead of re-cloning. (`engine` is not `PHOEBE_*`-overlayable
 because it selects the engine before the engine's config pipeline runs.)
 
-This field is the **upgrade knob**: editing `ref` is how a deployment moves to a
+`phoebe boot` and every engine process it starts keep Node's compile cache in
+`compile-cache/` under the same directory, for either `source`. It makes them
+start faster and use less memory. It applies only to Phoebe's own processes, not
+to the agent or your install command. If the directory is not writable, Phoebe
+runs without the cache. Set `NODE_DISABLE_COMPILE_CACHE=1` on the container to
+turn it off.
+
+The bootstrapper in the image turns the cache on, so an existing deployment gets
+it only after you raise `PHOEBE_AGENT_VERSION` in `container/Dockerfile` and
+rebuild the image. Changing `engine.ref` alone does not turn it on.
+
+`engine` is the **upgrade knob**: editing `ref` is how a deployment moves to a
 new engine, and the running container picks it up without a rebuild or a restart
 (see Reconcile below, and [`upgrading.md`](upgrading.md#upgrading)). When the
 ref moves, run `phoebe migrate` to apply any config or artifact changes the new

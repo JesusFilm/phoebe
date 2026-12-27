@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { answerMcpPost, textResult, type McpToolSurface, type ToolResult } from "./protocol.ts";
 import {
   capToolText,
   checkToolArguments,
@@ -15,12 +16,6 @@ import {
 
 /** The env var each agent run reads its bearer token from. */
 export const MCP_TOKEN_ENV = "PHOEBE_MCP_TOKEN";
-
-/** The server name every CLI sees, and so the tool namespace (`mcp__phoebe__…`). */
-export const MCP_SERVER_NAME = "phoebe";
-
-/** The protocol revisions this server speaks, newest first. */
-export const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 
 const MCP_PATH = "/mcp";
 const MAX_REQUEST_BYTES = 1024 * 1024;
@@ -78,14 +73,6 @@ type Session = {
   endingReserved: boolean;
 };
 
-type JsonRpcId = string | number | null;
-type JsonRpcRequest = { jsonrpc?: unknown; id?: JsonRpcId; method?: unknown; params?: unknown };
-type JsonRpcResponse =
-  | { jsonrpc: "2.0"; id: JsonRpcId; result: unknown }
-  | { jsonrpc: "2.0"; id: JsonRpcId; error: { code: number; message: string } };
-
-type ToolResult = { content: [{ type: "text"; text: string }]; isError?: true };
-
 const SECRET_TEXT_RE =
   /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,})/g;
 
@@ -95,12 +82,6 @@ const RUN_STOPPING =
 /** `text` with anything shaped like a GitHub or provider token replaced. */
 export function redactSecretText(text: string): string {
   return text.replace(SECRET_TEXT_RE, "[redacted]");
-}
-
-function textResult(text: string, isError = false): ToolResult {
-  return isError
-    ? { content: [{ type: "text", text }], isError: true }
-    : { content: [{ type: "text", text }] };
 }
 
 function bearerOf(req: IncomingMessage): string | null {
@@ -180,11 +161,13 @@ function withDeadline<T>(
   });
 }
 
-async function callTool(session: Session, params: unknown): Promise<ToolResult | null> {
-  const p = (params ?? {}) as { name?: unknown; arguments?: unknown };
-  const tool = typeof p.name === "string" ? session.tools.get(p.name) : undefined;
+async function callTool(
+  session: Session,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<ToolResult | null> {
+  const tool = session.tools.get(name);
   if (tool === undefined) return null;
-  const args = (p.arguments ?? {}) as Record<string, unknown>;
   const { log } = session;
   log(`[mcp] ${tool.name} ${redactToolArguments(args)}`);
   if (session.locked || (tool.endsRun === true && session.endingReserved)) {
@@ -232,68 +215,11 @@ async function callTool(session: Session, params: unknown): Promise<ToolResult |
   }
 }
 
-async function handleMessage(
-  session: Session,
-  message: JsonRpcRequest,
-): Promise<JsonRpcResponse | null> {
-  const id = message.id ?? null;
-  const isNotification = message.id === undefined;
-  if (message.jsonrpc !== "2.0" || typeof message.method !== "string") {
-    return isNotification
-      ? null
-      : { jsonrpc: "2.0", id, error: { code: -32600, message: "Invalid request" } };
-  }
-  if (isNotification) return null;
-  switch (message.method) {
-    case "initialize": {
-      const requested = (message.params as { protocolVersion?: unknown } | undefined)
-        ?.protocolVersion;
-      const protocolVersion = (MCP_PROTOCOL_VERSIONS as readonly unknown[]).includes(requested)
-        ? requested
-        : MCP_PROTOCOL_VERSIONS[0];
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          protocolVersion,
-          capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: MCP_SERVER_NAME, version: "1" },
-        },
-      };
-    }
-    case "ping":
-      return { jsonrpc: "2.0", id, result: {} };
-    case "tools/list":
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          tools: [...session.tools.values()].map((tool) => ({
-            name: tool.name,
-            description: tool.description,
-            inputSchema: tool.inputSchema,
-          })),
-        },
-      };
-    case "tools/call": {
-      const result = await callTool(session, message.params);
-      if (result === null) {
-        const name = (message.params as { name?: unknown } | undefined)?.name;
-        return {
-          jsonrpc: "2.0",
-          id,
-          error: { code: -32602, message: `Unknown tool: ${String(name)}` },
-        };
-      }
-      return { jsonrpc: "2.0", id, result };
-    }
-    default:
-      return {
-        jsonrpc: "2.0",
-        id,
-        error: { code: -32601, message: `Method not found: ${message.method}` },
-      };
-  }
+function surfaceOf(session: Session): McpToolSurface {
+  return {
+    tools: [...session.tools.values()],
+    callTool: (name, args) => callTool(session, name, args),
+  };
 }
 
 /**
@@ -333,24 +259,8 @@ export async function startMcpServer(): Promise<McpHost> {
         send(res, 413);
         return;
       }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(body);
-      } catch {
-        send(res, 400, {
-          jsonrpc: "2.0",
-          id: null,
-          error: { code: -32700, message: "Parse error" },
-        });
-        return;
-      }
-      const batch = Array.isArray(parsed);
-      const messages = (batch ? parsed : [parsed]) as JsonRpcRequest[];
-      const responses = (
-        await Promise.all(messages.map((message) => handleMessage(session, message)))
-      ).filter((response): response is JsonRpcResponse => response !== null);
-      if (responses.length === 0) send(res, 202);
-      else send(res, 200, batch ? responses : responses[0]);
+      const answer = await answerMcpPost(surfaceOf(session), body);
+      send(res, answer.status, answer.body);
     })().catch(() => {
       if (!res.headersSent) send(res, 500);
       else res.end();
