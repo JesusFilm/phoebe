@@ -14,7 +14,7 @@ top to bottom. It assumes no `vp` on the target side.
   the container.
 - A GitHub token in `GH_TOKEN`: a fine-grained PAT (the six grants listed in
   [onboarding §2](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat),
-  **Workflows: Read and write** included),
+  **Workflows: Read and write** and **Actions: Read and write** included),
   or a GitHub App installation token for multi-repo deployments
   ([`github-app-mode.md`](github-app-mode.md)).
 - An API key for the agent provider you plan to use. The default is Claude

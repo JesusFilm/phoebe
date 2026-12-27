@@ -2,8 +2,10 @@ import type { GithubGrant, GithubGrantId, GithubTokenVerdict } from "phoebe-agen
 import {
   classifyProbe,
   classifyTokenKind,
+  limitedNote,
   parseScopes,
   PERMISSION_PROBES,
+  probeGrant,
 } from "../../../scripts/token-probe-lib.mjs";
 
 const API = "https://api.github.com";
@@ -45,41 +47,61 @@ export async function verifyGithubToken(
   const timeoutMs = deps.timeoutMs ?? PROBE_TIMEOUT_MS;
   const kind = classifyTokenKind(token);
   const grants = await Promise.all(
-    PERMISSION_PROBES.map((probe) => runProbe(probe, slug, token, fetchFn, timeoutMs)),
+    PERMISSION_PROBES.map((probe) => readGrant(probe, slug, token, fetchFn, timeoutMs)),
   );
   return {
     slug,
     kind: { id: kind.id as GithubTokenVerdict["kind"]["id"], label: kind.label, note: kind.note },
     grants,
-    ok: grants.every((grant) => grant.state === "granted"),
+    ok: grants.every((grant) => grant.state === "granted" || grant.state === "limited"),
   };
 }
 
 type Probe = (typeof PERMISSION_PROBES)[number];
+type ProbeCall = Parameters<Parameters<typeof probeGrant>[1]>[0];
+type ProbeAnswer = Pick<GithubGrant, "state" | "detail">;
 
-async function runProbe(
+async function readGrant(
   probe: Probe,
   slug: string,
   token: string,
   fetchFn: typeof fetch,
   timeoutMs: number,
 ): Promise<GithubGrant> {
-  const base = { id: probe.id as GithubGrantId, label: probe.ui, why: probe.why };
+  const answer = await probeGrant(probe, (call) =>
+    runCall(probe.id as GithubGrantId, call, slug, token, fetchFn, timeoutMs),
+  );
+  const note = answer.state === "limited" ? limitedNote(probe.id) : null;
+  return {
+    id: probe.id as GithubGrantId,
+    label: probe.ui,
+    why: probe.why,
+    ...answer,
+    ...(note === null ? {} : { note }),
+  };
+}
+
+async function runCall(
+  id: GithubGrantId,
+  call: ProbeCall,
+  slug: string,
+  token: string,
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+): Promise<ProbeAnswer> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   timer.unref?.();
   try {
-    const response = await fetchFn(`${API}${probe.path(slug)}`, {
-      method: probe.method,
+    const response = await fetchFn(`${API}${call.path(slug)}`, {
+      method: call.method,
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${token}`,
         "x-github-api-version": "2022-11-28",
-        ...("body" in probe && probe.body !== undefined
-          ? { "content-type": "application/json" }
-          : {}),
+        ...(call.body === undefined ? {} : { "content-type": "application/json" }),
       },
-      ...("body" in probe && probe.body !== undefined ? { body: JSON.stringify(probe.body) } : {}),
+      ...(call.body === undefined ? {} : { body: JSON.stringify(call.body) }),
       signal: controller.signal,
     });
     let message: string | undefined;
@@ -87,25 +109,25 @@ async function runProbe(
       const body = (await response.json()) as { message?: unknown };
       if (typeof body.message === "string") message = body.message;
     } catch {}
-    const state = classifyProbe(probe, response.status, {
+    const state = classifyProbe(call, response.status, {
       ...(message === undefined ? {} : { message }),
       ssoHeader: response.headers.get("x-github-sso"),
       rateLimitRemaining: response.headers.get("x-ratelimit-remaining"),
-    }) as GithubGrant["state"];
+    }) as ProbeAnswer["state"];
     const scopes = parseScopes(response.headers.get("x-oauth-scopes")) as string[] | null;
     if (
-      probe.id === "workflows" &&
+      id === "workflows" &&
       state === "granted" &&
       scopes !== null &&
       !scopes.includes("workflow")
     ) {
-      return { ...base, state: "missing", detail: "the token has no `workflow` scope" };
+      return { state: "missing", detail: "the token has no `workflow` scope" };
     }
     const detail =
       state === "unknown" && message !== undefined
         ? `HTTP ${response.status}: ${message}`
         : `HTTP ${response.status}`;
-    return { ...base, state, detail };
+    return { state, detail };
   } catch (error) {
     const reason =
       error instanceof Error && error.name === "AbortError"
@@ -113,7 +135,7 @@ async function runProbe(
         : error instanceof Error
           ? error.message
           : String(error);
-    return { ...base, state: "unknown", detail: reason };
+    return { state: "unknown", detail: reason };
   } finally {
     clearTimeout(timer);
   }

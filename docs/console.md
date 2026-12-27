@@ -53,7 +53,8 @@ thing that page cannot be told, so you pick it there. The token you paste back
 is checked against the repository with the six probes
 `scripts/verify-tenant-token.mjs` runs, none of which writes anything, and
 saved as `GH_TOKEN` into the `.env` when every grant answers. A grant that
-did not answer is named, with the save still offered. The third step asks for
+did not answer is named, with the save still offered. A token with Actions at
+Read-only is saved too, with a note that flaky re-runs are off. The third step asks for
 the key of whichever provider the config names, and points at Sign in to Claude
 for a subscription instead of a key.
 

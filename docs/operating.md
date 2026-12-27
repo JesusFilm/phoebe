@@ -980,6 +980,12 @@ the token or the App
 ([onboarding §2](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat))
 and the next cycle's push goes through.
 
+**Actions: Read and write** used to be Read-only. Read access is still enough to
+run Phoebe. Without write access GitHub refuses to re-run a flaky check with
+`Resource not accessible by personal access token`, or `by integration` for an
+App. The agent then comments on the PR with a link to the workflow run and asks
+a person to re-run its failed jobs.
+
 **Branch-protection note (both arms).** If the repo enables
 `dismiss_stale_reviews_on_push` or `require_last_push_approval`, Phoebe's push
 after the agent commits interacts with each one differently.
@@ -1006,15 +1012,20 @@ Phoebe runs.
 
 It reports each of the six permissions
 [onboarding §2](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat)
-asks for as granted / missing / unknown, distinguishes "no access at all" (the
+asks for as granted / missing / unknown. A token that has Actions at Read-only
+gets `!` on that line and a note that flaky re-runs are off, and it still passes
+`--check`. In `--json` that grant's `state` is `limited`. The script also
+distinguishes "no access at all" (the
 usual sign of a fine-grained PAT still awaiting org approval) from one missing
 checkbox, and warns when the token expires inside 14 days. No probe changes
-anything: the four write grants are probed by aiming a `POST`, `PATCH` or
+anything: the five write grants are probed by aiming a `POST`, `PATCH` or
 `DELETE` at a resource that cannot exist, so GitHub answers with the permission verdict and
-there is nothing to mutate. Trust the Workflows line least. Nobody has yet seen
-what GitHub answers that probe for a token without the grant, so a ✓ there
-could be wrong until someone has. [Proving the Workflows probe](#proving-the-workflows-probe)
-says how to check it. It is safe against production, but note that it does
+there is nothing to mutate. Trust the Workflows and Actions lines least. Nobody
+has yet seen what GitHub answers those two probes for a token without write
+access, so a ✓ there could be wrong until someone has.
+[Proving the Workflows probe](#proving-the-workflows-probe) and
+[Proving the Actions probe](#proving-the-actions-probe) say how to check them.
+The script is safe against production, but note that it does
 issue write-method requests, which matters if you are approving it through
 a network policy. It never prints the token, and `--all` does not abort when one
 tenant fails.
@@ -1039,6 +1050,38 @@ Run this check once before you trust a ✓ on the Workflows line:
    apart, and a ✓ for a real token holds. If it says ✓, the probe cannot tell
    them apart: check the grant on the token's settings page instead, and open an
    issue on this repository with the status the script reported.
+4. Delete the test token.
+
+Whoever runs the check first should record the result and the date here and in
+[onboarding §2](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat),
+replacing the warning in both.
+
+### Proving the Actions probe
+
+The script reads the workflow runs first, which proves read access. It then asks
+GitHub to re-run the failed jobs of a workflow run that does not exist, so nothing
+is re-run. It takes a 404 to mean the token has write access, and a 403 to mean it
+does not. Nobody has yet seen what GitHub answers this probe for a read-only
+token. The 403s that agents reported came from workflow runs that do exist. If
+GitHub looks up the run before it checks the permission, a read-only token gets
+404 too, and the script reports write access that the token does not have.
+
+Anyone can read the workflow runs of a public repository. There, a token with no
+Actions grant at all gets `!` as well, because Phoebe can read what it needs.
+
+This applies to personal access tokens only. For an App, the script reads the
+level from the installation's permissions.
+
+Run this check once before you trust a ✓ on the Actions line:
+
+1. Mint a fine-grained PAT for the same repository with every grant from
+   [onboarding §2](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat),
+   but with **Actions** at Read-only.
+2. Run `node scripts/verify-tenant-token.mjs --slug <owner>/<repo> --token <that token>`.
+3. Read the Actions line. If it says `!` with HTTP 403, the probe tells the two
+   tokens apart, and a ✓ for a real token holds. If it says ✓, the probe cannot
+   tell them apart. Check the grant on the token's settings page instead, and
+   open an issue on this repository with the status the script reported.
 4. Delete the test token.
 
 Whoever runs the check first should record the result and the date here and in

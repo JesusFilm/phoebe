@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  ABSENT_NUMBER,
   classifyProbe,
   classifyTokenKind,
   diagnose,
   isAmbiguousRefusal,
+  limitedNote,
   parseInstallationGrants,
+  probeGrant,
   redact,
   renderReport,
   reportToJson,
@@ -79,7 +82,7 @@ describe("PERMISSION_PROBES", () => {
   it("names each permission as the GitHub UI spells it", () => {
     expect(byId.get("contents")!.ui).toBe("Contents: Read and write");
     expect(byId.get("pull_requests")!.ui).toBe("Pull requests: Read and write");
-    expect(byId.get("actions")!.ui).toBe("Actions: Read-only");
+    expect(byId.get("actions")!.ui).toBe("Actions: Read and write");
     expect(byId.get("workflows")!.ui).toBe("Workflows: Read and write");
   });
 
@@ -97,13 +100,16 @@ describe("PERMISSION_PROBES", () => {
   });
 
   it("aims every mutating probe at a resource that cannot exist", () => {
-    const writes = PERMISSION_PROBES.filter((p) => p.method !== "GET");
+    const calls = PERMISSION_PROBES.flatMap((p) => [p, ...(p.optional ? [p.optional] : [])]);
+    const writes = calls.filter((call) => call.method !== "GET");
     expect(writes.length).toBeGreaterThan(0);
     for (const probe of writes) {
       const path = probe.path("owner/repo");
       const absentTarget = /\/(issues|pulls)\/9{7,}$/.test(path);
-      const bogusSha = probe.body?.sha !== undefined && /^0{40}$/.test(probe.body.sha);
-      expect(absentTarget || bogusSha).toBe(true);
+      const absentRun = path.includes(`/actions/runs/${Number.MAX_SAFE_INTEGER}/`);
+      const sha = "body" in probe ? probe.body?.sha : undefined;
+      const bogusSha = sha !== undefined && /^0{40}$/.test(sha);
+      expect(absentTarget || absentRun || bogusSha).toBe(true);
     }
   });
 
@@ -136,6 +142,55 @@ describe("PERMISSION_PROBES", () => {
     expect(classifyProbe(byId.get("issues")!, 410)).toBe("unknown");
     expect(classifyProbe(byId.get("contents")!, 500)).toBe("unknown");
     expect(classifyProbe(byId.get("metadata")!, 401)).toBe("unknown");
+  });
+});
+
+describe("probeGrant", () => {
+  const actions = PERMISSION_PROBES.find((p) => p.id === "actions")!;
+  const issues = PERMISSION_PROBES.find((p) => p.id === "issues")!;
+
+  function github(read: number, write: number, message = "") {
+    const asked: string[] = [];
+    const ask: Parameters<typeof probeGrant>[1] = async (call) => {
+      asked.push(`${call.method} ${call.path("owner/repo")}`);
+      const status = call.method === "GET" ? read : write;
+      return { state: classifyProbe(call, status, { message }) };
+    };
+    return { asked, ask };
+  }
+
+  it("aims the re-run probe at a run id far above any GitHub has handed out", async () => {
+    const { asked, ask } = github(200, 404);
+    await probeGrant(actions, ask);
+    expect(asked).toEqual([
+      "GET /repos/owner/repo/actions/runs?per_page=1",
+      "POST /repos/owner/repo/actions/runs/9007199254740991/rerun-failed-jobs",
+    ]);
+    expect(asked[1]).not.toContain(String(ABSENT_NUMBER));
+  });
+
+  it("reads write as granted, read alone as limited, and neither as missing", async () => {
+    expect((await probeGrant(actions, github(200, 404).ask)).state).toBe("granted");
+    expect((await probeGrant(actions, github(200, 403).ask)).state).toBe("limited");
+    expect((await probeGrant(actions, github(403, 403).ask)).state).toBe("missing");
+  });
+
+  it("reads an ambiguous refusal of the re-run as unknown, not as read-only", async () => {
+    const { ask } = github(200, 403, "API rate limit exceeded");
+    expect((await probeGrant(actions, ask)).state).toBe("unknown");
+    expect((await probeGrant(actions, github(200, 500).ask)).state).toBe("unknown");
+  });
+
+  it("does not ask for the re-run when reading was refused", async () => {
+    const { asked, ask } = github(403, 404);
+    await probeGrant(actions, ask);
+    expect(asked).toHaveLength(1);
+  });
+
+  it("makes one call for a permission with no optional half", async () => {
+    const { asked, ask } = github(200, 404);
+    expect((await probeGrant(issues, ask)).state).toBe("granted");
+    expect(asked).toHaveLength(1);
   });
 });
 
@@ -258,7 +313,7 @@ describe("describeExpiry", () => {
 });
 
 describe("diagnose", () => {
-  const grants = (states: Record<string, "granted" | "missing" | "unknown">) =>
+  const grants = (states: Record<string, "granted" | "limited" | "missing" | "unknown">) =>
     PERMISSION_PROBES.map((probe) => ({ ...probe, state: states[probe.id] ?? "granted" }));
 
   it("passes a token that holds every grant", () => {
@@ -266,6 +321,21 @@ describe("diagnose", () => {
     expect(d.verdict).toBe("ok");
     expect(d.ok).toBe(true);
     expect(d.missing).toEqual([]);
+  });
+
+  it("passes a token that can read Actions but not write, with a note", () => {
+    const d = diagnose({ grants: grants({ actions: "limited" }), metadataStatus: 200 });
+    expect(d.verdict).toBe("ok");
+    expect(d.ok).toBe(true);
+    expect(d.missing).toEqual([]);
+    expect(d.advice).toEqual([limitedNote("actions")]);
+    expect(d.advice[0]).toMatch(/Flaky re-runs are off.*Actions: Read and write/);
+    expect(sweepExitCode([{ ...d, error: null }], true)).toBe(0);
+  });
+
+  it("says nothing about re-runs when Actions is granted", () => {
+    const d = diagnose({ grants: grants({}), metadataStatus: 200 });
+    expect(d.advice).toEqual([]);
   });
 
   it("blames org approval when the repo is invisible, not a single checkbox", () => {
@@ -282,7 +352,7 @@ describe("diagnose", () => {
       metadataStatus: 200,
     });
     expect(d.verdict).toBe("missing-grants");
-    expect(d.missing).toEqual(["Pull requests: Read and write", "Actions: Read-only"]);
+    expect(d.missing).toEqual(["Pull requests: Read and write", "Actions: Read and write"]);
     expect(d.advice.join(" ")).not.toMatch(/\/repos\//);
   });
 
@@ -325,7 +395,7 @@ describe("diagnose", () => {
   it("does not certify a token whose grants it could not prove", () => {
     const d = diagnose({ grants: grants({ actions: "unknown" }), metadataStatus: 200 });
     expect(d.verdict).toBe("unknown");
-    expect(d.unknown).toEqual(["Actions: Read-only"]);
+    expect(d.unknown).toEqual(["Actions: Read and write"]);
     expect(d.ok).toBe(false);
   });
 
@@ -398,7 +468,7 @@ describe("reporting", () => {
     })),
     verdict: "missing-grants",
     ok: false,
-    missing: ["Actions: Read-only"],
+    missing: ["Actions: Read and write"],
     unknown: [],
     advice: ["Tick these under **Repository permissions**"],
     error: null,
@@ -409,7 +479,16 @@ describe("reporting", () => {
     expect(text).toContain("./repos/JesusFilm/core");
     expect(text).toContain("JesusFilm/core");
     for (const probe of PERMISSION_PROBES) expect(text).toContain(probe.ui);
-    expect(text).toMatch(/✗.*Actions: Read-only/);
+    expect(text).toMatch(/✗.*Actions: Read and write/);
+  });
+
+  it("marks a limited grant apart from a missing one", () => {
+    const limited = report.grants.map((grant) =>
+      grant.id === "actions" ? { ...grant, state: "limited" } : grant,
+    );
+    const text = renderReport({ ...report, grants: limited });
+    expect(text).toMatch(/! Actions: Read and write \(HTTP 403\)/);
+    expect(text).not.toContain("✗");
   });
 
   it("renders a resolution failure as a section, so a sweep keeps going", () => {
@@ -482,7 +561,7 @@ describe("parseInstallationGrants", () => {
       contents: "write",
       pull_requests: "write",
       issues: "write",
-      actions: "read",
+      actions: "write",
       workflows: "write",
     });
     for (const g of grants) {
@@ -525,9 +604,19 @@ describe("parseInstallationGrants", () => {
     expect(grants.find((g) => g.id === "metadata")!.state).toBe("granted");
   });
 
-  it("marks actions as granted with only read-level permission", () => {
-    const grants = parseInstallationGrants({ actions: "read" });
-    expect(grants.find((g) => g.id === "actions")!.state).toBe("granted");
+  it("marks actions as limited with only read-level permission, and still passes", () => {
+    const grants = parseInstallationGrants({
+      metadata: "read",
+      contents: "write",
+      pull_requests: "write",
+      issues: "write",
+      actions: "read",
+      workflows: "write",
+    });
+    expect(grants.find((g) => g.id === "actions")!.state).toBe("limited");
+    const d = diagnose({ grants, metadataStatus: 200 });
+    expect(d.ok).toBe(true);
+    expect(d.advice).toEqual([limitedNote("actions")]);
   });
 
   it("counts admin as satisfying any level requirement", () => {

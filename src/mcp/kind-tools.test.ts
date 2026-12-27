@@ -675,6 +675,65 @@ describe("checks tools", () => {
     expect(outcome.reranWorkflowRuns).toEqual([110, 120]);
   });
 
+  describe("a rerun GitHub did not accept", () => {
+    const failure = (stderr: string) =>
+      Object.assign(new Error(`gh api failed: ${stderr}`), { stderr });
+    const refused = failure("gh: Resource not accessible by personal access token (HTTP 403)");
+    const limited = failure("gh: API rate limit exceeded for user ID 1. (HTTP 403)");
+
+    function failingOnce(error: Error) {
+      const { github, writes } = fakeGitHub({});
+      let failed = false;
+      const rerunFailedJobs: UnitToolGitHub["rerunFailedJobs"] = async (runId, signal) => {
+        if (failed) return github.rerunFailedJobs(runId, signal);
+        failed = true;
+        throw error;
+      };
+      return { github: { ...github, rerunFailedJobs }, writes };
+    }
+
+    test("a permission refusal says nothing was rerun and links the workflow run", async () => {
+      const { run } = toolsFor("checks", PR, failingOnce(refused).github);
+      const call = run("rerun_failed_check", { check_run_id: 11 });
+      await expect(call).rejects.toBeInstanceOf(UnitToolRefusal);
+      await expect(call).rejects.toThrow(/this token cannot rerun jobs/);
+      await expect(call).rejects.toThrow(/Nothing was rerun, and trying again will not help/);
+      await expect(call).rejects.toThrow("https://github.com/acme/widgets/actions/runs/110");
+    });
+
+    test("a rate limit keeps its own message", async () => {
+      const { run } = toolsFor("checks", PR, failingOnce(limited).github);
+      const call = run("rerun_failed_check", { check_run_id: 11 });
+      await expect(call).rejects.toBe(limited);
+    });
+
+    test.each([
+      ["permission refusal", refused],
+      ["rate limit", limited],
+    ])("a %s does not use up the rerun", async (_name, error) => {
+      const { github, writes } = failingOnce(error);
+      const { outcome, run } = toolsFor("checks", PR, github);
+      await expect(run("rerun_failed_check", { check_run_id: 11 })).rejects.toThrow();
+      expect(outcome.reranWorkflowRuns).toEqual([]);
+      await run("rerun_failed_check", { check_run_id: 11 });
+      await expect(run("rerun_failed_check", { check_run_id: 11 })).rejects.toThrow(
+        /already rerun/,
+      );
+      expect(writes).toEqual(["rerun 110"]);
+    });
+
+    test("two calls at once for one workflow run ask GitHub once", async () => {
+      const { github, writes } = fakeGitHub({});
+      const { run } = toolsFor("checks", PR, github);
+      const both = await Promise.allSettled([
+        run("rerun_failed_check", { check_run_id: 11 }),
+        run("rerun_failed_check", { check_run_id: 11 }),
+      ]);
+      expect(both.map((call) => call.status)).toEqual(["fulfilled", "rejected"]);
+      expect(writes).toEqual(["rerun 110"]);
+    });
+  });
+
   test("the rerun cap holds across agent runs in one unit", async () => {
     const { github } = fakeGitHub({});
     const outcome = emptyUnitToolOutcome();

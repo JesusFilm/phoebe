@@ -1,4 +1,5 @@
 import { REVIEWS_FAILURE_HEADING } from "../config-schema.ts";
+import { classifyGhError } from "../gh-error.ts";
 import { MAX_TOUR_STOPS, type TourStop } from "../review-tour.ts";
 import { describeTarget, requireTarget, type UnitToolOutcome } from "./shared-tools.ts";
 import type { UnitReviewThread, UnitToolGitHub } from "./unit-github.ts";
@@ -606,10 +607,11 @@ function addPrLabel({ github, policy }: KindToolDeps): ServedUnitTool {
 }
 
 function rerunFailedCheck({ github, outcome }: KindToolDeps): ServedUnitTool {
+  const asking = new Set<number>();
   return {
     name: "rerun_failed_check",
     description:
-      "Rerun the failed jobs of the workflow run behind one check on this pull request's head, by the check run id list_checks gave. For a failure that looks flaky and does not reproduce locally. Each workflow run can be rerun once per unit.",
+      "Rerun the failed jobs of the workflow run behind one check on this pull request's head, by the check run id list_checks gave. For a failure that looks flaky and does not reproduce locally. GitHub can refuse, so comment only after you have the answer. Each workflow run can be rerun once per unit.",
     inputSchema: {
       type: "object",
       properties: {
@@ -636,8 +638,25 @@ function rerunFailedCheck({ github, outcome }: KindToolDeps): ServedUnitTool {
           `workflow run ${job.runId} was already rerun in this unit; comment on the PR instead`,
         );
       }
+      if (asking.has(job.runId)) {
+        throw new UnitToolRefusal(
+          `another call is already asking GitHub to rerun workflow run ${job.runId}; go by its answer`,
+        );
+      }
+      asking.add(job.runId);
+      try {
+        await github.rerunFailedJobs(job.runId, ctx.signal);
+      } catch (error) {
+        if (classifyGhError(error)?.kind !== "permission") throw error;
+        throw new UnitToolRefusal(
+          `this token cannot rerun jobs: GitHub refused it for lack of the Actions write permission. ` +
+            `Nothing was rerun, and trying again will not help. ` +
+            `The workflow run is https://github.com/${ctx.repo}/actions/runs/${job.runId}`,
+        );
+      } finally {
+        asking.delete(job.runId);
+      }
       outcome.reranWorkflowRuns.push(job.runId);
-      await github.rerunFailedJobs(job.runId, ctx.signal);
       return `Rerunning the failed jobs of workflow run ${job.runId}.`;
     },
   };

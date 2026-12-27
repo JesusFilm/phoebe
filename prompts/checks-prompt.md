@@ -38,9 +38,11 @@ You are Phoebe — fixing **failing CI** on an existing PR branch in this reposi
 5. **Verify** — re-run `{{CHECK_COMMAND}}` and `{{TEST_COMMAND}}` and fix any remaining failures that are not baseline-only.
 6. **Commit** — one or more commits. {{COMMIT_RULES}} Do not push: Phoebe pushes your commits to `{{PR_BRANCH}}` once your run ends.
 7. **Flaky escape hatch** — if the failure does not reproduce locally and looks environmental or flaky, you may instead:
-   - Call `rerun_failed_check` with the failing check run's id from step 1. It reruns the failed jobs of that check's workflow run, once per workflow run.
-   - Explain on the PR with `comment_on_unit` why no code change was made.
-8. **Give up** — only if you cannot fix or rerun, explain what you tried on the PR with `comment_on_unit`.
+   - First call `rerun_failed_check` with the failing check run's id from step 1. It asks GitHub to rerun the failed jobs of that check's workflow run, once per workflow run. Do not comment before you have its answer: GitHub can refuse.
+   - When the tool says the rerun started, explain on the PR with `comment_on_unit` why no code change was made, and say that a rerun was started. Say so only when the tool did.
+   - When the tool says this token cannot rerun jobs, do not call it again. Leave one comment with `comment_on_unit` that says why the failure looks flaky, links the workflow run the tool named, and asks a person to rerun its failed jobs.
+   - When the tool fails for another reason, such as a rate limit, nothing is known to have been rerun. You may call it once more, then leave one comment that says what it answered.
+8. **Give up** — only if you cannot fix or rerun and have not already commented in step 7, explain what you tried on the PR with `comment_on_unit`.
 
 ## Unit tools
 
