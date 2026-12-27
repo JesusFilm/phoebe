@@ -52,6 +52,8 @@ export type Authenticated =
 export type Sessions = {
   /** Issue a token for one pair. The only time the token exists. */
   issue: (issue: SessionIssue, now: Date) => { token: string; row: SessionRow };
+  /** Record a session for a token its holder generated, known here by hash only. */
+  adopt: (tokenHash: string, issue: SessionIssue, now: Date) => SessionRow;
   /**
    * The session a bearer belongs to. Stamps `lastSeenAt` when it has drifted
    * past `LAST_SEEN_RESOLUTION_MS`, which is the only write a read does.
@@ -80,6 +82,11 @@ export type SessionsDeps = {
   /** One line when the file would not parse. */
   onMalformed?: (path: string) => void;
 };
+
+/** A fresh bearer token: 32 random bytes, base64url. */
+export function generateToken(random: (n: number) => Buffer = randomBytes): string {
+  return random(32).toString("base64url");
+}
 
 /** `SHA-256(token)`, hex. The one direction this file ever goes. */
 export function hashToken(token: string): string {
@@ -173,24 +180,30 @@ export function createSessions(dataBase: string, deps: SessionsDeps = {}): Sessi
     return file.sessions.find((row) => sameDigest(row.tokenHash, presented));
   }
 
+  function adopt(tokenHash: string, issue: SessionIssue, now: Date): SessionRow {
+    const row: SessionRow = {
+      id: random(16).toString("base64url"),
+      scopes: [...issue.scopes],
+      label: sessionLabel(issue.label),
+      deviceType: issue.deviceType,
+      os: issue.os,
+      pairedAs: issue.pairedAs,
+      issuedAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + SESSION_LIFETIME_MS).toISOString(),
+      lastSeenAt: now.toISOString(),
+    };
+    const file = read();
+    file.sessions.push({ ...row, tokenHash });
+    write(file, now);
+    return row;
+  }
+
   return {
+    adopt,
+
     issue(issue, now) {
-      const token = random(32).toString("base64url");
-      const row: SessionRow = {
-        id: random(16).toString("base64url"),
-        scopes: [...issue.scopes],
-        label: sessionLabel(issue.label),
-        deviceType: issue.deviceType,
-        os: issue.os,
-        pairedAs: issue.pairedAs,
-        issuedAt: now.toISOString(),
-        expiresAt: new Date(now.getTime() + SESSION_LIFETIME_MS).toISOString(),
-        lastSeenAt: now.toISOString(),
-      };
-      const file = read();
-      file.sessions.push({ ...row, tokenHash: hashToken(token) });
-      write(file, now);
-      return { token, row };
+      const token = generateToken(random);
+      return { token, row: adopt(hashToken(token), issue, now) };
     },
 
     authenticate(token, now) {

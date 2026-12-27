@@ -673,8 +673,18 @@ _Avoid_: manifest, version endpoint
 
 **Session**:
 One paired device's standing with one deployment: a bearer token, a scope, a 30-day
-expiry. The deployment keeps only the token's hash.
+expiry. Its device type is `desktop`, `mobile`, or `agent` for an agent client. The
+deployment keeps only the token's hash.
 _Avoid_: device token, login, connection
+
+**Agent client**:
+A program a person drives an AI agent through, outside Phoebe, that reaches a deployment
+over MCP.
+_Avoid_: IDE, T3 Code (that is one of them), MCP client (an agent run is one too)
+
+**Deployment tool**:
+One MCP tool a deployment serves to an agent client, limited by the session's scope.
+_Avoid_: unit tool (that is served to an agent run and bound to its work unit), API tool
 
 **Scope**:
 What a session may do: `read` sees, `operate` changes the deployment's files or store.

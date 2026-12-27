@@ -24,6 +24,12 @@ import {
 } from "../src/contracts/remote-protocol.ts";
 import { REMOTE_CONTAINER_PORT } from "../src/config-schema.ts";
 import type { SecretOutcome } from "../src/contracts/secrets.ts";
+import { answerMcpPost } from "../src/mcp/protocol.ts";
+import {
+  deploymentToolSurface,
+  type ApiAnswer,
+  type DeploymentToolRoutes,
+} from "./deployment-tools.ts";
 import { parseObserveBody, type ObserveAsk } from "./observe.ts";
 import { parseWakeBody, type WakeAsk } from "./wake.ts";
 import { parsePausedAnswerBody, type PausedAnswerAsk, type PausedCancelAsk } from "./paused.ts";
@@ -141,7 +147,7 @@ type Caller = { row: SessionRow; by: string };
 
 /** The one plain-text line `GET /` and `/pair` answer with. */
 export function landingLine(name: string): string {
-  return `${name} is a Phoebe deployment. It is reached through the Phoebe companion; there is nothing to see here in a browser.`;
+  return `${name} is a Phoebe deployment. It is reached through the Phoebe companion, or by an agent client over MCP at ${REMOTE_ROUTES.mcp}; there is nothing to see here in a browser.`;
 }
 
 /** Who the ledger names for a session: the Tailscale login when there was one, else the device. */
@@ -347,18 +353,10 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
     json(response, 200, answer);
   }
 
-  async function observe(
-    request: IncomingMessage,
-    response: ServerResponse,
-    caller: Caller,
-  ): Promise<void> {
-    const body = await readJsonBody(request);
-    if (body === "too-large") return json(response, 413, { error: "body-too-large" });
-    if (typeof body === "object" && body !== null && "by" in (body as object)) {
-      return json(response, 400, { error: "bad-request" });
-    }
+  function askObserve(body: unknown, caller: Caller): ApiAnswer {
+    if (typeof body === "object" && body !== null && "by" in body) return BAD_REQUEST;
     const ask = parseObserveBody(body);
-    if (ask === null) return json(response, 400, { error: "bad-request" });
+    if (ask === null) return BAD_REQUEST;
     let answer: ObserveResponse;
     if (deps.verbs?.observe === undefined) {
       answer = {
@@ -373,18 +371,12 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
       }
     }
     log(`[phoebe] remote: ${caller.by} asked for an observer run — ${answer.outcome}.`);
-    json(response, 200, answer);
+    return { status: 200, body: answer };
   }
 
-  async function wake(
-    request: IncomingMessage,
-    response: ServerResponse,
-    caller: Caller,
-  ): Promise<void> {
-    const body = await readJsonBody(request);
-    if (body === "too-large") return json(response, 413, { error: "body-too-large" });
+  function askWake(body: unknown, caller: Caller): ApiAnswer {
     const ask = parseWakeBody(body);
-    if (ask === null) return json(response, 400, { error: "bad-request" });
+    if (ask === null) return BAD_REQUEST;
     let answer: WakeResponse;
     if (deps.verbs?.wake === undefined) {
       answer = {
@@ -400,26 +392,27 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
       }
     }
     log(`[phoebe] remote: ${caller.by} asked for a wake — ${answer.outcome}.`);
-    json(response, answer.outcome === "refused" ? 400 : 200, answer);
+    return { status: answer.outcome === "refused" ? 400 : 200, body: answer };
   }
 
-  async function pausedVerb(
-    request: IncomingMessage,
-    response: ServerResponse,
-    caller: Caller,
+  async function askPausedVerb(
     questionId: string,
     verb: "answer" | "cancel",
-  ): Promise<void> {
-    const body = await readJsonBody(request);
-    if (body === "too-large") return json(response, 413, { error: "body-too-large" });
+    body: unknown,
+    caller: Caller,
+  ): Promise<ApiAnswer> {
+    const who = {
+      by: caller.by,
+      ...(caller.row.deviceType === "agent" ? { agentSession: caller.row.label } : {}),
+    };
     let answer: PausedVerbResponse;
     if (verb === "answer") {
       const ask = parsePausedAnswerBody(body);
-      if (ask === null) return json(response, 400, { error: "bad-request" });
+      if (ask === null) return BAD_REQUEST;
       answer =
         deps.verbs?.pausedAnswer === undefined
           ? unanswerable(questionId, "answers")
-          : await deps.verbs.pausedAnswer({ questionId, text: ask.text, by: caller.by });
+          : await deps.verbs.pausedAnswer({ questionId, text: ask.text, ...who });
     } else {
       if (
         typeof body !== "object" ||
@@ -427,17 +420,71 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
         Array.isArray(body) ||
         Object.keys(body).length > 0
       ) {
-        return json(response, 400, { error: "bad-request" });
+        return BAD_REQUEST;
       }
       answer =
         deps.verbs?.pausedCancel === undefined
           ? unanswerable(questionId, "cancels")
-          : await deps.verbs.pausedCancel({ questionId, by: caller.by });
+          : await deps.verbs.pausedCancel({ questionId, ...who });
     }
     log(
       `[phoebe] remote: ${caller.by} asked to ${verb} question ${questionId} — ${answer.outcome}.`,
     );
-    json(response, PAUSED_VERB_STATUS[answer.outcome], answer);
+    return { status: PAUSED_VERB_STATUS[answer.outcome], body: answer };
+  }
+
+  function readHistory(raw: RawHistoryQuery): ApiAnswer {
+    if (deps.history === undefined) return NOT_FOUND;
+    let query: HistoryQuery;
+    try {
+      query = parseHistoryQuery(raw);
+    } catch (error) {
+      return { status: 400, body: { error: "bad-request", detail: messageOf(error) } };
+    }
+    return { status: 200, body: deps.history(query) };
+  }
+
+  function readReport(): ApiAnswer {
+    return { status: 200, body: deps.report() };
+  }
+
+  function readPaused(): ApiAnswer {
+    return deps.paused === undefined ? NOT_FOUND : { status: 200, body: deps.paused() };
+  }
+
+  async function answerBody(
+    request: IncomingMessage,
+    response: ServerResponse,
+    ask: (body: unknown) => ApiAnswer | Promise<ApiAnswer>,
+  ): Promise<void> {
+    const body = await readJsonBody(request);
+    if (body === "too-large") return json(response, 413, { error: "body-too-large" });
+    send(response, await ask(body));
+  }
+
+  async function mcp(
+    request: IncomingMessage,
+    response: ServerResponse,
+    caller: Caller,
+  ): Promise<void> {
+    if (request.method !== "POST") {
+      response.setHeader("allow", "POST");
+      return json(response, 405, { error: "method-not-allowed" });
+    }
+    const body = await readBodyText(request);
+    if (body === null) return json(response, 413, { error: "body-too-large" });
+    const routes: DeploymentToolRoutes = {
+      report: readReport,
+      history: readHistory,
+      paused: readPaused,
+      pausedAnswer: (questionId, ask) => askPausedVerb(questionId, "answer", ask, caller),
+      pausedCancel: (questionId, ask) => askPausedVerb(questionId, "cancel", ask, caller),
+      wake: (ask) => askWake(ask, caller),
+      observe: (ask) => askObserve(ask, caller),
+    };
+    const answer = await answerMcpPost(deploymentToolSurface(routes, caller.row.scopes), body);
+    if (answer.body === undefined) return empty(response, answer.status);
+    return json(response, answer.status, answer.body);
   }
 
   async function configSet(
@@ -558,6 +605,11 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
       if (method !== "GET") return json(response, 405, { error: "method-not-allowed" });
       return json(response, 200, deps.descriptor());
     }
+    if (path === REMOTE_ROUTES.mcp) {
+      const caller = gate(request, response, "read");
+      if (caller === null) return;
+      return mcp(request, response, caller);
+    }
     if (!path.startsWith("/api/")) {
       return text(response, path === "/" ? 200 : 404, landingLine(name));
     }
@@ -569,7 +621,7 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
     if (path === REMOTE_ROUTES.report) {
       if (method !== "GET") return json(response, 405, { error: "method-not-allowed" });
       if (gate(request, response, "read") === null) return;
-      return json(response, 200, deps.report());
+      return send(response, readReport());
     }
     if (path === REMOTE_ROUTES.events) {
       if (method !== "GET") return json(response, 405, { error: "method-not-allowed" });
@@ -641,39 +693,33 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
     if (path === REMOTE_ROUTES.history) {
       if (method !== "GET") return json(response, 405, { error: "method-not-allowed" });
       if (gate(request, response, "read") === null) return;
-      if (deps.history === undefined) return json(response, 404, { error: "not-found" });
-      let query: HistoryQuery;
-      try {
-        query = parseHistoryQuery(historyParams(url.searchParams));
-      } catch (error) {
-        return json(response, 400, { error: "bad-request", detail: messageOf(error) });
-      }
-      return json(response, 200, deps.history(query));
+      return send(response, readHistory(historyParams(url.searchParams)));
     }
     if (path === REMOTE_ROUTES.observe) {
       if (method !== "POST") return json(response, 405, { error: "method-not-allowed" });
       const caller = gate(request, response, "operate");
       if (caller === null) return;
-      return observe(request, response, caller);
+      return answerBody(request, response, (body) => askObserve(body, caller));
     }
     if (path === REMOTE_ROUTES.wake) {
       if (method !== "POST") return json(response, 405, { error: "method-not-allowed" });
       const caller = gate(request, response, "operate");
       if (caller === null) return;
-      return wake(request, response, caller);
+      return answerBody(request, response, (body) => askWake(body, caller));
     }
     if (path === REMOTE_ROUTES.paused) {
       if (method !== "GET") return json(response, 405, { error: "method-not-allowed" });
       if (gate(request, response, "read") === null) return;
-      if (deps.paused === undefined) return json(response, 404, { error: "not-found" });
-      return json(response, 200, deps.paused());
+      return send(response, readPaused());
     }
     const pausedPath = pausedVerbPath(path);
     if (pausedPath !== null) {
       if (method !== "POST") return json(response, 405, { error: "method-not-allowed" });
       const caller = gate(request, response, "operate");
       if (caller === null) return;
-      return pausedVerb(request, response, caller, pausedPath.questionId, pausedPath.verb);
+      return answerBody(request, response, (body) =>
+        askPausedVerb(pausedPath.questionId, pausedPath.verb, body, caller),
+      );
     }
     if (path === REMOTE_ROUTES.fleetStop || path === REMOTE_ROUTES.fleetStart) {
       if (method !== "POST") return json(response, 405, { error: "method-not-allowed" });
@@ -738,6 +784,9 @@ export function createRemoteApi(deps: RemoteApiDeps): RemoteApi {
   };
 }
 
+const BAD_REQUEST: ApiAnswer = { status: 400, body: { error: "bad-request" } };
+const NOT_FOUND: ApiAnswer = { status: 404, body: { error: "not-found" } };
+
 const PAUSED_VERB_PATH = /^\/api\/paused\/([^/]+)\/(answer|cancel)$/;
 
 /** The question and verb a `/api/paused/:id/(answer|cancel)` path names, or null. */
@@ -775,7 +824,7 @@ export function parsePairBody(
   if (typeof client !== "object" || client === null) return null;
   const { label, deviceType, os } = client as Record<string, unknown>;
   if (typeof label !== "string" || label.length > 1024) return null;
-  if (deviceType !== "desktop" && deviceType !== "mobile") return null;
+  if (deviceType !== "desktop" && deviceType !== "mobile" && deviceType !== "agent") return null;
   if (typeof os !== "string" || os.length > 200) return null;
   return { code, client: { label, deviceType, os } };
 }
@@ -839,22 +888,32 @@ export function historyParams(params: URLSearchParams): RawHistoryQuery {
   return raw;
 }
 
-/** The body as JSON, `{}` for none, or `"too-large"` past the cap. */
-export async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+async function readBodyText(request: IncomingMessage): Promise<string | null> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     const buffer = chunk as Buffer;
     size += buffer.length;
-    if (size > MAX_BODY_BYTES) return "too-large";
+    if (size > MAX_BODY_BYTES) return null;
     chunks.push(buffer);
   }
-  if (size === 0) return {};
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** The body as JSON, `{}` for none, or `"too-large"` past the cap. */
+export async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  const body = await readBodyText(request);
+  if (body === null) return "too-large";
+  if (body === "") return {};
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+    return JSON.parse(body) as unknown;
   } catch {
     return null;
   }
+}
+
+function send(response: ServerResponse, answer: ApiAnswer): void {
+  json(response, answer.status, answer.body);
 }
 
 function json(response: ServerResponse, status: number, body: unknown): void {

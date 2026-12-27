@@ -225,16 +225,22 @@ credentials, so the masked deployment env-file's guarantee is what it was.
 root config ([`remote.md`](remote.md)) the bootstrapper serves the deployment
 API: on the sidecar arm a Unix socket Serve proxies to, on the host arm a port
 published on the host's loopback and served by the machine's own Tailscale.
-Never `0.0.0.0`, never Funnel. Every route under `/api` takes a bearer token a
-device got by pairing, and nothing reads a cookie. Without the block the
-container listens on nothing, as before.
+Never `0.0.0.0`, never Funnel. Every route under `/api`, and the MCP endpoint at
+`/mcp`, takes the bearer token of a session, and nothing reads a cookie. Without
+the block the container listens on nothing, as before.
 
-**The mint gate.** A pairing code is minted only by `phoebe pair` running as
-root, through `/run/phoebe-mint`, a root-owned directory on no volume
+**The mint gate.** A pairing code, or an agent client's session, is minted only
+by `phoebe pair` running as root, through `/run/phoebe-mint`, a root-owned
+directory on no volume
 ([ADR 0002](adr/0002-pairing-codes-are-minted-root-only-through-a-file-drop.md)).
 That stops a tenant child from being _handed_ an outside credential: a 30-day
 session on another device. It does not stop a child that has already subverted
 the bootstrapper through `/data/engine`; that remains model B's job.
+
+**An `operate` session lets an agent answer for you.** An agent client with one
+is offered `answer_paused`. The tool's description says the answer must be the
+person's, and nothing checks that it was. Give an agent client a `read` session
+unless you accept that.
 
 **The sessions file is the same residual by another name.** `state/sessions.json`
 holds the hashes of every paired device's token, at `0600`, owned by uid 10001.

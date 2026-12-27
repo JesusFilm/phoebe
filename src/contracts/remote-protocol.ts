@@ -15,7 +15,7 @@ export const DESCRIPTOR_PATH = "/.well-known/phoebe/deployment";
 export const API_SOCKET_PATH = "/var/run/phoebe/api.sock";
 
 /**
- * The paths under `/api`, as one closed record. A string literal copied into a
+ * The paths a deployment serves, as one closed record. A string literal copied into a
  * fetch is how a path drifts; importing it is how it does not.
  */
 export const REMOTE_ROUTES = {
@@ -37,13 +37,14 @@ export const REMOTE_ROUTES = {
   paused: "/api/paused",
   pausedAnswer: "/api/paused/:id/answer",
   pausedCancel: "/api/paused/:id/cancel",
+  mcp: "/mcp",
 } as const;
 
 /** What a session may do: `read` sees, `operate` changes files or the store. */
 export type RemoteScope = "read" | "operate";
 
-/** What a client says it is at pair time. */
-export type RemoteDeviceType = "desktop" | "mobile";
+/** What a client says it is at pair time. `agent` is an agent client, over MCP. */
+export type RemoteDeviceType = "desktop" | "mobile" | "agent";
 
 /** The open descriptor's body. */
 export type RemoteDescriptor = {
@@ -54,6 +55,8 @@ export type RemoteDescriptor = {
   /** The `phoebe-agent` version the bootstrapper runs. */
   version: string;
   arm: "sidecar" | "host";
+  /** The path it serves MCP at. Absent from a deployment that serves none. */
+  mcp?: string;
 };
 
 /** `POST /api/pair`'s body. */
@@ -76,6 +79,7 @@ export type SessionRow = {
   scopes: RemoteScope[];
   label: string;
   deviceType: RemoteDeviceType;
+  /** Empty for a session `phoebe pair --mcp` made, which knows no client machine. */
   os: string;
   /** The `Tailscale-User-Login` Serve supplied at pair time; null on the host arm. */
   pairedAs: string | null;

@@ -102,6 +102,13 @@ export function createPendingCodes(max: number = MAX_PENDING_CODES): PendingCode
   };
 }
 
+/** The scopes a drop file grants, each once, or null when they are not scopes that include `read`. */
+export function parseScopes(scopes: unknown): RemoteScope[] | null {
+  if (!Array.isArray(scopes) || !scopes.every((s) => s === "read" || s === "operate")) return null;
+  if (!scopes.includes("read")) return null;
+  return [...new Set(scopes as RemoteScope[])];
+}
+
 /** Read one drop file's JSON back as a pending code, or null. */
 export function parsePendingCode(raw: string): PendingCode | null {
   let parsed: unknown;
@@ -116,7 +123,6 @@ export function parsePendingCode(raw: string): PendingCode | null {
   if (typeof nonce !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(nonce)) return null;
   if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) return null;
   if (typeof expiresAt !== "string" || !Number.isFinite(Date.parse(expiresAt))) return null;
-  if (!Array.isArray(scopes) || !scopes.every((s) => s === "read" || s === "operate")) return null;
-  if (!scopes.includes("read")) return null;
-  return { nonce, hash, scopes: [...new Set(scopes as RemoteScope[])], expiresAt };
+  const granted = parseScopes(scopes);
+  return granted === null ? null : { nonce, hash, scopes: granted, expiresAt };
 }

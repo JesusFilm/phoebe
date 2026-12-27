@@ -8829,6 +8829,23 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
       await loop;
     });
 
+    test("an answer or a cancel through an agent session says so on the issue (#1199)", () => {
+      for (const ask of [
+        { ...ANSWER, agentSession: "laptop" },
+        {
+          verb: "cancel" as const,
+          questionId: "q1",
+          by: "device:laptop",
+          agentSession: "laptop",
+        },
+      ]) {
+        const h = harness();
+        pausedOn(h.stateDir);
+        h.verb(ask);
+        expect(h.writes[0]).toContain('through the agent session "laptop"');
+      }
+    });
+
     test("a reply already on GitHub wins: the answer is refused with the reply named, and the reply is recorded", () => {
       const h = harness();
       pausedOn(h.stateDir);
