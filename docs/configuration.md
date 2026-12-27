@@ -955,7 +955,8 @@ kinds: {
   [`skill-updates`](work-kinds.md#skill-updates-propose-newer-upstream-skills-opt-in),
   [`observer`](work-kinds.md#observer-propose-fixes-for-what-keeps-going-wrong-opt-in),
   [`bench`](work-kinds.md#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in),
-  and [`plan`](work-kinds.md#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in).
+  [`plan`](work-kinds.md#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in),
+  and [`flaky-tests`](work-kinds.md#flaky-tests-find-tests-that-fail-on-and-off-opt-in).
 - **Options are the block's own root fields.** Everything beside `path` and
   the tuning knobs reaches the kind unvalidated as `ctx.options` (the kind
   validates); `path` and the knob names are reserved words a kind's options
