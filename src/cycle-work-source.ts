@@ -1,3 +1,4 @@
+import { batchPrReads } from "./batched-pr-reads.ts";
 import { asBranchRef } from "./branded.ts";
 import type { PhoebeConfig } from "./config-schema.ts";
 import {
@@ -122,8 +123,12 @@ export function createWorkSource(opts: {
   }
 
   async function gatherCycle(kinds: readonly string[]): Promise<GatheredCycle> {
-    const cycle = github.forCycle();
-    const workGitHub = withFreshMergeInfo(cycle, github);
+    const prReads = batchPrReads({
+      cycle: github.forCycle(),
+      github,
+      warn: (message) => console.warn(`${tag} ${message}`),
+    });
+    const workGitHub = withFreshMergeInfo(prReads.github, github);
 
     const issueBodies = new Map<number, string | null>();
     const blockerStates = new Map<number, BlockerPrState>();
@@ -239,6 +244,7 @@ export function createWorkSource(opts: {
     for (const kind of kinds) {
       gathered.set(kind, await registeredKind(registry, kind).definition.fetch(ctxFor(kind)));
     }
+    prReads.close();
 
     const readableBodies: Issue[] = [...issueBodies.entries()]
       .filter((entry): entry is [number, string] => entry[1] !== null)
