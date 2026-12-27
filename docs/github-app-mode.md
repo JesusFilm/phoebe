@@ -100,14 +100,14 @@ The App needs the same six grants that §2 of
 [`phoebe-core-onboarding.md`](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat)
 requires for a fine-grained PAT:
 
-| Permission    | Access         | Why                                                             |
-| ------------- | -------------- | --------------------------------------------------------------- |
-| Metadata      | Read-only      | Mandatory for every other permission.                           |
-| Contents      | Read and write | Clone the repo, push branches.                                  |
-| Pull requests | Read and write | Open/update PRs, post PR comments and watermarks.               |
-| Issues        | Read and write | Read `readyLabel`, swap in `processingLabel`, comment.          |
-| Actions       | Read-only      | `gh run list`, the check-state source for the `checks` janitor. |
-| Workflows     | Read and write | Push a branch that changes anything under `.github/workflows/`. |
+| Permission    | Access         | Why                                                                                                            |
+| ------------- | -------------- | -------------------------------------------------------------------------------------------------------------- |
+| Metadata      | Read-only      | Mandatory for every other permission.                                                                          |
+| Contents      | Read and write | Clone the repo, push branches.                                                                                 |
+| Pull requests | Read and write | Open/update PRs, post PR comments and watermarks.                                                              |
+| Issues        | Read and write | Read `readyLabel`, swap in `processingLabel`, comment.                                                         |
+| Actions       | Read-only      | `gh run list`, the check-state source for the `checks` janitor, and the runs and job logs `flaky-tests` reads. |
+| Workflows     | Read and write | Push a branch that changes anything under `.github/workflows/`.                                                |
 
 Leave everything else at _No access_.
 

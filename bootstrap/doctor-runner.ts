@@ -7,6 +7,7 @@ import type {
 } from "../src/contracts/doctor.ts";
 import { DOCTOR_DEADLINE_MS } from "../src/doctor-deadline.ts";
 import { DOCTOR_LEASE_ENV, encodeDoctorLeases, type DoctorLeases } from "../src/doctor-lease.ts";
+import { engineNodeArgs } from "./compile-cache.mjs";
 
 /** The fixed schedule (#507 §6): four runs a day, jittered per deployment. */
 export const DOCTOR_SCHEDULE_MS = 6 * 60 * 60 * 1000;
@@ -267,7 +268,7 @@ export function spawnDoctor(opts: {
       resolve(result);
     };
 
-    const child = spawn(process.execPath, [opts.entry, "doctor", "--json"], {
+    const child = spawn(process.execPath, engineNodeArgs(opts.entry, ["doctor", "--json"]), {
       cwd: opts.cwd,
       stdio: ["ignore", "pipe", "inherit"],
       env: {

@@ -45,6 +45,15 @@ const OBSERVED_PRS_PER_QUERY = 10;
 const DISCOVERY_PRS_PER_QUERY = 25;
 const BRANCH_PRS_PER_QUERY = 50;
 const MERGED_TITLE_POOLS = [100, 1000];
+const RUNS_PER_SEARCH = 1_000;
+
+function wholeSecond(ms: number): number {
+  return Math.floor(ms / 1_000) * 1_000;
+}
+
+function searchTime(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
+}
 
 const GRADE_FIELDS = "number,headRefName,baseRefName,body,labels";
 
@@ -345,6 +354,46 @@ export type BranchWorkflowRun = {
   createdAt: string;
 };
 
+/** One GitHub Actions run, as its latest attempt left it. */
+export type WorkflowRun = {
+  id: number;
+  /** The workflow's name. */
+  name: string;
+  /** `null` when GitHub names none. A merge queue run is on a `gh-readonly-queue/…` branch. */
+  headBranch: string | null;
+  headSha: Sha;
+  /** Whether the head is in another repository. A head whose repository is gone reads as a fork. */
+  fromFork: boolean;
+  status: string;
+  /** `null` while the run is still going. */
+  conclusion: string | null;
+  /** The number of the latest attempt, from 1. */
+  attempt: number;
+  /** When the first attempt started, whatever was re-run since. */
+  createdAt: string;
+};
+
+/** One job of one attempt of a run. */
+export type WorkflowJob = {
+  id: number;
+  name: string;
+  attempt: number;
+  /** `null` while the job is still going. */
+  conclusion: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  url: string;
+};
+
+/** An open issue whose title or body names some text. */
+export type NamingIssue = {
+  number: number;
+  title: string;
+  body: string;
+  /** `slug[bot]` for an App, `null` for a deleted account. */
+  authorLogin: string | null;
+};
+
 export type GitHubClient = {
   listReadyIssues(): Issue[];
   listResearchIssues(): Issue[];
@@ -609,6 +658,18 @@ export type GitHubClient = {
   revertPrs(since: string): RevertPr[];
   /** Every Actions run on `branch`, newest first, as far as one page of 100 reads. */
   branchWorkflowRuns(branch: string): BranchWorkflowRun[];
+  /**
+   * Every Actions run created from `from` to `to`, both included and read to
+   * the second. GitHub returns at most 1,000 runs per search, so a period with
+   * more is read in several.
+   */
+  workflowRuns(period: { from: Date; to: Date }): WorkflowRun[];
+  /** The jobs of every attempt of a run. */
+  workflowJobs(runId: number): WorkflowJob[];
+  /** One job's log as plain text. Throws when it has expired. */
+  jobLog(jobId: number): string;
+  /** Up to 100 open issues whose title or body names `text`, newest first, one search. */
+  openIssuesNaming(text: string): NamingIssue[];
 
   forCycle(): CycleGitHubClient;
 };
@@ -938,6 +999,45 @@ export function createGitHubClient({
     } catch (error) {
       rethrowAsGhError(error, ["api", "graphql"], exec);
     }
+  }
+
+  function searchWorkflowRuns(start: number, end: number): WorkflowRun[] {
+    type Raw = {
+      id: number;
+      name: string | null;
+      head_branch: string | null;
+      head_sha: string;
+      head: string | null;
+      base: string;
+      status: string;
+      conclusion: string | null;
+      run_attempt: number | null;
+      created_at: string;
+    };
+    const period = encodeURIComponent(`${searchTime(start)}..${searchTime(end)}`);
+    const runs: WorkflowRun[] = [];
+    for (let page = 1; page <= RUNS_PER_SEARCH / 100; page += 1) {
+      const rows = ghApiJson<Raw[]>(
+        `repos/${config.repoSlug}/actions/runs?created=${period}&per_page=100&page=${page}`,
+        "[.workflow_runs[] | {id, name, head_branch, head_sha, head: .head_repository.full_name, " +
+          "base: .repository.full_name, status, conclusion, run_attempt, created_at}]",
+      );
+      runs.push(
+        ...rows.map((row) => ({
+          id: row.id,
+          name: row.name ?? "",
+          headBranch: row.head_branch,
+          headSha: asSha(row.head_sha),
+          fromFork: row.head !== row.base,
+          status: row.status,
+          conclusion: row.conclusion,
+          attempt: row.run_attempt ?? 1,
+          createdAt: row.created_at,
+        })),
+      );
+      if (rows.length < 100) break;
+    }
+    return runs;
   }
 
   type GhMergedPr = { number: number; headRefName: string; mergedAt: string | null };
@@ -2422,6 +2522,82 @@ export function createGitHubClient({
         headSha: asSha(run.head_sha),
         conclusion: run.conclusion,
         createdAt: run.created_at,
+      }));
+    },
+
+    workflowRuns: ({ from, to }) => {
+      const runs = new Map<number, WorkflowRun>();
+      const start = wholeSecond(from.getTime());
+      let end = wholeSecond(to.getTime());
+      while (end >= start) {
+        const found = searchWorkflowRuns(start, end);
+        for (const run of found) runs.set(run.id, run);
+        if (found.length < RUNS_PER_SEARCH) break;
+        const oldest = Math.min(...found.map((run) => Date.parse(run.createdAt)));
+        end = oldest < end ? oldest : end - 1_000;
+      }
+      return [...runs.values()];
+    },
+
+    workflowJobs: (runId) => {
+      type Raw = {
+        id: number;
+        name: string;
+        run_attempt: number | null;
+        conclusion: string | null;
+        started_at: string | null;
+        completed_at: string | null;
+        html_url: string | null;
+      };
+      const jobs: WorkflowJob[] = [];
+      for (let page = 1; ; page += 1) {
+        const rows = ghApiJson<Raw[]>(
+          `repos/${config.repoSlug}/actions/runs/${runId}/jobs?filter=all&per_page=100&page=${page}`,
+          "[.jobs[] | {id, name, run_attempt, conclusion, started_at, completed_at, html_url}]",
+        );
+        jobs.push(
+          ...rows.map((row) => ({
+            id: row.id,
+            name: row.name,
+            attempt: row.run_attempt ?? 1,
+            conclusion: row.conclusion,
+            startedAt: row.started_at,
+            completedAt: row.completed_at,
+            url:
+              row.html_url ??
+              `https://github.com/${config.repoSlug}/actions/runs/${runId}/job/${row.id}`,
+          })),
+        );
+        if (rows.length < 100) return jobs;
+      }
+    },
+
+    jobLog: (jobId) => {
+      const args = ["api", `repos/${config.repoSlug}/actions/jobs/${jobId}/logs`];
+      try {
+        return exec(args);
+      } catch (error) {
+        rethrowAsGhError(error, args, exec);
+      }
+    },
+
+    openIssuesNaming: (text) => {
+      type Raw = {
+        number: number;
+        title: string;
+        body: string | null;
+        user: { login: string } | null;
+      };
+      const query = encodeURIComponent(
+        `repo:${config.repoSlug} "${text.replaceAll('"', " ")}" in:title,body is:issue is:open`,
+      );
+      return ghApiJson<{ items: Raw[] }>(
+        `search/issues?q=${query}&per_page=100&sort=created&order=desc`,
+      ).items.map((hit) => ({
+        number: hit.number,
+        title: hit.title,
+        body: hit.body ?? "",
+        authorLogin: hit.user?.login ?? null,
       }));
     },
 

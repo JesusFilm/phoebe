@@ -957,7 +957,8 @@ kinds: {
   [`skill-updates`](work-kinds.md#skill-updates-propose-newer-upstream-skills-opt-in),
   [`observer`](work-kinds.md#observer-propose-fixes-for-what-keeps-going-wrong-opt-in),
   [`bench`](work-kinds.md#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in),
-  and [`plan`](work-kinds.md#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in).
+  [`plan`](work-kinds.md#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in),
+  and [`flaky-tests`](work-kinds.md#flaky-tests-find-tests-that-fail-on-and-off-opt-in).
 - **Options are the block's own root fields.** Everything beside `path` and
   the tuning knobs reaches the kind unvalidated as `ctx.options` (the kind
   validates); `path` and the knob names are reserved words a kind's options
@@ -1128,12 +1129,12 @@ receives no prompt improvement you later merge.
 tenant's on-disk layout can never drift from its identity. Every tenant nests
 under one slug-keyed root on the `phoebe-data` volume:
 
-| Derived path                           | Holds                                                                                                                                    |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `/data/repos/<owner>/<repo>/repo`      | The private clone (origin hub).                                                                                                          |
-| `/data/repos/<owner>/<repo>/worktrees` | Per-unit git worktrees.                                                                                                                  |
-| `/data/repos/<owner>/<repo>/state`     | Per-tenant state: one `<pipeline>/status.json` per pipeline, plus the clone lock.                                                        |
-| `/data/engine`                         | The **shared** engine checkout + the crash-loop record (`engine-crash-loop.json`), deployment-global, on its own `phoebe-engine` volume. |
+| Derived path                           | Holds                                                                                                                                                                                              |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/data/repos/<owner>/<repo>/repo`      | The private clone (origin hub).                                                                                                                                                                    |
+| `/data/repos/<owner>/<repo>/worktrees` | Per-unit git worktrees.                                                                                                                                                                            |
+| `/data/repos/<owner>/<repo>/state`     | Per-tenant state: one `<pipeline>/status.json` per pipeline, plus the clone lock.                                                                                                                  |
+| `/data/engine`                         | The **shared** engine checkout + the crash-loop record (`engine-crash-loop.json`) + Node's compile cache (`compile-cache/`, safe to delete), deployment-global, on its own `phoebe-engine` volume. |
 
 The base is `/data/repos` in the container; `PHOEBE_DATA_DIR` overrides it for
 host/dev. These map to the two named volumes in `compose.yml`. See
@@ -1468,7 +1469,18 @@ pins an exact commit. The clone authenticates with `GH_TOKEN`; the scaffolded
 later boots fetch instead of re-cloning. (`engine` is not `PHOEBE_*`-overlayable
 because it selects the engine before the engine's config pipeline runs.)
 
-This field is the **upgrade knob**: editing `ref` is how a deployment moves to a
+`phoebe boot` and every engine process it starts keep Node's compile cache in
+`compile-cache/` under the same directory, for either `source`. It makes them
+start faster and use less memory. It applies only to Phoebe's own processes, not
+to the agent or your install command. If the directory is not writable, Phoebe
+runs without the cache. Set `NODE_DISABLE_COMPILE_CACHE=1` on the container to
+turn it off.
+
+The bootstrapper in the image turns the cache on, so an existing deployment gets
+it only after you raise `PHOEBE_AGENT_VERSION` in `container/Dockerfile` and
+rebuild the image. Changing `engine.ref` alone does not turn it on.
+
+`engine` is the **upgrade knob**: editing `ref` is how a deployment moves to a
 new engine, and the running container picks it up without a rebuild or a restart
 (see Reconcile below, and [`upgrading.md`](upgrading.md#upgrading)). When the
 ref moves, run `phoebe migrate` to apply any config or artifact changes the new

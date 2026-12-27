@@ -208,12 +208,13 @@ Phoebe keeps no memory between cycles; it records janitor progress as hidden
 HTML-comment markers on the PR. You normally never see them, but they explain
 "why isn't Phoebe re-fixing this?":
 
-| Marker                   | Meaning                                                                                                                                                                                                    |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `phoebe-conflict-fail`   | A conflict fix already failed against this exact PR-head + base-head pair; Phoebe waits for either side to move before retrying.                                                                           |
-| `phoebe-checks-fail`     | A CI fix already failed at this PR head; Phoebe waits for a new push before retrying.                                                                                                                      |
-| `phoebe-reviews-handled` | Review feedback up to a timestamp was handled; Phoebe only re-runs on newer review activity.                                                                                                               |
-| `phoebe-sentry`          | In an issue body, not a comment: this issue was filed from that Sentry group. Closing it as **not planned** silences the group for good; closing as **completed** lets a later sighting file a regression. |
+| Marker                   | Meaning                                                                                                                                                                                                                                   |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `phoebe-conflict-fail`   | A conflict fix already failed against this exact PR-head + base-head pair; Phoebe waits for either side to move before retrying.                                                                                                          |
+| `phoebe-checks-fail`     | A CI fix already failed at this PR head; Phoebe waits for a new push before retrying.                                                                                                                                                     |
+| `phoebe-reviews-handled` | Review feedback up to a timestamp was handled; Phoebe only re-runs on newer review activity.                                                                                                                                              |
+| `phoebe-sentry`          | In an issue body, not a comment: this issue was filed from that Sentry group. Closing it as **not planned** silences the group for good; closing as **completed** lets a later sighting file a regression.                                |
+| `phoebe-flaky-test`      | In an issue body, not a comment: this ticket is about that test file. Closing it as **not planned** or as a duplicate silences the file until someone reopens it; closing as **completed** lets failures in later runs file a regression. |
 
 **To force a retry**, move the thing the watermark is keyed on: push a commit
 (new PR head), merge/advance the base branch, or post fresh review activity.
