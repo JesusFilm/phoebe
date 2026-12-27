@@ -298,9 +298,18 @@ function GithubStep({
 
   if (saved) {
     return (
-      <p className="muted">
-        <code>{GH_TOKEN_KEY}</code> is in this install&apos;s <code>.env</code>.
-      </p>
+      <>
+        <p className="muted">
+          <code>{GH_TOKEN_KEY}</code> is in this install&apos;s <code>.env</code>.
+        </p>
+        {verdict?.grants
+          .filter((grant) => grant.state === "limited")
+          .map((grant) => (
+            <p key={grant.id} className="muted">
+              {grantReading(grant)}
+            </p>
+          ))}
+      </>
     );
   }
 
@@ -320,7 +329,7 @@ function GithubStep({
       ) : slug === null ? (
         <p className="muted">
           {initialised
-            ? "The config does not state a repoSlug, so the token cannot be checked here. Create one on GitHub with Contents, Pull requests, Issues and Workflows read and write, Actions read-only, and paste it below."
+            ? "The config does not state a repoSlug, so the token cannot be checked here. Create one on GitHub with Contents, Pull requests, Issues, Actions and Workflows read and write, and paste it below."
             : "Initialise the folder first, so the config names the repository the token is for."}
         </p>
       ) : (

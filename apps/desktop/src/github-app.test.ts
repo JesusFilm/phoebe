@@ -34,7 +34,7 @@ describe("the manifest", () => {
       contents: "write",
       pull_requests: "write",
       issues: "write",
-      actions: "read",
+      actions: "write",
       workflows: "write",
     });
   });

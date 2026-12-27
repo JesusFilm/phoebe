@@ -16,7 +16,7 @@ A kind is one registered **definition** — name, prompt, eligibility, reporting
 and a `fetch`/`select`/`run` triple. Five ship built-in: three **janitors** that
 keep open PRs moving (`conflicts`, `checks`, `reviews`) and two **producers**
 that start new work (`issues`, and `research` for wayfinder research tickets).
-Nine more ship as **catalog kinds**, registered only when a tenant declares them:
+Ten more ship as **catalog kinds**, registered only when a tenant declares them:
 [`sentry`](#sentry-triage-production-errors-opt-in), which turns production
 errors into agent-ready issues,
 [`dependency-updates`](#dependency-updates-file-dependency-tickets-opt-in), which
@@ -28,6 +28,8 @@ them, and [`skill-updates`](#skill-updates-propose-newer-upstream-skills-opt-in)
 which opens PRs for newer upstream skills, and
 [`observer`](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in), which
 reads unit history and files proposals for what keeps going wrong,
+[`doc-updates`](#doc-updates-correct-docs-that-merged-code-made-false-opt-in), which
+opens a PR correcting docs that merged code made false,
 [`bench`](#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in),
 which benches a labelled PR's prompt, model, `AGENTS.md` and skills against the default branch's, and the
 engine's new default model when `benchNewDefault` is on,
@@ -136,7 +138,7 @@ Conventional Commits rule:
   out still gets its PR retitled, after the run or by the sweep.
 - A PR the engine opens takes its type from the work: `fix(deps)` for a
   security or production dependency bundle, `chore(deps)` for any other
-  bundle, `chore(skills)` for a skill update, `chore(phoebe)` for an observer
+  bundle, `chore(skills)` for a skill update, `docs` for a doc update, `chore(phoebe)` for an observer
   proposal, and `feat` for a feature's integration PR. An issue's PR goes by
   the first verb of the issue title: `fix` for "Fix …", `feat` for "Add …",
   and `chore` when the verb says nothing.
@@ -173,8 +175,8 @@ tool and no prompt argument lets an agent set it.
 
 The engine grades the whole diff against the pull request's base:
 
-- when the pull request opens, whichever kind opens it. That includes `observer` and
-  `skill-updates`, which write bodies of their own.
+- when the pull request opens, whichever kind opens it. That includes `observer`,
+  `skill-updates` and `doc-updates`, which write bodies of their own.
 - each time Phoebe pushes to it, from any kind. That includes a catch-up merge no agent
   took part in.
 
@@ -1462,6 +1464,119 @@ Coverage names each pipeline it read and how far back that history reaches,
 which is less than `lookback` when the pipeline is new or its older units have
 rotated out.
 
+## `doc-updates`, correct docs that merged code made false (opt-in)
+
+Reads what merged into the default branch since its last run, finds the
+[doc drift](../GLOSSARY.md) it caused, and opens one pull request with the
+corrections. A person merges it. It does not audit the whole tree, so text that
+was already false before the first run stays as it is.
+
+```ts
+pipelines: {
+  docs: {
+    kinds: {
+      "doc-updates": {
+        path: "phoebe-agent/kinds/doc-updates",
+        // every: "7d", lookback: "14d", maxMerges: 50, labels: ["docs"],
+      },
+    },
+  },
+},
+```
+
+| Option      | Default   | Meaning                                                                      |
+| ----------- | --------- | ---------------------------------------------------------------------------- |
+| `paths`     | see below | Glob patterns for the docs it may correct, relative to the repository root.  |
+| `every`     | `"7d"`    | How long after its last finished run it runs again.                          |
+| `lookback`  | `"14d"`   | How far back it reads when it has no saved position, as on the first run.    |
+| `maxMerges` | `50`      | The most merges one run reads, oldest first. The rest wait for the next run. |
+| `labels`    | `[]`      | Labels added to the pull request it opens. A missing one is created.         |
+
+An unknown option fails registration. The tuning knobs and
+`PHOEBE_DOC_UPDATES_*` apply as for any kind, and it can share a pipeline with
+other kinds. The prompt is `kinds/doc-updates/prompt.md` in the engine checkout;
+to edit it, copy it out and re-point `promptFile`. The kind needs no credential
+beyond the container's git and `gh` ones.
+
+**The files.** The default `paths` cover every `AGENTS.md`, `CLAUDE.md`,
+`GLOSSARY.md`, `GLOSSARY-MAP.md`, `CONTEXT.md` and `README.md` at any depth, and
+the Markdown files directly in `docs/`. A `paths` in the block replaces that
+list. These are never edited, even when `paths` matches them:
+
+- ADRs, which are files in a folder named `adr` or `adrs`, or in
+  `docs/decisions/`, `doc/decisions/` or `architecture/decisions/`, and files named
+  like `adr-0001-title.md`.
+- Vendored skills, which are the ones a `skills-lock.json` names.
+- Changelogs, which are files whose name starts with `changelog`, `CHANGES.md`,
+  `HISTORY.md`, and anything in a `changelog/` folder.
+- Anything under `.changeset/`.
+- Symlinks. The file a symlink points at is edited when `paths` covers it.
+
+**The schedule.** Each poll, the kind offers one unit, ref `doc-updates`, once
+`every` has passed since its last finished run. The time is saved in the state
+file, so a restart does not start a run. A failed or timed-out run is tried again
+an hour later, or after `every` if that is shorter. After `maxUnproductiveRuns`
+of them in a row, the kind waits until the default branch moves or the pipeline
+restarts.
+
+**A run** does this:
+
+1. **Read the merges.** It takes the commits on the default branch's first-parent
+   history after the last one it read. A feature branch that lands is one merge.
+   A commit pushed straight to the default branch counts too. The kind leaves out
+   its own merged pull requests. With no merges to read, the run finishes without
+   an agent run.
+2. **Agent pass.** The agent reads the merges against the covered docs. It
+   corrects or removes statements the merges made false, and adds missing entries
+   to a list or table that is meant to be complete. For each file it edits, it
+   names the merge that made the text false and a path in the code that shows it.
+   It commits and pushes nothing.
+3. **Check.** Code checks that the run read that merge, and that the path is on
+   the default branch or that merge removed it. A file with no valid proof is
+   reverted. So is a new file, a deleted one, and any edit outside the covered files.
+4. **Pull request.** The edits that stay are committed and pushed to a branch
+   under `<branchPrefix>doc-updates/`. When nothing stays, there is no pull
+   request, and the log says what was reverted.
+
+**The pull request** lists each corrected file with its merge, its code and the
+agent's reason. It then lists the reverted edits and why. A rule that
+merged code breaks is not changed, because the code may be what is wrong. An
+edit to a line that holds such a rule reverts the file. The rule and the merge go
+under "Needs a decision". A run that finds a broken rule but corrects nothing only
+logs it.
+
+Each commit the kind makes lists all its corrections, with the merge, the code and
+the reason. The body shows 50 corrections a run. When it would grow past 64,000
+characters, the new run is listed by count and the oldest runs are dropped from the
+body, and their commits still list them.
+
+**One is open at a time.** While it is open, the next run merges the default
+branch into it, adds a commit, and adds a section to the body. It never rebases or
+force-pushes, so commits other people pushed stay. When the default branch
+conflicts with it, the kind logs that once and waits for the conflict to be
+resolved, by a person or by the `conflicts` janitor.
+
+**Closing it unmerged turns its corrections down.** They are not proposed again,
+because the next run reads only newer merges. They come back only when a later merge
+makes the text false again.
+
+**An open [`observer`](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in)
+pull request** holds the files it changes. This kind leaves them alone. The first
+run after that pull request closes also reads the merges those files missed. When
+they missed more than `maxMerges`, they catch up over several runs.
+
+**The saved position** is the last commit read. It is in `doc-updates.json` in the
+pipeline's state directory, and it moves only when a run finishes. The pull request
+has it too, in `<!-- phoebe-doc-updates commit=<sha> -->`. When the state file is
+lost or names a commit that left the default branch's history, the kind reads the
+position from its newest pull request, open or closed. The
+list of files an observer pull request held is only in the state file, so losing it
+loses the merges they missed. When neither the file nor a pull request names a
+commit in that history, the kind goes back `lookback`.
+
+The kind never merges. Agents read these files before anything else, so a person
+reads every correction.
+
 ## `bench`, measure a PR's prompt and model against the default branch (opt-in)
 
 When an open PR gets the `phoebe:bench` label, from a person or from an observer
@@ -1895,6 +2010,7 @@ operator's view.
 | `dependency-updates`  | `phoebe-dependencies`    | the bundle key and fingerprint    | In the filed issue's body and the PR opened from it; read back by one issue search and one PR search per scan ([above](#dependency-updates-file-dependency-tickets-opt-in)).                         |
 | `dependency-security` | `phoebe-dependencies`    | the bundle key and fingerprint    | As for `dependency-updates`; its keys are `<manager>:security:<package>` ([above](#dependency-security-file-security-advisories-opt-in)).                                                            |
 | `observer`            | `phoebe-observer`        | the finding's category and target | In the proposal's body, issue or PR, not a comment; read back by one issue search and one PR search per run across every state ([above](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in)). |
+| `doc-updates`         | `phoebe-doc-updates`     | the last commit read              | In the pull request's body, not a comment; read back when the saved position in the pipeline's state directory is lost ([above](#doc-updates-correct-docs-that-merged-code-made-false-opt-in)).      |
 | `flaky-tests`         | `phoebe-flaky-test`      | the test file's path              | In the ticket's body, not a comment; read back by one search and one issue list per scan and per investigation, across every state ([above](#flaky-tests-find-tests-that-fail-on-and-off-opt-in)).   |
 
 ## Writing your own kind
@@ -2441,7 +2557,10 @@ What each tool refuses, whatever the agent asks:
 - `reply_to_review_thread` and `resolve_review_thread` act only on a thread of the
   unit's PR. `list_review_threads` fetches every page.
 - `rerun_failed_check` reruns only a workflow run on the PR's head commit, and each
-  workflow run only once per unit.
+  workflow run only once per unit. A call that GitHub did not accept does not count.
+  It needs `Actions: write`. When GitHub refuses for lack of it, the tool says that
+  nothing was re-run and gives the workflow run's URL, and the agent asks a person on
+  the PR to re-run the failed jobs.
 - `file_baseline_failure_issue` opens at most one issue per unit, with no labels.
 - A comment, reply or body carrying a `<!-- phoebe… -->` marker is refused. Those
   markers are the engine's to write.
@@ -2507,7 +2626,7 @@ In the same way, `finish_review` wins over the summary headings the `reviews` ki
 otherwise looks for, and `set_pr_description` over the engine's stock PR title and
 body. A custom prompt that has the agent open its own PR keeps working too: the
 engine finds the open PR and follows up on it.
-`sentry`, `observer` and `skill-updates` keep handing their results back through
+`sentry`, `observer`, `skill-updates` and `doc-updates` keep handing their results back through
 files in `scratch/`.
 
 ### Pausing on the kind's own question

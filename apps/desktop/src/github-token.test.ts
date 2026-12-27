@@ -31,6 +31,25 @@ const SLUG = "JesusFilm/phoebe";
 const TOKEN = "github_pat_11AAAA_example";
 
 describe("verifyGithubToken", () => {
+  test("a refusal whose body is cut off by the deadline is unknown, not limited", async () => {
+    const { fetchFn } = github({ "/repos/JesusFilm/phoebe": { status: 200 } });
+    const cutOff: typeof fetch = async (input, init) => {
+      if (!(typeof input === "string" && input.endsWith("/rerun-failed-jobs"))) {
+        return fetchFn(input, init);
+      }
+      const response = new Response(null, { status: 403 });
+      const aborted = new DOMException("aborted", "AbortError");
+      Object.defineProperty(response, "json", { value: () => Promise.reject(aborted) });
+      return response;
+    };
+
+    const verdict = await verifyGithubToken(SLUG, TOKEN, { fetchFn: cutOff });
+
+    const actions = verdict.grants.find((grant) => grant.id === "actions")!;
+    expect(actions.state).toBe("unknown");
+    expect(verdict.ok).toBe(false);
+  });
+
   test("a token with every grant is ok, and no probe writes anything real", async () => {
     const { fetchFn, asked } = github({
       "/repos/JesusFilm/phoebe/git/refs": {
@@ -39,6 +58,7 @@ describe("verifyGithubToken", () => {
       },
       "/repos/JesusFilm/phoebe/pulls/999999999": { status: 404 },
       "/repos/JesusFilm/phoebe/issues/999999999": { status: 404 },
+      "/repos/JesusFilm/phoebe/actions/runs/": { status: 404 },
       "/repos/JesusFilm/phoebe/actions/runs": { status: 200 },
       "/repos/JesusFilm/phoebe/contents/.github/workflows/": {
         status: 404,
@@ -61,7 +81,7 @@ describe("verifyGithubToken", () => {
       ["contents", "granted", "HTTP 422"],
       ["pull_requests", "granted", "HTTP 404"],
       ["issues", "granted", "HTTP 404"],
-      ["actions", "granted", "HTTP 200"],
+      ["actions", "granted", "HTTP 404"],
       ["workflows", "granted", "HTTP 404"],
     ]);
     expect(verdict.grants[1]!.label).toBe("Contents: Read and write");
@@ -102,11 +122,54 @@ describe("verifyGithubToken", () => {
     expect(verdict.grants.find((grant) => grant.id === "actions")!.state).toBe("missing");
   });
 
+  test("a token that reads Actions but cannot write it is ok, with a note on that grant", async () => {
+    const answers = (rerun: Answer) => ({
+      "/repos/JesusFilm/phoebe/git/refs": { status: 422 },
+      "/repos/JesusFilm/phoebe/pulls/999999999": { status: 404 },
+      "/repos/JesusFilm/phoebe/issues/999999999": { status: 404 },
+      "/repos/JesusFilm/phoebe/actions/runs/": rerun,
+      "/repos/JesusFilm/phoebe/actions/runs": { status: 200 },
+      "/repos/JesusFilm/phoebe/contents/.github/workflows/": { status: 404 },
+      "/repos/JesusFilm/phoebe": { status: 200 },
+    });
+    const { fetchFn, asked } = github(
+      answers({
+        status: 403,
+        body: { message: "Resource not accessible by personal access token" },
+      }),
+    );
+
+    const verdict = await verifyGithubToken(SLUG, TOKEN, { fetchFn });
+
+    expect(verdict.ok).toBe(true);
+    expect(verdict.grants.find((grant) => grant.id === "actions")).toMatchObject({
+      state: "limited",
+      detail: "HTTP 403",
+      note: expect.stringContaining("Flaky re-runs are off"),
+    });
+    expect(verdict.grants.filter((grant) => grant.note !== undefined)).toHaveLength(1);
+    expect(asked.find((call) => call.url.endsWith("/rerun-failed-jobs"))).toMatchObject({
+      method: "POST",
+      url: `https://api.github.com/repos/${SLUG}/actions/runs/9007199254740991/rerun-failed-jobs`,
+    });
+
+    const rateLimited = await verifyGithubToken(SLUG, TOKEN, {
+      fetchFn: github(answers({ status: 403, body: { message: "API rate limit exceeded" } }))
+        .fetchFn,
+    });
+    expect(rateLimited.ok).toBe(false);
+    expect(rateLimited.grants.find((grant) => grant.id === "actions")).toMatchObject({
+      state: "unknown",
+      detail: "HTTP 403: API rate limit exceeded",
+    });
+  });
+
   test("a token short only the Workflows grant is not ok, and says which one", async () => {
     const { fetchFn } = github({
       "/repos/JesusFilm/phoebe/git/refs": { status: 422 },
       "/repos/JesusFilm/phoebe/pulls/999999999": { status: 404 },
       "/repos/JesusFilm/phoebe/issues/999999999": { status: 404 },
+      "/repos/JesusFilm/phoebe/actions/runs/": { status: 404 },
       "/repos/JesusFilm/phoebe/actions/runs": { status: 200 },
       "/repos/JesusFilm/phoebe/contents/.github/workflows/": {
         status: 403,
@@ -128,6 +191,7 @@ describe("verifyGithubToken", () => {
       "/repos/JesusFilm/phoebe/git/refs": { status: 422 },
       "/repos/JesusFilm/phoebe/pulls/999999999": { status: 404 },
       "/repos/JesusFilm/phoebe/issues/999999999": { status: 404 },
+      "/repos/JesusFilm/phoebe/actions/runs/": { status: 404 },
       "/repos/JesusFilm/phoebe/actions/runs": { status: 200 },
       "/repos/JesusFilm/phoebe/contents/.github/workflows/": {
         status: 404,
@@ -163,6 +227,7 @@ describe("verifyGithubToken", () => {
         headers: { "x-github-sso": "required" },
       },
       "/repos/JesusFilm/phoebe/issues/999999999": { status: 404 },
+      "/repos/JesusFilm/phoebe/actions/runs/": { status: 404 },
       "/repos/JesusFilm/phoebe/actions/runs": { status: 200 },
       "/repos/JesusFilm/phoebe/contents/.github/workflows/": { status: 404 },
       "/repos/JesusFilm/phoebe": { status: 200 },

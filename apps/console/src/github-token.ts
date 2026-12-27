@@ -9,7 +9,7 @@ export const TOKEN_PAGE_GRANTS: readonly [string, string][] = [
   ["contents", "write"],
   ["pull_requests", "write"],
   ["issues", "write"],
-  ["actions", "read"],
+  ["actions", "write"],
   ["workflows", "write"],
 ];
 
@@ -39,7 +39,7 @@ export function tokenPageUrl(slug: string): string {
   const [owner, repo] = slug.split("/") as [string, string];
   const params = new URLSearchParams({
     name: `Phoebe ${repo}`.slice(0, 40),
-    description: `Phoebe works ${slug}: clones, pushes phoebe/ branches (workflow files included), opens PRs, moves issue labels, reads Actions.`,
+    description: `Phoebe works ${slug}: clones, pushes phoebe/ branches (workflow files included), opens PRs, moves issue labels, reads check state and re-runs flaky jobs in Actions.`,
     target_name: owner,
     expires_in: String(TOKEN_LIFETIME_DAYS),
   });
@@ -84,6 +84,8 @@ export function grantReading(grant: GithubGrant): string {
   switch (grant.state) {
     case "granted":
       return `${grant.label}: granted`;
+    case "limited":
+      return `${grant.label}: limited (${grant.detail}). ${grant.note ?? grant.why}`;
     case "missing":
       return `${grant.label}: missing (${grant.detail}). ${grant.why}`;
     case "unknown":
