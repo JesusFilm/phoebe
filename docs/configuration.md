@@ -1126,12 +1126,12 @@ receives no prompt improvement you later merge.
 tenant's on-disk layout can never drift from its identity. Every tenant nests
 under one slug-keyed root on the `phoebe-data` volume:
 
-| Derived path                           | Holds                                                                                                                                    |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `/data/repos/<owner>/<repo>/repo`      | The private clone (origin hub).                                                                                                          |
-| `/data/repos/<owner>/<repo>/worktrees` | Per-unit git worktrees.                                                                                                                  |
-| `/data/repos/<owner>/<repo>/state`     | Per-tenant state: one `<pipeline>/status.json` per pipeline, plus the clone lock.                                                        |
-| `/data/engine`                         | The **shared** engine checkout + the crash-loop record (`engine-crash-loop.json`), deployment-global, on its own `phoebe-engine` volume. |
+| Derived path                           | Holds                                                                                                                                                                                              |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/data/repos/<owner>/<repo>/repo`      | The private clone (origin hub).                                                                                                                                                                    |
+| `/data/repos/<owner>/<repo>/worktrees` | Per-unit git worktrees.                                                                                                                                                                            |
+| `/data/repos/<owner>/<repo>/state`     | Per-tenant state: one `<pipeline>/status.json` per pipeline, plus the clone lock.                                                                                                                  |
+| `/data/engine`                         | The **shared** engine checkout + the crash-loop record (`engine-crash-loop.json`) + Node's compile cache (`compile-cache/`, safe to delete), deployment-global, on its own `phoebe-engine` volume. |
 
 The base is `/data/repos` in the container; `PHOEBE_DATA_DIR` overrides it for
 host/dev. These map to the two named volumes in `compose.yml`. See
@@ -1465,6 +1465,13 @@ pins an exact commit. The clone authenticates with `GH_TOKEN`; the scaffolded
 `compose.yml` points `PHOEBE_ENGINE_DIR` at the `phoebe-engine` named volume so
 later boots fetch instead of re-cloning. (`engine` is not `PHOEBE_*`-overlayable
 because it selects the engine before the engine's config pipeline runs.)
+
+`phoebe boot` and every engine process it starts keep Node's compile cache in
+`compile-cache/` under the same directory, for either `source`. It makes them
+start faster and use less memory. It applies only to Phoebe's own processes, not
+to the agent or your install command. If the directory is not writable, Phoebe
+runs without the cache. Set `NODE_DISABLE_COMPILE_CACHE=1` on the container to
+turn it off.
 
 This field is the **upgrade knob**: editing `ref` is how a deployment moves to a
 new engine, and the running container picks it up without a rebuild or a restart
