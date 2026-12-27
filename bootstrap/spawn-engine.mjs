@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { engineNodeArgs } from "./compile-cache.mjs";
 
 /**
  * Die however a child process died: re-raise a killing signal so this process
@@ -30,7 +31,7 @@ export function propagateExit(code, signal) {
  * that pass `onExit` own the propagation — propagateExit is exported for them.
  */
 export function spawnEngine(entry, args, { onSpawnError, onExit } = {}) {
-  const child = spawn(process.execPath, [entry, ...args], { stdio: "inherit" });
+  const child = spawn(process.execPath, engineNodeArgs(entry, args), { stdio: "inherit" });
 
   const forwarders = new Map();
   for (const signal of ["SIGINT", "SIGTERM"]) {
@@ -79,7 +80,7 @@ export function spawnEngine(entry, args, { onSpawnError, onExit } = {}) {
  */
 export function spawnSoloChild(entry, args, { env, onSpawnError, onExit, output } = {}) {
   const child = /** @type {import("node:child_process").ChildProcess} */ (
-    spawn(process.execPath, [entry, ...args], {
+    spawn(process.execPath, engineNodeArgs(entry, args), {
       stdio: ["inherit", ...outputStdio(output), "ipc"],
       ...(env ? { env } : {}),
     })
@@ -136,7 +137,7 @@ export function spawnSoloChild(entry, args, { env, onSpawnError, onExit, output 
  */
 export function spawnEngineChild(entry, args, { env, cwd, onExit, onSpawnError, output } = {}) {
   const child = /** @type {import("node:child_process").ChildProcess} */ (
-    spawn(process.execPath, [entry, ...args], {
+    spawn(process.execPath, engineNodeArgs(entry, args), {
       stdio: ["inherit", ...outputStdio(output), "ipc"],
       ...(env ? { env } : {}),
       ...(cwd ? { cwd } : {}),

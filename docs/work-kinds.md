@@ -535,7 +535,7 @@ Selection (`selectFirstWorkUnit`, via `selectReviewsCandidates` → oldest eligi
 PR number). This kind needs the
 bot's own GitHub login (`phoebeLogin`), fetched once per cycle:
 
-1. Scan in-scope open PRs, page through all `reviewThreads`.
+1. Scan in-scope open PRs and read all of each one's `reviewThreads`.
 2. A PR qualifies when it has **new, unresolved, non-outdated** thread activity
    from someone **other than Phoebe and other than the PR author**, newer than
    the PR's `handled` watermark.
@@ -2070,6 +2070,10 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   `.env`.
 - `ctx.github` — the cycle-scoped GitHub client (memoized `openPrs`/`mergeInfo`
   per cycle) plus the always-fresh `currentMergeInfo` for post-run re-checks.
+  During `fetch`, one query reads the merge state, comments and review threads of
+  every PR `openPrs` listed, and `mergeInfo`, `prCommentBodies` and
+  `reviewThreads` answer from it. Looping over the PRs with them costs no extra
+  calls. In `run` the comments and threads are read live.
   Three of its calls link issues of the tenant's repository to each other:
   - `addSubIssue(parent, child)` makes one issue a native sub-issue of another.
     A child that already has a different parent is an error.

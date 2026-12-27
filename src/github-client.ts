@@ -42,6 +42,7 @@ const MERGEABLE_RETRY_MS = 5_000;
 const MERGEABLE_RETRY_COUNT = 3;
 const TRANSIENT_RETRY_SCHEDULE_MS = [2_000, 8_000];
 const OBSERVED_PRS_PER_QUERY = 10;
+const DISCOVERY_PRS_PER_QUERY = 25;
 const BRANCH_PRS_PER_QUERY = 50;
 const MERGED_TITLE_POOLS = [100, 1000];
 const RUNS_PER_SEARCH = 1_000;
@@ -173,6 +174,15 @@ export type PrMergeInfo = {
   headRefOid: Sha;
   mergeable: string;
   mergeStateStatus: string;
+};
+
+/** What the janitors read about one open PR to decide whether it needs work. */
+export type PrDiscoveryFacts = {
+  mergeInfo: PrMergeInfo;
+  /** Every comment body, oldest first. `null` when the PR has more than the query reads. */
+  commentBodies: string[] | null;
+  /** Every review thread. `null` when the PR has more than the query reads. */
+  reviewThreads: ReviewThread[] | null;
 };
 
 /** One PR as risk grading reads it (#1184). */
@@ -464,6 +474,12 @@ export type GitHubClient = {
    * run, where a memo taken before the run would answer the wrong question.
    */
   currentMergeInfo(prNumber: PrNumber): PrMergeInfo;
+  /**
+   * The facts of many PRs at once, one query per 25. A PR GitHub no longer has is
+   * left out. CI state is not among them: a fine-grained PAT cannot read it over
+   * GraphQL, so it stays with `commitCheckItems`.
+   */
+  prDiscoveryFacts(prNumbers: readonly PrNumber[]): Map<PrNumber, PrDiscoveryFacts>;
   /** Every comment body on a PR, oldest first — the raw input to every watermark parse. */
   prCommentBodies(prNumber: PrNumber): string[];
   commitCheckItems(headSha: Sha): WorkflowRunItem[];
@@ -687,6 +703,46 @@ export function restLogin(author: GhAuthor | null | undefined): string | null {
   const isBot = author.__typename === "Bot" || author.is_bot === true;
   if (!isBot) return author.login;
   return `${author.login.replace(/^app\//, "").replace(/\[bot\]$/, "")}[bot]`;
+}
+
+type RawMergeInfo = {
+  number: number;
+  headRefName: string;
+  baseRefName: string;
+  headRefOid: string;
+  mergeable: string;
+  mergeStateStatus: string;
+};
+
+function toMergeInfo(raw: RawMergeInfo): PrMergeInfo {
+  return {
+    number: asPrNumber(raw.number),
+    headRefName: asBranchRef(raw.headRefName),
+    baseRefName: asBranchRef(raw.baseRefName),
+    headRefOid: asSha(raw.headRefOid),
+    mergeable: raw.mergeable,
+    mergeStateStatus: raw.mergeStateStatus,
+  };
+}
+
+const REVIEW_THREAD_FIELDS =
+  "isResolved isOutdated comments(first:30) { nodes { createdAt author { __typename login } } }";
+
+type RawReviewThread = {
+  isResolved: boolean;
+  isOutdated: boolean;
+  comments: { nodes: Array<{ createdAt: string; author: GhAuthor | null }> };
+};
+
+function toReviewThread(raw: RawReviewThread): ReviewThread {
+  return {
+    isResolved: raw.isResolved,
+    isOutdated: raw.isOutdated,
+    comments: raw.comments.nodes.map((comment) => ({
+      createdAt: comment.createdAt,
+      authorLogin: restLogin(comment.author),
+    })),
+  };
 }
 
 const LABELLED_EVENTS_QUERY = `query($owner:String!,$repo:String!,$number:Int!) {
@@ -1113,28 +1169,37 @@ export function createGitHubClient({
   }
 
   function currentMergeInfo(prNumber: PrNumber): PrMergeInfo {
-    const raw = ghJson<{
-      number: number;
-      headRefName: string;
-      baseRefName: string;
-      headRefOid: string;
-      mergeable: string;
-      mergeStateStatus: string;
-    }>([
-      "pr",
-      "view",
-      String(prNumber),
-      "--json",
-      "number,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus",
-    ]);
-    return {
-      number: asPrNumber(raw.number),
-      headRefName: asBranchRef(raw.headRefName),
-      baseRefName: asBranchRef(raw.baseRefName),
-      headRefOid: asSha(raw.headRefOid),
-      mergeable: raw.mergeable,
-      mergeStateStatus: raw.mergeStateStatus,
-    };
+    return toMergeInfo(
+      ghJson<RawMergeInfo>([
+        "pr",
+        "view",
+        String(prNumber),
+        "--json",
+        "number,headRefName,baseRefName,headRefOid,mergeable,mergeStateStatus",
+      ]),
+    );
+  }
+
+  function pullRequestsByNumber<T>(
+    numbers: readonly number[],
+    perQuery: number,
+    fields: string,
+  ): T[] {
+    type Raw = { data: { repository: Record<string, T | null> } };
+    return chunksOf([...new Set(numbers)], perQuery).flatMap((chunk) => {
+      const vars: Record<string, number> = {};
+      const decls: string[] = ["$owner:String!", "$repo:String!"];
+      const aliases = chunk.map((number, index) => {
+        vars[`n${index}`] = number;
+        decls.push(`$n${index}:Int!`);
+        return `p${index}: pullRequest(number:$n${index}) { ...O }`;
+      });
+      const query =
+        `query(${decls.join(",")}) {\n  repository(owner:$owner,name:$repo) {\n    ` +
+        `${aliases.join("\n    ")}\n  }\n}\nfragment O on PullRequest {\n  ${fields}\n}`;
+      const { repository } = ghGraphql<Raw>(query, vars).data;
+      return chunk.flatMap((_number, index) => repository[`p${index}`] ?? []);
+    });
   }
 
   type GraphQLReviewThreadsPage = {
@@ -1143,16 +1208,7 @@ export function createGitHubClient({
         pullRequest: {
           reviewThreads: {
             pageInfo: { hasNextPage: boolean; endCursor: string | null };
-            nodes: Array<{
-              isResolved: boolean;
-              isOutdated: boolean;
-              comments: {
-                nodes: Array<{
-                  createdAt: string;
-                  author: GhAuthor | null;
-                }>;
-              };
-            }>;
+            nodes: RawReviewThread[];
           };
         };
       };
@@ -1172,16 +1228,7 @@ export function createGitHubClient({
     pullRequest(number:$pr) {
       reviewThreads(first:100${afterArg}) {
         pageInfo { hasNextPage endCursor }
-        nodes {
-          isResolved
-          isOutdated
-          comments(first:30) {
-            nodes {
-              createdAt
-              author { __typename login }
-            }
-          }
-        }
+        nodes { ${REVIEW_THREAD_FIELDS} }
       }
     }
   }
@@ -1207,16 +1254,7 @@ export function createGitHubClient({
       const page = JSON.parse(rawPage) as GraphQLReviewThreadsPage;
 
       const pageThreads = page.data.repository.pullRequest.reviewThreads;
-      for (const node of pageThreads.nodes) {
-        threads.push({
-          isResolved: node.isResolved,
-          isOutdated: node.isOutdated,
-          comments: node.comments.nodes.map((comment) => ({
-            createdAt: comment.createdAt,
-            authorLogin: restLogin(comment.author),
-          })),
-        });
-      }
+      threads.push(...pageThreads.nodes.map(toReviewThread));
       hasNextPage = pageThreads.pageInfo.hasNextPage;
       cursor = pageThreads.pageInfo.endCursor;
       if (!hasNextPage) {
@@ -1592,6 +1630,30 @@ export function createGitHubClient({
     },
 
     currentMergeInfo,
+
+    prDiscoveryFacts: (prNumbers) => {
+      type RawPr = RawMergeInfo & {
+        comments: { pageInfo: { hasNextPage: boolean }; nodes: Array<{ body: string }> };
+        reviewThreads: { pageInfo: { hasNextPage: boolean }; nodes: RawReviewThread[] };
+      };
+      const fields = `number headRefName baseRefName headRefOid mergeable mergeStateStatus
+  comments(first:100) { pageInfo { hasNextPage } nodes { body } }
+  reviewThreads(first:100) { pageInfo { hasNextPage } nodes { ${REVIEW_THREAD_FIELDS} } }`;
+      return new Map(
+        pullRequestsByNumber<RawPr>(prNumbers, DISCOVERY_PRS_PER_QUERY, fields).map((pr) => [
+          asPrNumber(pr.number),
+          {
+            mergeInfo: toMergeInfo(pr),
+            commentBodies: pr.comments.pageInfo.hasNextPage
+              ? null
+              : pr.comments.nodes.map((comment) => comment.body),
+            reviewThreads: pr.reviewThreads.pageInfo.hasNextPage
+              ? null
+              : pr.reviewThreads.nodes.map(toReviewThread),
+          },
+        ]),
+      );
+    },
 
     prCommentBodies: (prNumber) => {
       const { comments } = ghJson<{ comments: Array<{ body: string }> }>([
@@ -2378,56 +2440,34 @@ export function createGitHubClient({
           }>;
         };
       };
-      type Raw = { data: { repository: Record<string, RawPr | null> } };
-      const fragment = `fragment O on PullRequest {
-  number state createdAt mergedAt closedAt headRefName body
+      const fields = `number state createdAt mergedAt closedAt headRefName body
   mergeCommit { oid }
   labels(first:50) { nodes { name } }
   closingIssuesReferences(first:20) { nodes { number } }
   reviews(first:1, states:[CHANGES_REQUESTED]) { totalCount }
   reviewThreads(first:1) { totalCount }
-  commits(first:100) { totalCount nodes { commit { oid author { name email } parents(first:2) { totalCount } } } }
-}`;
-      const observed: ObservedPr[] = [];
-      for (const chunk of chunksOf([...new Set(numbers)], OBSERVED_PRS_PER_QUERY)) {
-        const vars: Record<string, number> = {};
-        const decls: string[] = ["$owner:String!", "$repo:String!"];
-        const fields = chunk.map((number, index) => {
-          vars[`n${index}`] = number;
-          decls.push(`$n${index}:Int!`);
-          return `p${index}: pullRequest(number:$n${index}) { ...O }`;
-        });
-        const query =
-          `query(${decls.join(",")}) {\n  repository(owner:$owner,name:$repo) {\n    ` +
-          `${fields.join("\n    ")}\n  }\n}\n${fragment}`;
-        const { repository } = ghGraphql<Raw>(query, vars).data;
-        for (let index = 0; index < chunk.length; index += 1) {
-          const pr = repository[`p${index}`];
-          if (pr === null || pr === undefined) continue;
-          observed.push({
-            number: asPrNumber(pr.number),
-            state: pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : "open",
-            createdAt: pr.createdAt,
-            mergedAt: pr.mergedAt,
-            closedAt: pr.closedAt,
-            headRefName: asBranchRef(pr.headRefName),
-            mergeCommitOid: pr.mergeCommit === null ? null : asSha(pr.mergeCommit.oid),
-            body: pr.body ?? "",
-            labels: pr.labels.nodes.map((label) => label.name),
-            closingIssues: pr.closingIssuesReferences.nodes.map((node) => node.number),
-            changesRequested: pr.reviews.totalCount,
-            reviewThreads: pr.reviewThreads.totalCount,
-            commits: pr.commits.nodes.map(({ commit }) => ({
-              oid: asSha(commit.oid),
-              authorName: commit.author?.name ?? "",
-              authorEmail: commit.author?.email ?? "",
-              parents: commit.parents.totalCount,
-            })),
-            commitsTruncated: pr.commits.totalCount > pr.commits.nodes.length,
-          });
-        }
-      }
-      return observed;
+  commits(first:100) { totalCount nodes { commit { oid author { name email } parents(first:2) { totalCount } } } }`;
+      return pullRequestsByNumber<RawPr>(numbers, OBSERVED_PRS_PER_QUERY, fields).map((pr) => ({
+        number: asPrNumber(pr.number),
+        state: pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : "open",
+        createdAt: pr.createdAt,
+        mergedAt: pr.mergedAt,
+        closedAt: pr.closedAt,
+        headRefName: asBranchRef(pr.headRefName),
+        mergeCommitOid: pr.mergeCommit === null ? null : asSha(pr.mergeCommit.oid),
+        body: pr.body ?? "",
+        labels: pr.labels.nodes.map((label) => label.name),
+        closingIssues: pr.closingIssuesReferences.nodes.map((node) => node.number),
+        changesRequested: pr.reviews.totalCount,
+        reviewThreads: pr.reviewThreads.totalCount,
+        commits: pr.commits.nodes.map(({ commit }) => ({
+          oid: asSha(commit.oid),
+          authorName: commit.author?.name ?? "",
+          authorEmail: commit.author?.email ?? "",
+          parents: commit.parents.totalCount,
+        })),
+        commitsTruncated: pr.commits.totalCount > pr.commits.nodes.length,
+      }));
     },
 
     revertPrs: (since) => {

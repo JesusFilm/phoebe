@@ -171,6 +171,15 @@ export function isLabelAlreadyExistsError(error: unknown): boolean {
   return /already exists/i.test(stderr);
 }
 
+/**
+ * What went wrong with a `gh` call, for a log line. `gh`'s own stderr when there
+ * is any, because the message Node builds starts with the whole command, and for
+ * a GraphQL call that is the whole query.
+ */
+export function ghFailureText(error: unknown): string {
+  return stderrText(error)?.trim() || (error instanceof Error ? error.message : String(error));
+}
+
 function stderrText(error: unknown): string | null {
   if (error == null || typeof error !== "object") return null;
   const s = (error as Record<string, unknown>).stderr;

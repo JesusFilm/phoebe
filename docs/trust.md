@@ -94,6 +94,26 @@ failed, comment:
 /recheck-vouch
 ```
 
+### The Actions policy it depends on
+
+GitHub [blocks `pull_request_target` by default in public
+repositories](https://blog.github.com/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/)
+since 2 December 2026. A repository policy named
+`allow-vouch-pull-request-target` allows it for `vouch.yml` and no other
+workflow. The policy is a repository setting under **Settings → Actions →
+Policies**, so no file in this repo creates it.
+
+- If the policy is missing, every PR-triggered `vouch` run ends in
+  `startup_failure` with no jobs. Issue and comment runs still pass.
+- The policy lists the events `vouch.yml` may run on: `pull_request_target`,
+  `issues`, `issue_comment` and `push`. When you add a trigger to the workflow or
+  rename the file, update the policy too.
+- The exception is safe only while the workflow never checks out or runs code
+  from a PR. Remove the policy before changing that.
+
+To read the current policies, run
+`gh api repos/JesusFilm/phoebe/actions/policies`.
+
 ### What it deliberately does not do
 
 **Nothing is closed, locked, or blocked.** `check-user` runs with

@@ -330,6 +330,62 @@ describe("cycle-scoped feature membership", () => {
   });
 });
 
+describe("batched PR reads", () => {
+  test("three janitor kinds share one query, and a run reads comments live", async () => {
+    const prNumbers = [1, 2].map(asPrNumber);
+    const calls: string[] = [];
+    const github = stubGitHub({
+      openPrs: () =>
+        prNumbers.map((number) => ({
+          number,
+          headRefName: issueBranch(Number(number)),
+          authorLogin: "phoebe-bot",
+        })),
+      prDiscoveryFacts: (asked) => {
+        calls.push(`batch ${asked.join(",")}`);
+        return new Map(
+          asked.map((number) => [
+            number,
+            {
+              mergeInfo: {
+                number,
+                headRefName: issueBranch(Number(number)),
+                baseRefName: asBranchRef("main"),
+                headRefOid: asSha("a".repeat(40)),
+                mergeable: number === 1 ? "CONFLICTING" : "MERGEABLE",
+                mergeStateStatus: "CLEAN",
+              },
+              commentBodies: [],
+              reviewThreads: [],
+            },
+          ]),
+        );
+      },
+      prCommentBodies: (number) => {
+        calls.push(`comments ${number}`);
+        return ["posted by the run"];
+      },
+      commitCheckItems: () => failingCheckItems(),
+      resolveLogin: () => "phoebe-bot",
+      issueBody: () => "",
+    });
+    const workSource = createWorkSource({
+      github,
+      originHub: noopOriginHub(),
+      clock: stubClock,
+      env: {},
+      config: TEST_CONFIG,
+      registry: TEST_REGISTRY,
+    });
+
+    const { ctxFor } = await workSource.gatherCycle(["conflicts", "checks", "reviews"]);
+    expect(calls).toEqual(["batch 1,2"]);
+
+    expect(ctxFor("reviews").github.prCommentBodies(asPrNumber(2))).toEqual(["posted by the run"]);
+    expect(calls).toEqual(["batch 1,2", "comments 2"]);
+  });
+});
+
 describe("withFreshMergeInfo", () => {
   test("forwards a member the Proxy cycle client answers", () => {
     const github = stubGitHub({ resolveLogin: () => "phoebe-bot" });

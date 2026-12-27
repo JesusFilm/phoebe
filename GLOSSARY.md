@@ -242,8 +242,8 @@ fill several slots.
 _Avoid_: active set, running set
 
 **Work source**:
-What gathers one cycle's work data. It owns the cycle-scoped issue-body cache and returns a
-cycle record. Selection is not its concern.
+What gathers one cycle's work data. It owns the cycle-scoped issue-body cache and the
+batched PR reads, and returns a cycle record. Selection is not its concern.
 _Avoid_: fetcher, gatherer, data source
 
 **Cycle record**:
