@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { resolve } from "node:path";
 import { engineBaseDir } from "./engine-base-dir.mjs";
 
 /**
@@ -13,7 +13,8 @@ import { engineBaseDir } from "./engine-base-dir.mjs";
  * often ends by a signal.
  *
  * `NODE_DISABLE_COMPILE_CACHE` is read here as well as by Node, because a fleet
- * engine's scrubbed environment does not carry it.
+ * engine's scrubbed environment does not carry it. Any value counts, even an
+ * empty one, because that is how Node reads it.
  *
  * @param {string} entry
  * @param {readonly string[]} args
@@ -25,9 +26,9 @@ export function engineNodeArgs(
   args,
   { env = process.env, baseDir = engineBaseDir(env), flushMs } = {},
 ) {
-  if (env["NODE_DISABLE_COMPILE_CACHE"]) return [entry, ...args];
+  if (env["NODE_DISABLE_COMPILE_CACHE"] !== undefined) return [entry, ...args];
   const preload = new URL("./compile-cache-preload.mjs", import.meta.url);
-  preload.searchParams.set("dir", join(baseDir, "compile-cache"));
+  preload.searchParams.set("dir", resolve(baseDir, "compile-cache"));
   if (flushMs !== undefined) preload.searchParams.set("flushMs", String(flushMs));
   return ["--import", preload.href, entry, ...args];
 }

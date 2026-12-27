@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterAll, describe, expect, test } from "vite-plus/test";
 import { engineNodeArgs } from "./compile-cache.mjs";
 
@@ -101,13 +101,24 @@ describe("engineNodeArgs", () => {
     });
   });
 
-  test("leaves the cache off when the operator disables Node's compile cache", () => {
-    const env = { NODE_DISABLE_COMPILE_CACHE: "1", PHOEBE_ENGINE_DIR: "/srv/engine" };
+  test.each(["1", ""])(
+    "leaves the cache off when NODE_DISABLE_COMPILE_CACHE is %j, as Node does",
+    (value) => {
+      const env = { NODE_DISABLE_COMPILE_CACHE: value, PHOEBE_ENGINE_DIR: "/srv/engine" };
 
-    expect(engineNodeArgs("/engine/cli.ts", ["doctor"], { env })).toEqual([
-      "/engine/cli.ts",
-      "doctor",
-    ]);
+      expect(engineNodeArgs("/engine/cli.ts", ["doctor"], { env })).toEqual([
+        "/engine/cli.ts",
+        "doctor",
+      ]);
+    },
+  );
+
+  test("resolves a relative base dir in the launcher, so every child's cwd shares one cache", () => {
+    const [, preload] = engineNodeArgs("/engine/cli.ts", [], {
+      env: { PHOEBE_ENGINE_DIR: "rel/engine" },
+    });
+
+    expect(new URL(preload!).searchParams.get("dir")).toBe(resolve("rel/engine/compile-cache"));
   });
 
   test("saves the cache while a long-lived entry is still running", async () => {

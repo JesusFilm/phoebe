@@ -1473,7 +1473,11 @@ to the agent or your install command. If the directory is not writable, Phoebe
 runs without the cache. Set `NODE_DISABLE_COMPILE_CACHE=1` on the container to
 turn it off.
 
-This field is the **upgrade knob**: editing `ref` is how a deployment moves to a
+The bootstrapper in the image turns the cache on, so an existing deployment gets
+it only after you raise `PHOEBE_AGENT_VERSION` in `container/Dockerfile` and
+rebuild the image. Changing `engine.ref` alone does not turn it on.
+
+`engine` is the **upgrade knob**: editing `ref` is how a deployment moves to a
 new engine, and the running container picks it up without a rebuild or a restart
 (see Reconcile below, and [`upgrading.md`](upgrading.md#upgrading)). When the
 ref moves, run `phoebe migrate` to apply any config or artifact changes the new
