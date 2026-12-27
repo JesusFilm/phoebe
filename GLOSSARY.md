@@ -316,6 +316,12 @@ ended. Phoebe neither works nor repairs it; a person closes it or strips the lab
 re-route it. Reported by `phoebe doctor`.
 _Avoid_: stranded (that is a claim with no pull request), orphaned, abandoned, leftover
 
+**Flake**:
+A test file whose tests fail in CI for a reason other than the change under test, shown by
+a pass on a re-run of the same commit, or by failures across branches that share no broken
+commit.
+_Avoid_: flaky failure, intermittent, baseline failure (that one fails every time)
+
 ### Dependencies
 
 **Candidate**:

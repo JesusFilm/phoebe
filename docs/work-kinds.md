@@ -16,7 +16,7 @@ A kind is one registered **definition** — name, prompt, eligibility, reporting
 and a `fetch`/`select`/`run` triple. Five ship built-in: three **janitors** that
 keep open PRs moving (`conflicts`, `checks`, `reviews`) and two **producers**
 that start new work (`issues`, and `research` for wayfinder research tickets).
-Eight more ship as **catalog kinds**, registered only when a tenant declares them:
+Nine more ship as **catalog kinds**, registered only when a tenant declares them:
 [`sentry`](#sentry-triage-production-errors-opt-in), which turns production
 errors into agent-ready issues,
 [`dependency-updates`](#dependency-updates-file-dependency-tickets-opt-in), which
@@ -30,9 +30,11 @@ which opens PRs for newer upstream skills, and
 reads unit history and files proposals for what keeps going wrong,
 [`bench`](#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in),
 which benches a labelled PR's prompt, model, `AGENTS.md` and skills against the default branch's, and the
-engine's new default model when `benchNewDefault` is on, and
+engine's new default model when `benchNewDefault` is on,
 [`plan`](#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in), which proposes
-the tickets for a labelled spec issue and creates them after approval. A tenant may
+the tickets for a labelled spec issue and creates them after approval, and
+[`flaky-tests`](#flaky-tests-find-tests-that-fail-on-and-off-opt-in), which files a
+ticket for each test file that fails on and off in CI. A tenant may
 register more directly under
 [`pipelines.<pipeline>.kinds`](configuration.md#custom-work-kinds)
 (see [Writing your own kind](#writing-your-own-kind)). Field references point at
@@ -1754,6 +1756,125 @@ ask for, or when the work needs more than `maxTickets` tickets. The comment says
 **Planning again.** Put the label back on a spec to plan what its sub-issues do not cover. The
 kind never edits, closes or relinks a ticket that already exists.
 
+## `flaky-tests`, find tests that fail on and off (opt-in)
+
+Reads the repository's GitHub Actions history once a day, finds the test files
+that fail on and off, and files one ticket for each with the cause it found. A
+test file like that is a [flake](../GLOSSARY.md). The kind never starts a
+re-run, never runs a test, and leaves the fix to the
+[`issues`](#issues-start-new-work) kind once a ticket has the `readyLabel`.
+
+```ts
+pipelines: {
+  ci: {
+    pollIntervalMs: 600_000,
+    kinds: {
+      "flaky-tests": {
+        path: "phoebe-agent/kinds/flaky-tests",
+        // every: "1d", lookback: "14d", minBranches: 3, maxTickets: 3,
+        // label: "phoebe:flaky", triagedLabel: "triaged", applyReadyLabel: false,
+      },
+    },
+  },
+},
+```
+
+Every option has a default, so a block with only its `path` works:
+
+| Option            | Default          | Meaning                                                                                                                                        |
+| ----------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `every`           | `"1d"`           | How long one scan's results stand. `12h`, `1d`, `1w`.                                                                                          |
+| `lookback`        | `"14d"`          | How far back a scan reads workflow runs.                                                                                                       |
+| `minBranches`     | `3`              | Branches a file must fail on to be a suspect without a passing re-run.                                                                         |
+| `maxTickets`      | `3`              | The most new tickets one scan files. It is also how many suspects one scan has investigated.                                                   |
+| `label`           | `"phoebe:flaky"` | On every ticket. Created on demand.                                                                                                            |
+| `triagedLabel`    | `"triaged"`      | On a ticket whose cause was found, when `applyReadyLabel` is off. Created on demand.                                                           |
+| `applyReadyLabel` | `false`          | Give a ticket whose cause was found the tenant's `readyLabel` instead.                                                                         |
+| `logsPromptFile`  | the engine's own | The prompt that reads test names out of job logs. `promptFile` re-points the investigation's prompt. Both resolve against the asset directory. |
+
+An unknown option or a bad value fails registration. So does a `label` or
+`triagedLabel` that is the tenant's `readyLabel`. The tuning knobs and
+`PHOEBE_FLAKY_TESTS_*` apply as for any kind. The prompts are
+`kinds/flaky-tests/prompt.md` and `kinds/flaky-tests/logs-prompt.md` in the
+engine checkout. To edit one, copy it out and re-point it.
+
+**The permission it needs** is `Actions: read`, which Phoebe already asks for.
+There is no new token. The engine makes every GitHub call, and the kind's agents
+hold no GitHub credential, because the logs they read are untrusted. A tenant
+that sets `legacyAgentGitHubToken` for all its kinds
+overrides that.
+
+**What counts as a flake.** A test file is a suspect when, inside `lookback`,
+either is true:
+
+- One of its tests failed, and the same job passed in a later attempt of the
+  same run. Once is enough.
+- Its tests failed on at least `minBranches` branches. A pull request and its
+  merge queue run count as one branch.
+
+Branches can also fail together because they share a broken commit, so a suspect
+is only a ticket after an agent has looked at it.
+
+**One scan** is one unit, `ref` `flaky-tests:scan`:
+
+1. It lists the runs that started inside `lookback`, however many there are, and
+   leaves out every run whose head is a fork. A run that passed on its first
+   attempt has nothing to read.
+2. It reads the failed jobs of every attempt, and each failed job's log. A log
+   that has expired or cannot be read is logged and passed over.
+3. An agent names the failing tests, ten logs to an agent run, so any test runner
+   works.
+   Code keeps a name only when the log has it and has its file, and the file is in
+   the default branch's checkout. A path relative to a package counts when exactly
+   one file in the repository ends with it. An absolute path has to lead to the file
+   from the root of the job's checkout. A job that failed for another reason,
+   such as a checkout or an install, names no test.
+4. It queues up to `maxTickets` suspects, those with the most failed jobs first.
+   The rest wait for the next scan. A suspect whose investigation failed goes behind
+   the ones not tried yet.
+
+A log read in one scan is not fetched or read again, so the first scan is the
+long one. What each batch of logs named is saved as it goes. A scan that runs out
+of `runTimeoutMs` is tried again an hour after it started and carries on from
+there. Raise `runTimeoutMs` on the block if a busy repository needs several
+tries.
+
+**One investigation** is one unit per suspect, `ref` `flaky-tests:<path>`. An
+agent reads the failures, the code and the git history in a `readonly` checkout of
+the default branch, along with the open issues people wrote that name the file. It
+ends on one of these:
+
+| Decision            | What happens                                                                                                                                                    |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| flake, cause found  | A ticket with the cause, the change and how to tell it worked. It wears `label` and `triagedLabel`, or `label` and `readyLabel` when `applyReadyLabel` is on.   |
+| flake, no cause yet | A ticket with what was learned and what is still open. It wears `label` alone.                                                                                  |
+| not a flake         | Nothing is filed. The reason is logged and the file is left alone for 7 days. A passing re-run ends that at once, and rules this decision out for that suspect. |
+| already reported    | Nothing is filed, because an open issue a person wrote covers the file. The reason is logged and the file is left alone for 7 days.                             |
+
+A run that leaves no usable result fails and files nothing. A later scan tries the
+suspect again.
+
+**The ticket** is `Flaky test: <path>`, one per file. Code writes the evidence from
+CI data: each failing test, how often and on how many branches it failed, the first
+and last failure, and links to the failed runs and to the passing re-run. The
+agent's sections follow, with secret-shaped text redacted. Every ticket says that
+the cause has to be fixed, that retries, skipping the test and deleting it are not
+fixes, and that a longer timeout needs a reason in the ticket.
+
+**What is already filed** lives on GitHub. Every ticket carries
+`<!-- phoebe-flaky-test file=<path> -->`, and each scan and investigation reads
+those markers back. It also reads the newest issues, because search can lag a
+ticket that was only just filed:
+
+| Tickets for the file                            | What the scan does                                                                                                 |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| one is open                                     | nothing                                                                                                            |
+| any was closed as not planned or as a duplicate | nothing, until a person reopens it                                                                                 |
+| all were closed as completed                    | files a new ticket that opens "Regression of #N", when runs first started after the newest close make it a suspect |
+
+The data volume keeps the logs already read, the queue, and the decisions that
+filed nothing. Losing it costs repeat reads and agent runs, never a second ticket.
+
 ## Watermarks
 
 Janitors record their progress as **hidden HTML-comment markers** on the PR so
@@ -1774,6 +1895,7 @@ operator's view.
 | `dependency-updates`  | `phoebe-dependencies`    | the bundle key and fingerprint    | In the filed issue's body and the PR opened from it; read back by one issue search and one PR search per scan ([above](#dependency-updates-file-dependency-tickets-opt-in)).                         |
 | `dependency-security` | `phoebe-dependencies`    | the bundle key and fingerprint    | As for `dependency-updates`; its keys are `<manager>:security:<package>` ([above](#dependency-security-file-security-advisories-opt-in)).                                                            |
 | `observer`            | `phoebe-observer`        | the finding's category and target | In the proposal's body, issue or PR, not a comment; read back by one issue search and one PR search per run across every state ([above](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in)). |
+| `flaky-tests`         | `phoebe-flaky-test`      | the test file's path              | In the ticket's body, not a comment; read back by one search and one issue list per scan and per investigation, across every state ([above](#flaky-tests-find-tests-that-fail-on-and-off-opt-in)).   |
 
 ## Writing your own kind
 
