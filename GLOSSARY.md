@@ -385,6 +385,12 @@ The `AGENTS.md` files and skills an agent reads from the repository it works in,
 skills included.
 _Avoid_: conventions (that is an observer category, and narrower), instructions, rules
 
+### Docs
+
+**Doc drift**:
+A statement in a covered doc that merged code has made false.
+_Avoid_: stale docs (**Stale** is on-disk state no pipeline owns), outdated docs
+
 ### Running
 
 **Origin hub**:

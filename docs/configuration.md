@@ -954,6 +954,7 @@ kinds: {
   three [dependency kinds](#the-dependency-kinds),
   [`skill-updates`](work-kinds.md#skill-updates-propose-newer-upstream-skills-opt-in),
   [`observer`](work-kinds.md#observer-propose-fixes-for-what-keeps-going-wrong-opt-in),
+  [`doc-updates`](work-kinds.md#doc-updates-correct-docs-that-merged-code-made-false-opt-in),
   [`bench`](work-kinds.md#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in),
   and [`plan`](work-kinds.md#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in).
 - **Options are the block's own root fields.** Everything beside `path` and
