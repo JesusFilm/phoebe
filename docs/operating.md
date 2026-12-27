@@ -67,7 +67,9 @@ tried. Its unit history record reads `failed`. The ticket goes back in the
 queue, and the engine waits for the next pass before it picks the ticket again,
 so a setup step that keeps failing costs one try per pass and never
 quarantines the ticket. The stranded-unit sweep still counts a claim whose unit
-never settled, since it cannot tell why the unit stopped.
+never settled, since it cannot tell why the unit stopped. It reads the
+ticket's labels again before counting, because the issue listing can still show
+`processingLabel` for some seconds after a unit removed it.
 
 **When failures span tickets, the pipeline holds.** A fault outside the
 tickets, such as DNS failing in the container or the model provider being down,
@@ -1386,6 +1388,13 @@ be retried until a new commit moves its head or someone removes the label. A
 claimed issue that fails this way is counted once, as an unproductive run. A
 unit with no GitHub target is counted in memory, as its timeouts are. A failure
 before any agent ran is not counted.
+
+The count is kept in the comments, so a thread that refuses comments can't be
+counted. GitHub refuses them on a locked conversation, or on an issue that has
+reached 2500 comments. When it refuses the counter comment, Phoebe applies
+`phoebe:quarantined` after that one run and logs GitHub's reason. Only removing
+the label by hand brings the unit back, and if the thread still refuses comments
+the next bad run quarantines it again.
 
 A kind with [`stepUps`](configuration.md#step-ups-stronger-settings-on-a-retry)
 uses other settings for the runs in between. Each run that counts toward

@@ -176,7 +176,9 @@ export type PrGradeFacts = {
 };
 
 /**
- * One comment on an issue or PR. A deleted account has no login, which reads
+ * One comment on an issue or PR. `authorLogin` is in {@link restLogin}'s form,
+ * so an App's comments read `slug[bot]` and compare equal to Phoebe's own login
+ * whichever API they came from. A deleted account has no login, which reads
  * here as `null`: nobody's login, so it can never compare equal to Phoebe's own
  * (which is always a resolved, non-empty string wherever the two meet). The
  * placeholder `""` this used to carry could not make that promise — it read as a
@@ -483,6 +485,11 @@ export type GitHubClient = {
    */
   recentMergedPrTitles(limit: number): string[];
   postPrComment(prNumber: PrNumber, body: string): void;
+  /**
+   * Captured, so a failure carries gh's stderr and `isCommentRefusedError` can
+   * tell a refusal from a bad moment. Never retried: a post whose reply was lost
+   * may have landed.
+   */
   postUnitComment(target: UnitTarget, body: string): void;
   /**
    * Add `label` to an issue or PR. Captured exec, like `addIssueLabel`, so the
@@ -603,9 +610,34 @@ export type CycleGitHubClient = Omit<
   mergeInfo(prNumber: PrNumber): Promise<PrMergeInfo>;
 };
 
-function noLoginAsNull(author: { login: string } | null | undefined): string | null {
-  return author?.login ? author.login : null;
+type GhAuthor = { login: string; __typename?: string; is_bot?: boolean };
+
+/**
+ * An author's login in the form REST gives it, which is the form Phoebe's own
+ * login takes. GitHub names one App account three ways: `slug[bot]` over REST,
+ * a bare `slug` over GraphQL, and `app/slug` from `gh … --json author`. Only an
+ * author GitHub itself marks as a bot is rewritten, so a person whose username
+ * equals an App's slug keeps their own login and never reads as that App.
+ */
+export function restLogin(author: GhAuthor | null | undefined): string | null {
+  if (!author?.login) return null;
+  const isBot = author.__typename === "Bot" || author.is_bot === true;
+  if (!isBot) return author.login;
+  return `${author.login.replace(/^app\//, "").replace(/\[bot\]$/, "")}[bot]`;
 }
+
+const THREAD_COMMENTS_QUERY = `query($owner:String!,$repo:String!,$number:Int!,$endCursor:String) {
+  repository(owner:$owner,name:$repo) {
+    issueOrPullRequest(number:$number) {
+      ... on Issue { comments(first:100, after:$endCursor) { ...page } }
+      ... on PullRequest { comments(first:100, after:$endCursor) { ...page } }
+    }
+  }
+}
+fragment page on IssueCommentConnection {
+  pageInfo { hasNextPage endCursor }
+  nodes { body createdAt author { __typename login } }
+}`;
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -928,14 +960,44 @@ export function createGitHubClient({
     }));
   }
 
-  type GhTimeoutComment = { body: string; createdAt: string; author: { login: string } | null };
+  type RawComment = { body: string; createdAt: string; author: GhAuthor | null };
 
-  function toTimeoutComments(comments: readonly GhTimeoutComment[]): GhComment[] {
+  function toGhComments(comments: readonly RawComment[]): GhComment[] {
     return comments.map((c) => ({
       body: c.body,
       createdAt: c.createdAt,
-      authorLogin: noLoginAsNull(c.author),
+      authorLogin: restLogin(c.author),
     }));
+  }
+
+  function threadComments(number: number): GhComment[] {
+    const [owner, repo] = config.repoSlug.split("/");
+    let lines: string;
+    try {
+      lines = exec([
+        "api",
+        "graphql",
+        "--paginate",
+        "-f",
+        `query=${THREAD_COMMENTS_QUERY}`,
+        "-f",
+        `owner=${owner}`,
+        "-f",
+        `repo=${repo}`,
+        "-F",
+        `number=${number}`,
+        "--jq",
+        ".data.repository.issueOrPullRequest.comments.nodes[]",
+      ]);
+    } catch (error) {
+      rethrowAsGhError(error, ["api", "graphql"], exec);
+    }
+    return toGhComments(
+      lines
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => JSON.parse(line) as RawComment),
+    );
   }
 
   function currentMergeInfo(prNumber: PrNumber): PrMergeInfo {
@@ -975,7 +1037,7 @@ export function createGitHubClient({
               comments: {
                 nodes: Array<{
                   createdAt: string;
-                  author: { login: string } | null;
+                  author: GhAuthor | null;
                 }>;
               };
             }>;
@@ -1004,7 +1066,7 @@ export function createGitHubClient({
           comments(first:30) {
             nodes {
               createdAt
-              author { login }
+              author { __typename login }
             }
           }
         }
@@ -1039,7 +1101,7 @@ export function createGitHubClient({
           isOutdated: node.isOutdated,
           comments: node.comments.nodes.map((comment) => ({
             createdAt: comment.createdAt,
-            authorLogin: noLoginAsNull(comment.author),
+            authorLogin: restLogin(comment.author),
           })),
         });
       }
@@ -1085,7 +1147,7 @@ export function createGitHubClient({
       isDraft: boolean;
       isCrossRepository: boolean;
       labels: Array<{ name: string }>;
-      author: { login: string } | null;
+      author: GhAuthor | null;
     };
     return ghJson<GhOpenPr[]>([
       "pr",
@@ -1113,7 +1175,7 @@ export function createGitHubClient({
       .map((pr) => ({
         number: asPrNumber(pr.number),
         headRefName: asBranchRef(pr.headRefName),
-        authorLogin: noLoginAsNull(pr.author),
+        authorLogin: restLogin(pr.author),
       }));
   }
 
@@ -1444,16 +1506,7 @@ export function createGitHubClient({
 
     reviewThreads,
 
-    reviewSummaryComments: (prNumber) => {
-      const { comments } = ghJson<{
-        comments: Array<{ body: string; createdAt: string; author: { login: string } | null }>;
-      }>(["pr", "view", String(prNumber), "--json", "comments"]);
-      return comments.map((comment) => ({
-        body: comment.body,
-        createdAt: comment.createdAt,
-        authorLogin: noLoginAsNull(comment.author),
-      }));
-    },
+    reviewSummaryComments: threadComments,
 
     findIssuePr: (issueNumber) => {
       const row = ghJson<Array<{ number: number }>>([
@@ -1652,15 +1705,15 @@ export function createGitHubClient({
     },
 
     issueTimeoutInputs: (issueNumber) => {
-      const raw = ghJson<{ body: string; comments: GhTimeoutComment[] }>([
+      const raw = ghJson<{ body: string }>([
         "issue",
         "view",
         String(issueNumber),
         "--json",
-        "comments,body",
+        "body",
       ]);
       return {
-        comments: toTimeoutComments(raw.comments),
+        comments: threadComments(issueNumber),
         extraActivityAt: null,
         baseline: issueContentBaseline(raw.body),
       };
@@ -1669,13 +1722,12 @@ export function createGitHubClient({
     prTimeoutInputs: (prNumber) => {
       const raw = ghJson<{
         headRefOid: string;
-        comments: GhTimeoutComment[];
         commits: Array<{ committedDate: string }>;
-      }>(["pr", "view", String(prNumber), "--json", "comments,commits,headRefOid"]);
+      }>(["pr", "view", String(prNumber), "--json", "commits,headRefOid"]);
       const headCommitAt =
         raw.commits.length > 0 ? raw.commits[raw.commits.length - 1]!.committedDate : null;
       return {
-        comments: toTimeoutComments(raw.comments),
+        comments: threadComments(prNumber),
         extraActivityAt: headCommitAt,
         baseline: raw.headRefOid,
       };
@@ -1776,9 +1828,18 @@ export function createGitHubClient({
     },
 
     postUnitComment: (target, body) => {
-      ghWrite([target.objectType, "comment", String(target.id), "--body-file", "-"], {
-        input: body,
-      });
+      rawExec(
+        [
+          target.objectType,
+          "comment",
+          String(target.id),
+          "--body-file",
+          "-",
+          "-R",
+          config.repoSlug,
+        ],
+        { input: body },
+      );
     },
 
     addUnitLabel: (target, label) => {
@@ -1964,17 +2025,19 @@ export function createGitHubClient({
         `repos/${config.repoSlug}/issues/comments?per_page=100&sort=created&direction=desc`,
       );
       const hit = comments.find((c) => parseUnitTimeoutMarker(c.body) !== null);
-      return hit ? noLoginAsNull(hit.user) : null;
+      return hit?.user?.login ?? null;
     },
 
     issueAuthorLogin: (issueNumber) =>
-      ghJson<{ author: { login: string } | null }>([
-        "issue",
-        "view",
-        String(issueNumber),
-        "--json",
-        "author",
-      ]).author?.login ?? null,
+      restLogin(
+        ghJson<{ author: GhAuthor | null }>([
+          "issue",
+          "view",
+          String(issueNumber),
+          "--json",
+          "author",
+        ]).author,
+      ),
 
     lookupUser: (login) => ghApiJson<GitHubUser>(`users/${encodeURIComponent(login)}`),
 
@@ -2076,7 +2139,7 @@ export function createGitHubClient({
               timelineItems: { nodes: Array<{ label?: { name: string } | null }> };
               comments: {
                 pageInfo: { hasNextPage: boolean; endCursor: string | null };
-                nodes: GhTimeoutComment[];
+                nodes: RawComment[];
               };
             };
           };
@@ -2090,7 +2153,7 @@ export function createGitHubClient({
       timelineItems(first:100, itemTypes:[LABELED_EVENT]) { nodes { ... on LabeledEvent { label { name } } } }
       comments(first:100, after:$cursor) {
         pageInfo { hasNextPage endCursor }
-        nodes { body createdAt author { login } }
+        nodes { body createdAt author { __typename login } }
       }
     }
   }
@@ -2102,7 +2165,7 @@ export function createGitHubClient({
           issue: issueNumber,
           cursor,
         }).data.repository.issue;
-        comments.push(...toTimeoutComments(issue.comments.nodes));
+        comments.push(...toGhComments(issue.comments.nodes));
         if (issue.comments.pageInfo.hasNextPage && issue.comments.pageInfo.endCursor !== null) {
           cursor = issue.comments.pageInfo.endCursor;
           continue;

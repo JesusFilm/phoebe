@@ -112,6 +112,24 @@ export function isTransientGhError(error: unknown): boolean {
   return TRANSIENT_RES.some((re) => re.test(stderr));
 }
 
+const GITHUB_ANSWERED_RE = /\bGraphQL: |\bHTTP 4\d\d\b/i;
+
+const PASSING_ANSWER_RE = /HTTP (?:401|408|409|429)\b|bad credentials|submitted too quickly/i;
+
+/**
+ * Whether GitHub answered a comment post with a no that asking again will not
+ * change: a thread past its 2500-comment limit, a locked conversation, a token
+ * without the grant. False for a rate limit, a rejected token, a server error,
+ * or a failure that never reached GitHub.
+ */
+export function isCommentRefusedError(error: unknown): boolean {
+  const stderr = stderrText(error);
+  if (stderr === null || !GITHUB_ANSWERED_RE.test(stderr)) return false;
+  return (
+    !RATE_LIMIT_RE.test(stderr) && !PASSING_ANSWER_RE.test(stderr) && !isTransientGhError(error)
+  );
+}
+
 /**
  * Whether a failed `gh issue edit --add-label` call was rejected because the
  * label does not exist in the repository. Older `gh` relays GitHub's GraphQL

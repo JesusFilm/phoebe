@@ -145,6 +145,12 @@ function anIssue(number: number, overrides: Partial<Issue> = {}): Issue {
   };
 }
 
+function commentRefused(): Error {
+  const stderr =
+    "GraphQL: Commenting is disabled on issues with more than 2500 comments (addComment)";
+  return Object.assign(new Error(`Command failed: gh issue comment 7\n${stderr}`), { stderr });
+}
+
 function labelWriteRecorder(): { writes: string[]; overrides: GitHubStubOverrides } {
   const writes: string[] = [];
   return {
@@ -952,8 +958,8 @@ describe("the un-stick sweep", () => {
     });
 
     expect(writes).toEqual([
-      "remove-label issue #7",
       `comment issue #7 ${buildUnstickComment().split("\n")[0]}`,
+      "remove-label issue #7",
     ]);
     expect(result.lines).toContain(
       "[fleet:acme/widget:work] Un-quarantined issue #7 — its content advanced past the quarantine baseline.",
@@ -969,6 +975,21 @@ describe("the un-stick sweep", () => {
     expect(result.lines).toContain(`${TAG} ${RUN_ONCE_NOTHING_MESSAGE}`);
   });
 
+  test("a unit whose thread refuses comments keeps its label, so the old baseline can't free it every pass", async () => {
+    const { writes, overrides } = writeRecorder();
+    const result = await sweepCycle({
+      ...overrides,
+      postUnitComment: () => {
+        throw commentRefused();
+      },
+      listQuarantinedIssues: () => [quarantined(7, "body:old", "body:new")],
+      listQuarantinedPrs: () => [],
+    });
+
+    expect(writes).toEqual([]);
+    expect(result.lines.join("\n")).toContain("Could not un-quarantine issue #7");
+  });
+
   test("a disabled tenant clears the same unit the live sweep would leave", async () => {
     const { writes, overrides } = writeRecorder();
     const result = await sweepCycle(
@@ -981,8 +1002,8 @@ describe("the un-stick sweep", () => {
     );
 
     expect(writes).toEqual([
-      "remove-label issue #7",
       `comment issue #7 ${buildUnstickComment().split("\n")[0]}`,
+      "remove-label issue #7",
     ]);
     expect(result.lines).toContain(
       "[fleet:acme/widget:work] Un-quarantined issue #7 — tenant is disabled; cleared so it starts fresh when re-enabled.",
@@ -1675,6 +1696,7 @@ describe("the stranded-unit sweep", () => {
       overrides: {
         ...overrides,
         resolveLogin: () => PHOEBE_LOGIN,
+        issueLabels: () => ["processing", "ready-for-agent"],
         addUnitLabel: (target, label) => {
           writes.push(`unit-label ${target.objectType} #${target.id} ${label}`);
         },
@@ -1705,6 +1727,82 @@ describe("the stranded-unit sweep", () => {
     expect(result.lines).toContain(
       "[fleet:acme/widget:work] Re-armed issue #7 — stranded with no PR.",
     );
+  });
+
+  test("a claim the listing still shows after its unit settled is not counted again", async () => {
+    const { writes, overrides } = writeRecorder();
+    const result = await sweepCycle({
+      ...overrides,
+      listLabeledIssues: () => [claimed(7)],
+      issueLabels: () => ["ready-for-agent"],
+      blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: false }),
+    });
+
+    expect(writes).toEqual([]);
+    expect(result.lines.join("\n")).not.toContain("Re-armed issue #7");
+  });
+
+  describe("a comment that can't be posted", () => {
+    function strikesSoFar(n: number): GitHubStubOverrides["issueTimeoutInputs"] {
+      return () => ({
+        comments:
+          n === 0
+            ? []
+            : [
+                {
+                  body: buildUnitTimeoutMarker(n),
+                  createdAt: "2026-01-01T00:00:00Z",
+                  authorLogin: PHOEBE_LOGIN,
+                },
+              ],
+        extraActivityAt: null,
+        baseline: "body:aabbcc",
+      });
+    }
+
+    async function sweepWithFailingComment(strikes: number, failure: Error) {
+      const { writes, overrides } = writeRecorder();
+      const result = await sweepCycle(
+        {
+          ...overrides,
+          issueTimeoutInputs: strikesSoFar(strikes),
+          postUnitComment: () => {
+            throw failure;
+          },
+          listLabeledIssues: () => [claimed(7)],
+          blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: false }),
+        },
+        { maxUnproductiveRuns: 3 },
+      );
+      return { writes, log: result.lines.join("\n") };
+    }
+
+    test("quarantines the ticket when GitHub refuses it, whatever the count was", async () => {
+      const { writes, log } = await sweepWithFailingComment(0, commentRefused());
+
+      expect(writes).toEqual([
+        "remove-label issue #7 processing",
+        `unit-label issue #7 ${PHOEBE_QUARANTINE_LABEL}`,
+      ]);
+      expect(log).toContain("Commenting is disabled on issues with more than 2500 comments");
+      expect(log).toContain("It stays quarantined until someone removes the label.");
+    });
+
+    test("does not hold back a quarantine the count had already reached", async () => {
+      const { writes } = await sweepWithFailingComment(2, new Error("gh timed out"));
+
+      expect(writes).toContain(`unit-label issue #7 ${PHOEBE_QUARANTINE_LABEL}`);
+    });
+
+    test("quarantines nothing below K when the failure could pass", async () => {
+      const { writes, log } = await sweepWithFailingComment(
+        0,
+        Object.assign(new Error("gh failed"), { stderr: "gh: Bad Gateway (HTTP 502)" }),
+      );
+
+      expect(writes).toEqual(["remove-label issue #7 processing"]);
+      expect(log).toContain("Could not re-arm issue #7");
+    });
   });
 
   test("a landed member with no PR is left alone (#485)", async () => {
@@ -3408,6 +3506,7 @@ describe("sweeps scoped to the pipeline's kinds", () => {
           anIssue(8, { labels: ["processing", "wayfinder:research"] }),
         ],
         blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: false }),
+        issueLabels: () => ["processing"],
         issueTimeoutInputs: () => ({ comments: [], extraActivityAt: null, baseline: "body:aa" }),
         removeIssueLabel: (issueNumber) => {
           rearmed.push(issueNumber);
@@ -3439,6 +3538,7 @@ describe("sweeps scoped to the pipeline's kinds", () => {
           anIssue(8, { labels: ["processing", "wayfinder:research"] }),
         ],
         blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: false }),
+        issueLabels: () => ["processing"],
         issueTimeoutInputs: () => ({ comments: [], extraActivityAt: null, baseline: "body:aa" }),
         removeIssueLabel: (issueNumber) => {
           rearmed.push(issueNumber);
@@ -3478,6 +3578,7 @@ describe("sweeps scoped to the pipeline's kinds", () => {
         listNativelyStackedPrs: () => [],
         listFeatureIntegrationPrs: () => [],
         blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: false }),
+        issueLabels: () => ["processing"],
         issueTimeoutInputs: () => ({ comments: [], extraActivityAt: null, baseline: "body:aa" }),
         removeIssueLabel: (issueNumber) => {
           rearmed.push(issueNumber);
@@ -6439,7 +6540,11 @@ describe("a PR unit whose push throws after its agent ran (#1025)", () => {
   const HEAD = "b7d6b34";
   const PUSH_ERROR = "Command failed: git push origin phoebe/issue-10649 (exit 1)";
 
-  function pushFailingEngine(opts: { agentRuns: boolean; github?: boolean }) {
+  function pushFailingEngine(opts: {
+    agentRuns: boolean;
+    github?: boolean;
+    refusesComments?: boolean;
+  }) {
     const dataBase = tenantRoot();
     const promptFile = join(dataBase, "fixer-prompt.md");
     writeFileSync(promptFile, "Fix the PR.");
@@ -6497,6 +6602,7 @@ describe("a PR unit whose push throws after its agent ran (#1025)", () => {
           writes.push(`add-label ${target.objectType} #${target.id} ${label}`);
         },
         postUnitComment: (target, body) => {
+          if (opts.refusesComments) throw commentRefused();
           comments.push({
             body,
             createdAt: `2026-12-01T01:1${comments.length}:00Z`,
@@ -6511,6 +6617,24 @@ describe("a PR unit whose push throws after its agent ran (#1025)", () => {
 
   const failedComment = (count: number) =>
     buildUnitTimeoutComment({ count, k: 2, cause: "failed" });
+
+  test("is quarantined after one failure when its PR refuses the comment that counts it", async () => {
+    const { engine, writes, records, runs } = pushFailingEngine({
+      agentRuns: true,
+      refusesComments: true,
+    });
+    const loop = engine.loop();
+    await waitUntil(() => records.length === 1, "the failed run");
+    engine.drain.tick();
+    await settle();
+
+    expect(runs()).toBe(1);
+    expect(records[0]?.quarantined).toBe(true);
+    expect(writes).toEqual([`add-label pr #${PR} ${PHOEBE_QUARANTINE_LABEL}`]);
+
+    engine.drain.request();
+    await loop;
+  });
 
   test("counts each failure, quarantines at K, and is not picked again", async () => {
     const { engine, writes, records, runs } = pushFailingEngine({ agentRuns: true });

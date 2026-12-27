@@ -106,6 +106,7 @@ import {
 import { assertProviderKeysPresent, loginFileProbe } from "./provider-key.ts";
 import { parsePipelineName, declaredPipeline, resolvePollIntervalMs } from "./pipeline.ts";
 import { detectAppCredentials, mintInstallationToken } from "./gh-app.ts";
+import { isCommentRefusedError } from "./gh-error.ts";
 import { asBranchRef, asPrNumber, type BranchRef, type PrNumber } from "./branded.ts";
 import {
   createGitHubClient,
@@ -942,7 +943,6 @@ export function createEngine(options: EngineOptions): Engine {
     }
     const target: UnitTarget = ghTarget;
     if (target.objectType === "issue") return false;
-    let quarantineLabelled = false;
     try {
       const login = github.resolveLogin(env["PHOEBE_GH_LOGIN"]);
       const k = resolveMaxUnproductiveRuns(env, config.maxUnproductiveRuns);
@@ -953,9 +953,10 @@ export function createEngine(options: EngineOptions): Engine {
         extraActivityAt: inputs.extraActivityAt,
         k,
       });
-      github.postUnitComment(
+      const strike = postStrike({
         target,
-        buildUnitTimeoutComment({
+        quarantine,
+        comment: buildUnitTimeoutComment({
           count,
           k,
           cause,
@@ -965,26 +966,24 @@ export function createEngine(options: EngineOptions): Engine {
                 settingsAfter(picked.kind, picked.definition, count),
               )),
         }),
-      );
-      if (quarantine) {
-        addUnitLabelCreatingIfMissing(github, target, quarantineLabelOf(), (line) => log.say(line));
-        quarantineLabelled = true;
-        github.postUnitComment(
-          target,
-          buildQuarantineComment({
-            kind: ref.kind,
-            id: target.id,
-            k: count,
-            baseline: inputs.baseline,
-            cause,
-          }),
-        );
+        escalation: buildQuarantineComment({
+          kind: ref.kind,
+          id: target.id,
+          k: count,
+          baseline: inputs.baseline,
+          cause,
+        }),
+      });
+      if (strike !== "counted") {
         emit({
           unit: ref,
           event: "quarantined",
-          detail: `${what} ${count}× — labelled ${PHOEBE_QUARANTINE_LABEL}`,
+          detail:
+            `${what} ${strike === "uncountable" ? "and could not be counted" : `${count}×`} — ` +
+            `labelled ${PHOEBE_QUARANTINE_LABEL}`,
         });
       }
+      if (strike === "uncountable") return true;
       log.warn(
         quarantine
           ? `${describeUnit(picked)} ${what} ${count}× in a row, so PR #${target.id} is ` +
@@ -1001,8 +1000,44 @@ export function createEngine(options: EngineOptions): Engine {
           `for ${ref.kind} ${ref.id} — ` +
           `${error instanceof Error ? error.message : String(error)}`,
       );
-      return quarantineLabelled;
+      return false;
     }
+  }
+
+  function postStrike(opts: {
+    target: UnitTarget;
+    quarantine: boolean;
+    comment: string;
+    escalation: string;
+  }): "counted" | "quarantined" | "uncountable" {
+    const { target, quarantine } = opts;
+    let uncounted: unknown = null;
+    try {
+      github.postUnitComment(target, opts.comment);
+    } catch (error) {
+      if (!quarantine && !isCommentRefusedError(error)) throw error;
+      uncounted = error;
+    }
+    if (!quarantine && uncounted === null) return "counted";
+    addUnitLabelCreatingIfMissing(github, target, quarantineLabelOf(), (line) => log.say(line));
+    if (uncounted !== null && isCommentRefusedError(uncounted)) {
+      log.warn(
+        `Labelled ${describeUnitTarget(target)} ${PHOEBE_QUARANTINE_LABEL} without a comment, ` +
+          `because GitHub refused one and its runs can't be counted without it — ` +
+          `${errorText(uncounted)}. It stays quarantined until someone removes the label.`,
+      );
+      return "uncountable";
+    }
+    try {
+      github.postUnitComment(target, opts.escalation);
+    } catch (error) {
+      log.warn(
+        `Labelled ${describeUnitTarget(target)} ${PHOEBE_QUARANTINE_LABEL}, but could not post ` +
+          `the comment that explains it — ${errorText(error)}. It stays quarantined until ` +
+          `someone removes the label.`,
+      );
+    }
+    return "quarantined";
   }
 
   function describeUnitTarget(target: UnitTarget): string {
@@ -1048,8 +1083,8 @@ export function createEngine(options: EngineOptions): Engine {
       }
       const label = describeUnitTarget(unit.target);
       try {
-        github.removeQuarantineLabel(unit.target);
         github.postUnitComment(unit.target, buildUnstickComment());
+        github.removeQuarantineLabel(unit.target);
         log.say(`Un-quarantined ${label} — ${because}`);
       } catch (error) {
         log.fail(
@@ -1369,6 +1404,18 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
+  function stillClaimed(issueNumber: number): boolean {
+    try {
+      return github.issueLabels(issueNumber).includes(config.processingLabel);
+    } catch (error) {
+      log.fail(
+        `Could not confirm issue #${issueNumber} is still claimed for the stranded-unit sweep — ` +
+          `${errorText(error)}`,
+      );
+      return false;
+    }
+  }
+
   type ClaimSettlement = "left" | "blocked" | { rearmed: true; quarantined: boolean };
 
   function settleStrandedClaim(
@@ -1390,6 +1437,7 @@ export function createEngine(options: EngineOptions): Engine {
       return "left";
     }
     if (hasPr) return "left";
+    if (scope === undefined && !stillClaimed(issueNumber)) return "left";
     let settled: ClaimSettlement = "left";
     try {
       const target: UnitTarget = { objectType: "issue", id: issueNumber };
@@ -1418,9 +1466,10 @@ export function createEngine(options: EngineOptions): Engine {
       });
       const settingsAt = (badRuns: number): ProviderSelection =>
         settingsAfter(kind, registeredKind(registry, kind).definition, badRuns);
-      github.postUnitComment(
+      const strike = postStrike({
         target,
-        buildUnitTimeoutComment({
+        quarantine,
+        comment: buildUnitTimeoutComment({
           count,
           k,
           cause: "unproductive",
@@ -1430,21 +1479,15 @@ export function createEngine(options: EngineOptions): Engine {
                 settingsAt(count),
               )),
         }),
-      );
-      if (quarantine) {
-        addUnitLabelCreatingIfMissing(github, target, quarantineLabelOf(), (line) => log.say(line));
-        settled = { rearmed: true, quarantined: true };
-        github.postUnitComment(
-          target,
-          buildQuarantineComment({
-            kind,
-            id: issueNumber,
-            k: count,
-            baseline: inputs.baseline,
-            cause: "unproductive",
-          }),
-        );
-      }
+        escalation: buildQuarantineComment({
+          kind,
+          id: issueNumber,
+          k: count,
+          baseline: inputs.baseline,
+          cause: "unproductive",
+        }),
+      });
+      settled = { rearmed: true, quarantined: strike !== "counted" };
       log.say(`Re-armed ${label} — stranded with no PR.`);
     } catch (error) {
       log.fail(
