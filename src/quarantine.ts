@@ -128,23 +128,19 @@ export function issueContentBaseline(body: string): string {
 }
 
 /**
- * The baseline of the quarantine currently in force, or `null` when there is
- * none — which is how a human-applied `phoebe:quarantined` label is told apart
- * from Phoebe's own, so the sweep only ever lifts a label it placed itself.
- * Comments come oldest-first, as `gh` returns them, and the scan runs newest-first
- * so it stops at the un-stick comment: a baseline older than that belongs to a
- * quarantine already lifted, and must not clear a label re-applied by hand since.
+ * The newest thing a unit's comments say about its quarantine: the baseline an
+ * escalation comment recorded, or `baseline: null` when an un-stick comment came
+ * after it. `null` when no comment says either. Comments come oldest-first, as
+ * `gh` returns them.
  */
-export function latestQuarantineBaseline(comments: readonly { body: string }[]): string | null {
+export function latestQuarantineNote(
+  comments: readonly { body: string; createdAt: string }[],
+): { baseline: string | null; createdAt: string } | null {
   for (let i = comments.length - 1; i >= 0; i--) {
-    const body = comments[i]!.body;
-    if (QUARANTINE_CLEARED_RE.test(body)) {
-      return null;
-    }
+    const { body, createdAt } = comments[i]!;
+    if (QUARANTINE_CLEARED_RE.test(body)) return { baseline: null, createdAt };
     const baseline = parseQuarantineBaseline(body);
-    if (baseline !== null) {
-      return baseline;
-    }
+    if (baseline !== null) return { baseline, createdAt };
   }
   return null;
 }
@@ -315,15 +311,25 @@ export function loginMismatchWarning(resolved: string, historical: string | null
 /**
  * The auto-un-stick sweep's decision for one quarantined unit: someone changed
  * the thing that hung. `currentBaseline` is the unit's content fingerprint right
- * now — a PR's head SHA, an issue's `issueContentBaseline` — and any difference
- * from the in-force quarantine's baseline clears it. A bare comment or reaction
- * changes no fingerprint, so nothing can silently re-arm a unit no one has fixed;
- * a label with no live escalation comment behind it is never touched at all.
+ * now, a PR's head SHA or an issue's `issueContentBaseline`, and any difference
+ * from the in-force quarantine's baseline is a `"release"`. A bare comment or
+ * reaction changes no fingerprint, so nothing can silently re-arm a unit no one
+ * has fixed.
+ *
+ * A comment speaks for the label only when it was posted after the label went
+ * on. An older one belongs to an earlier quarantine, so a label applied by hand,
+ * or on a thread that refused the escalation comment, is a `"hold"`. An un-stick
+ * comment newer than the label means the label's removal failed after it was
+ * announced, which is a `"finish"`. `labelledAt` is asked only when it decides.
  */
 export function decideAutoUnstick(opts: {
-  comments: readonly { body: string }[];
+  comments: readonly { body: string; createdAt: string }[];
   currentBaseline: string;
-}): boolean {
-  const baseline = latestQuarantineBaseline(opts.comments);
-  return baseline !== null && baseline !== opts.currentBaseline;
+  labelledAt: () => string | null;
+}): "hold" | "release" | "finish" {
+  const note = latestQuarantineNote(opts.comments);
+  if (note === null || note.baseline === opts.currentBaseline) return "hold";
+  const labelledAt = opts.labelledAt();
+  if (labelledAt === null || note.createdAt < labelledAt) return "hold";
+  return note.baseline === null ? "finish" : "release";
 }
