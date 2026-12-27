@@ -212,28 +212,10 @@ const ARGV_CASES: ArgvCase[] = [
     fields: "comments",
   },
   {
-    name: "reviewSummaryComments",
-    call: (g) => void g.reviewSummaryComments(asPrNumber(1)),
-    replies: [JSON.stringify({ comments: [] })],
-    fields: "comments",
-  },
-  {
     name: "commitCheckItems",
     call: (g) => void g.commitCheckItems(asSha("abc")),
     replies: ["[]"],
     fields: "workflowName,status,conclusion",
-  },
-  {
-    name: "issueTimeoutInputs",
-    call: (g) => void g.issueTimeoutInputs(1),
-    replies: [JSON.stringify({ body: "", comments: [] })],
-    fields: "comments,body",
-  },
-  {
-    name: "prTimeoutInputs",
-    call: (g) => void g.prTimeoutInputs(asPrNumber(1)),
-    replies: [JSON.stringify({ headRefOid: "s", comments: [], commits: [] })],
-    fields: "comments,commits,headRefOid",
   },
   {
     name: "listQuarantinedIssues",
@@ -376,14 +358,16 @@ describe("--json field lists", () => {
 });
 
 describe("deleted comment authors", () => {
+  function commentLines(comments: readonly object[]): string {
+    return comments.map((comment) => `${JSON.stringify(comment)}\n`).join("");
+  }
+
   test("reviewSummaryComments reads a null author as no login", () => {
     const { github } = clientWith([
-      JSON.stringify({
-        comments: [
-          { body: "gone", createdAt: "2026-01-01T00:00:00Z", author: null },
-          { body: "here", createdAt: "2026-01-02T00:00:00Z", author: { login: "phoebe-bot" } },
-        ],
-      }),
+      commentLines([
+        { body: "gone", createdAt: "2026-01-01T00:00:00Z", author: null },
+        { body: "here", createdAt: "2026-01-02T00:00:00Z", author: { login: "phoebe-bot" } },
+      ]),
     ]);
 
     expect(github.reviewSummaryComments(asPrNumber(1)).map((c) => c.authorLogin)).toEqual([
@@ -394,10 +378,8 @@ describe("deleted comment authors", () => {
 
   test("issueTimeoutInputs reads a null author as no login", () => {
     const { github } = clientWith([
-      JSON.stringify({
-        body: "issue body",
-        comments: [{ body: "gone", createdAt: "2026-01-01T00:00:00Z", author: null }],
-      }),
+      JSON.stringify({ body: "issue body" }),
+      commentLines([{ body: "gone", createdAt: "2026-01-01T00:00:00Z", author: null }]),
     ]);
 
     expect(github.issueTimeoutInputs(1).comments[0]?.authorLogin).toBeNull();
@@ -405,13 +387,11 @@ describe("deleted comment authors", () => {
 
   test("a ghost comment reaches decideTimeoutRecord as foreign activity", () => {
     const { github } = clientWith([
-      JSON.stringify({
-        body: "issue body",
-        comments: [
-          { body: buildUnitTimeoutMarker(1), createdAt: "2026-01-01T00:00:00Z", author: null },
-          { body: "still broken?", createdAt: "2026-01-02T00:00:00Z", author: null },
-        ],
-      }),
+      JSON.stringify({ body: "issue body" }),
+      commentLines([
+        { body: buildUnitTimeoutMarker(1), createdAt: "2026-01-01T00:00:00Z", author: null },
+        { body: "still broken?", createdAt: "2026-01-02T00:00:00Z", author: null },
+      ]),
     ]);
 
     const inputs = github.issueTimeoutInputs(1);
@@ -1107,6 +1087,53 @@ test("a unit comment longer than one argument may be goes to gh on stdin", () =>
   github.postUnitComment({ objectType: "issue", id: 1 }, body);
   expect(calls[0]!.args.join(" ")).not.toContain("計");
   expect(calls[0]!.input).toBe(body);
+});
+
+test("quarantineLabelledAt reads the newest quarantine label event", () => {
+  const events = (names: readonly string[]) =>
+    JSON.stringify({
+      data: {
+        repository: {
+          issueOrPullRequest: {
+            timelineItems: {
+              nodes: names.map((name, i) => ({
+                createdAt: `2026-01-0${i + 1}T00:00:00Z`,
+                label: { name },
+              })),
+            },
+          },
+        },
+      },
+    });
+  const { github } = clientWith([
+    events(["phoebe:quarantined", "phoebe:quarantined", "processing"]),
+    events(["processing"]),
+  ]);
+
+  expect(github.quarantineLabelledAt({ objectType: "issue", id: 7 })).toBe("2026-01-02T00:00:00Z");
+  expect(github.quarantineLabelledAt({ objectType: "pr", id: 7 })).toBeNull();
+});
+
+test("a refused unit comment throws with gh's stderr on it, after one attempt", () => {
+  const calls: Call[] = [];
+  const refusal = Object.assign(new Error("Command failed: gh issue comment"), {
+    stderr: "GraphQL: Commenting is disabled on issues with more than 2500 comments (addComment)",
+  });
+  const github = createGitHubClient({
+    config: resolveConfig(minimalUser()),
+    env: {},
+    internal: {
+      exec: (args, opts) => {
+        calls.push({ args, ...opts });
+        throw refusal;
+      },
+      sleep: async () => {},
+    },
+  });
+
+  expect(() => github.postUnitComment({ objectType: "issue", id: 1 }, "hi")).toThrow(refusal);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]!.inherit).toBeUndefined();
 });
 
 describe("issueGraphNode", () => {

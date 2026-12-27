@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vite-plus/test";
-import { classifyGhError, describeGhError, isTransientGhError } from "./gh-error.ts";
+import {
+  classifyGhError,
+  describeGhError,
+  isCommentRefusedError,
+  isTransientGhError,
+} from "./gh-error.ts";
 
 function makeGhError(stderr: string): unknown {
   return Object.assign(new Error("Command failed: gh issue list"), { stderr });
@@ -240,5 +245,28 @@ describe("isTransientGhError", () => {
     expect(isTransientGhError(new Error("Command failed: gh pr list"))).toBe(false);
     expect(isTransientGhError(Object.assign(new Error("ETIMEDOUT"), { stderr: null }))).toBe(false);
     expect(isTransientGhError(makeGhError(""))).toBe(false);
+  });
+});
+
+describe("isCommentRefusedError", () => {
+  test.each([
+    "GraphQL: Commenting is disabled on issues with more than 2500 comments (addComment)",
+    "GraphQL: Unable to create comment because issue is locked. (addComment)",
+    "gh: Resource not accessible by integration (HTTP 403)",
+  ])("a no that stands is a refusal: %s", (stderr) => {
+    expect(isCommentRefusedError(makeGhError(stderr))).toBe(true);
+  });
+
+  test.each([
+    "GraphQL: API rate limit exceeded for installation ID 12345.",
+    "gh: You have exceeded a secondary rate limit (HTTP 403)",
+    "GraphQL: was submitted too quickly (addComment)",
+    "GraphQL: Something went wrong while executing your query.",
+    "gh: Bad credentials (HTTP 401)",
+    "gh: Bad Gateway (HTTP 502)",
+    "dial tcp: lookup api.github.com: no such host",
+    "",
+  ])("a failure that can pass is not: %s", (stderr) => {
+    expect(isCommentRefusedError(makeGhError(stderr))).toBe(false);
   });
 });
