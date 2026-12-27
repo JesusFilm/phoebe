@@ -1,5 +1,7 @@
 import { defineConfig } from "../bootstrap/define-config.ts";
 
+const nameNotEndingInTest = "*{[!t],[!s]t,[!e]st,[!t]est,[!.]test}";
+
 export const config = defineConfig({
   repoSlug: "JesusFilm/phoebe",
   repoUrl: "https://github.com/JesusFilm/phoebe.git",
@@ -24,18 +26,20 @@ export const config = defineConfig({
       ".github/**",
       ".phoebe/phoebe.config.ts",
       "phoebe.config.ts",
-      "bootstrap/{boot,crash-loop,engine-child-env,engine-source,reconcile,supervise-fleet}.ts",
-      "bootstrap/{compile-cache,compile-cache-preload,materialize,spawn-engine}.mjs",
-      "bootstrap/{credential,remote,secret}-*.ts",
+      "bootstrap/{boot,cli,crash-loop,engine-child-env,engine-source,github-engine,reconcile,supervise-fleet}.ts",
+      "bootstrap/{bin,compile-cache,compile-cache-preload,engine-base-dir,materialize,spawn-engine}.mjs",
+      `bootstrap/{credential,remote,secret}-${nameNotEndingInTest}.ts`,
       "bootstrap/{agent-session-mint,deployment-tools,file-drop,github-app,mint-drop,pairing-codes,redact-output}.ts",
-      "src/{agent-credential,agent-env,gh-app,git-auth,pair}.ts",
-      "src/secret-*.ts",
-      "src/{path-glob,risk-*}.ts",
+      "src/cli.ts",
+      "src/{agent-credential,agent-env,gh-app,git-auth,pair,shell-env}.ts",
+      `src/{credential,secret}-${nameNotEndingInTest}.ts`,
+      "src/path-glob.ts",
+      `src/risk-${nameNotEndingInTest}.ts`,
       "src/mcp/{kind-tools,protocol,server,shared-tools,unit-github}.ts",
-      "src/migrations/**",
+      `src/migrations/**/${nameNotEndingInTest}.{ts,mjs}`,
       "src/providers/credential-proxy.ts",
-      "apps/desktop/src/{env-access,github-app,github-token}.ts",
-      "apps/desktop/src/secret-*.ts",
+      "apps/desktop/src/{env-access,github-app,github-token,vault}.ts",
+      `apps/desktop/src/secret-${nameNotEndingInTest}.ts`,
       "docs/ai-install.md",
     ],
     low: ["docs/*.md", "docs/assets/**", "docs/research/**", "README.md", ".changeset/*.md"],
