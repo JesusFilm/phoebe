@@ -201,10 +201,22 @@ describe("the printer", () => {
           expiresAt: new Date(T0 - 1).toISOString(),
           lastSeenAt: new Date(T0 - 3_600_000).toISOString(),
         },
+        {
+          id: "s3",
+          scopes: ["read"],
+          label: "laptop",
+          deviceType: "agent",
+          os: "",
+          pairedAs: null,
+          issuedAt: "",
+          expiresAt: new Date(T0 + 86_400_000).toISOString(),
+          lastSeenAt: new Date(T0 - 60_000).toISOString(),
+        },
       ],
     });
     expect(text).toContain("revoked 1 session.");
-    expect(text).toContain("2 sessions:");
+    expect(text).toContain("3 sessions:");
+    expect(text).toContain("s3  laptop (agent)  read  last seen");
     expect(text).toContain(
       "s1  lap (desktop, macOS)  me@x  read+operate  last seen 1m ago  expires in 1d",
     );

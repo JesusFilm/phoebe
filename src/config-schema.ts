@@ -748,8 +748,8 @@ export type ReportingField = {
  *   - `"host"` — the machine's own Tailscale serves a loopback port the
  *     container publishes (`container/compose.tailscale-host.yml`). `port` is
  *     the loopback port the host publishes (default 7463); `httpsPort` is the
- *     tailnet-side port Serve listens on (default 443, the one T3 Code's own
- *     "Enable Tailscale HTTPS" takes when it is on).
+ *     tailnet-side port Serve listens on (default 443, which another app on the
+ *     machine may already serve on).
  *
  * Root-only and bootstrapper-only, like `relay` was and `engine` is:
  * `resolveConfig` drops it, no `PHOEBE_*` var overlays it, and a config edit

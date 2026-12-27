@@ -4,6 +4,8 @@ import {
   describeGhError,
   isCommentRefusedError,
   isTransientGhError,
+  isGoneRead,
+  isRateLimitedRead,
 } from "./gh-error.ts";
 
 function makeGhError(stderr: string): unknown {
@@ -269,4 +271,14 @@ describe("isCommentRefusedError", () => {
   ])("a failure that can pass is not: %s", (stderr) => {
     expect(isCommentRefusedError(makeGhError(stderr))).toBe(false);
   });
+});
+
+test("a read's error says when the rate limit is used up, and when a log is gone", () => {
+  const limited = new Error(
+    describeGhError({ kind: "rate-limit", resource: "core", resetAt: null }),
+  );
+  const gone = new Error("Command failed: gh api\ngh: Gone (HTTP 410)");
+  expect([limited, gone, "text"].map(isRateLimitedRead)).toEqual([true, false, false]);
+  expect([limited, gone, "text"].map(isGoneRead)).toEqual([false, true, false]);
+  expect(isGoneRead(new Error("gh: Bad Gateway (HTTP 502)"))).toBe(false);
 });

@@ -275,6 +275,8 @@ Usage:
   phoebe stop [--now]              Drain and stop the deployment container (host-side)
   phoebe start [--build]           Bring the deployment container up detached (host-side)
   phoebe pair [--operate] [--json] Mint a one-time code to pair the companion over Tailscale
+  phoebe pair --mcp --label <name> [--operate] [--json]
+                                   Make a session for an agent client; prints its MCP entry
   phoebe sessions [revoke <id>|--all] [--json]
                                    The devices paired with this deployment; end a session
   phoebe bench select [--issues <n,n>|--since <date> --limit <n>] [--tenant <owner/repo>]

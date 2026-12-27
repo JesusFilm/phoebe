@@ -165,7 +165,7 @@ Docs live under [`docs/`](docs/), in two groups.
 - [`docs/preparing-work.md`](docs/preparing-work.md), what an issue needs before Phoebe can work it, and the planning pipeline that produces one.
 - [`docs/ai-install.md`](docs/ai-install.md), a deterministic, agent-followable install runbook.
 - [`docs/configuration.md`](docs/configuration.md), full config-field reference and env overlay.
-- [`docs/work-kinds.md`](docs/work-kinds.md), issues / conflicts / checks / reviews / research mechanics, the catalog kinds (Sentry triage, the dependency bot and skill updates), PR-scan scope, poll loop, and writing your own kind.
+- [`docs/work-kinds.md`](docs/work-kinds.md), issues / conflicts / checks / reviews / research mechanics, the catalog kinds (Sentry triage, the dependency bot, skill updates, doc updates and flaky tests), PR-scan scope, poll loop, and writing your own kind.
 - [`docs/operating.md`](docs/operating.md), controlling Phoebe as a human (labels, drafts, watermarks).
 - [`docs/feature-branches.md`](docs/feature-branches.md), the `phoebe:feature` arm for a group of tickets that only makes sense landed together.
 - [`docs/pipelines.md`](docs/pipelines.md), running more than one stream of work in a tenant: declaring pipelines, supervision, units in flight, and the intake example.
@@ -174,7 +174,7 @@ Docs live under [`docs/`](docs/), in two groups.
 - [`docs/github-app-mode.md`](docs/github-app-mode.md), the GitHub App credential arm, for deployments spanning several repos under one org owner.
 - [`docs/claude-subscription-auth.md`](docs/claude-subscription-auth.md), driving the `claude` provider from a subscription rather than an API key.
 - [`docs/console.md`](docs/console.md), the console end to end: the desktop companion, what the console's pages show, alerting, and what stays at a shell.
-- [`docs/remote.md`](docs/remote.md), reaching a deployment from another machine over Tailscale: the two arms, pairing, sessions, the deployment API, and the doctor check.
+- [`docs/remote.md`](docs/remote.md), reaching a deployment from another machine over Tailscale: the two arms, pairing, sessions, the deployment API, agent clients over MCP, and the doctor check.
 - [`docs/phoebe-core-onboarding.md`](docs/phoebe-core-onboarding.md), worked onboarding for `JesusFilm/core` (Nx + pnpm, no vp).
 
 **Working on Phoebe**, changing the engine itself:

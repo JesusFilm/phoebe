@@ -2381,3 +2381,132 @@ describe("retitlePr", () => {
     ]);
   });
 });
+
+describe("workflow runs, their jobs and logs", () => {
+  const row = (id: number, createdAt: string, over: Record<string, unknown> = {}) => ({
+    id,
+    name: "CI",
+    head_branch: "feature",
+    head_sha: "a".repeat(40),
+    head: "acme/widget",
+    base: "acme/widget",
+    status: "completed",
+    conclusion: "failure",
+    run_attempt: 2,
+    created_at: createdAt,
+    ...over,
+  });
+  const period = {
+    from: new Date("2026-12-01T00:00:00.500Z"),
+    to: new Date("2026-12-02T00:00:00.900Z"),
+  };
+
+  test("a run says whether its head is a fork, a deleted one included", () => {
+    const at = "2026-12-01T10:00:00Z";
+    const { github, calls } = clientWith([
+      JSON.stringify([row(1, at), row(2, at, { head: "ada/widget" }), row(3, at, { head: null })]),
+    ]);
+    const runs = github.workflowRuns(period);
+    expect(runs.map((run) => run.fromFork)).toEqual([false, true, true]);
+    expect(runs[0]).toEqual({
+      id: 1,
+      name: "CI",
+      headBranch: "feature",
+      headSha: "a".repeat(40),
+      fromFork: false,
+      status: "completed",
+      conclusion: "failure",
+      attempt: 2,
+      createdAt: at,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.args[1]).toBe(
+      "repos/acme/widget/actions/runs?created=2026-12-01T00%3A00%3A00Z..2026-12-02T00%3A00%3A00Z&per_page=100&page=1",
+    );
+  });
+
+  test("a period with more runs than one search returns is read in several, each run once", () => {
+    const newest = Date.parse("2026-12-01T23:00:00Z");
+    const all = Array.from({ length: 2_350 }, (_, i) =>
+      row(i + 1, new Date(newest - Math.floor(i / 3) * 1_000).toISOString().replace(".000", "")),
+    );
+    const searches = new Set<string>();
+    const github = createGitHubClient({
+      config: resolveConfig(minimalUser()),
+      env: {},
+      internal: {
+        exec: (args) => {
+          const url = new URL(args[1]!, "https://api.github.com/");
+          const [from, to] = url.searchParams.get("created")!.split("..");
+          searches.add(to!);
+          const page = Number(url.searchParams.get("page"));
+          return JSON.stringify(
+            all
+              .filter((run) => run.created_at >= from! && run.created_at <= to!)
+              .slice(0, 1_000)
+              .slice((page - 1) * 100, page * 100),
+          );
+        },
+      },
+    });
+    const ids = github.workflowRuns(period).map((run) => run.id);
+    expect(new Set(ids).size).toBe(2_350);
+    expect(ids).toHaveLength(2_350);
+    expect(searches.size).toBe(3);
+  });
+
+  test("the jobs of every attempt are read, over every page", () => {
+    const jobRow = (id: number, attempt: number) => ({
+      id,
+      name: "test",
+      run_attempt: attempt,
+      conclusion: "success",
+      started_at: "2026-12-01T10:00:00Z",
+      completed_at: null,
+      html_url: null,
+    });
+    const { github, calls } = clientWith([
+      JSON.stringify(Array.from({ length: 100 }, (_, i) => jobRow(i, 1))),
+      JSON.stringify([jobRow(100, 2)]),
+    ]);
+    const jobs = github.workflowJobs(7);
+    expect(jobs).toHaveLength(101);
+    expect(jobs.at(-1)).toEqual({
+      id: 100,
+      name: "test",
+      attempt: 2,
+      conclusion: "success",
+      startedAt: "2026-12-01T10:00:00Z",
+      completedAt: null,
+      url: "https://github.com/acme/widget/actions/runs/7/job/100",
+    });
+    expect(calls.map((call) => call.args[1])).toEqual([
+      "repos/acme/widget/actions/runs/7/jobs?filter=all&per_page=100&page=1",
+      "repos/acme/widget/actions/runs/7/jobs?filter=all&per_page=100&page=2",
+    ]);
+  });
+
+  test("a job's log comes back as it is", () => {
+    const { github, calls } = clientWith(["line one\nline two\n"]);
+    expect(github.jobLog(9)).toBe("line one\nline two\n");
+    expect(calls[0]!.args).toEqual(["api", "repos/acme/widget/actions/jobs/9/logs"]);
+  });
+});
+
+test("openIssuesNaming searches titles and bodies of open issues, with their authors", () => {
+  const { github, calls } = clientWith([
+    JSON.stringify({
+      items: [
+        { number: 4, title: "a.test.ts is flaky", body: null, user: { login: "ada" } },
+        { number: 3, title: "t", body: "a.test.ts", user: null },
+      ],
+    }),
+  ]);
+  expect(github.openIssuesNaming('a".test.ts')).toEqual([
+    { number: 4, title: "a.test.ts is flaky", body: "", authorLogin: "ada" },
+    { number: 3, title: "t", body: "a.test.ts", authorLogin: null },
+  ]);
+  expect(decodeURIComponent(calls[0]!.args[1]!)).toContain(
+    'q=repo:acme/widget "a .test.ts" in:title,body is:issue is:open&',
+  );
+});

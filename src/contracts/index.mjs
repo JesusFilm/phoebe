@@ -61,7 +61,7 @@ export const DESCRIPTOR_PATH = "/.well-known/phoebe/deployment";
 /** The sidecar arm's listener socket — see remote-protocol.ts. */
 export const API_SOCKET_PATH = "/var/run/phoebe/api.sock";
 
-/** The paths under `/api` — mirror of `REMOTE_ROUTES` in remote-protocol.ts. */
+/** The paths a deployment serves — mirror of `REMOTE_ROUTES` in remote-protocol.ts. */
 export const REMOTE_ROUTES = {
   descriptor: "/.well-known/phoebe/deployment",
   pair: "/api/pair",
@@ -81,6 +81,7 @@ export const REMOTE_ROUTES = {
   paused: "/api/paused",
   pausedAnswer: "/api/paused/:id/answer",
   pausedCancel: "/api/paused/:id/cancel",
+  mcp: "/mcp",
 };
 
 /** The global the companion's preload exposes its bridge on — see desktop-bridge.ts. */

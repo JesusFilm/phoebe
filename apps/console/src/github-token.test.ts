@@ -46,9 +46,10 @@ describe("tokenPageUrl", () => {
     expect(url.searchParams.get("contents")).toBe("write");
     expect(url.searchParams.get("pull_requests")).toBe("write");
     expect(url.searchParams.get("issues")).toBe("write");
-    expect(url.searchParams.get("actions")).toBe("read");
+    expect(url.searchParams.get("actions")).toBe("write");
     expect(url.searchParams.get("workflows")).toBe("write");
     expect(url.searchParams.get("description")).toContain("JesusFilm/phoebe");
+    expect(url.searchParams.get("description")).toContain("re-runs flaky jobs");
   });
 
   test("keeps the name within GitHub's forty characters", () => {
@@ -80,12 +81,22 @@ describe("the readings", () => {
     expect(
       grantReading({
         id: "actions",
-        label: "Actions: Read-only",
+        label: "Actions: Read and write",
         why: "Checks.",
         state: "unknown",
         detail: "HTTP 403: API rate limit exceeded",
       }),
-    ).toBe("Actions: Read-only: could not tell (HTTP 403: API rate limit exceeded)");
+    ).toBe("Actions: Read and write: could not tell (HTTP 403: API rate limit exceeded)");
+    expect(
+      grantReading({
+        id: "actions",
+        label: "Actions: Read and write",
+        why: "Checks.",
+        state: "limited",
+        detail: "HTTP 403",
+        note: "Flaky re-runs are off.",
+      }),
+    ).toBe("Actions: Read and write: limited (HTTP 403). Flaky re-runs are off.");
   });
 
   test("a token is one long word", () => {

@@ -80,6 +80,7 @@ async function harness(
       protocol: 1,
       version: "0.15.0",
       arm: "host",
+      mcp: "/mcp",
     }),
     sessions,
     pending,
@@ -170,6 +171,7 @@ describe("the open surface", () => {
       protocol: 1,
       version: "0.15.0",
       arm: "host",
+      mcp: "/mcp",
     });
   });
 
@@ -266,6 +268,15 @@ describe("POST /api/pair", () => {
     const expired = await pair(h, "AAAAAAAAAAAA");
     expect(await expired.json()).toEqual({ error: "code-rejected" });
     expect(h.api.rejections().count).toBe(1);
+  });
+
+  test("a client that says it is an agent is recorded as one, and an unknown type is refused", async () => {
+    const h = await harness();
+    mint(h, "ABCDEFGHJK12");
+    const client = (deviceType: string) => ({ client: { label: "lap", deviceType, os: "" } });
+    expect((await pair(h, "ABCDEFGHJK12", client("toaster"))).status).toBe(400);
+    expect((await pair(h, "ABCDEFGHJK12", client("agent"))).status).toBe(200);
+    expect(h.sessions.list(new Date(T0))[0]).toMatchObject({ label: "lap", deviceType: "agent" });
   });
 
   test("a malformed body is its own 400 and ticks nothing", async () => {
@@ -1355,5 +1366,290 @@ describe("paused units (#1142)", () => {
       questionId: "q1",
       detail: "this deployment takes no paused-unit answers over the API",
     });
+  });
+});
+
+describe("MCP at /mcp (#1199)", () => {
+  const READING = ["get_report", "query_history", "list_paused"];
+  const CHANGING = ["answer_paused", "cancel_paused", "wake", "observe"];
+
+  function agentToken(h: Harness, scopes: ("read" | "operate")[], label = "laptop"): string {
+    return h.sessions.issue(
+      { scopes, label, deviceType: "agent", os: "", pairedAs: null },
+      new Date(h.clock.now),
+    ).token;
+  }
+
+  function send(h: Harness, token: string, message: unknown): Promise<Response> {
+    return fetch(`${h.url}/mcp`, {
+      method: "POST",
+      headers: {
+        ...auth(token),
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: typeof message === "string" ? message : JSON.stringify(message),
+    });
+  }
+
+  async function rpc(h: Harness, token: string, method: string, params?: unknown) {
+    const response = await send(h, token, { jsonrpc: "2.0", id: 1, method, params });
+    expect(response.status).toBe(200);
+    return (await response.json()) as { result: Record<string, unknown>; error?: unknown };
+  }
+
+  async function toolsOf(h: Harness, token: string) {
+    const { result } = await rpc(h, token, "tools/list");
+    return result["tools"] as { name: string; description: string }[];
+  }
+
+  async function call(h: Harness, token: string, name: string, args: unknown = {}) {
+    const { result } = await rpc(h, token, "tools/call", { name, arguments: args });
+    const { content, isError } = result as { content: [{ text: string }]; isError?: true };
+    return { text: content[0].text, isError: isError === true };
+  }
+
+  test("answers initialize, notifications and tools/list, and lists by scope", async () => {
+    const h = await harness();
+    const reader = agentToken(h, ["read"]);
+    const { result } = await rpc(h, reader, "initialize", { protocolVersion: "2025-06-18" });
+    expect(result).toEqual({
+      protocolVersion: "2025-06-18",
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: "phoebe", version: "1" },
+    });
+    const noted = await send(h, reader, { jsonrpc: "2.0", method: "notifications/initialized" });
+    expect(noted.status).toBe(202);
+    expect(await noted.text()).toBe("");
+
+    expect((await toolsOf(h, reader)).map((tool) => tool.name)).toEqual(READING);
+    const operator = agentToken(h, ["read", "operate"]);
+    const all = await toolsOf(h, operator);
+    expect(all.map((tool) => tool.name)).toEqual([...READING, ...CHANGING]);
+    const answer = all.find((tool) => tool.name === "answer_paused")!;
+    expect(answer.description).toMatch(/Put it to them/);
+    expect(answer.description).toMatch(/The answer must be theirs/);
+  });
+
+  test("takes the API's bearer: none, unknown, revoked and expired are each its 401", async () => {
+    const h = await harness();
+    const refused = async (headers: Record<string, string>, reason: string, method = "POST") => {
+      const response = await fetch(`${h.url}/mcp`, { method, headers });
+      expect(response.status).toBe(401);
+      expect(response.headers.get("www-authenticate")).toBe("Bearer");
+      expect(await response.json()).toEqual({ error: "unauthenticated", reason });
+    };
+    await refused({}, "unknown");
+    await refused({}, "unknown", "GET");
+    await refused(auth("not-a-token"), "unknown");
+
+    const revoked = agentToken(h, ["read"]);
+    expect(await toolsOf(h, revoked)).toHaveLength(3);
+    h.sessions.revoke(h.sessions.list(new Date(T0))[0]!.id, new Date(T0));
+    await refused(auth(revoked), "unknown");
+
+    const expired = agentToken(h, ["read"]);
+    h.clock.now += 31 * 24 * 60 * 60 * 1000;
+    await refused(auth(expired), "expired");
+  });
+
+  test("a companion's session works with its own scopes", async () => {
+    const h = await harness();
+    const reader = await paired(h, ["read"], "reader");
+    expect((await toolsOf(h, reader)).map((tool) => tool.name)).toEqual(READING);
+    const operator = await paired(h, ["read", "operate"], "operator");
+    expect(await toolsOf(h, operator)).toHaveLength(7);
+  });
+
+  test("holds no stream open, and turns a bad body away", async () => {
+    const h = await harness();
+    const token = agentToken(h, ["read"]);
+    for (const method of ["GET", "DELETE"]) {
+      const response = await fetch(`${h.url}/mcp`, { method, headers: auth(token) });
+      expect(response.status).toBe(405);
+      expect(response.headers.get("allow")).toBe("POST");
+    }
+    expect((await send(h, token, "{nope")).status).toBe(400);
+    expect((await send(h, token, "x".repeat(MAX_BODY_BYTES + 1))).status).toBe(413);
+    expect(await (await send(h, token, "null")).json()).toMatchObject({ error: { code: -32600 } });
+    expect(h.api.streams()).toBe(0);
+  });
+
+  test("a read session that calls a changing tool by name is refused and nothing runs", async () => {
+    const ran: string[] = [];
+    const h = await harness({
+      verbs: {
+        pausedAnswer: async ({ questionId }) => {
+          ran.push("answer");
+          return { outcome: "answered", questionId, detail: "" };
+        },
+        pausedCancel: async ({ questionId }) => {
+          ran.push("cancel");
+          return { outcome: "cancelled", questionId, detail: "" };
+        },
+        wake: () => {
+          ran.push("wake");
+          return { outcome: "woken", targets: [] };
+        },
+        observe: () => {
+          ran.push("observe");
+          return { outcome: "started", detail: "" };
+        },
+      },
+    });
+    const reader = agentToken(h, ["read"]);
+    for (const name of CHANGING) {
+      expect(await call(h, reader, name, { questionId: "q1", text: "REST" })).toEqual({
+        text: `${name} refused: this session does not have \`operate\`.`,
+        isError: true,
+      });
+    }
+    expect(ran).toEqual([]);
+  });
+
+  test("a verb outside the seven is no tool", async () => {
+    const h = await harness();
+    const operator = agentToken(h, ["read", "operate"]);
+    for (const name of ["config_set", "doctor_run", "fleet_stop", "get_unit", "toString"]) {
+      const answer = await rpc(h, operator, "tools/call", { name, arguments: {} });
+      expect(answer.error).toEqual({ code: -32602, message: `Unknown tool: ${name}` });
+    }
+  });
+
+  test("get_report and list_paused return what their routes return, uncut", async () => {
+    const list = {
+      paused: [{ questionId: "q1", question: "x".repeat(40_000) }],
+    } as unknown as PausedListResponse;
+    const h = await harness({ paused: () => list });
+    const token = agentToken(h, ["read"]);
+    for (const [tool, path] of [
+      ["get_report", "/api/report"],
+      ["list_paused", "/api/paused"],
+    ] as const) {
+      const route = await (await fetch(`${h.url}${path}`, { headers: auth(token) })).json();
+      const answer = await call(h, token, tool);
+      expect(answer.isError).toBe(false);
+      expect(JSON.parse(answer.text)).toEqual(route);
+    }
+  });
+
+  test("query_history caps a page at 50 and its cursor reaches the rest", async () => {
+    const base = mkdtempSync(join(tmpdir(), "phoebe-mcp-history-"));
+    dirs.push(base);
+    const line = (n: number): string =>
+      JSON.stringify({
+        v: 1,
+        unit: { kind: "issues", id: `issue:${n}` },
+        outcome: n % 2 === 0 ? "completed" : "failed",
+        startedAt: new Date(T0 + n * 1000).toISOString(),
+        agentRuns: [],
+      });
+    writeFileSync(
+      join(base, "units.jsonl"),
+      `${Array.from({ length: 60 }, (_, n) => line(n)).join("\n")}\n`,
+    );
+    const h = await harness({
+      history: (query) => queryHistory([{ cell: "t#work", dir: base }], query),
+    });
+    const token = agentToken(h, ["read"]);
+    const page = async (args: unknown) =>
+      JSON.parse((await call(h, token, "query_history", args)).text) as HistoryPage;
+
+    const first = await page({ limit: 200 });
+    expect(first.records).toHaveLength(50);
+    expect(first.summary.units).toBe(60);
+    const second = await page({ limit: 200, before: first.nextBefore });
+    expect(second.records).toHaveLength(10);
+    expect(second.nextBefore).toBeNull();
+    expect((await page({})).records).toHaveLength(50);
+    expect((await page({ outcome: "failed", limit: 5 })).summary.units).toBe(30);
+
+    const badDate = await call(h, token, "query_history", { since: "soon" });
+    expect(badDate.isError).toBe(true);
+    expect(badDate.text).toContain("`since` takes a date");
+    const badArgument = await call(h, token, "query_history", { limit: "5" });
+    expect(badArgument).toMatchObject({ isError: true });
+    expect(badArgument.text).toContain("arguments.limit must be integer");
+  });
+
+  test("answer and cancel return the route's outcomes, stamped with the agent session", async () => {
+    const answers: PausedAnswerAsk[] = [];
+    const cancels: PausedCancelAsk[] = [];
+    const winner = {
+      commentId: 9,
+      url: null,
+      author: "octo",
+      createdAt: "2026-10-16T11:30:00.000Z",
+      body: "REST.",
+    };
+    const h = await harness({
+      verbs: {
+        pausedAnswer: async (ask) => {
+          answers.push(ask);
+          return answers.length === 1
+            ? { outcome: "answered", questionId: ask.questionId, detail: "recorded" }
+            : { outcome: "conflict", questionId: ask.questionId, detail: "octo first", winner };
+        },
+        pausedCancel: async (ask) => {
+          cancels.push(ask);
+          return { outcome: "unavailable", questionId: ask.questionId, detail: "not running" };
+        },
+      },
+    });
+    const agent = agentToken(h, ["read", "operate"]);
+    const ask = { questionId: "q1", text: "REST" };
+    const answered = await call(h, agent, "answer_paused", ask);
+    expect(answered.isError).toBe(false);
+    expect(JSON.parse(answered.text)).toMatchObject({ outcome: "answered" });
+    const lost = await call(h, agent, "answer_paused", ask);
+    expect(lost.isError).toBe(false);
+    expect(JSON.parse(lost.text)).toMatchObject({ outcome: "conflict", winner });
+    const cancelled = await call(h, agent, "cancel_paused", { questionId: "q1" });
+    expect(JSON.parse(cancelled.text)).toMatchObject({ outcome: "unavailable" });
+    expect(await call(h, agent, "answer_paused", { questionId: "q1" })).toMatchObject({
+      isError: true,
+    });
+
+    const companion = await paired(h, ["read", "operate"], "operator");
+    await call(h, companion, "answer_paused", ask);
+    const stamped = { questionId: "q1", by: "device:laptop", agentSession: "laptop" };
+    expect(answers).toEqual([
+      { ...stamped, text: "REST" },
+      { ...stamped, text: "REST" },
+      { ...ask, by: "device:operator" },
+    ]);
+    expect(cancels).toEqual([stamped]);
+  });
+
+  test("wake and observe return the route's outcomes, refusals included", async () => {
+    const wakes: WakeAsk[] = [];
+    const observes: ObserveAsk[] = [];
+    const h = await harness({
+      verbs: {
+        wake: (ask) => {
+          wakes.push(ask);
+          return ask.tenant === "acme/nope"
+            ? { outcome: "refused", targets: [], detail: "not a tenant here" }
+            : { outcome: "woken", targets: [{ tenant: "acme/widget", pipeline: "work" }] };
+        },
+        observe: (ask) => {
+          observes.push(ask);
+          return { outcome: "refused", detail: "already running" };
+        },
+      },
+    });
+    const token = agentToken(h, ["read", "operate"]);
+    const woken = await call(h, token, "wake", { tenant: "acme/widget", pipeline: "work" });
+    expect(JSON.parse(woken.text)).toMatchObject({ outcome: "woken" });
+    const refused = await call(h, token, "wake", { tenant: "acme/nope" });
+    expect(refused.isError).toBe(false);
+    expect(JSON.parse(refused.text)).toMatchObject({ outcome: "refused" });
+    const observed = await call(h, token, "observe", { lookback: "3d" });
+    expect(JSON.parse(observed.text)).toEqual({ outcome: "refused", detail: "already running" });
+    expect(wakes).toEqual([
+      { tenant: "acme/widget", pipeline: "work", source: "api" },
+      { tenant: "acme/nope", pipeline: null, source: "api" },
+    ]);
+    expect(observes).toEqual([{ tenant: null, lookback: "3d", by: "device:laptop" }]);
   });
 });

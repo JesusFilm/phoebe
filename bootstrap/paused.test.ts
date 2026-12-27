@@ -419,6 +419,20 @@ describe("cancelling", () => {
     expect(h.wakes).toEqual([]);
     expect(h.changes()).toBe(1);
   });
+
+  test("an agent session's label reaches the pipeline with the ask (#1199)", async () => {
+    const h = harness();
+    h.write("acme/widget", stateOf("work", "42"));
+    const child = new EngineChild(() => ({ outcome: "answered", detail: "recorded" }));
+    h.router.attach(h.work, child);
+    const ask = { questionId: "q42", by: "device:laptop", agentSession: "laptop" };
+    await h.router.answer({ ...ask, text: "REST" });
+    await h.router.cancel(ask);
+    expect(child.asks).toEqual([
+      { verb: "answer", ...ask, text: "REST" },
+      { verb: "cancel", ...ask },
+    ]);
+  });
 });
 
 describe("the parsers", () => {

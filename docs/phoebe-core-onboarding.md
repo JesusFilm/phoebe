@@ -80,14 +80,14 @@ Create it at **Settings → Developer settings → Fine-grained tokens**:
 - **Repository access:** _Only select repositories_ → `JesusFilm/core`.
 - **Repository permissions:**
 
-  | Permission    | PAT access            | App permission        | Why                                                             |
-  | ------------- | --------------------- | --------------------- | --------------------------------------------------------------- |
-  | Metadata      | Read-only (automatic) | Read-only (automatic) | Mandatory for every other permission.                           |
-  | Contents      | Read and write        | Read and write        | Clone the repo, push branches.                                  |
-  | Pull requests | Read and write        | Read and write        | Open/update PRs, post PR comments & watermarks.                 |
-  | Issues        | Read and write        | Read and write        | Read `readyLabel`, swap in `processingLabel`, comment.          |
-  | Actions       | Read-only             | Read-only             | `gh run list`, the check-state source for the `checks` janitor. |
-  | Workflows     | Read and write        | Read and write        | Push a branch that changes anything under `.github/workflows/`. |
+  | Permission    | PAT access            | App permission        | Why                                                                                                         |
+  | ------------- | --------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------- |
+  | Metadata      | Read-only (automatic) | Read-only (automatic) | Mandatory for every other permission.                                                                       |
+  | Contents      | Read and write        | Read and write        | Clone the repo, push branches.                                                                              |
+  | Pull requests | Read and write        | Read and write        | Open/update PRs, post PR comments & watermarks.                                                             |
+  | Issues        | Read and write        | Read and write        | Read `readyLabel`, swap in `processingLabel`, comment.                                                      |
+  | Actions       | Read and write        | Read and write        | Read check state with `gh run list`, read the runs and job logs `flaky-tests` needs, and re-run flaky jobs. |
+  | Workflows     | Read and write        | Read and write        | Push a branch that changes anything under `.github/workflows/`.                                             |
 
   Leave everything else _No access_.
 
@@ -98,10 +98,17 @@ Create it at **Settings → Developer settings → Fine-grained tokens**:
   fixing a failing check whose cause is in the workflow. The refusal arrives at
   the push, after the agent has done the work.
 
-  A token minted before this grant was on the list can have it added. Open the
-  token under **Fine-grained tokens**, choose **Edit**, tick **Workflows: Read
-  and write**, and save. An org-owned token goes back to an org owner for
-  approval.
+  **Actions can stay at Read-only.** Phoebe needs read access to see which
+  checks failed. It uses write access only to re-run the failed jobs of a
+  check that looks flaky. GitHub has no narrower permission for that. Write
+  access also lets the token cancel runs, delete logs and start manual
+  workflows. If you do not want that, choose **Read-only**. You lose only the
+  flaky re-runs, and Phoebe asks a person to re-run the jobs in a comment
+  instead.
+
+  You can add either grant to a token you already have. Open the token under **Fine-grained tokens**, choose **Edit**, set **Workflows** or
+  **Actions** to **Read and write**, and save. An org-owned token may go back to
+  an org owner for approval.
 
 Set an expiry you can live with and rotate it into `.env` when it lapses. Store it
 only in `GH_TOKEN` (§5), and never commit it.
@@ -117,17 +124,20 @@ node scripts/verify-tenant-token.mjs --slug JesusFilm/core --token github_pat_�
 node scripts/verify-tenant-token.mjs
 ```
 
-It reports each of the six permissions above as granted / missing / unknown,
+It reports each of the six permissions above as granted / missing / unknown.
+Actions has a fourth reading, `!`, for a token that has Read-only. That token
+passes, `--check` included, with a note that flaky re-runs are off. The script also
 names the missing ones as the GitHub UI spells them (the Access column above), tells "no access at all"
 (the usual sign of a token still awaiting org approval) apart from one missing
 checkbox, and reports the expiry date, warning inside 14 days. No probe changes
-anything: the four write grants are probed by aiming a `POST`, `PATCH` or `DELETE`
+anything: the five write grants are probed by aiming a `POST`, `PATCH` or `DELETE`
 at a resource that cannot exist, so GitHub answers with the permission verdict
-and there is nothing to mutate. Trust the Workflows line least. Nobody has yet
-seen what GitHub answers that probe for a token without the grant, so a ✓ there
-could be wrong until someone has.
-[Proving the Workflows probe](operating.md#proving-the-workflows-probe) says how
-to check it. It is safe against a production repo, though it
+and there is nothing to mutate. Trust the Workflows and Actions lines least.
+Nobody has yet seen what GitHub answers those two probes for a token without
+write access, so a ✓ there could be wrong until someone has.
+[Proving the Workflows probe](operating.md#proving-the-workflows-probe) and
+[Proving the Actions probe](operating.md#proving-the-actions-probe) say how
+to check them. The script is safe against a production repo, though it
 does issue write-method requests, which is worth knowing if you are approving it
 through a network policy. It never prints the token.
 

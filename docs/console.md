@@ -53,7 +53,8 @@ thing that page cannot be told, so you pick it there. The token you paste back
 is checked against the repository with the six probes
 `scripts/verify-tenant-token.mjs` runs, none of which writes anything, and
 saved as `GH_TOKEN` into the `.env` when every grant answers. A grant that
-did not answer is named, with the save still offered. The third step asks for
+did not answer is named, with the save still offered. A token with Actions at
+Read-only is saved too, with a note that flaky re-runs are off. The third step asks for
 the key of whichever provider the config names, and points at Sign in to Claude
 for a subscription instead of a key.
 
@@ -454,6 +455,12 @@ once it has, a dialog asks whether to restart now, and **Later** means the new
 build installs when you next quit. The macOS updater is switched off until there
 is a Developer ID to notarise with, and that row says so, with the release page
 to download from by hand.
+
+## What stays in an agent client
+
+Chat, planning and review are not part of the companion. They happen in the
+agent client you already use, and that client reaches a deployment through MCP
+([`remote.md`](remote.md#agent-clients-over-mcp)).
 
 ## What stays at a shell
 

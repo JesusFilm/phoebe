@@ -65,14 +65,12 @@ jobs:
       - run: vp install --frozen-lockfile --ignore-scripts
 
       # Trusted publishing (OIDC + automatic provenance) requires npm >= 11.5.1.
-      # Node 24 already bundles npm 11, but pin it explicitly so a base-image npm
-      # bump can't silently move the binary the `changeset publish` step shells
-      # out to. Changesets always publishes via `npm publish` (not `pnpm
-      # publish`), so this is the binary that matters — and it sidesteps the pnpm
-      # 11.x OIDC regression (pnpm/pnpm#11513). npm 11 already includes trusted
-      # publishing, so there's no reason to jump to @latest.
+      # Pin it explicitly so a base-image npm bump can't silently move the binary
+      # the `changeset publish` step shells out to. Changesets always publishes via
+      # `npm publish` (not `pnpm publish`), so this is the binary that matters —
+      # and it sidesteps the pnpm 11.x OIDC regression (pnpm/pnpm#11513).
       - name: Upgrade npm for trusted publishing
-        run: npm install -g npm@11
+        run: npm install -g npm@12.2.3
 
       - name: Create Version Packages PR or publish
         id: changesets

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vite-plus/test";
@@ -6,9 +6,11 @@ import { DEPLOYMENT_ID_RE } from "./deployment-id.ts";
 import type { DeploymentState } from "./deployment-state.ts";
 import type { DropWatcherDeps } from "./file-drop.ts";
 import { createPendingCodes, hashCode } from "./pairing-codes.ts";
-import type { RemoteApi } from "./remote-api.ts";
+import { runPairMcpInContainer } from "../src/pair.ts";
+import { deploymentReportPath } from "./deployment-report.ts";
+import { createRemoteApi, type RemoteApi } from "./remote-api.ts";
 import { parseRevokeAsk, prepareRemote } from "./remote-boot.ts";
-import { createSessions } from "./remote-sessions.ts";
+import { createSessions, sessionsPath } from "./remote-sessions.ts";
 
 const dirs: string[] = [];
 function tmp(): string {
@@ -227,6 +229,109 @@ describe("prepareRemote", () => {
     expect(() => revoke!.onFile({ name: "r3.json", uid: 10001, content: "{}" })).toThrow(
       /not a revoke request/,
     );
+    await prepared.stop();
+  });
+
+  test("phoebe pair --mcp makes an agent session a client can use until it is revoked (#1199)", async () => {
+    const dataBase = tmp();
+    const sessions = createSessions(dataBase);
+    const watchers: DropWatcherDeps[] = [];
+    const logged: string[] = [];
+    let origin = "";
+    const prepared = prepareRemote({
+      ...base(),
+      dataBase,
+      rootConfig: { remote: { tailscale: "host" } },
+      log: (line) => logged.push(line),
+      deps: {
+        api: (_verbs, _logs, descriptor) => {
+          const api = createRemoteApi({
+            descriptor,
+            sessions,
+            pending: createPendingCodes(),
+            report: () => ({ report: null, builtAt: null }),
+            onReport: () => () => {},
+          });
+          return {
+            ...api,
+            listen: async () => {
+              const { where } = await api.listen({ arm: "host", port: 0 });
+              origin = `http://127.0.0.1:${where.split(":")[1]}`;
+              return { where };
+            },
+          };
+        },
+        sessions,
+        readHostUrl: () => null,
+        setInterval: () => ({ clear: () => {} }),
+        watchDrop: (deps) => {
+          watchers.push(deps);
+          return { scan: () => {}, stop: () => {} };
+        },
+      },
+    });
+    const state = fakeState();
+    await prepared.start(state, {});
+    mkdirSync(join(dataBase, "state"), { recursive: true });
+    writeFileSync(
+      deploymentReportPath(dataBase),
+      JSON.stringify({
+        schema: 1,
+        identity: { name: "acme/widget", arm: "solo", deploymentId: "dep_X" },
+        remote: { configured: true, arm: "host", url: "https://beast.ts.net" },
+      }),
+    );
+
+    const drops: string[] = [];
+    const made = await runPairMcpInContainer(
+      { operate: false, label: "laptop" },
+      {
+        cwd: "/",
+        uid: 0,
+        bootAlive: true,
+        env: { PHOEBE_DATA_DIR: dataBase },
+        ask: async (nonce, content) => {
+          drops.push(content);
+          const ack = await watchers[0]!.onFile({ name: `${nonce}.json`, uid: 0, content });
+          return { kind: "ok", detail: ack.slice(3) };
+        },
+      },
+    );
+    const row = sessions.byId(made.sessionId)!;
+    expect(row).toMatchObject({
+      label: "laptop",
+      deviceType: "agent",
+      scopes: ["read"],
+      expiresAt: made.expiresAt,
+    });
+    expect(Date.parse(row.expiresAt) - Date.parse(row.issuedAt)).toBe(30 * 24 * 60 * 60 * 1000);
+    expect(state.noted.at(-1)).toMatchObject({ sessions: { active: 1, expired: 0 } });
+    for (const kept of [...drops, ...logged, readFileSync(sessionsPath(dataBase), "utf8")]) {
+      expect(kept).not.toContain(made.token);
+    }
+
+    const descriptor = (await (await fetch(`${origin}/.well-known/phoebe/deployment`)).json()) as {
+      mcp: string;
+    };
+    expect(made.url).toBe(`https://beast.ts.net${descriptor.mcp}`);
+    const list = () =>
+      fetch(`${origin}${descriptor.mcp}`, {
+        method: "POST",
+        headers: made.serverEntry.mcpServers["phoebe"]!.headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+    const listed = (await (await list()).json()) as { result: { tools: { name: string }[] } };
+    expect(listed.result.tools.map((tool) => tool.name)).toEqual([
+      "get_report",
+      "query_history",
+      "list_paused",
+    ]);
+    await watchers[1]!.onFile({
+      name: "r1.json",
+      uid: 10001,
+      content: JSON.stringify({ id: made.sessionId }),
+    });
+    expect((await list()).status).toBe(401);
     await prepared.stop();
   });
 

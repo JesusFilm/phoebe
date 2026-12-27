@@ -181,17 +181,25 @@ function quoted(text: string): string {
   return `> ${text.replace(/\n/g, "\n> ")}`;
 }
 
+function outsideGitHub(agentSession: string | undefined): string {
+  return agentSession === undefined
+    ? "outside GitHub"
+    : `outside GitHub, through the agent session "${agentSession}"`;
+}
+
 /**
  * The comment that puts an answer given through the deployment API or
  * `phoebe answer` on the record of the issue or PR, so the thread shows who
- * answered and that later replies no longer count.
+ * answered and that later replies no longer count. `agentSession` is the label
+ * of the agent session the answer came through, when it came through one.
  */
 export function pausedAnsweredComment(opts: {
   question: PausedQuestion;
   answer: PausedAnswer;
+  agentSession?: string;
 }): string {
   return [
-    `**Answered** by ${opts.answer.by ?? "an operator"} outside GitHub. ` +
+    `**Answered** by ${opts.answer.by ?? "an operator"} ${outsideGitHub(opts.agentSession)}. ` +
       `Phoebe is resuming the paused work with this answer; later replies here are not read.`,
     "",
     quoted(opts.question.question),
@@ -206,10 +214,11 @@ export function pausedAnsweredComment(opts: {
 export function pausedCancelledComment(opts: {
   question: PausedQuestion;
   by: string | null;
+  agentSession?: string;
 }): string {
   return [
-    `**Cancelled** by ${opts.by ?? "an operator"} outside GitHub. Phoebe dropped the paused ` +
-      `work without resuming it, so a reply to this question is no longer read.`,
+    `**Cancelled** by ${opts.by ?? "an operator"} ${outsideGitHub(opts.agentSession)}. ` +
+      `Phoebe dropped the paused work without resuming it, so a reply to this question is no longer read.`,
     "",
     quoted(opts.question.question),
     "",

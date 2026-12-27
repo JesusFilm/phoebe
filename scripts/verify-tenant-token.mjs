@@ -22,6 +22,7 @@ import {
   parseInstallationGrants,
   parseScopes,
   PERMISSION_PROBES,
+  probeGrant,
   redact,
   renderReport,
   reportToJson,
@@ -486,13 +487,11 @@ async function verify(subject, nowMs) {
       continue;
     }
     try {
-      const res = await callProbe(probe, subject.slug, subject.token);
-      grants.push({
-        id: probe.id,
-        ui: probe.ui,
-        state: classifyProbe(probe, res.status, res.context),
-        status: res.status,
+      const answer = await probeGrant(probe, async (call) => {
+        const res = await callProbe(call, subject.slug, subject.token);
+        return { state: classifyProbe(call, res.status, res.context), status: res.status };
       });
+      grants.push({ id: probe.id, ui: probe.ui, ...answer });
     } catch {
       grants.push({ id: probe.id, ui: probe.ui, state: "unknown", status: null });
     }
@@ -545,7 +544,7 @@ if (opts.json) {
   console.log(reports.map(renderReport).join("\n\n"));
   const summaryOk =
     failing === 0
-      ? `\n${verifiable} of ${verifiable} verifiable tenant(s) hold every permission onboarding §2 asks for.`
+      ? `\n${verifiable} of ${verifiable} verifiable tenant(s) hold every permission Phoebe needs to run.`
       : `\n${failing} of ${verifiable} verifiable tenant(s) need attention.` +
         (opts.check ? "" : " Re-run with --check to make that an exit code.");
   const summaryUnverifiable =

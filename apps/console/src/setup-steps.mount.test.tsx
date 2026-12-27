@@ -197,6 +197,34 @@ describe("checking a token", () => {
     expect(started.map((request) => request.verb)).toEqual(["secret set"]);
   });
 
+  test("a read-only Actions token is saved, and its note outlives the save", async () => {
+    const started: VerbRunRequest[] = [];
+    const read = verdict(true);
+    read.grants.push({
+      id: "actions",
+      label: "Actions: Read and write",
+      why: "Read check state.",
+      state: "limited",
+      detail: "HTTP 403",
+      note: "Flaky re-runs are off.",
+    });
+    const checked = { onVerifyToken: () => Promise.resolve(read) };
+    const box = await mount(steps(checked, started));
+    const input = tokenField(box);
+    await type(input, TOKEN);
+    await submit(input);
+
+    expect(started.map((request) => request.verb)).toEqual(["secret set"]);
+    expect(box.querySelector("li.limited")?.textContent).toContain("Flaky re-runs are off.");
+    expect(box.querySelector("li.missing")).toBeNull();
+    expect(box.textContent).not.toContain("save it anyway");
+
+    const saved = secretRun("run-9", { code: 0, key: GH_TOKEN_KEY });
+    await rerender(steps({ ...checked, run: saved }, started));
+    expect(box.querySelector('input[aria-label="GitHub token"]')).toBeNull();
+    expect(box.textContent).toContain("Flaky re-runs are off.");
+  });
+
   test("a check that could not run says so and keeps the token in the field", async () => {
     const started: VerbRunRequest[] = [];
     const box = await mount(

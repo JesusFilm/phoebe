@@ -32,7 +32,7 @@ import {
   serveConfigProxiesTo,
   type LocalApiStatus,
 } from "../bootstrap/tailscale-localapi.ts";
-import { API_SOCKET_PATH, DESCRIPTOR_PATH } from "./contracts/remote-protocol.ts";
+import { API_SOCKET_PATH, DESCRIPTOR_PATH, REMOTE_ROUTES } from "./contracts/remote-protocol.ts";
 import type { RemoteReport } from "./contracts/remote-protocol.ts";
 import type { ServeInspection } from "./tailscale-serve.ts";
 import { bootIsMainProcess, isInsideContainer, pidOneCmdline } from "./execution-gate.ts";
@@ -565,7 +565,7 @@ export function remoteCheck(facts: RemoteCheckFacts): DoctorCheck {
       );
     }
     const url = facts.reported?.url ?? null;
-    if (url !== null) parts.push(url);
+    if (url !== null) parts.push(url, `MCP at ${url}${REMOTE_ROUTES.mcp}`);
     else if (arm === "host")
       parts.push("no tailnet URL recorded yet — `phoebe start` on the host records it");
   } else {
@@ -617,7 +617,10 @@ export function remoteCheck(facts: RemoteCheckFacts): DoctorCheck {
         worse("unknown");
         parts.push("Serve not inspected");
       } else if (serve.state === "ready") {
-        parts.push(`${serve.url} serves this deployment`);
+        parts.push(
+          `${serve.url} serves this deployment`,
+          `MCP at ${serve.url}${REMOTE_ROUTES.mcp}`,
+        );
       } else if (serve.state === "unmapped") {
         worse("warn");
         parts.push(`${serve.url} is not mapped — \`phoebe start\` maps it`);

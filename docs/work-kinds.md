@@ -16,7 +16,7 @@ A kind is one registered **definition** — name, prompt, eligibility, reporting
 and a `fetch`/`select`/`run` triple. Five ship built-in: three **janitors** that
 keep open PRs moving (`conflicts`, `checks`, `reviews`) and two **producers**
 that start new work (`issues`, and `research` for wayfinder research tickets).
-Eight more ship as **catalog kinds**, registered only when a tenant declares them:
+Ten more ship as **catalog kinds**, registered only when a tenant declares them:
 [`sentry`](#sentry-triage-production-errors-opt-in), which turns production
 errors into agent-ready issues,
 [`dependency-updates`](#dependency-updates-file-dependency-tickets-opt-in), which
@@ -28,11 +28,15 @@ them, and [`skill-updates`](#skill-updates-propose-newer-upstream-skills-opt-in)
 which opens PRs for newer upstream skills, and
 [`observer`](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in), which
 reads unit history and files proposals for what keeps going wrong,
+[`doc-updates`](#doc-updates-correct-docs-that-merged-code-made-false-opt-in), which
+opens a PR correcting docs that merged code made false,
 [`bench`](#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in),
 which benches a labelled PR's prompt, model, `AGENTS.md` and skills against the default branch's, and the
-engine's new default model when `benchNewDefault` is on, and
+engine's new default model when `benchNewDefault` is on,
 [`plan`](#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in), which proposes
-the tickets for a labelled spec issue and creates them after approval. A tenant may
+the tickets for a labelled spec issue and creates them after approval, and
+[`flaky-tests`](#flaky-tests-find-tests-that-fail-on-and-off-opt-in), which files a
+ticket for each test file that fails on and off in CI. A tenant may
 register more directly under
 [`pipelines.<pipeline>.kinds`](configuration.md#custom-work-kinds)
 (see [Writing your own kind](#writing-your-own-kind)). Field references point at
@@ -134,7 +138,7 @@ Conventional Commits rule:
   out still gets its PR retitled, after the run or by the sweep.
 - A PR the engine opens takes its type from the work: `fix(deps)` for a
   security or production dependency bundle, `chore(deps)` for any other
-  bundle, `chore(skills)` for a skill update, `chore(phoebe)` for an observer
+  bundle, `chore(skills)` for a skill update, `docs` for a doc update, `chore(phoebe)` for an observer
   proposal, and `feat` for a feature's integration PR. An issue's PR goes by
   the first verb of the issue title: `fix` for "Fix …", `feat` for "Add …",
   and `chore` when the verb says nothing.
@@ -171,8 +175,8 @@ tool and no prompt argument lets an agent set it.
 
 The engine grades the whole diff against the pull request's base:
 
-- when the pull request opens, whichever kind opens it. That includes `observer` and
-  `skill-updates`, which write bodies of their own.
+- when the pull request opens, whichever kind opens it. That includes `observer`,
+  `skill-updates` and `doc-updates`, which write bodies of their own.
 - each time Phoebe pushes to it, from any kind. That includes a catch-up merge no agent
   took part in.
 
@@ -1460,6 +1464,119 @@ Coverage names each pipeline it read and how far back that history reaches,
 which is less than `lookback` when the pipeline is new or its older units have
 rotated out.
 
+## `doc-updates`, correct docs that merged code made false (opt-in)
+
+Reads what merged into the default branch since its last run, finds the
+[doc drift](../GLOSSARY.md) it caused, and opens one pull request with the
+corrections. A person merges it. It does not audit the whole tree, so text that
+was already false before the first run stays as it is.
+
+```ts
+pipelines: {
+  docs: {
+    kinds: {
+      "doc-updates": {
+        path: "phoebe-agent/kinds/doc-updates",
+        // every: "7d", lookback: "14d", maxMerges: 50, labels: ["docs"],
+      },
+    },
+  },
+},
+```
+
+| Option      | Default   | Meaning                                                                      |
+| ----------- | --------- | ---------------------------------------------------------------------------- |
+| `paths`     | see below | Glob patterns for the docs it may correct, relative to the repository root.  |
+| `every`     | `"7d"`    | How long after its last finished run it runs again.                          |
+| `lookback`  | `"14d"`   | How far back it reads when it has no saved position, as on the first run.    |
+| `maxMerges` | `50`      | The most merges one run reads, oldest first. The rest wait for the next run. |
+| `labels`    | `[]`      | Labels added to the pull request it opens. A missing one is created.         |
+
+An unknown option fails registration. The tuning knobs and
+`PHOEBE_DOC_UPDATES_*` apply as for any kind, and it can share a pipeline with
+other kinds. The prompt is `kinds/doc-updates/prompt.md` in the engine checkout;
+to edit it, copy it out and re-point `promptFile`. The kind needs no credential
+beyond the container's git and `gh` ones.
+
+**The files.** The default `paths` cover every `AGENTS.md`, `CLAUDE.md`,
+`GLOSSARY.md`, `GLOSSARY-MAP.md`, `CONTEXT.md` and `README.md` at any depth, and
+the Markdown files directly in `docs/`. A `paths` in the block replaces that
+list. These are never edited, even when `paths` matches them:
+
+- ADRs, which are files in a folder named `adr` or `adrs`, or in
+  `docs/decisions/`, `doc/decisions/` or `architecture/decisions/`, and files named
+  like `adr-0001-title.md`.
+- Vendored skills, which are the ones a `skills-lock.json` names.
+- Changelogs, which are files whose name starts with `changelog`, `CHANGES.md`,
+  `HISTORY.md`, and anything in a `changelog/` folder.
+- Anything under `.changeset/`.
+- Symlinks. The file a symlink points at is edited when `paths` covers it.
+
+**The schedule.** Each poll, the kind offers one unit, ref `doc-updates`, once
+`every` has passed since its last finished run. The time is saved in the state
+file, so a restart does not start a run. A failed or timed-out run is tried again
+an hour later, or after `every` if that is shorter. After `maxUnproductiveRuns`
+of them in a row, the kind waits until the default branch moves or the pipeline
+restarts.
+
+**A run** does this:
+
+1. **Read the merges.** It takes the commits on the default branch's first-parent
+   history after the last one it read. A feature branch that lands is one merge.
+   A commit pushed straight to the default branch counts too. The kind leaves out
+   its own merged pull requests. With no merges to read, the run finishes without
+   an agent run.
+2. **Agent pass.** The agent reads the merges against the covered docs. It
+   corrects or removes statements the merges made false, and adds missing entries
+   to a list or table that is meant to be complete. For each file it edits, it
+   names the merge that made the text false and a path in the code that shows it.
+   It commits and pushes nothing.
+3. **Check.** Code checks that the run read that merge, and that the path is on
+   the default branch or that merge removed it. A file with no valid proof is
+   reverted. So is a new file, a deleted one, and any edit outside the covered files.
+4. **Pull request.** The edits that stay are committed and pushed to a branch
+   under `<branchPrefix>doc-updates/`. When nothing stays, there is no pull
+   request, and the log says what was reverted.
+
+**The pull request** lists each corrected file with its merge, its code and the
+agent's reason. It then lists the reverted edits and why. A rule that
+merged code breaks is not changed, because the code may be what is wrong. An
+edit to a line that holds such a rule reverts the file. The rule and the merge go
+under "Needs a decision". A run that finds a broken rule but corrects nothing only
+logs it.
+
+Each commit the kind makes lists all its corrections, with the merge, the code and
+the reason. The body shows 50 corrections a run. When it would grow past 64,000
+characters, the new run is listed by count and the oldest runs are dropped from the
+body, and their commits still list them.
+
+**One is open at a time.** While it is open, the next run merges the default
+branch into it, adds a commit, and adds a section to the body. It never rebases or
+force-pushes, so commits other people pushed stay. When the default branch
+conflicts with it, the kind logs that once and waits for the conflict to be
+resolved, by a person or by the `conflicts` janitor.
+
+**Closing it unmerged turns its corrections down.** They are not proposed again,
+because the next run reads only newer merges. They come back only when a later merge
+makes the text false again.
+
+**An open [`observer`](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in)
+pull request** holds the files it changes. This kind leaves them alone. The first
+run after that pull request closes also reads the merges those files missed. When
+they missed more than `maxMerges`, they catch up over several runs.
+
+**The saved position** is the last commit read. It is in `doc-updates.json` in the
+pipeline's state directory, and it moves only when a run finishes. The pull request
+has it too, in `<!-- phoebe-doc-updates commit=<sha> -->`. When the state file is
+lost or names a commit that left the default branch's history, the kind reads the
+position from its newest pull request, open or closed. The
+list of files an observer pull request held is only in the state file, so losing it
+loses the merges they missed. When neither the file nor a pull request names a
+commit in that history, the kind goes back `lookback`.
+
+The kind never merges. Agents read these files before anything else, so a person
+reads every correction.
+
 ## `bench`, measure a PR's prompt and model against the default branch (opt-in)
 
 When an open PR gets the `phoebe:bench` label, from a person or from an observer
@@ -1754,6 +1871,125 @@ ask for, or when the work needs more than `maxTickets` tickets. The comment says
 **Planning again.** Put the label back on a spec to plan what its sub-issues do not cover. The
 kind never edits, closes or relinks a ticket that already exists.
 
+## `flaky-tests`, find tests that fail on and off (opt-in)
+
+Reads the repository's GitHub Actions history once a day, finds the test files
+that fail on and off, and files one ticket for each with the cause it found. A
+test file like that is a [flake](../GLOSSARY.md). The kind never starts a
+re-run, never runs a test, and leaves the fix to the
+[`issues`](#issues-start-new-work) kind once a ticket has the `readyLabel`.
+
+```ts
+pipelines: {
+  ci: {
+    pollIntervalMs: 600_000,
+    kinds: {
+      "flaky-tests": {
+        path: "phoebe-agent/kinds/flaky-tests",
+        // every: "1d", lookback: "14d", minBranches: 3, maxTickets: 3,
+        // label: "phoebe:flaky", triagedLabel: "triaged", applyReadyLabel: false,
+      },
+    },
+  },
+},
+```
+
+Every option has a default, so a block with only its `path` works:
+
+| Option            | Default          | Meaning                                                                                                                                        |
+| ----------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `every`           | `"1d"`           | How long one scan's results stand. `12h`, `1d`, `1w`.                                                                                          |
+| `lookback`        | `"14d"`          | How far back a scan reads workflow runs.                                                                                                       |
+| `minBranches`     | `3`              | Branches a file must fail on to be a suspect without a passing re-run.                                                                         |
+| `maxTickets`      | `3`              | The most new tickets one scan files. It is also how many suspects one scan has investigated.                                                   |
+| `label`           | `"phoebe:flaky"` | On every ticket. Created on demand.                                                                                                            |
+| `triagedLabel`    | `"triaged"`      | On a ticket whose cause was found, when `applyReadyLabel` is off. Created on demand.                                                           |
+| `applyReadyLabel` | `false`          | Give a ticket whose cause was found the tenant's `readyLabel` instead.                                                                         |
+| `logsPromptFile`  | the engine's own | The prompt that reads test names out of job logs. `promptFile` re-points the investigation's prompt. Both resolve against the asset directory. |
+
+An unknown option or a bad value fails registration. So does a `label` or
+`triagedLabel` that is the tenant's `readyLabel`. The tuning knobs and
+`PHOEBE_FLAKY_TESTS_*` apply as for any kind. The prompts are
+`kinds/flaky-tests/prompt.md` and `kinds/flaky-tests/logs-prompt.md` in the
+engine checkout. To edit one, copy it out and re-point it.
+
+**The permission it needs** is `Actions: read`, which Phoebe already asks for.
+There is no new token. The engine makes every GitHub call, and the kind's agents
+hold no GitHub credential, because the logs they read are untrusted. A tenant
+that sets `legacyAgentGitHubToken` for all its kinds
+overrides that.
+
+**What counts as a flake.** A test file is a suspect when, inside `lookback`,
+either is true:
+
+- One of its tests failed, and the same job passed in a later attempt of the
+  same run. Once is enough.
+- Its tests failed on at least `minBranches` branches. A pull request and its
+  merge queue run count as one branch.
+
+Branches can also fail together because they share a broken commit, so a suspect
+is only a ticket after an agent has looked at it.
+
+**One scan** is one unit, `ref` `flaky-tests:scan`:
+
+1. It lists the runs that started inside `lookback`, however many there are, and
+   leaves out every run whose head is a fork. A run that passed on its first
+   attempt has nothing to read.
+2. It reads the failed jobs of every attempt, and each failed job's log. A log
+   that has expired or cannot be read is logged and passed over.
+3. An agent names the failing tests, ten logs to an agent run, so any test runner
+   works.
+   Code keeps a name only when the log has it and has its file, and the file is in
+   the default branch's checkout. A path relative to a package counts when exactly
+   one file in the repository ends with it. An absolute path has to lead to the file
+   from the root of the job's checkout. A job that failed for another reason,
+   such as a checkout or an install, names no test.
+4. It queues up to `maxTickets` suspects, those with the most failed jobs first.
+   The rest wait for the next scan. A suspect whose investigation failed goes behind
+   the ones not tried yet.
+
+A log read in one scan is not fetched or read again, so the first scan is the
+long one. What each batch of logs named is saved as it goes. A scan that runs out
+of `runTimeoutMs` is tried again an hour after it started and carries on from
+there. Raise `runTimeoutMs` on the block if a busy repository needs several
+tries.
+
+**One investigation** is one unit per suspect, `ref` `flaky-tests:<path>`. An
+agent reads the failures, the code and the git history in a `readonly` checkout of
+the default branch, along with the open issues people wrote that name the file. It
+ends on one of these:
+
+| Decision            | What happens                                                                                                                                                    |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| flake, cause found  | A ticket with the cause, the change and how to tell it worked. It wears `label` and `triagedLabel`, or `label` and `readyLabel` when `applyReadyLabel` is on.   |
+| flake, no cause yet | A ticket with what was learned and what is still open. It wears `label` alone.                                                                                  |
+| not a flake         | Nothing is filed. The reason is logged and the file is left alone for 7 days. A passing re-run ends that at once, and rules this decision out for that suspect. |
+| already reported    | Nothing is filed, because an open issue a person wrote covers the file. The reason is logged and the file is left alone for 7 days.                             |
+
+A run that leaves no usable result fails and files nothing. A later scan tries the
+suspect again.
+
+**The ticket** is `Flaky test: <path>`, one per file. Code writes the evidence from
+CI data: each failing test, how often and on how many branches it failed, the first
+and last failure, and links to the failed runs and to the passing re-run. The
+agent's sections follow, with secret-shaped text redacted. Every ticket says that
+the cause has to be fixed, that retries, skipping the test and deleting it are not
+fixes, and that a longer timeout needs a reason in the ticket.
+
+**What is already filed** lives on GitHub. Every ticket carries
+`<!-- phoebe-flaky-test file=<path> -->`, and each scan and investigation reads
+those markers back. It also reads the newest issues, because search can lag a
+ticket that was only just filed:
+
+| Tickets for the file                            | What the scan does                                                                                                 |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| one is open                                     | nothing                                                                                                            |
+| any was closed as not planned or as a duplicate | nothing, until a person reopens it                                                                                 |
+| all were closed as completed                    | files a new ticket that opens "Regression of #N", when runs first started after the newest close make it a suspect |
+
+The data volume keeps the logs already read, the queue, and the decisions that
+filed nothing. Losing it costs repeat reads and agent runs, never a second ticket.
+
 ## Watermarks
 
 Janitors record their progress as **hidden HTML-comment markers** on the PR so
@@ -1774,6 +2010,8 @@ operator's view.
 | `dependency-updates`  | `phoebe-dependencies`    | the bundle key and fingerprint    | In the filed issue's body and the PR opened from it; read back by one issue search and one PR search per scan ([above](#dependency-updates-file-dependency-tickets-opt-in)).                         |
 | `dependency-security` | `phoebe-dependencies`    | the bundle key and fingerprint    | As for `dependency-updates`; its keys are `<manager>:security:<package>` ([above](#dependency-security-file-security-advisories-opt-in)).                                                            |
 | `observer`            | `phoebe-observer`        | the finding's category and target | In the proposal's body, issue or PR, not a comment; read back by one issue search and one PR search per run across every state ([above](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in)). |
+| `doc-updates`         | `phoebe-doc-updates`     | the last commit read              | In the pull request's body, not a comment; read back when the saved position in the pipeline's state directory is lost ([above](#doc-updates-correct-docs-that-merged-code-made-false-opt-in)).      |
+| `flaky-tests`         | `phoebe-flaky-test`      | the test file's path              | In the ticket's body, not a comment; read back by one search and one issue list per scan and per investigation, across every state ([above](#flaky-tests-find-tests-that-fail-on-and-off-opt-in)).   |
 
 ## Writing your own kind
 
@@ -2319,7 +2557,10 @@ What each tool refuses, whatever the agent asks:
 - `reply_to_review_thread` and `resolve_review_thread` act only on a thread of the
   unit's PR. `list_review_threads` fetches every page.
 - `rerun_failed_check` reruns only a workflow run on the PR's head commit, and each
-  workflow run only once per unit.
+  workflow run only once per unit. A call that GitHub did not accept does not count.
+  It needs `Actions: write`. When GitHub refuses for lack of it, the tool says that
+  nothing was re-run and gives the workflow run's URL, and the agent asks a person on
+  the PR to re-run the failed jobs.
 - `file_baseline_failure_issue` opens at most one issue per unit, with no labels.
 - A comment, reply or body carrying a `<!-- phoebe… -->` marker is refused. Those
   markers are the engine's to write.
@@ -2385,7 +2626,7 @@ In the same way, `finish_review` wins over the summary headings the `reviews` ki
 otherwise looks for, and `set_pr_description` over the engine's stock PR title and
 body. A custom prompt that has the agent open its own PR keeps working too: the
 engine finds the open PR and follows up on it.
-`sentry`, `observer` and `skill-updates` keep handing their results back through
+`sentry`, `observer`, `skill-updates` and `doc-updates` keep handing their results back through
 files in `scratch/`.
 
 ### Pausing on the kind's own question

@@ -208,12 +208,13 @@ Phoebe keeps no memory between cycles; it records janitor progress as hidden
 HTML-comment markers on the PR. You normally never see them, but they explain
 "why isn't Phoebe re-fixing this?":
 
-| Marker                   | Meaning                                                                                                                                                                                                    |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `phoebe-conflict-fail`   | A conflict fix already failed against this exact PR-head + base-head pair; Phoebe waits for either side to move before retrying.                                                                           |
-| `phoebe-checks-fail`     | A CI fix already failed at this PR head; Phoebe waits for a new push before retrying.                                                                                                                      |
-| `phoebe-reviews-handled` | Review feedback up to a timestamp was handled; Phoebe only re-runs on newer review activity.                                                                                                               |
-| `phoebe-sentry`          | In an issue body, not a comment: this issue was filed from that Sentry group. Closing it as **not planned** silences the group for good; closing as **completed** lets a later sighting file a regression. |
+| Marker                   | Meaning                                                                                                                                                                                                                                   |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `phoebe-conflict-fail`   | A conflict fix already failed against this exact PR-head + base-head pair; Phoebe waits for either side to move before retrying.                                                                                                          |
+| `phoebe-checks-fail`     | A CI fix already failed at this PR head; Phoebe waits for a new push before retrying.                                                                                                                                                     |
+| `phoebe-reviews-handled` | Review feedback up to a timestamp was handled; Phoebe only re-runs on newer review activity.                                                                                                                                              |
+| `phoebe-sentry`          | In an issue body, not a comment: this issue was filed from that Sentry group. Closing it as **not planned** silences the group for good; closing as **completed** lets a later sighting file a regression.                                |
+| `phoebe-flaky-test`      | In an issue body, not a comment: this ticket is about that test file. Closing it as **not planned** or as a duplicate silences the file until someone reopens it; closing as **completed** lets failures in later runs file a regression. |
 
 **To force a retry**, move the thing the watermark is keyed on: push a commit
 (new PR head), merge/advance the base branch, or post fresh review activity.
@@ -863,6 +864,7 @@ an API account, and the suite. The deployment already has all four. Use the
   the host, that the arm's overlay files exist, that the running services and
   published ports match the arm, and on the host arm the same read-only Serve
   inspection `phoebe start` runs. The line says which vantage point answered.
+  Where it knows the deployment's URL, it names the MCP URL beside it.
 - **telemetry.** Whether unit records go to an OpenTelemetry collector, and the
   URL they go to ([below](#forwarding-unit-records-to-opentelemetry)). It names
   any headers set but never prints their values. A `*_PROTOCOL` of `grpc` or
@@ -980,6 +982,12 @@ the token or the App
 ([onboarding §2](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat))
 and the next cycle's push goes through.
 
+**Actions: Read and write** used to be Read-only. Read access is still enough to
+run Phoebe. Without write access GitHub refuses to re-run a flaky check with
+`Resource not accessible by personal access token`, or `by integration` for an
+App. The agent then comments on the PR with a link to the workflow run and asks
+a person to re-run its failed jobs.
+
 **Branch-protection note (both arms).** If the repo enables
 `dismiss_stale_reviews_on_push` or `require_last_push_approval`, Phoebe's push
 after the agent commits interacts with each one differently.
@@ -1006,15 +1014,20 @@ Phoebe runs.
 
 It reports each of the six permissions
 [onboarding §2](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat)
-asks for as granted / missing / unknown, distinguishes "no access at all" (the
+asks for as granted / missing / unknown. A token that has Actions at Read-only
+gets `!` on that line and a note that flaky re-runs are off, and it still passes
+`--check`. In `--json` that grant's `state` is `limited`. The script also
+distinguishes "no access at all" (the
 usual sign of a fine-grained PAT still awaiting org approval) from one missing
 checkbox, and warns when the token expires inside 14 days. No probe changes
-anything: the four write grants are probed by aiming a `POST`, `PATCH` or
+anything: the five write grants are probed by aiming a `POST`, `PATCH` or
 `DELETE` at a resource that cannot exist, so GitHub answers with the permission verdict and
-there is nothing to mutate. Trust the Workflows line least. Nobody has yet seen
-what GitHub answers that probe for a token without the grant, so a ✓ there
-could be wrong until someone has. [Proving the Workflows probe](#proving-the-workflows-probe)
-says how to check it. It is safe against production, but note that it does
+there is nothing to mutate. Trust the Workflows and Actions lines least. Nobody
+has yet seen what GitHub answers those two probes for a token without write
+access, so a ✓ there could be wrong until someone has.
+[Proving the Workflows probe](#proving-the-workflows-probe) and
+[Proving the Actions probe](#proving-the-actions-probe) say how to check them.
+The script is safe against production, but note that it does
 issue write-method requests, which matters if you are approving it through
 a network policy. It never prints the token, and `--all` does not abort when one
 tenant fails.
@@ -1039,6 +1052,38 @@ Run this check once before you trust a ✓ on the Workflows line:
    apart, and a ✓ for a real token holds. If it says ✓, the probe cannot tell
    them apart: check the grant on the token's settings page instead, and open an
    issue on this repository with the status the script reported.
+4. Delete the test token.
+
+Whoever runs the check first should record the result and the date here and in
+[onboarding §2](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat),
+replacing the warning in both.
+
+### Proving the Actions probe
+
+The script reads the workflow runs first, which proves read access. It then asks
+GitHub to re-run the failed jobs of a workflow run that does not exist, so nothing
+is re-run. It takes a 404 to mean the token has write access, and a 403 to mean it
+does not. Nobody has yet seen what GitHub answers this probe for a read-only
+token. The 403s that agents reported came from workflow runs that do exist. If
+GitHub looks up the run before it checks the permission, a read-only token gets
+404 too, and the script reports write access that the token does not have.
+
+Anyone can read the workflow runs of a public repository. There, a token with no
+Actions grant at all gets `!` as well, because Phoebe can read what it needs.
+
+This applies to personal access tokens only. For an App, the script reads the
+level from the installation's permissions.
+
+Run this check once before you trust a ✓ on the Actions line:
+
+1. Mint a fine-grained PAT for the same repository with every grant from
+   [onboarding §2](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat),
+   but with **Actions** at Read-only.
+2. Run `node scripts/verify-tenant-token.mjs --slug <owner>/<repo> --token <that token>`.
+3. Read the Actions line. If it says `!` with HTTP 403, the probe tells the two
+   tokens apart, and a ✓ for a real token holds. If it says ✓, the probe cannot
+   tell them apart. Check the grant on the token's settings page instead, and
+   open an issue on this repository with the status the script reported.
 4. Delete the test token.
 
 Whoever runs the check first should record the result and the date here and in
@@ -1136,6 +1181,7 @@ with its value, the thing that supplied it, and whatever it beat. See
 | See what a setting resolves to, and why       | `phoebe config` (add `--json` for a machine).                                                                                                                                   |
 | Change one setting without an editor          | `phoebe config set <path> <value>` — one literal, in place, validated first.                                                                                                    |
 | See the deployment from another machine       | Add a `remote` block, `phoebe stop`, `phoebe start`, then `phoebe pair` and paste the link into the companion ([`remote.md`](remote.md)).                                       |
+| Reach the deployment from an agent client     | Add a `remote` block, then `phoebe pair --mcp --label <name>` and paste the entry it prints into the client ([`remote.md`](remote.md#agent-clients-over-mcp)).                  |
 | See who is paired, or end a session           | `phoebe sessions`; `phoebe sessions revoke <id>` or `--all`.                                                                                                                    |
 | See which units ran, failed, or cost the most | `phoebe history`, with `--outcome failed`, `--since <date>` or `--json`.                                                                                                        |
 | Run the observer now, outside its schedule    | `phoebe observe`, with `--tenant <owner/repo>` when several tenants declare it and `--lookback <period>` for this run only.                                                     |
