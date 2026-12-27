@@ -54,12 +54,27 @@ function mergeName({ pr, sha }: Merge): string {
   return pr === null ? codeSpan(shortRef(sha)) : `#${pr} (${codeSpan(shortRef(sha))})`;
 }
 
-function listed(items: readonly string[]): string {
+function listed(items: readonly string[], restIsIn = "the engine's log"): string {
   const shown = items.slice(0, LISTED_MAX).map((item) => `- ${item}`);
   const rest = items.length - shown.length;
-  return [...shown, ...(rest > 0 ? [`- and ${rest} more, named in the engine's log`] : [])].join(
-    "\n",
+  return [...shown, ...(rest > 0 ? [`- and ${rest} more, named in ${restIsIn}`] : [])].join("\n");
+}
+
+function corrections({ judged }: RunReport): string[] {
+  return judged.kept.flatMap(({ path, proofs }) =>
+    proofs.map(
+      (proof) =>
+        `${code(path)}: made false by ${mergeName(proof.merge)}, shown by ` +
+        `${code(proof.code)}.${sentence(proof.why)}`,
+    ),
   );
+}
+
+/** Every correction of one run with its proof, for the run's commit message, which has no limit. */
+export function proofList(run: RunReport): string {
+  return corrections(run)
+    .map((item) => `- ${item}`)
+    .join("\n");
 }
 
 const sentence = (value: string) => (value === "" ? "" : ` ${prose(value)}`);
@@ -75,18 +90,7 @@ function heading({ merges }: RunReport): string {
 
 function renderRun(run: RunReport): string {
   const parts = [heading(run)];
-  parts.push(
-    "### Corrected\n\n" +
-      listed(
-        run.judged.kept.flatMap(({ path, proofs }) =>
-          proofs.map(
-            (proof) =>
-              `${code(path)}: made false by ${mergeName(proof.merge)}, shown by ` +
-              `${code(proof.code)}.${sentence(proof.why)}`,
-          ),
-        ),
-      ),
-  );
+  parts.push("### Corrected\n\n" + listed(corrections(run), "this run's commit message"));
   if (run.conflicts.length > 0) {
     parts.push(
       "### Needs a decision\n\nMerged code breaks these written rules. The rules are unchanged. " +
@@ -130,16 +134,33 @@ export const NEW_BODY =
   "Corrects statements in the docs that merged code has made false. Each file below names " +
   `the merge and the code that show it.\n\n${FOOTER}`;
 
-/** `body` with `run` added below what earlier runs listed. */
+const RUN_HEADING = /^(?=## Read )/m;
+const OLDER_RUNS =
+  "Older runs are not listed here. The commit each one added to this branch lists its corrections.";
+
+/**
+ * `body` with `run` added below what earlier runs listed. A body that would pass
+ * {@link BODY_MAX} lists this run by count, then drops the oldest runs.
+ */
 export function withRun(body: string, run: RunReport): string {
   const at = body.lastIndexOf(FOOTER_START);
   const [before, after] = at === -1 ? [body, ""] : [body.slice(0, at), body.slice(at)];
-  const assemble = (section: string) =>
-    [before.trimEnd(), section, after].filter((part) => part !== "").join("\n\n");
-  const full = assemble(renderRun(run));
+  const [intro = "", ...earlier] = before.split(RUN_HEADING);
+  const assemble = (parts: readonly string[]) =>
+    [...parts, after]
+      .map((part) => part.trimEnd())
+      .filter((part) => part !== "")
+      .join("\n\n");
+  const full = assemble([before, renderRun(run)]);
   if (full.length <= BODY_MAX) return full;
-  return assemble(
+  const short =
     `${heading(run)}\n\nThis run corrected ${run.judged.kept.length} file(s) and found ` +
-      `${run.conflicts.length} broken rule(s). The list does not fit here. The engine's log has it.`,
-  );
+    `${run.conflicts.length} broken rule(s). The list does not fit here. ` +
+    "This run's commit message has each correction, and the engine's log has the rest.";
+  let shortened = assemble([before, short]);
+  const lead = intro.includes(OLDER_RUNS) ? [intro] : [intro, OLDER_RUNS];
+  for (let dropped = 1; shortened.length > BODY_MAX && dropped <= earlier.length; dropped++) {
+    shortened = assemble([...lead, ...earlier.slice(dropped), short]);
+  }
+  return shortened;
 }

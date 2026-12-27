@@ -42,24 +42,36 @@ export function later(repoDir: string, a: Position, b: string): string {
   return a !== null && isIn(repoDir, b, a) ? a : b;
 }
 
-const OLD_COMMITS_IN_A_ROW = 20;
-
 /**
  * Where the commits newer than `cutoffMs` begin on the default branch. A push can
- * put commits with old dates above newer ones, so the search ends only after
- * {@link OLD_COMMITS_IN_A_ROW} old commits in a row.
+ * put any number of commits with old dates above newer ones, so the whole history
+ * is searched.
  */
 export function positionBefore(repoDir: string, head: string, cutoffMs: number): Position {
   const log = git(["log", "--first-parent", "--format=%H %ct", head], repoDir)
     .split("\n")
     .filter((line) => line !== "")
     .map((line) => line.split(" "));
-  let start = 0;
-  for (const [i, [, seconds]] of log.entries()) {
-    if (Number(seconds) * 1000 >= cutoffMs) start = i + 1;
-    else if (i - start + 1 >= OLD_COMMITS_IN_A_ROW) break;
-  }
-  return log[start]?.[0] ?? null;
+  const oldestRecent = log.findLastIndex(([, seconds]) => Number(seconds) * 1000 >= cutoffMs);
+  return log[oldestRecent + 1]?.[0] ?? null;
+}
+
+/**
+ * `at`, a commit in `head`'s history, as a position on the first-parent chain of
+ * `head`. A commit off that chain becomes the newest one on it that `at`
+ * contains, so nothing `at` had not read is passed over.
+ */
+export function onFirstParent(repoDir: string, head: string, at: Position): Position {
+  if (at === null) return null;
+  const unread = git(["rev-list", "--first-parent", head, `^${at}`], repoDir)
+    .split("\n")
+    .filter((sha) => sha !== "");
+  const oldest = unread.at(-1);
+  if (oldest === undefined) return at;
+  const [, parent] = git(["rev-list", "--parents", "--max-count=1", oldest], repoDir)
+    .trim()
+    .split(" ");
+  return parent ?? null;
 }
 
 function commitsAfter(repoDir: string, from: Position, head: string): FirstParentCommit[] {

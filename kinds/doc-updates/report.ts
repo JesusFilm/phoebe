@@ -119,15 +119,32 @@ function checkProof(proof: Proof, checks: EditChecks): CheckedProof | string {
   return { merge, code, why: proof.why };
 }
 
-const flat = (value: string) => value.replace(/\s+/g, " ");
+const flatLines = (value: string) =>
+  value
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter((line) => line !== "")
+    .join("\n");
 
-function dropsReportedRule(path: string, checks: EditChecks): boolean {
+function linesHolding(text: string, rule: string): string[] {
+  const words = rule.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return [...text.matchAll(new RegExp(words.join("\\s+"), "g"))].map((match) => {
+    const start = text.lastIndexOf("\n", match.index) + 1;
+    const end = text.indexOf("\n", match.index + match[0].length);
+    return text.slice(start, end === -1 ? text.length : end);
+  });
+}
+
+function changesReportedRule(path: string, checks: EditChecks): boolean {
   const rules = checks.report.conflicts
     .filter(({ file, rule }) => file === path && rule !== "")
-    .map(({ rule }) => flat(rule));
+    .map(({ rule }) => rule);
   if (rules.length === 0) return false;
-  const { before, after } = checks.textOf(path);
-  return rules.some((rule) => flat(before).includes(rule) && !flat(after).includes(rule));
+  const text = checks.textOf(path);
+  const [before, after] = [flatLines(text.before), flatLines(text.after)];
+  return rules.some((rule) =>
+    linesHolding(before, rule).some((lines) => !`\n${after}\n`.includes(`\n${lines}\n`)),
+  );
 }
 
 function refuse(edit: Edit, checks: EditChecks): string | null {
@@ -139,7 +156,7 @@ function refuse(edit: Edit, checks: EditChecks): string | null {
   if (holder !== undefined) return `the open observer pull request #${holder} changes it`;
   if (edit.status === "D") return "the kind deletes no files";
   if (edit.oldMode !== edit.newMode) return "its file mode changed";
-  if (dropsReportedRule(path, checks)) return "it changed a rule reported under Needs a decision";
+  if (changesReportedRule(path, checks)) return "it changed a rule reported under Needs a decision";
   return null;
 }
 

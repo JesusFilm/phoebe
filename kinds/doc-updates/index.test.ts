@@ -543,6 +543,26 @@ describe("a rule the code breaks", () => {
     expect(s.show(pr!.branch, "AGENTS.md")).toContain("Never call `fetch` directly.");
   });
 
+  test.each([
+    ["struck through", "~~Never call `fetch` directly.~~"],
+    ["negated in front", "Do not assume: Never call `fetch` directly."],
+  ])("an edit that leaves its text but has it %s is reverted", async (_, disabled) => {
+    const s = setup();
+    const merge = s.land({ "src/config.ts": "fetch('x');\n" }, "Call fetch");
+    s.agent.pass = ({ tree }) => {
+      edit(tree, "AGENTS.md", "Never call `fetch` directly.", disabled);
+      return {
+        edits: [{ file: "AGENTS.md", merge, code: "src/config.ts" }],
+        conflicts: [conflict(merge)],
+      };
+    };
+    await s.cycle();
+    expect(s.pulls).toEqual([]);
+    expect(s.logged).toContain(
+      "reverted AGENTS.md: it changed a rule reported under Needs a decision.",
+    );
+  });
+
   test("with no edits, only the log names it", async () => {
     const s = setup();
     const merge = s.land({ "src/config.ts": "fetch('x');\n" }, "Call fetch");
@@ -672,6 +692,28 @@ describe("a failure while updating the open pull request", () => {
     expect(pr.body).toContain("`AGENTS.md`: made false by #14");
   });
 
+  test("in the push, after origin took the commit: the proof stays", async () => {
+    const { s, pr, merge } = await secondRun();
+    const { editBody } = s.prs;
+    s.prs.editBody = (n, body) => {
+      editBody(n, body);
+      const hook = join(s.hub, ".git/hooks/pre-push");
+      writeFileSync(
+        hook,
+        `#!/bin/sh\ngit push --quiet --no-verify origin HEAD:refs/heads/${pr.branch}\nexit 1\n`,
+      );
+      chmodSync(hook, 0o755);
+    };
+    expect(await s.cycle()).toBe("ran");
+    expect(s.logged.some((line) => line.includes("reported a failure but landed"))).toBe(true);
+    expect(s.show(pr.branch, "AGENTS.md")).toContain("is 5");
+    expect(pr.body).toContain("`AGENTS.md`: made false by #14");
+    expect(parseMarker(pr.body)).toBe(merge);
+    expect(git(s.origin, ["log", "-1", "--format=%B", pr.branch])).toContain(
+      "`AGENTS.md`: made false by #14",
+    );
+  });
+
   test("in the push: the body goes back to what it was", async () => {
     const { s, pr } = await secondRun();
     const { body } = pr;
@@ -752,18 +794,53 @@ describe("the saved position", () => {
     expect(s.runs[0]!.merges.map((m) => m.merge)).toEqual([merge]);
   });
 
-  test("the first run reads recent merges below a commit with an old date", async () => {
+  test("the first run reads a recent merge below many commits with old dates", async () => {
     const s = setup();
     const recent = s.land({ "src/a.ts": "a\n" }, "recent");
-    write(s.dev, { "src/b.ts": "b\n" });
-    git(s.dev, ["add", "--all"]);
-    git(s.dev, ["commit", "--quiet", "-m", "old date"], {
-      GIT_COMMITTER_DATE: new Date(START.getTime() - 20 * DAY).toISOString(),
-    });
+    for (let i = 0; i < 25; i++) {
+      git(s.dev, ["commit", "--quiet", "--allow-empty", "-m", `old date ${i}`], {
+        GIT_COMMITTER_DATE: new Date(START.getTime() - 20 * DAY).toISOString(),
+      });
+    }
     git(s.dev, ["push", "--quiet", "origin", "main"]);
     await s.cycle();
-    expect(s.runs[0]!.merges.map((m) => m.title)).toEqual(["recent", "old date"]);
+    expect(s.runs[0]!.merges).toHaveLength(26);
     expect(s.runs[0]!.merges[0]!.merge).toBe(recent);
+  });
+
+  test("an orphaned saved commit does not hide the pull request's marker", async () => {
+    const s = setup({ lookback: "1d" });
+    const pr = await openFirstPull(s);
+    const marked = parseMarker(pr.body);
+    const state = s.state()!;
+    writeFileSync(s.statePath, JSON.stringify({ ...state, commit: "0".repeat(40) }));
+    const unread = s.land({ "src/a.ts": "a\n" }, "unread");
+    s.wait(7 * DAY);
+    expect(await s.cycle()).toBe("ran");
+    expect(marked).not.toBeNull();
+    expect(s.runs[1]!.merges.map((m) => m.merge)).toEqual([unread]);
+  });
+
+  test("a held file misses no merge when its position leaves the first-parent chain", async () => {
+    const s = setup({ maxMerges: 1 });
+    s.pushTo("feature", { "src/a.ts": "a\n" });
+    s.land({ "src/b.ts": "b\n" }, "read before the merge");
+    await s.cycle();
+    s.pushTo("phoebe/observer/x", { "docs/config.md": "observer's\n" });
+    const observer = s.openPull("phoebe/observer/x");
+    git(s.dev, ["checkout", "--quiet", "feature"]);
+    git(s.dev, ["merge", "--quiet", "--no-ff", "-m", "Merge main", "main"], {
+      GIT_COMMITTER_DATE: START.toISOString(),
+    });
+    git(s.dev, ["push", "--quiet", "origin", "feature:main"]);
+    s.wait(7 * DAY);
+    await s.cycle();
+    observer.state = "closed";
+    s.wait(7 * DAY);
+    await s.cycle();
+    expect(s.runs[2]!.merges).toMatchObject([
+      { title: "work on feature", onlyFor: ["docs/config.md"] },
+    ]);
   });
 
   test("a saved commit that left the default branch's history goes back `lookback`", async () => {

@@ -21,6 +21,7 @@ import {
   parseMarker,
   PR_INTENT,
   PR_TITLE,
+  proofList,
   withMarker,
   withRun,
   type RunReport,
@@ -32,6 +33,7 @@ import {
   KIND_TRAILER,
   later,
   mergesCleanly,
+  onFirstParent,
   planReading,
   positionBefore,
   type Position,
@@ -184,11 +186,14 @@ export function createDocUpdatesKind(
     const pulls = prs.all(branches);
     const marked = pulls.map(({ body }) => parseMarker(body)).find((commit) => commit !== null);
     const saved = state?.commit ?? marked ?? null;
+    const known = [state?.commit, marked]
+      .filter((commit) => typeof commit === "string")
+      .filter((commit) => isIn(repoDir, commit, head))
+      .map((commit) => onFirstParent(repoDir, head, commit));
 
     let position: Position;
-    if (saved !== null && isIn(repoDir, saved, head)) {
-      position =
-        marked != null && isIn(repoDir, marked, head) ? later(repoDir, marked, saved) : saved;
+    if (known.length > 0) {
+      position = known.reduce((a, b) => (b === null ? a : later(repoDir, a, b)));
     } else {
       ctx.log(
         (saved === null
@@ -201,7 +206,9 @@ export function createDocUpdatesKind(
     }
 
     const behind = new Map(
-      Object.entries(state?.behind ?? {}).filter(([, at]) => isIn(repoDir, at, head)),
+      Object.entries(state?.behind ?? {})
+        .filter(([, at]) => isIn(repoDir, at, head))
+        .map(([file, at]) => [file, onFirstParent(repoDir, head, at)]),
     );
     const reading = planReading({
       repoDir,
@@ -286,13 +293,16 @@ export function createDocUpdatesKind(
     });
   }
 
-  function commitKept(ctx: WorkKindCtx, tree: string, start: string, kept: string[]): void {
+  function commitKept(ctx: WorkKindRunCtx, tree: string, start: string, run: RunReport): void {
+    const kept = run.judged.kept.map(({ path }) => path);
     const edited = git(["write-tree"], tree).trim();
     git(["reset", "--quiet", "--hard", start], tree);
     if (kept.length === 0) return;
     git(["--literal-pathspecs", "checkout", edited, "--", ...kept], tree);
     const subject = commitSubject(ctx.origin.titleConvention(), PR_INTENT, PR_TITLE);
-    git(["commit", "--quiet", "--no-verify", "-m", subject, "-m", KIND_TRAILER], tree);
+    const messageFile = join(ctx.workspace.scratch, "commit-message.txt");
+    writeFileSync(messageFile, `${subject}\n\n${proofList(run)}\n\n${KIND_TRAILER}\n`);
+    git(["commit", "--quiet", "--no-verify", "--file", messageFile], tree);
   }
 
   function newBranch(repoDir: string, until: string): string {
@@ -329,6 +339,12 @@ export function createDocUpdatesKind(
     });
   }
 
+  function reachedOrigin(ctx: WorkKindCtx, tree: string, branch: string): boolean {
+    ctx.origin.fetch();
+    const remote = originSha(ctx.config.paths.repoDir, branch);
+    return remote !== null && isIn(tree, git(["rev-parse", "HEAD"], tree).trim(), remote);
+  }
+
   function addToPull(
     ctx: WorkKindRunCtx,
     prs: DocPrs,
@@ -348,8 +364,11 @@ export function createDocUpdatesKind(
     try {
       git(["push", "--quiet", "origin", `HEAD:refs/heads/${own.branch}`], tree);
     } catch (error) {
-      prs.editBody(own.number, body);
-      throw error;
+      if (!reachedOrigin(ctx, tree, own.branch)) {
+        prs.editBody(own.number, body);
+        throw error;
+      }
+      ctx.log(`the push to ${own.branch} reported a failure but landed. ${message(error)}`);
     }
     ctx.agent.regradePr(asPrNumber(own.number));
   }
@@ -420,12 +439,7 @@ export function createDocUpdatesKind(
       held: [...held].filter(([path]) => docs.files.has(path)).map(([path, pr]) => ({ path, pr })),
     };
     logRun(ctx, run);
-    commitKept(
-      ctx,
-      tree,
-      base,
-      judged.kept.map(({ path }) => path),
-    );
+    commitKept(ctx, tree, base, run);
     if (judged.kept.length === 0) {
       finish(ctx, prs, start, docs.files, { own, held });
       return `nothing to correct${run.conflicts.length > 0 ? `, ${run.conflicts.length} broken rule(s) logged` : ""}`;

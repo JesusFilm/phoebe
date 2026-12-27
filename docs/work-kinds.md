@@ -1540,9 +1540,15 @@ restarts.
 
 **The pull request** lists each corrected file with its merge, its code and the
 agent's reason. It then lists the reverted edits and why. A rule that
-merged code breaks is not changed, because the code may be what is wrong. The
-rule and the merge go under "Needs a decision". A run that finds a broken rule but
-corrects nothing only logs it.
+merged code breaks is not changed, because the code may be what is wrong. An
+edit to a line that holds such a rule reverts the file. The rule and the merge go
+under "Needs a decision". A run that finds a broken rule but corrects nothing only
+logs it.
+
+Each commit the kind makes lists all its corrections, with the merge, the code and
+the reason. The body shows 50 corrections a run. When it would grow past 64,000
+characters, the new run is listed by count and the oldest runs are dropped from the
+body, and their commits still list them.
 
 **One is open at a time.** While it is open, the next run merges the default
 branch into it, adds a commit, and adds a section to the body. It never rebases or
@@ -1562,10 +1568,11 @@ they missed more than `maxMerges`, they catch up over several runs.
 **The saved position** is the last commit read. It is in `doc-updates.json` in the
 pipeline's state directory, and it moves only when a run finishes. The pull request
 has it too, in `<!-- phoebe-doc-updates commit=<sha> -->`. When the state file is
-lost, the kind reads the position from its newest pull request, open or closed. The
+lost or names a commit that left the default branch's history, the kind reads the
+position from its newest pull request, open or closed. The
 list of files an observer pull request held is only in the state file, so losing it
-loses the merges they missed. When there is no pull request, or the saved commit is
-no longer in the default branch's history, the kind goes back `lookback`.
+loses the merges they missed. When neither the file nor a pull request names a
+commit in that history, the kind goes back `lookback`.
 
 The kind never merges. Agents read these files before anything else, so a person
 reads every correction.
