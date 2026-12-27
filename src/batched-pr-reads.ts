@@ -5,6 +5,7 @@ import type {
   PrDiscoveryFacts,
   PrMergeInfo,
 } from "./github-client.ts";
+import { ghFailureText } from "./gh-error.ts";
 
 const MAX_BATCH_READS = 3;
 
@@ -54,7 +55,7 @@ export function batchPrReads(opts: {
       batchReads = MAX_BATCH_READS;
       warn(
         `Could not read the open PRs in one query, so this cycle reads them one by one — ` +
-          `${error instanceof Error ? error.message : String(error)}`,
+          ghFailureText(error),
       );
       return;
     }

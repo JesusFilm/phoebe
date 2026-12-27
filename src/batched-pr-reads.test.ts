@@ -142,6 +142,24 @@ describe("batchPrReads", () => {
     expect(warnings[0]).toContain("GraphQL: timeout");
   });
 
+  test("the warning gives GitHub's error, not the query that was sent", () => {
+    const { github, warnings } = reading({
+      prDiscoveryFacts: () => {
+        throw Object.assign(new Error("Command failed: gh api graphql -f query=query($owner"), {
+          stderr: "GraphQL: Something went wrong\n",
+        });
+      },
+    });
+    github.openPrs();
+
+    github.prCommentBodies(ONE);
+
+    expect(warnings).toEqual([
+      "Could not read the open PRs in one query, so this cycle reads them one by one — " +
+        "GraphQL: Something went wrong",
+    ]);
+  });
+
   test("a wait drops the comments, so a watermark posted meanwhile is seen", async () => {
     let body = "before";
     const { github, batches } = reading({}, (prNumber) =>
