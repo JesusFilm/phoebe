@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 
+import { engineNodeArgs } from "./compile-cache.mjs";
 import type { DiscoveredTenant } from "./tenants.ts";
 import type { SpendField } from "../src/contracts/spend.ts";
 import { readSpendField } from "../src/spend.ts";
@@ -120,7 +121,7 @@ export type PipelineEnumerator = {
  */
 export function engineCommandFor(entry: string): EngineCommand {
   return (args, { cwd }) => {
-    const result = spawnSync(process.execPath, [entry, ...args], {
+    const result = spawnSync(process.execPath, engineNodeArgs(entry, args), {
       encoding: "utf8",
       timeout: ENUMERATE_TIMEOUT_MS,
       ...(cwd !== undefined ? { cwd } : {}),

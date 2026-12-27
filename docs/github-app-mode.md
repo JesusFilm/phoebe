@@ -100,14 +100,14 @@ The App needs the same six grants that §2 of
 [`phoebe-core-onboarding.md`](phoebe-core-onboarding.md#2-operator-github-token-a-fine-grained-pat)
 requires for a fine-grained PAT:
 
-| Permission    | Access         | Why                                                             |
-| ------------- | -------------- | --------------------------------------------------------------- |
-| Metadata      | Read-only      | Mandatory for every other permission.                           |
-| Contents      | Read and write | Clone the repo, push branches.                                  |
-| Pull requests | Read and write | Open/update PRs, post PR comments and watermarks.               |
-| Issues        | Read and write | Read `readyLabel`, swap in `processingLabel`, comment.          |
-| Actions       | Read-only      | `gh run list`, the check-state source for the `checks` janitor. |
-| Workflows     | Read and write | Push a branch that changes anything under `.github/workflows/`. |
+| Permission    | Access         | Why                                                                                                            |
+| ------------- | -------------- | -------------------------------------------------------------------------------------------------------------- |
+| Metadata      | Read-only      | Mandatory for every other permission.                                                                          |
+| Contents      | Read and write | Clone the repo, push branches.                                                                                 |
+| Pull requests | Read and write | Open/update PRs, post PR comments and watermarks.                                                              |
+| Issues        | Read and write | Read `readyLabel`, swap in `processingLabel`, comment.                                                         |
+| Actions       | Read-only      | `gh run list`, the check-state source for the `checks` janitor, and the runs and job logs `flaky-tests` reads. |
+| Workflows     | Read and write | Push a branch that changes anything under `.github/workflows/`.                                                |
 
 Leave everything else at _No access_.
 
@@ -238,17 +238,22 @@ minting separately rather than assuming it is unmetered.
 
 ### The formula
 
-Measured cost per tenant per poll cycle, where P is in-scope open PRs:
+Cost per tenant per poll cycle, where P is in-scope open PRs:
 
 ```
-graphql ≈ 8 + 5P   per tenant per cycle
+graphql ≈ 8 + 2P   per tenant per cycle
 core    ≈ P        per tenant per cycle
 ```
+
+The 8 was measured. Each open PR costs one point in the query that reads the merge
+state, comments and review threads of up to 25 PRs, and one for the body of the
+issue behind it. A cycle that waits on GitHub, for a merge state or for pending
+checks, can send that query up to three times, so it can cost up to 8 + 4P.
 
 Tenants per installation (idle polling, default 5-minute interval):
 
 ```
-tenants_max ≈ 5000 ÷ ( (3600 ÷ interval_seconds) × (8 + 5 × avg_open_prs) )
+tenants_max ≈ 5000 ÷ ( (3600 ÷ interval_seconds) × (8 + 2 × avg_open_prs) )
 ```
 
 ### Reference table
@@ -256,9 +261,9 @@ tenants_max ≈ 5000 ÷ ( (3600 ÷ interval_seconds) × (8 + 5 × avg_open_prs) 
 | Avg open PRs per tenant | graphql/hr per tenant | Tenants per installation |
 | ----------------------- | --------------------- | ------------------------ |
 | 0                       | 96                    | ~52                      |
-| 2                       | 216                   | ~23                      |
-| 5                       | 396                   | ~12                      |
-| 10                      | 696                   | ~7                       |
+| 2                       | 144                   | ~34                      |
+| 5                       | 216                   | ~23                      |
+| 10                      | 336                   | ~14                      |
 
 **Headline: around 10 tenants per installation for an active fleet at default
 settings. Recommend staying under 8.**

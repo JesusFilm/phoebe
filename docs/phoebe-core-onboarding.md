@@ -80,14 +80,14 @@ Create it at **Settings → Developer settings → Fine-grained tokens**:
 - **Repository access:** _Only select repositories_ → `JesusFilm/core`.
 - **Repository permissions:**
 
-  | Permission    | PAT access            | App permission        | Why                                                             |
-  | ------------- | --------------------- | --------------------- | --------------------------------------------------------------- |
-  | Metadata      | Read-only (automatic) | Read-only (automatic) | Mandatory for every other permission.                           |
-  | Contents      | Read and write        | Read and write        | Clone the repo, push branches.                                  |
-  | Pull requests | Read and write        | Read and write        | Open/update PRs, post PR comments & watermarks.                 |
-  | Issues        | Read and write        | Read and write        | Read `readyLabel`, swap in `processingLabel`, comment.          |
-  | Actions       | Read-only             | Read-only             | `gh run list`, the check-state source for the `checks` janitor. |
-  | Workflows     | Read and write        | Read and write        | Push a branch that changes anything under `.github/workflows/`. |
+  | Permission    | PAT access            | App permission        | Why                                                                                                            |
+  | ------------- | --------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------- |
+  | Metadata      | Read-only (automatic) | Read-only (automatic) | Mandatory for every other permission.                                                                          |
+  | Contents      | Read and write        | Read and write        | Clone the repo, push branches.                                                                                 |
+  | Pull requests | Read and write        | Read and write        | Open/update PRs, post PR comments & watermarks.                                                                |
+  | Issues        | Read and write        | Read and write        | Read `readyLabel`, swap in `processingLabel`, comment.                                                         |
+  | Actions       | Read-only             | Read-only             | `gh run list`, the check-state source for the `checks` janitor, and the runs and job logs `flaky-tests` reads. |
+  | Workflows     | Read and write        | Read and write        | Push a branch that changes anything under `.github/workflows/`.                                                |
 
   Leave everything else _No access_.
 

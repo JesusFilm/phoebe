@@ -38,6 +38,8 @@ export type GhPermissionClassification = {
 
 export type GhErrorClassification = GhRateLimitClassification | GhPermissionClassification;
 
+const RATE_LIMIT_MESSAGE = "GitHub rate limit exhausted";
+
 const RATE_LIMIT_RE = /rate[\s_-]?limit/i;
 
 const PERMISSION_RE = /Resource not accessible by/i;
@@ -83,10 +85,23 @@ export function describeGhError(c: GhErrorClassification): string {
   if (c.kind === "permission") {
     return "GitHub 403: permission not granted — check the token's repository access and scope";
   }
-  const parts: string[] = ["GitHub rate limit exhausted"];
+  const parts: string[] = [RATE_LIMIT_MESSAGE];
   if (c.resource) parts[0] += ` (${c.resource})`;
   if (c.resetAt) parts.push(`resets at ${c.resetAt.toISOString()}`);
   return parts.join(" — ");
+}
+
+/**
+ * Whether an error a `GitHubClient` read threw says the rate limit is used up,
+ * so a caller reading one thing after another can stop.
+ */
+export function isRateLimitedRead(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith(RATE_LIMIT_MESSAGE);
+}
+
+/** Whether an error a `GitHubClient` read threw says what it asked for is not there, or no longer. */
+export function isGoneRead(error: unknown): boolean {
+  return error instanceof Error && /\bHTTP (?:404|410)\b/.test(error.message);
 }
 
 const TRANSIENT_RES = [
@@ -154,6 +169,15 @@ export function isLabelAlreadyExistsError(error: unknown): boolean {
   const stderr = stderrText(error);
   if (stderr === null) return false;
   return /already exists/i.test(stderr);
+}
+
+/**
+ * What went wrong with a `gh` call, for a log line. `gh`'s own stderr when there
+ * is any, because the message Node builds starts with the whole command, and for
+ * a GraphQL call that is the whole query.
+ */
+export function ghFailureText(error: unknown): string {
+  return stderrText(error)?.trim() || (error instanceof Error ? error.message : String(error));
 }
 
 function stderrText(error: unknown): string | null {
