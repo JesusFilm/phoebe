@@ -20,6 +20,8 @@ import {
   resolveConfig,
   type PhoebeUserConfig,
   type ProviderName,
+  NOTICE_DEFAULTS,
+  noticeEnvKeys,
 } from "./config-schema.ts";
 import {
   DEFAULT_TEMPLATE_PARAMS,
@@ -243,6 +245,15 @@ describe("runInit", () => {
     runInit({ targetDir: target });
     const compose = readFileSync(join(target, "container/compose.yml"), "utf8");
     for (const name of OTLP_ENV_NAMES) {
+      expect(compose).toContain(`      ${name}: "${"${"}${name}:-}"`);
+    }
+  });
+
+  test("compose.yml passes the default notice variables through, empty by default (#1200)", () => {
+    const target = makeTempDir();
+    runInit({ targetDir: target });
+    const compose = readFileSync(join(target, "container/compose.yml"), "utf8");
+    for (const name of noticeEnvKeys(NOTICE_DEFAULTS)) {
       expect(compose).toContain(`      ${name}: "${"${"}${name}:-}"`);
     }
   });

@@ -1710,6 +1710,8 @@ const NOTICE_FIELDS: readonly string[] = [
   "events",
 ] satisfies (keyof NoticeField)[];
 
+const NOTICE_DEFAULT_NAMES: readonly string[] = [NOTICE_DEFAULTS.urlEnv, NOTICE_DEFAULTS.secretEnv];
+
 /** Reject a malformed `notice` block: two variable names and a list of events, and nothing else. */
 export function validateNoticeField(notice: unknown): void {
   if (typeof notice !== "object" || notice === null || Array.isArray(notice)) {
@@ -1735,6 +1737,14 @@ export function validateNoticeField(notice: unknown): void {
     );
   }
   const { urlEnv, secretEnv } = resolveNotice(block as NoticeField);
+  for (const [key, name] of Object.entries({ urlEnv, secretEnv })) {
+    if (!name.startsWith("PHOEBE_") || NOTICE_DEFAULT_NAMES.includes(name)) continue;
+    throw new Error(
+      `phoebe.config.ts \`notice.${key}\` names ${name}. Names that start with PHOEBE_ belong ` +
+        `to Phoebe's own settings, whose values \`phoebe config\` prints. Pick a name without ` +
+        `that prefix, or leave the field out for ${NOTICE_DEFAULTS[key as "urlEnv" | "secretEnv"]}.`,
+    );
+  }
   if (urlEnv === secretEnv) {
     throw new Error(
       `phoebe.config.ts \`notice.urlEnv\` and \`notice.secretEnv\` both name ${urlEnv}. The URL ` +

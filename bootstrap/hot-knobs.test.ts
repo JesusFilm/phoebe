@@ -72,6 +72,7 @@ const EDITS: Record<EditableField, PhoebeUserConfig> = {
     },
   } as PhoebeUserConfig,
   env: userConfig({ kinds: { nudge: "./nudge.ts", ping: "./ping.ts" } }),
+  noticeEnv: { ...BASE, notice: {} },
   kinds: userConfig({ kinds: { nudge: "./nudge.ts", poke: "./poke.ts" } }),
   wakeEvents: userConfig({ kinds: { nudge: "./quiet.ts" } }),
 };

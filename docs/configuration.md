@@ -391,14 +391,30 @@ With no block the engine sends nothing. An empty block, `notice: {}`, turns on a
 events with the default names. An unknown field or event is a config error that names it.
 
 The config file holds the names of the two variables, never their values. The URL often
-has a token in its path, so treat it as a secret too. Set both in the tenant's `.env` or
-the [secret store](#tenant-secrets-the-store-and-phoebe-secret):
+has a token in its path, so treat it as a secret too. A name of your own cannot start with
+`PHOEBE_`, because `phoebe config` prints the values of Phoebe's settings.
+
+The [secret store](#tenant-secrets-the-store-and-phoebe-secret) works for every deployment
+and needs no change to the container files:
 
 ```sh
 printf %s "$URL" | phoebe secret set PHOEBE_NOTICE_URL
 printf %s "$SECRET" | phoebe secret set PHOEBE_NOTICE_SECRET
 phoebe notice test
 ```
+
+You can also use the `.env`. A workspace tenant's engine reads the tenant's own `.env`
+directly. A solo engine sees only what `container/compose.yml` forwards from the
+deployment's `.env`. The scaffolded file forwards the two default names. A custom name
+needs its own line under `environment:` there, and so do the default names in a
+`compose.yml` scaffolded before Phoebe had notices:
+
+```yaml
+PHOEBE_NOTICE_URL: "${PHOEBE_NOTICE_URL:-}"
+PHOEBE_NOTICE_SECRET: "${PHOEBE_NOTICE_SECRET:-}"
+```
+
+Then recreate the container with `phoebe stop` and `phoebe start`.
 
 `phoebe config`, the deployment report and the logs never show either value. In a
 workspace each tenant has its own block, its own URL and its own secret, and a `notice`
@@ -418,7 +434,9 @@ nothing.
 
 The engine puts the label and the comment on GitHub first, so the notice can link the
 comment. If GitHub refused the comment, the notice still goes out, with `commentUrl` set
-to `null`.
+to `null`. A question that waited past `maxPauseAge` is the exception. Its comment goes
+first, and until GitHub takes it there is no label and no `blocked` notice. Phoebe tries
+again on the next pass.
 
 ### The request
 

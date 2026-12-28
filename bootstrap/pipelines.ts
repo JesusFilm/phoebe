@@ -25,6 +25,12 @@ export type Pipeline = {
    */
   env: readonly string[];
   /**
+   * The variables that hold the tenant's notice URL and signing secret (#1200),
+   * whose values the supervisor redacts whatever their names look like. Absent
+   * without a `notice` block or when the engine is too old to have one.
+   */
+  noticeEnv?: readonly string[];
+  /**
    * The kinds this pipeline schedules (#937), read to find where a manual
    * observer run goes. Empty from an engine too old to say, which is also an
    * engine too old to have the observer.
@@ -175,6 +181,7 @@ function parsePipeline(value: unknown): Pipeline {
   const pipeline = value as Record<string, unknown>;
   const { name, disabled, priority, concurrency, needsClone, env, kinds, fingerprint } = pipeline;
   const wakeEvents = pipeline["wakeEvents"];
+  const noticeEnv = pipeline["noticeEnv"];
   const spend = readSpendField(pipeline["spend"]);
   const tenantSpend = readSpendField(pipeline["tenantSpend"]);
   if (
@@ -202,6 +209,12 @@ function parsePipeline(value: unknown): Pipeline {
   ) {
     throw new PipelineEnumerationError(`pipeline ${name} declared malformed \`wakeEvents\``);
   }
+  if (
+    noticeEnv !== undefined &&
+    (!Array.isArray(noticeEnv) || noticeEnv.some((key) => typeof key !== "string"))
+  ) {
+    throw new PipelineEnumerationError(`pipeline ${name} declared a malformed \`noticeEnv\``);
+  }
   return {
     name,
     disabled,
@@ -209,6 +222,7 @@ function parsePipeline(value: unknown): Pipeline {
     concurrency,
     needsClone,
     env: (env as string[] | undefined) ?? [],
+    ...(noticeEnv !== undefined ? { noticeEnv: noticeEnv as string[] } : {}),
     kinds: (kinds as string[] | undefined) ?? [],
     ...(wakeEvents !== undefined ? { wakeEvents: wakeEvents as string[] } : {}),
     ...(spend !== undefined ? { spend } : {}),

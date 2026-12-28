@@ -152,7 +152,7 @@ export type SecretTarget = {
   settable: string[];
   /** The tenant's `notice` block, defaults filled, or null when it has none. */
   notice: ResolvedNotice | null;
-  /** Whether a workspace runs this tenant, whose child is handed none of the root's secrets. */
+  /** Whether the tenant was picked out of a workspace root with `--tenant`. */
   inWorkspace: boolean;
 };
 

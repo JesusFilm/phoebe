@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
@@ -28,9 +28,13 @@ function tenant(opts: { block?: string; dotenv?: string } = {}) {
   );
   if (opts.dotenv !== undefined) writeFileSync(join(root, ".env"), opts.dotenv);
   const requests: Array<{ url: string; headers: Headers; text: string }> = [];
-  const run = async (answer: number | Error, env: NodeJS.ProcessEnv = {}) => {
+  const run = async (
+    answer: number | Error,
+    env: NodeJS.ProcessEnv = {},
+    argv: readonly string[] = ["test"],
+  ) => {
     let text = "";
-    const { ok } = await runNoticeCli(["test"], {
+    const { ok } = await runNoticeCli(argv, {
       out: (chunk) => {
         text += chunk;
       },
@@ -48,7 +52,7 @@ function tenant(opts: { block?: string; dotenv?: string } = {}) {
     });
     return { ok, text };
   };
-  return { stateDir, requests, run };
+  return { root, stateDir, requests, run };
 }
 
 describe("phoebe notice test", () => {
@@ -111,6 +115,34 @@ describe("phoebe notice test", () => {
       insecure.run(200, { PHOEBE_NOTICE_URL: "http://hooks.example.test/" }),
     ).rejects.toThrow("PHOEBE_NOTICE_URL is not an https URL for acme/widget");
     expect([...without.requests, ...insecure.requests]).toEqual([]);
+  });
+
+  test("a workspace tenant picked by its own config gets nothing from the process either", async () => {
+    const nested = (rootConfig?: string) => {
+      const made = tenant();
+      const rootPath = join(made.root, "phoebe.config.ts");
+      const child = join(made.root, "repos", "gadget");
+      const config = join(child, "phoebe.config.ts");
+      mkdirSync(child, { recursive: true });
+      writeFileSync(
+        config,
+        readFileSync(rootPath, "utf8").replaceAll("acme/widget", "acme/gadget"),
+      );
+      if (rootConfig !== undefined) writeFileSync(rootPath, rootConfig);
+      return { ...made, child, pick: ["test", "--config", config] };
+    };
+    const env = { PHOEBE_NOTICE_URL: URL_VALUE };
+
+    const standalone = nested();
+    expect((await standalone.run(200, env, standalone.pick)).ok).toBe(true);
+
+    const member = nested(`export default { workspace: { depth: 2 } };\n`);
+    for (const argv of [member.pick, ["test", "--tenant", "acme/gadget"]]) {
+      await expect(member.run(200, env, argv)).rejects.toThrow("PHOEBE_NOTICE_URL is not set");
+    }
+    expect(member.requests).toEqual([]);
+    writeFileSync(join(member.child, ".env"), `PHOEBE_NOTICE_URL=${URL_VALUE}\n`);
+    expect((await member.run(200, {}, member.pick)).ok).toBe(true);
   });
 
   test("the argv", () => {

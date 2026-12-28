@@ -26,6 +26,7 @@ import {
   NOTICE_DEFAULTS,
   noticeEnvKeys,
 } from "./config-schema.ts";
+import { catalogueEnvNames, workKindEnvVar } from "./settings-catalogue.ts";
 
 function minimalUserConfig(overrides: Partial<PhoebeUserConfig> = {}): PhoebeUserConfig {
   return {
@@ -1329,6 +1330,15 @@ describe("the notice block (#1200)", () => {
     }
     expect(message).toContain("urlEnv");
     expect(message).not.toContain("url-path-token");
+  });
+
+  test("a setting's name is refused, since `phoebe config` prints what it holds", () => {
+    const settings = [...catalogueEnvNames(), workKindEnvVar("my-kind", "model")];
+    for (const name of [...settings, "PHOEBE_DATA_DIR"]) {
+      expect(() => validate({ secretEnv: name })).toThrow(`\`notice.secretEnv\` names ${name}`);
+      expect(() => validate({ urlEnv: name })).toThrow(`\`notice.urlEnv\` names ${name}`);
+    }
+    validate({ urlEnv: "PHOEBE_NOTICE_URL", secretEnv: "PHOEBE_NOTICE_SECRET" });
   });
 
   test("an unknown field, one variable for both, and a workspace root are refused", () => {

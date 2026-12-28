@@ -825,6 +825,22 @@ export function deploymentName(opts: {
   return basename(trimmed) || trimmed;
 }
 
+/**
+ * Teach the redactor what one engine child holds before it can print any of it:
+ * every value whose key names a secret, the whole tenant store, and the notice
+ * URL and signing secret, whose variables the tenant may have named anything.
+ */
+export function learnChildSecrets(
+  redactor: Redactor,
+  pipeline: SupervisedPipeline,
+  env: Readonly<Record<string, string | undefined>>,
+  store: SecretValues,
+): void {
+  redactor.learnEnv(env);
+  redactor.learn(Object.values(store));
+  redactor.learn((pipeline.pipeline.noticeEnv ?? []).map((key) => env[key]));
+}
+
 function runFleet(opts: {
   configPath: string;
   guard: CrashGuard;
@@ -864,8 +880,7 @@ function runFleet(opts: {
       secretStore: tenantSecretStore(tenant),
       scrubKeys: siblingOnlyEnvKeys(pipeline),
     });
-    opts.redactor.learnEnv(env);
-    opts.redactor.learn(Object.values(tenantSecretStore(tenant)));
+    learnChildSecrets(opts.redactor, pipeline, env, tenantSecretStore(tenant));
     let settle!: (exit: EngineExit) => void;
     const exited = new Promise<EngineExit>((resolve) => {
       settle = resolve;
@@ -1834,8 +1849,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
       }
       for (const key of [...scrubKeys, ...supervisorKeys]) delete childEnv[key];
     }
-    redactor.learnEnv(childEnv ?? process.env);
-    redactor.learn(Object.values(store));
+    learnChildSecrets(redactor, pipeline, childEnv ?? process.env, store);
     if (soloIdentity !== null && overridden.length > 0) {
       console.warn(
         `[phoebe] boot: gitIdentity declares ${soloIdentity.name} <${soloIdentity.email}>, ` +

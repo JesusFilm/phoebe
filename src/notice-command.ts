@@ -5,6 +5,7 @@ import { noticeSecret, noticeUrlProblem, postNotice, sampleNotice } from "./noti
 import { resolveDataBase } from "./paths.ts";
 import { readEnvFile, resolveSecretTarget, type SecretTarget } from "./secret-command.ts";
 import { tenantSecrets } from "./secret-store.ts";
+import { isWorkspaceTenant } from "./tenant-commands.ts";
 
 const NOTICE_HELP_TEXT = `phoebe notice — the notice a tenant sends when a unit needs a person
 
@@ -71,8 +72,12 @@ export function parseNoticeArgs(argv: readonly string[]): ParsedNoticeArgs {
   };
 }
 
-function engineEnvOf(target: SecretTarget, processEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = target.inWorkspace ? {} : { ...processEnv };
+async function engineEnvOf(
+  target: SecretTarget,
+  processEnv: NodeJS.ProcessEnv,
+): Promise<NodeJS.ProcessEnv> {
+  const inWorkspace = target.inWorkspace || (await isWorkspaceTenant(target.configPath));
+  const env: NodeJS.ProcessEnv = inWorkspace ? {} : { ...processEnv };
   for (const layer of [readEnvFile(target.envPath), tenantSecrets(target.stateDir)]) {
     for (const [key, value] of Object.entries(layer)) if (value !== "") env[key] = value;
   }
@@ -109,7 +114,7 @@ export async function runNoticeCli(
   if (notice === null) {
     throw new Error(`${slug}'s config has no \`notice\` block, so it sends no notice.`);
   }
-  const env = engineEnvOf(target, processEnv);
+  const env = await engineEnvOf(target, processEnv);
   const problem = noticeUrlProblem(notice, env);
   if (problem !== null) throw new Error(`${problem} for ${slug}, so there is nowhere to send to.`);
   const secret = noticeSecret(notice, env);

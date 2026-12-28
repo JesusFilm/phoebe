@@ -104,6 +104,12 @@ services:
       # lines here.
       PHOEBE_WEBHOOK_RELAY_URL: "${PHOEBE_WEBHOOK_RELAY_URL:-}"
       PHOEBE_WEBHOOK_SECRET: "${PHOEBE_WEBHOOK_SECRET:-}"
+      # Optional: where a solo deployment's `notice` block sends its notices, and
+      # the secret it signs them with (docs/configuration.md → Notices). Names
+      # other than these two, set with `urlEnv`/`secretEnv`, need their own
+      # lines here. A workspace tenant reads its own `.env` instead.
+      PHOEBE_NOTICE_URL: "${PHOEBE_NOTICE_URL:-}"
+      PHOEBE_NOTICE_SECRET: "${PHOEBE_NOTICE_SECRET:-}"
     volumes:
       # Two named volumes (#62). All tenant data nests under /data/repos as
       # /data/repos/<owner>/<repo>/{repo,worktrees,state,scratch}; the shared engine

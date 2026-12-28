@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { parseDotenv } from "../bootstrap/engine-child-env.ts";
 import { readConfigDir } from "../bootstrap/config-dir.ts";
 import {
@@ -411,6 +411,21 @@ export async function enumerateWorkspaceTenants(
     tenants: discovery.tenants,
     holds: discovery.holds,
   };
+}
+
+/**
+ * Whether a workspace above `configPath` runs it as one of its tenants. For a verb
+ * handed a tenant's own config, which says nothing about the root that runs it.
+ */
+export async function isWorkspaceTenant(configPath: string): Promise<boolean> {
+  const wanted = resolve(configPath);
+  let dir = dirname(wanted);
+  while (dir !== dirname(dir)) {
+    dir = dirname(dir);
+    const enumeration = await enumerateWorkspaceTenants({ configDir: dir });
+    if (enumeration?.tenants.some((tenant) => resolve(tenant.configPath) === wanted)) return true;
+  }
+  return false;
 }
 
 async function listWorkspaceTenants(opts: {
