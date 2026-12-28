@@ -349,6 +349,7 @@ export function createSkillUpdatesKind(
   return defineWorkKind<SkillUpdatesGathered, SkillUnit>({
     name: SKILL_UPDATES_KIND_NAME,
     oneShotEligible: true,
+    wakeEvents: [],
     promptFile: SKILL_UPDATES_PROMPT_FILE,
     workspace: "scratch",
     unitKey: "none",

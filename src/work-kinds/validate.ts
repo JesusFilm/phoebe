@@ -14,6 +14,10 @@ const WORKSPACE_VALUES = [
 
 const UNIT_KEY_VALUES = ["issue", "pr", "none"] as const satisfies readonly WorkUnitKey[];
 
+function isGitHubEventName(value: unknown): boolean {
+  return typeof value === "string" && /^[a-z]+(_[a-z]+)*$/.test(value);
+}
+
 function fail(at: string, problem: string): never {
   throw new Error(`${at}: ${problem}`);
 }
@@ -87,6 +91,17 @@ export function validateWorkKindDefinition(
   }
   if (def["pausable"] !== undefined && typeof def["pausable"] !== "boolean") {
     fail(at, "the definition's `pausable` must be a boolean when present.");
+  }
+  const wakeEvents = def["wakeEvents"];
+  if (
+    wakeEvents !== undefined &&
+    !(Array.isArray(wakeEvents) && wakeEvents.every(isGitHubEventName))
+  ) {
+    fail(
+      at,
+      "the definition's `wakeEvents` must be an array of GitHub event names such as " +
+        `"issues" or "pull_request" when present (got ${JSON.stringify(wakeEvents)}).`,
+    );
   }
   for (const knob of ["model", "effort"] as const) {
     if (def[knob] !== undefined && typeof def[knob] !== "string") {

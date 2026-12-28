@@ -337,6 +337,7 @@ export function createFlakyTestsKind(
   return defineWorkKind<FlakyTestsGathered, FlakyTestsUnit>({
     name: FLAKY_TESTS_KIND_NAME,
     oneShotEligible: true,
+    wakeEvents: [],
     promptFile: FLAKY_TESTS_PROMPT_FILE,
     workspace: "readonly",
     report: {

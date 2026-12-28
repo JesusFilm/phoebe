@@ -9,7 +9,7 @@ import type { SupervisedPipeline } from "./pipelines.ts";
 import {
   backoffMs,
   createSseParser,
-  eventWakesKind,
+  eventWakesPipeline,
   parseEnvelope,
   readRelayStatus,
   relayEnvKeys,
@@ -131,7 +131,7 @@ describe("routingFacts", () => {
   });
 });
 
-describe("eventWakesKind", () => {
+describe("eventWakesPipeline", () => {
   test.each([
     ["issues", ["issues", "research"]],
     ["issue_comment", ["issues", "research", "reviews"]],
@@ -143,18 +143,18 @@ describe("eventWakesKind", () => {
     ["push", []],
   ])("%s wakes %j among the built-ins", (event, kinds) => {
     const builtIns = ["conflicts", "checks", "reviews", "issues", "research"];
-    expect(builtIns.filter((kind) => eventWakesKind(event, kind)).sort()).toEqual(
+    expect(builtIns.filter((kind) => eventWakesPipeline(event, { kinds: [kind] })).sort()).toEqual(
       [...kinds].sort(),
     );
   });
 
-  test("a custom kind wakes on every event", () => {
-    expect(eventWakesKind("push", "observer")).toBe(true);
-    expect(eventWakesKind("star", "my-kind")).toBe(true);
+  test("a custom kind of an engine that names no events wakes on every one", () => {
+    expect(eventWakesPipeline("push", { kinds: ["observer"] })).toBe(true);
+    expect(eventWakesPipeline("star", { kinds: ["my-kind"] })).toBe(true);
   });
 
   test("an inherited property name is not an event", () => {
-    expect(eventWakesKind("constructor", "issues")).toBe(false);
+    expect(eventWakesPipeline("constructor", { kinds: ["issues"] })).toBe(false);
   });
 });
 
@@ -192,6 +192,29 @@ describe("routeEvent", () => {
     const router = fakeRouter(running);
     routeEvent(router, "workflow_run", "acme/widget");
     expect(router.asks.map((ask) => ask.pipeline)).toEqual(["janitor", "watch"]);
+  });
+
+  test("a pipeline that says which events wake it is woken by those alone", () => {
+    const router = fakeRouter([
+      {
+        tenant: "acme/widget",
+        pipeline: "intake",
+        repo: "acme/widget",
+        kinds: ["sentry"],
+        wakeEvents: [],
+      },
+      {
+        tenant: "acme/widget",
+        pipeline: "dependencies",
+        repo: "acme/widget",
+        kinds: ["dependency-updates", "dependencies"],
+        wakeEvents: ["issue_comment", "issues"],
+      },
+    ]);
+    routeEvent(router, "check_suite", "acme/widget");
+    expect(router.asks).toEqual([]);
+    routeEvent(router, "issues", "acme/widget");
+    expect(router.asks.map((ask) => ask.pipeline)).toEqual(["dependencies"]);
   });
 
   test("an event for a repo nothing works wakes nothing", () => {

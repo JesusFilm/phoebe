@@ -541,6 +541,15 @@ export type WorkKindDefinition<G = unknown, U extends WorkUnitShape = WorkUnitSh
    */
   mcpTools?: readonly UnitToolDefinition[];
   /**
+   * The GitHub webhook events that should wake this kind's pipeline early, as
+   * `X-GitHub-Event` spells them (`issues`, `pull_request`). `[]` leaves it to
+   * the poll interval, which suits a kind that runs on its own schedule or
+   * reads something other than GitHub. A pipeline wakes on an event any of its
+   * kinds names. Omitted ⇒ every event, or a built-in's own events for a kind
+   * registered under a built-in name.
+   */
+  wakeEvents?: readonly string[];
+  /**
    * Whether this kind's agent runs may pause on a question for a person
    * (`ask_human`), checkpoint their work, give up their slot and resume once
    * answered. Only on providers that can resume a session, and never under

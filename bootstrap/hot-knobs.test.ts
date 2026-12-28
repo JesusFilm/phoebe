@@ -30,6 +30,13 @@ function tenantDir(): string {
   writeFileSync(join(dir, "nudge.ts"), SCRATCH_KIND("nudge", []));
   writeFileSync(join(dir, "ping.ts"), SCRATCH_KIND("ping", ["SLACK_BOT_TOKEN"]));
   writeFileSync(join(dir, "poke.ts"), SCRATCH_KIND("poke", []));
+  writeFileSync(
+    join(dir, "quiet.ts"),
+    SCRATCH_KIND("nudge", []).replace(
+      "oneShotEligible: true,",
+      "oneShotEligible: true, wakeEvents: [],",
+    ),
+  );
   writeFileSync(join(dir, ".env"), "");
   return dir;
 }
@@ -66,6 +73,7 @@ const EDITS: Record<EditableField, PhoebeUserConfig> = {
   } as PhoebeUserConfig,
   env: userConfig({ kinds: { nudge: "./nudge.ts", ping: "./ping.ts" } }),
   kinds: userConfig({ kinds: { nudge: "./nudge.ts", poke: "./poke.ts" } }),
+  wakeEvents: userConfig({ kinds: { nudge: "./quiet.ts" } }),
 };
 
 async function intakeOf(config: PhoebeUserConfig, dir: string): Promise<Pipeline> {

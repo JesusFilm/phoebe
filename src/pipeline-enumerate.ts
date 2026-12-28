@@ -8,6 +8,7 @@ import { resolveDataBase } from "./paths.ts";
 import { resolvePipelineWorkOrder, pipelineOwnedKinds, selectPipeline } from "./pipeline.ts";
 import { declaredEnvKeys, type DeclaringKind } from "./work-kinds/declared-env.ts";
 import { setResolvedConfig } from "./resolved-config.ts";
+import { pooledWakeEvents } from "./wake-events.ts";
 import { createWorkKindRegistry } from "./work-kinds/load-custom.ts";
 import type { AnyWorkKindDefinition, WorkspaceMode } from "./work-kinds/definition.ts";
 import type { WorkKindRegistry } from "./work-kinds/registry.ts";
@@ -46,6 +47,11 @@ export type EnumeratedPipeline = {
    * it for one thing: which pipeline a manual observer run goes to.
    */
   kinds: string[];
+  /**
+   * The GitHub events that wake this pipeline, pooled over the kinds it
+   * schedules. Absent when one of them wakes on every event.
+   */
+  wakeEvents?: string[];
   /**
    * This pipeline's spend limits (#990), absent when it declares none. Hot: the
    * supervisor evaluates them and never relaunches the pipeline for an edit.
@@ -201,6 +207,7 @@ export async function enumeratePipelines(
   return await mapPipelines(config, configDir, ({ name, pipeline, registry }) => {
     const owned = pipelineOwnedKinds({ pipelines: config.pipelines, name, pipeline });
     const scheduled = scheduledKindsOf(config, name, pipeline, registry);
+    const wakeEvents = pooledWakeEvents(scheduled);
     return {
       name,
       disabled: pipeline.disabled,
@@ -212,6 +219,7 @@ export async function enumeratePipelines(
       }),
       env: declaredEnvKeys(scheduled),
       kinds: scheduled.map((kind) => kind.name),
+      ...(wakeEvents !== null ? { wakeEvents } : {}),
       ...(pipeline.spend !== undefined ? { spend: pipeline.spend } : {}),
       ...(config.spend !== undefined ? { tenantSpend: config.spend } : {}),
       fingerprint: pipelineFingerprint(name, pipeline),
@@ -268,7 +276,8 @@ Usage:
 
 Each pipeline carries its name, the hot knobs (disabled, priority, and its own and its
 tenant's spend limits), its concurrency,
-whether it needs the tenant's git clone, the env keys and kinds it schedules, and an opaque fingerprint that moves
+whether it needs the tenant's git clone, the env keys and kinds it schedules, the GitHub events
+that wake it, and an opaque fingerprint that moves
 when the pipeline's cold config does. The supervisor reads it; nothing else does.
 `;
 

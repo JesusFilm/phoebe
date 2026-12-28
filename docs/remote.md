@@ -646,10 +646,22 @@ schedules a kind the event concerns:
 | `pull_request_review`, `pull_request_review_comment` | `reviews`                        |
 | `check_suite`, `workflow_run`                        | `checks`                         |
 
-A custom kind wakes on every verified event for its repository. These wakes
-are `webhook` wakes, so `wake.debounceMs` and `wake.minIntervalMs` pace them
-([`configuration.md`](configuration.md#wake-pacing-wake)). A burst of events
-for one pipeline makes one wake.
+The kinds Phoebe ships beside the built-ins name their own events:
+
+| Kind                                                                                                             | Events that wake it       |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| `dependencies`, `plan`                                                                                           | `issues`, `issue_comment` |
+| `bench`                                                                                                          | `pull_request`            |
+| `sentry`, `dependency-updates`, `dependency-security`, `skill-updates`, `doc-updates`, `flaky-tests`, `observer` | none                      |
+
+A kind that no event wakes keeps to its `pollIntervalMs`. Your own custom kind
+names its events in [`wakeEvents`](work-kinds.md#which-events-wake-a-kind-wakeevents),
+and wakes on every verified event for its repository until it does. A pipeline
+wakes on an event that any of its kinds names.
+
+These wakes are `webhook` wakes, so `wake.debounceMs` and `wake.minIntervalMs`
+pace them ([`configuration.md`](configuration.md#wake-pacing-wake)). A burst of
+events for one pipeline makes one wake.
 
 ### When the stream drops
 

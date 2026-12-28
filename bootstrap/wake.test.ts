@@ -351,6 +351,13 @@ describe("running", () => {
     expect(router.running().map((target) => target.tenant)).toEqual(["acme/widget"]);
   });
 
+  test("carries the events a pipeline says wake it", () => {
+    const { router } = harness([
+      { pipeline: { ...widgetWork, pipeline: { ...widgetWork.pipeline, wakeEvents: [] } } },
+    ]);
+    expect(router.running()[0]!.wakeEvents).toEqual([]);
+  });
+
   test("a solo pipeline takes its repo from the engine's status once it has one", () => {
     const solo = pipelineOf(null, "work");
     const report = reportOf([{ pipeline: solo }]);
