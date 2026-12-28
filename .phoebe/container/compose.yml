@@ -66,6 +66,8 @@ services:
       CODEX_API_KEY: "${CODEX_API_KEY:-}"
       # The Codex key's name before CODEX_API_KEY. Still read when CODEX_API_KEY is unset.
       OPENAI_KEY: "${OPENAI_KEY:-}"
+      # Antigravity's key, a Gemini API key.
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       # The `intake` pipeline's Sentry token (the config's `sentry` kind declares
       # it). A solo child inherits this container's env and the `.env` below is
       # masked, so a key that is not forwarded here never reaches the pipeline.

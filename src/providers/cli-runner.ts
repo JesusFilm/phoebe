@@ -1,33 +1,22 @@
-import { spawn as nodeSpawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderName } from "../config-schema.ts";
+import { superviseAgent } from "./agent-process.ts";
 import type {
-  AgentChild,
   AgentEvent,
   AgentResumeRequest,
   AgentRun,
   AgentRunRequest,
-  AgentRunResult,
   CredentialProxyWiring,
   McpServer,
   Provider,
   ProviderCapabilities,
-  SpawnAgent,
   UsageMeter,
 } from "./types.ts";
 import type { SessionStore } from "./session-store.ts";
 
-/** Grace between SIGTERM and SIGKILL when a run is stopped or aborted (#72). */
-export const AGENT_KILL_GRACE_MS = 5_000;
-
-/**
- * The longest a stopped run takes to settle: the SIGTERM grace, then as long
- * again for the SIGKILLed child to close its output. A child whose output is
- * still open by then, held by a process it left behind, is given up on.
- */
-export const AGENT_STOP_MAX_MS = 2 * AGENT_KILL_GRACE_MS;
+export { AGENT_KILL_GRACE_MS, AGENT_STOP_MAX_MS } from "./agent-process.ts";
 
 /** A ready-to-spawn CLI invocation. `argv[0]` is the binary; no shell involved. */
 export type AgentCommand = {
@@ -75,9 +64,6 @@ export type CliDriver = {
    */
   readonly alwaysStaged?: boolean;
 };
-
-const defaultSpawn: SpawnAgent = (file, args, opts) =>
-  nodeSpawn(file, args, { ...opts, stdio: ["pipe", "pipe", "pipe"] });
 
 type StagedRun = {
   readonly request: CliCommandRequest;
@@ -154,9 +140,17 @@ export function cliProvider(opts: {
   meterUsage: () => UsageMeter;
   credentialProxy?: CredentialProxyWiring;
   persistSessions?: SessionStore;
-  metersEachRunAlone?: boolean;
+  repeatedOnResume?: Provider["repeatedOnResume"];
 }): Provider {
-  const { name, capabilities, driver, meterUsage, credentialProxy, persistSessions } = opts;
+  const {
+    name,
+    capabilities,
+    driver,
+    meterUsage,
+    credentialProxy,
+    persistSessions,
+    repeatedOnResume,
+  } = opts;
   const resume = driver.buildResumeCommand;
   if (capabilities.sessionResume !== (resume !== undefined)) {
     throw new Error(
@@ -179,7 +173,7 @@ export function cliProvider(opts: {
     meterUsage,
     ...(credentialProxy !== undefined ? { credentialProxy } : {}),
     ...(persistSessions !== undefined ? { persistSessions } : {}),
-    ...(opts.metersEachRunAlone === true ? { metersEachRunAlone: true } : {}),
+    ...(repeatedOnResume !== undefined ? { repeatedOnResume } : {}),
     startRun: (request) =>
       runCliCommand(
         name,
@@ -203,10 +197,6 @@ export function cliProvider(opts: {
   };
 }
 
-function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
-  (timer as unknown as { unref?: () => void }).unref?.();
-}
-
 function runCliCommand(
   name: ProviderName,
   { command, staged }: { command: AgentCommand; staged: StagedRun },
@@ -218,53 +208,19 @@ function runCliCommand(
     staged.cleanup();
     throw new Error(`Provider "${name}" built an empty command.`);
   }
-  const spawn = request.spawn ?? defaultSpawn;
-  let stop: () => void = () => {};
-
-  const done = new Promise<AgentRunResult>((resolve, reject) => {
-    let exited = false;
-    const release = (): boolean => {
-      if (exited) return false;
-      exited = true;
-      request.signal?.removeEventListener("abort", stop);
-      staged.cleanup();
-      return true;
-    };
-
-    let child: AgentChild;
-    try {
-      child = spawn(file, args, { cwd: request.cwd, env: staged.env });
-    } catch (error) {
-      release();
-      reject(error);
-      return;
-    }
-    const kill = child.kill?.bind(child);
-
-    let stopping = false;
-    stop = (): void => {
-      if (stopping || exited || !kill) return;
-      stopping = true;
-      kill("SIGTERM");
-      unrefTimer(
-        setTimeout(() => {
-          if (exited) return;
-          kill("SIGKILL");
-          unrefTimer(setTimeout(settle, AGENT_STOP_MAX_MS - AGENT_KILL_GRACE_MS, 1));
-        }, AGENT_KILL_GRACE_MS),
-      );
-    };
-    if (request.signal) {
-      if (request.signal.aborted) stop();
-      else request.signal.addEventListener("abort", stop, { once: true });
-    }
-
-    let resultText = "";
-    let failed = false;
-    let sessionId: string | null = null;
-    let stdoutBuffer = "";
-
-    const handleLine = (line: string): void => {
+  let resultText = "";
+  let failed = false;
+  let sessionId: string | null = null;
+  return superviseAgent(request, {
+    file,
+    args,
+    env: staged.env,
+    cleanup: staged.cleanup,
+    onStart: (agent) => {
+      if (command.stdin !== undefined) agent.write(command.stdin);
+      agent.end();
+    },
+    onLine: (line) => {
       request.meter?.observe(line);
       for (const event of driver.parseStreamLine(line)) {
         if (event.type === "result") {
@@ -274,36 +230,11 @@ function runCliCommand(
         else if (event.type === "session") sessionId = event.sessionId;
         request.onEvent?.(event);
       }
-    };
-
-    const settle = (code: number | null): void => {
-      if (exited) return;
-      if (stdoutBuffer) handleLine(stdoutBuffer);
-      release();
+    },
+    onStderr: (text) => request.onStderr?.(text),
+    result: (code) => {
       const exitCode = code ?? 1;
-      resolve({ exitCode: failed && exitCode === 0 ? 1 : exitCode, resultText, sessionId });
-    };
-
-    child.stdout.on("data", (chunk) => {
-      if (exited) return;
-      stdoutBuffer += chunk.toString();
-      const lines = stdoutBuffer.split("\n");
-      stdoutBuffer = lines.pop() ?? "";
-      for (const line of lines) handleLine(line);
-    });
-    child.stderr.on("data", (chunk) => {
-      request.onStderr?.(chunk.toString());
-    });
-    child.on("error", (error) => {
-      if (release()) reject(error);
-    });
-    child.on("close", settle);
-
-    if (command.stdin !== undefined) {
-      child.stdin.write(command.stdin);
-    }
-    child.stdin.end();
+      return { exitCode: failed && exitCode === 0 ? 1 : exitCode, resultText, sessionId };
+    },
   });
-
-  return { done, stop: () => stop() };
 }

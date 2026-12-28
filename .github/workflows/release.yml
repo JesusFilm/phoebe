@@ -26,6 +26,10 @@ name: release
 on:
   push:
     branches: [main]
+    paths:
+      - ".changeset/**"
+      - "package.json"
+  workflow_dispatch:
 
 # Serialize release runs on main: a push that lands mid-release queues behind
 # the in-flight run rather than cancelling it. Never `cancel-in-progress: true`

@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
+import { subtractPriorUsage } from "../paused-unit.ts";
 import { runAgent, type RunAgentOptions } from "./run-agent.ts";
 import { CLI_DRIVERS, PROVIDERS } from "./providers.ts";
 import { piSessionStore } from "./session-store.ts";
@@ -159,7 +160,8 @@ describe("a run on the recorded stream", () => {
     const { result, usage } = await runPi(fakePi(SECOND_RUN), { resumeSessionId: "<session-id>" });
     expect(result).toEqual({ exitCode: 0, resultText: "pong-7391", sessionId: "<session-id>" });
     expect(usage).toMatchObject({ inputTokens: 4, outputTokens: 7, turns: 1, usageComplete: true });
-    expect(PROVIDERS.pi.metersEachRunAlone).toBe(true);
+    const prior = { ...usage, inputTokens: 300, turns: 9, costUsd: 0.5 };
+    expect(subtractPriorUsage(usage, PROVIDERS.pi.repeatedOnResume!(prior))).toEqual(usage);
   });
 
   test("cut off before agent_settled, it keeps what arrived as incomplete usage", async () => {

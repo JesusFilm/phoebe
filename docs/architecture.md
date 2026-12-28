@@ -128,10 +128,15 @@ administration share the clone on git's own ref locking.
 ## The agent child and its locked-down environment
 
 The chosen provider runs as a **direct child process** of the engine, not a
-nested container. Providers live in `src/providers/`, and four are supported:
-`claude`, `cursor`, `codex`, and `pi`. One table, `src/contracts/agent-providers.ts`,
-lists them with their commands, labels and default key variables. Each provider
-wraps its CLI's argv and stream-JSON output schema (`src/providers/providers.ts`).
+nested container. Providers live in `src/providers/`, and six are supported:
+`claude`, `cursor`, `codex`, `pi`, `opencode`, and `antigravity`. One table, `src/contracts/agent-providers.ts`,
+lists them with their commands, labels and default key variables. The first four
+each wrap their CLI's argv and stream-JSON output schema
+(`src/providers/providers.ts`). `opencode` and `antigravity` speak the Agent Client
+Protocol, JSON-RPC over stdin and stdout, through a driver any ACP agent can use
+(`src/providers/acp-driver.ts`). An agent that will not open a session until its
+client signs in names the auth method to use, and the driver calls `authenticate`
+with it first.
 Provider and model are chosen per run from `config.defaultProvider` /
 `config.defaultModels`, overridable with `PHOEBE_AGENT` / `PHOEBE_MODEL`.
 

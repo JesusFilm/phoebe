@@ -7,7 +7,7 @@
  * - `command`: what its CLI is run as.
  * - `label`: what its vendor calls it.
  * - `telemetryVendor`: the GenAI conventions' name for who serves its models,
- *   used when the model's own name does not say (`vendor/model`).
+ *   used when the model's own name does not say (`anthropic/claude-sonnet-5-6`).
  * - `keyVariable`: the env var its key is read from unless `providerEnv` says
  *   otherwise.
  */
@@ -39,6 +39,20 @@ export const AGENT_PROVIDERS = [
     label: "Pi",
     telemetryVendor: "pi",
     keyVariable: "ANTHROPIC_API_KEY",
+  },
+  {
+    name: "opencode",
+    command: "opencode",
+    label: "OpenCode",
+    telemetryVendor: "opencode",
+    keyVariable: "ANTHROPIC_API_KEY",
+  },
+  {
+    name: "antigravity",
+    command: "agy",
+    label: "Antigravity",
+    telemetryVendor: "gcp.gemini",
+    keyVariable: "GEMINI_API_KEY",
   },
 ] as const;
 

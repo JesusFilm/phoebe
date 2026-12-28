@@ -287,7 +287,7 @@ describe("declared keys reach validation through registry assembly (#425)", () =
   });
 
   test("the tenant's own provider key name is reserved, not the shipped default", () => {
-    const config = testConfig({ providerEnv: { claude: "MY_CLAUDE_KEY" } });
+    const config = testConfig({ providerEnv: { cursor: "MY_CURSOR_KEY" } });
     const declaring = (key: string) => [
       {
         name: "nudge",
@@ -295,8 +295,16 @@ describe("declared keys reach validation through registry assembly (#425)", () =
         options: undefined,
       },
     ];
-    expect(() => buildRegistry(config, declaring("MY_CLAUDE_KEY"))).toThrow(/MY_CLAUDE_KEY/);
-    expect(() => buildRegistry(config, declaring("ANTHROPIC_API_KEY"))).not.toThrow();
+    expect(() => buildRegistry(config, declaring("MY_CURSOR_KEY"))).toThrow(/MY_CURSOR_KEY/);
+    expect(() => buildRegistry(config, declaring("CURSOR_API_KEY"))).not.toThrow();
+  });
+
+  test("a key two providers default to stays reserved while either still names it", () => {
+    const config = testConfig({ providerEnv: { claude: "MY_CLAUDE_KEY" } });
+    const definition = { ...customDefinition("nudge"), requiredEnv: ["ANTHROPIC_API_KEY"] };
+    expect(() =>
+      buildRegistry(config, [{ name: "nudge", definition, options: undefined }]),
+    ).toThrow(/ANTHROPIC_API_KEY/);
   });
 
   test("a valid declaration registers and keeps both fields", () => {

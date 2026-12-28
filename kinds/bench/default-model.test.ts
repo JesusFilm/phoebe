@@ -194,6 +194,8 @@ function deployment(opts: { suite?: string | null } = {}) {
           cursor: "composer",
           codex: opts.builtIn,
           pi: opts.builtIn,
+          opencode: "vendor/model",
+          antigravity: "gemini",
         },
       },
     );

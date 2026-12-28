@@ -121,6 +121,9 @@ ANTHROPIC_API_KEY=
 CODEX_API_KEY=
 # The \`pi\` provider reads ANTHROPIC_API_KEY too, unless \`providerEnv.pi\` names
 # another vendor's key.
+# OpenCode uses ANTHROPIC_API_KEY unless providerEnv.opencode names another.
+# Antigravity signs in with a Gemini API key and nothing else.
+GEMINI_API_KEY=
 
 # --- Sentry work kind (optional) ---
 # Only for a tenant that declares the \`sentry\` catalog kind (docs/work-kinds.md).

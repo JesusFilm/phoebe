@@ -1,10 +1,23 @@
+import { acpProvider } from "./acp-driver.ts";
 import type { AgentEvent, Provider } from "./types.ts";
 import type { ProviderName } from "../config-schema.ts";
 import { cliProvider, type CliCommandRequest, type CliDriver } from "./cli-runner.ts";
 import { claudeCredentialProxy, codexCredentialProxy } from "./credential-proxy.ts";
 import { injectClaudeMcp, injectCodexMcp, injectCursorMcp, injectPiMcp } from "./mcp-injection.ts";
-import { meterClaudeUsage, meterCodexUsage, meterCursorUsage, meterPiUsage } from "./usage.ts";
-import { claudeSessionStore, codexSessionStore, piSessionStore } from "./session-store.ts";
+import {
+  meterAcpUsage,
+  meterClaudeUsage,
+  meterCodexUsage,
+  meterCursorUsage,
+  meterPiUsage,
+  noUsage,
+} from "./usage.ts";
+import {
+  claudeSessionStore,
+  codexSessionStore,
+  opencodeSessionStore,
+  piSessionStore,
+} from "./session-store.ts";
 
 const TOOL_ARG_FIELDS: Record<string, string> = {
   Bash: "command",
@@ -404,6 +417,33 @@ export const PROVIDERS: Record<ProviderName, Provider> = {
     driver: piDriver,
     meterUsage: meterPiUsage,
     persistSessions: piSessionStore,
-    metersEachRunAlone: true,
+    repeatedOnResume: noUsage,
+  }),
+  opencode: acpProvider({
+    name: "opencode",
+    args: ["acp"],
+    env: { OPENCODE_DISABLE_AUTOUPDATE: "1" },
+    capabilities: {
+      mcpInjection: "acp",
+      sessionResume: true,
+      credentialProxy: false,
+      effortFlag: true,
+    },
+    meterUsage: meterAcpUsage,
+    persistSessions: opencodeSessionStore,
+  }),
+  antigravity: acpProvider({
+    name: "antigravity",
+    args: ["acp"],
+    env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+    authMethod: "gemini-api-key",
+    errorPrefix: "⚠ agent executor error:",
+    capabilities: {
+      mcpInjection: "acp",
+      sessionResume: false,
+      credentialProxy: false,
+      effortFlag: true,
+    },
+    meterUsage: meterAcpUsage,
   }),
 };

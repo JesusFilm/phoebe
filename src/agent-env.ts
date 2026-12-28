@@ -1,5 +1,4 @@
 import type { PhoebeConfig, ProviderName } from "./config-schema.ts";
-import { AGENT_PROVIDERS } from "./contracts/agent-providers.ts";
 
 const BASE_ALLOWLIST = [
   "PATH",
@@ -17,11 +16,13 @@ const OTEL_PREFIX = "OTEL_";
 /**
  * The env var a provider CLI reads its key from, for a provider whose CLI
  * reads one fixed name whatever `providerEnv` says. Codex reads
- * `CODEX_API_KEY` and no other key from the environment, so a codex agent
- * holds its key under that name as well as the configured one.
+ * `CODEX_API_KEY` and Antigravity `GEMINI_API_KEY`, and no other key from the
+ * environment, so their agents hold the key under that name as well as the
+ * configured one.
  */
 export const PROVIDER_CLI_KEYS: Partial<Record<ProviderName, string>> = {
   codex: "CODEX_API_KEY",
+  antigravity: "GEMINI_API_KEY",
 };
 
 /**
@@ -67,25 +68,6 @@ export function providerKeyNames(
     if (cliKey !== undefined) names.add(cliKey);
   }
   return [...names];
-}
-
-/**
- * The provider key names a kind may not declare: {@link providerKeyNames}, less
- * a default nobody chose. Claude and Pi default to the same variable, so a
- * tenant that moved `providerEnv.claude` off it and does not run Pi by default
- * can still give that variable to a kind of its own.
- */
-export function reservedProviderKeyNames(
-  config: Pick<PhoebeConfig, "providerEnv" | "defaultProvider">,
-): string[] {
-  const { providerEnv, defaultProvider } = config;
-  const chosen = AGENT_PROVIDERS.filter(({ name, keyVariable }) => {
-    if (name === defaultProvider || providerEnv[name] !== keyVariable) return true;
-    return !AGENT_PROVIDERS.some(
-      (other) => other.keyVariable === keyVariable && providerEnv[other.name] !== keyVariable,
-    );
-  });
-  return providerKeyNames(Object.fromEntries(chosen.map(({ name }) => [name, providerEnv[name]])));
 }
 
 /** Env names that carry a GitHub credential. */

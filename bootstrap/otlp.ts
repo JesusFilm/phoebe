@@ -181,16 +181,17 @@ const TELEMETRY_VENDORS: Readonly<Record<string, string>> = perProvider(
   ({ telemetryVendor }) => telemetryVendor,
 );
 
-const MODEL_VENDOR = /^([a-z0-9][a-z0-9_-]*)\//;
+const VENDOR_IN_MODEL = /^([a-z0-9][a-z0-9_.-]*)\/./i;
 
 /**
- * Who serves the model, as the GenAI conventions name it: the vendor a
- * `vendor/model` name opens with, else the provider table's. A provider Phoebe
+ * Who serves a run's model, as the GenAI conventions name it. A model named
+ * `vendor/model` says so itself. Otherwise the provider does, and one Phoebe
  * does not know passes through.
  */
-export function genAiProvider(provider: string, model: string | null = null): string {
-  const vendor = model === null ? undefined : MODEL_VENDOR.exec(model)?.[1];
-  return vendor ?? TELEMETRY_VENDORS[provider] ?? provider;
+export function genAiProvider(provider: string, model: string | null): string {
+  const vendor = model === null ? undefined : VENDOR_IN_MODEL.exec(model)?.[1];
+  if (vendor !== undefined) return vendor.toLowerCase();
+  return TELEMETRY_VENDORS[provider] ?? provider;
 }
 
 function sha256(input: string): string {

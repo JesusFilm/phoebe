@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -21,6 +22,8 @@ import { describe, expect, test } from "vite-plus/test";
 import type { CommandRunner } from "../../../src/deployment-compose.ts";
 import { providerBlock } from "../../../src/provider-install.ts";
 import {
+  antigravityTarball,
+  applyAntigravityScript,
   applyCursorScript,
   applyNpmScript,
   createHarness,
@@ -79,6 +82,8 @@ describe("what a Dockerfile says about each harness", () => {
       claude: { kind: "absent" },
       codex: { kind: "absent" },
       pi: { kind: "absent" },
+      opencode: { kind: "absent" },
+      antigravity: { kind: "absent" },
     });
   });
 
@@ -426,6 +431,42 @@ describe("adding Cursor where there is none, and taking a harness out", () => {
     expect(removed.content).toContain("USER phoebe");
   });
 
+  test("the shipped OpenCode block is a pinned install, not the flag that allows its script", () => {
+    const pin = readHarnessPins(SHIPPED).opencode;
+    expect(pin).toEqual({ kind: "pinned", version: expect.stringMatching(/^\d+\.\d+\.\d+$/) });
+
+    const added = rewriteHarnessPin(BARE, "opencode", "1.20.0", undefined, SHIPPED);
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    expect(readHarnessPins(added.content).opencode).toEqual({ kind: "pinned", version: "1.20.0" });
+    const moved = rewriteHarnessPin(added.content, "opencode", "1.21.0");
+    expect(moved.ok && readHarnessPins(moved.content).opencode).toEqual({
+      kind: "pinned",
+      version: "1.21.0",
+    });
+    expect(moved.ok && moved.content).toContain("--allow-scripts=opencode-ai ");
+    const removed = removeHarness(added.content, "opencode");
+    expect(removed.ok && removed.content).not.toContain("opencode");
+  });
+
+  test("an unmarked OpenCode install comes off whole, its allow flag with it", () => {
+    const own = `${BARE}RUN npm install -g --allow-scripts=opencode-ai opencode-ai@1.19.6\n`;
+    const removed = removeHarness(own, "opencode");
+    expect(removed.ok && removed.content).not.toContain("opencode");
+  });
+
+  test("a quoted allow flag is not read as the package it names", () => {
+    const own = `${BARE}ARG OPENCODE_VERSION=1.19.6\nRUN npm install -g --allow-scripts="opencode-ai" "opencode-ai@\${OPENCODE_VERSION}"\n`;
+    expect(readHarnessPins(own).opencode).toEqual({ kind: "pinned", version: "1.19.6" });
+
+    const moved = rewriteHarnessPin(own, "opencode", "1.20.0");
+    expect(moved.ok && moved.content).toContain("ARG OPENCODE_VERSION=1.20.0\n");
+    expect(moved.ok && moved.content).toContain('--allow-scripts="opencode-ai" ');
+
+    const removed = removeHarness(own, "opencode");
+    expect(removed.ok && removed.content).not.toContain("opencode");
+  });
+
   test("a marked block comes out whole, the Codex launcher's chmod with it", () => {
     const removed = removeHarness(SHIPPED, "codex");
 
@@ -516,13 +557,15 @@ describe("what the container answered", () => {
   test("reads a version out of each CLI's own way of printing one", () => {
     expect(
       parseVersions(
-        "agent|2026.07.23-e383d2b\nclaude|2.1.269 (Claude Code)\ncodex|codex-cli 0.154.0\npi|1.12.0\n",
+        "agent|2026.07.23-e383d2b\nclaude|2.1.269 (Claude Code)\ncodex|codex-cli 0.154.0\npi|1.12.0\nopencode|1.19.6\nagy|1.6.4\n",
       ),
     ).toEqual({
       cursor: "2026.07.23-e383d2b",
       claude: "2.1.269",
       codex: "0.154.0",
       pi: "1.12.0",
+      opencode: "1.19.6",
+      antigravity: "1.6.4",
     });
   });
 
@@ -538,6 +581,8 @@ describe("what the container answered", () => {
       claude: null,
       codex: null,
       pi: null,
+      opencode: null,
+      antigravity: null,
     });
   });
 });
@@ -582,6 +627,7 @@ function applyBox() {
   const tools = path.join(top, "tools");
   const tarball = path.join(top, "cursor.tar.gz");
   const called = path.join(top, "called");
+  const broken = path.join(top, "broken");
   mkdirSync(bin);
   mkdirSync(tools);
   const stub = (name: string, body: string) =>
@@ -592,7 +638,8 @@ function applyBox() {
     "npm",
     [
       'p="$4"; v="${5##*@}"; mkdir -p "$p/bin"',
-      'for h in claude codex; do printf \'#!/bin/sh\\necho "%s (fake)"\\n\' "$v" >"$p/bin/$h"; chmod +x "$p/bin/$h"; done',
+      `if [ "$6" = "--allow-scripts=\${5%@*}" ] && [ ! -e "${broken}" ]; then says="echo '$v (fake)'"; else says="exit 1"; fi`,
+      'for h in claude codex opencode; do printf \'#!/bin/sh\\n%s\\n\' "$says" >"$p/bin/$h"; chmod +x "$p/bin/$h"; done',
     ].join("\n"),
   );
   stub("curl", `cp "${tarball}" "$3"`);
@@ -616,6 +663,8 @@ function applyBox() {
       });
       return { code: done.status ?? 1, stdout: done.stdout, stderr: done.stderr };
     },
+    breakInstalls: () => writeFileSync(broken, ""),
+    mendInstalls: () => rmSync(broken),
     remove: () => rmSync(top, { recursive: true, force: true }),
   };
 }
@@ -669,6 +718,36 @@ describe.runIf(process.platform === "linux")(
       box.remove();
     });
 
+    test("an install that does not run leaves the old command, and a retry installs again", () => {
+      const box = applyBox();
+      const link = path.join(box.bin, "opencode");
+      symlinkSync("/usr/local/lib/node_modules/opencode-ai/bin/opencode.exe", link);
+      const opencode = ["opencode", "opencode-ai", "1.20.0"];
+      box.breakInstalls();
+
+      const refused = box.run(applyNpmScript(box.npmPaths), opencode);
+
+      expect(refused.code).not.toBe(0);
+      expect(refused.stderr).toBe("opencode-ai@1.20.0 installed, but opencode does not run\n");
+      expect(readlinkSync(link)).toBe("/usr/local/lib/node_modules/opencode-ai/bin/opencode.exe");
+
+      box.mendInstalls();
+      mkdirSync(path.join(box.root, "opencode-1.20.0", "bin"), { recursive: true });
+      writeFileSync(
+        path.join(box.root, "opencode-1.20.0", "bin", "opencode"),
+        "#!/bin/sh\nexit 1\n",
+        {
+          mode: 0o755,
+        },
+      );
+
+      const retried = box.run(applyNpmScript(box.npmPaths), opencode);
+
+      expect(retried).toMatchObject({ code: 0, stdout: "1.20.0 (fake)\n" });
+      expect(readlinkSync(link)).toBe(path.join(box.root, "opencode-1.20.0", "bin", "opencode"));
+      box.remove();
+    });
+
     test.each(["agent", "cursor-agent"])(
       "a wrapper over %s stops Cursor before anything is downloaded",
       (name) => {
@@ -692,6 +771,54 @@ describe.runIf(process.platform === "linux")(
       },
     );
 
+    describe("Antigravity", () => {
+      const release = () => {
+        const box = applyBox();
+        const paths = { binDir: box.bin, installRoot: box.root };
+        const dir = path.join(path.dirname(box.bin), "agy-package");
+        mkdirSync(dir);
+        writeFileSync(path.join(dir, "antigravity"), "#!/bin/sh\necho 1.6.9\n", { mode: 0o755 });
+        const tarball = path.join(path.dirname(box.bin), "cursor.tar.gz");
+        spawnSync("tar", ["-czf", tarball, "-C", dir, "antigravity"]);
+        const sha = createHash("sha256").update(readFileSync(tarball)).digest("hex");
+        const link = path.join(box.bin, "agy");
+        return { box, sha, link, apply: applyAntigravityScript(paths) };
+      };
+
+      test("a tarball that matches its digest is installed and linked as agy", () => {
+        const { box, sha, link, apply } = release();
+        expect(box.run(apply, ["1.6.9", "77", sha, sha])).toMatchObject({
+          code: 0,
+          stdout: "1.6.9\n",
+        });
+        expect(readlinkSync(link)).toBe(
+          path.join(box.root, "antigravity-cli-1.6.9-77", "antigravity"),
+        );
+        box.remove();
+      });
+
+      test("one that does not match is not installed", () => {
+        const { box, link, apply } = release();
+        const wrong = "0".repeat(64);
+        expect(box.run(apply, ["1.6.9", "77", wrong, wrong]).code).not.toBe(0);
+        expect(existsSync(link)).toBe(false);
+        expect(existsSync(box.root)).toBe(false);
+        box.remove();
+      });
+
+      test("without a build number or a digest, nothing is downloaded", () => {
+        const { box, sha, apply } = release();
+        for (const args of [
+          ["1.6.9", "", sha, sha],
+          ["1.6.9", "77", "", ""],
+        ]) {
+          expect(box.run(apply, args).stderr).toContain("pins no build number or digest");
+        }
+        expect(box.called()).toEqual([]);
+        box.remove();
+      });
+    });
+
     test("symlinked or missing Cursor commands are both pointed at the new version", () => {
       const box = applyBox();
       mkdirSync(box.root);
@@ -708,6 +835,22 @@ describe.runIf(process.platform === "linux")(
     });
   },
 );
+
+const SHA512 = { amd64: "a".repeat(128), arm64: "b".repeat(128) };
+
+function antigravityManifest(
+  versions: { amd64: string; arm64: string } = { amd64: "1.6.9-77", arm64: "1.6.9-77" },
+) {
+  return (url: string): string => {
+    const arch = url.includes("arm64") ? "arm64" : "amd64";
+    const [version, build] = versions[arch].split("-") as [string, string];
+    return JSON.stringify({
+      version,
+      url: antigravityTarball(version, build, arch === "arm64" ? "arm64" : "x64"),
+      sha512: SHA512[arch],
+    });
+  };
+}
 
 const TEMPLATE_WITHOUT_CURSOR = (() => {
   const removed = removeHarness(TEMPLATE, "cursor");
@@ -729,11 +872,13 @@ describe("the check and the update", () => {
     started = true,
     log: string[] = ["[phoebe] boot: ok"],
     applying?: CommandRunner,
+    manifests: (url: string) => string = antigravityManifest(),
   ) {
     const files = new Map<string, string>([[COMPOSE, "services: {}\n"]]);
     if (content !== null) files.set(DOCKERFILE, content);
     const fetched: string[] = [];
     const digested: string[] = [];
+    const checkedAgainst: (string | undefined)[] = [];
     const ran: (readonly string[])[] = [];
     const runner: CommandRunner = (spec) => {
       ran.push(spec.args);
@@ -777,15 +922,18 @@ describe("the check and the update", () => {
         if (url.includes("claude-code")) return Promise.resolve('{"version":"2.1.287"}');
         if (url.includes("codex")) return Promise.resolve('{"version":"0.160.0"}');
         if (url.includes("pi-coding-agent")) return Promise.resolve('{"version":"1.12.0"}');
+        if (url.includes("opencode-ai")) return Promise.resolve('{"version":"1.20.0"}');
+        if (url.includes("antigravity")) return Promise.resolve(manifests(url));
         return Promise.resolve("https://downloads.cursor.com/lab/2026.10.01-e373342/linux/x64/");
       },
-      digest: (url) => {
+      digest: (url, sha512) => {
         digested.push(url);
+        checkedAgainst.push(sha512);
         return Promise.resolve(url.includes("arm64") ? "arm-digest" : "x64-digest");
       },
       now: () => new Date("2026-10-01T12:00:00Z"),
     });
-    return { harness, files, fetched, digested, ran };
+    return { harness, files, fetched, digested, checkedAgainst, ran };
   }
 
   test("opening a page reads the file and asks the container, and nothing else", async () => {
@@ -819,6 +967,14 @@ describe("the check and the update", () => {
       },
       { harness: "codex", pin: { kind: "absent" }, running: null, latest: null, behind: null },
       { harness: "pi", pin: { kind: "absent" }, running: null, latest: null, behind: null },
+      { harness: "opencode", pin: { kind: "absent" }, running: null, latest: null, behind: null },
+      {
+        harness: "antigravity",
+        pin: { kind: "absent" },
+        running: null,
+        latest: null,
+        behind: null,
+      },
     ]);
   });
 
@@ -899,7 +1055,7 @@ describe("the check and the update", () => {
     const looked = await harness.check({ dir: DIR, running: false, lookUp: true });
     const after = await harness.check({ dir: DIR, running: false, lookUp: false });
 
-    expect(fetched).toHaveLength(5);
+    expect(fetched).toHaveLength(7);
     expect(looked.latestAt).toBe("2026-10-01T12:00:00.000Z");
     expect(looked.launcher).toEqual({
       pin: { kind: "pinned", version: "0.13.2" },
@@ -913,6 +1069,8 @@ describe("the check and the update", () => {
       ["2026.10.01-e373342", true],
       ["0.160.0", null],
       ["1.12.0", null],
+      ["1.20.0", null],
+      ["1.6.9", null],
     ]);
     expect(after.harnesses.map((row) => row.latest)).toEqual(
       looked.harnesses.map((row) => row.latest),
@@ -1111,6 +1269,127 @@ describe("the check and the update", () => {
     expect(readHarnessPins(files.get(DOCKERFILE)!).cursor).toEqual({
       kind: "pinned",
       version: "2026.10.01-e373342",
+    });
+  });
+
+  describe("Antigravity", () => {
+    const PINNED = keepProviderBlocks(SHIPPED, ["antigravity"]);
+    const from = /^ARG ANTIGRAVITY_VERSION=(.+)$/m.exec(PINNED)![1]!;
+    const withManifests = (content: string, manifests?: (url: string) => string) =>
+      setup(content, 10001, "phoebe", [], true, [], undefined, manifests);
+
+    test("shows the version the Dockerfile pins, and the newest one Google publishes", async () => {
+      const { harness, fetched } = withManifests(PINNED);
+      const report = await harness.check({ dir: DIR, running: false, lookUp: true });
+      expect(report.harnesses.find((row) => row.harness === "antigravity")).toMatchObject({
+        pin: { kind: "pinned", version: from },
+        latest: "1.6.9",
+        behind: true,
+      });
+      expect(fetched.filter((url) => url.includes("antigravity"))).toEqual([
+        "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
+      ]);
+    });
+
+    test("an update moves the version, the build and both digests, each tarball checked against the vendor's SHA-512", async () => {
+      const { harness, files, digested, checkedAgainst } = withManifests(PINNED);
+      const outcome = await harness.update(DIR, { harness: "antigravity", version: "1.6.9" });
+
+      expect(outcome).toMatchObject({ kind: "moved", from, to: "1.6.9" });
+      expect(digested).toEqual([
+        antigravityTarball("1.6.9", "77", "x64"),
+        antigravityTarball("1.6.9", "77", "arm64"),
+      ]);
+      expect(checkedAgainst).toEqual([SHA512.amd64, SHA512.arm64]);
+      const moved = files.get(DOCKERFILE)!;
+      expect(moved).toContain("ARG ANTIGRAVITY_VERSION=1.6.9\n");
+      expect(moved).toContain("ARG ANTIGRAVITY_BUILD=77\n");
+      expect(moved).toContain("ARG ANTIGRAVITY_SHA256_X64=x64-digest\n");
+      expect(moved).toContain("ARG ANTIGRAVITY_SHA256_ARM64=arm-digest\n");
+    });
+
+    test("is added as the scaffold's whole block, and removed whole", async () => {
+      const { harness, files } = withManifests(WITH_CLAUDE);
+      const outcome = await harness.update(DIR, { harness: "antigravity", version: "1.6.9" });
+
+      expect(outcome).toMatchObject({ kind: "moved", from: null, to: "1.6.9" });
+      const added = files.get(DOCKERFILE)!;
+      expect(readHarnessPins(added)).toMatchObject({
+        antigravity: { kind: "pinned", version: "1.6.9" },
+        cursor: { kind: "pinned", version: "2026.07.23-e383d2b" },
+      });
+      expect(added).toContain("ARG ANTIGRAVITY_BUILD=77");
+      expect(harness.remove(DIR, "antigravity")).toMatchObject({ kind: "removed" });
+      expect(files.get(DOCKERFILE)).toBe(WITH_CLAUDE);
+    });
+
+    test.each([
+      ["a version that is not the newest", "1.6.5", antigravityManifest(), /1\.6\.9/],
+      [
+        "architectures on different builds",
+        "1.6.9",
+        antigravityManifest({ amd64: "1.6.9-77", arm64: "1.6.9-78" }),
+        /different builds/,
+      ],
+      [
+        "a tarball somewhere else",
+        "1.6.9",
+        () =>
+          JSON.stringify({
+            version: "1.6.9",
+            url: "https://example.com/1.6.9-77/linux-x64/cli_linux_x64.tar.gz",
+            sha512: SHA512.amd64,
+          }),
+        /names no tarball/,
+      ],
+    ])("%s is refused, and the file is left alone", async (_why, version, manifests, why) => {
+      const { harness, files, digested } = withManifests(PINNED, manifests);
+      const outcome = await harness.update(DIR, { harness: "antigravity", version });
+      expect(outcome).toMatchObject({ kind: "refused", why: expect.stringMatching(why) });
+      expect(digested).toEqual([]);
+      expect(files.get(DOCKERFILE)).toBe(PINNED);
+    });
+
+    test("a Dockerfile with no build number to move is refused, not half moved", async () => {
+      const content = PINNED.replace(/^ARG ANTIGRAVITY_BUILD=.*\n/m, "");
+      const { harness, files } = withManifests(content);
+      const outcome = await harness.update(DIR, { harness: "antigravity", version: "1.6.9" });
+      expect(outcome).toMatchObject({
+        kind: "refused",
+        why: expect.stringContaining("ANTIGRAVITY_BUILD"),
+        instruction: expect.stringContaining("Antigravity block"),
+      });
+      expect(files.get(DOCKERFILE)).toBe(content);
+    });
+
+    test("an unmarked block comes out line by line, and Cursor keeps its TARGETARCH", () => {
+      const both = keepProviderBlocks(SHIPPED, ["cursor", "antigravity"]);
+      const unmarked = both.replace(/^# phoebe:(end-)?provider antigravity\n/gm, "");
+      const removed = removeHarness(unmarked, "antigravity");
+      expect(removed.ok).toBe(true);
+      if (!removed.ok) return;
+      expect(removed.content).not.toMatch(/^ARG ANTIGRAVITY/m);
+      expect(removed.content).not.toContain("/usr/local/bin/agy");
+      expect(providerBlock(removed.content, "cursor")).toEqual(providerBlock(both, "cursor"));
+    });
+
+    test("applying hands the container the pinned version, build and digests", async () => {
+      const { harness, ran } = setup(PINNED, 10001, "phoebe", [], true, [], () =>
+        Promise.resolve({ code: 0, stdout: `${from}\n`, stderr: "" }),
+      );
+      const arg = (name: string) =>
+        new RegExp(`^ARG ANTIGRAVITY_${name}=(.+)$`, "m").exec(PINNED)![1];
+
+      expect(await harness.apply(DIR, "antigravity")).toMatchObject({
+        kind: "applied",
+        version: from,
+      });
+      expect(ran[0]!.slice(-4)).toEqual([
+        from,
+        arg("BUILD"),
+        arg("SHA256_X64"),
+        arg("SHA256_ARM64"),
+      ]);
     });
   });
 

@@ -778,6 +778,7 @@ async function runTrial(opts: {
                   prompt,
                   cwd: trialDirs.repo,
                   env: agentEnv,
+                  keyVariable: config.providerEnv[provider.name],
                   signal: AbortSignal.any([deadline, signal]),
                   tenant: config.repoSlug,
                   pipeline: BENCH_PIPELINE,

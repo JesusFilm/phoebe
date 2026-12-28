@@ -56,6 +56,19 @@ describe("providerKeyUses", () => {
     expect(use).toMatchObject({ key: "CLAUDE_CODE_OAUTH_TOKEN", state: "missing" });
   });
 
+  test("OpenCode with an empty key is missing: it has no login file to stand in", () => {
+    const uses = (value: string) =>
+      providerKeyUses({
+        kinds: [{ kind: "issues", config: { ...base, defaultProvider: "opencode" as const } }],
+        env: { ANTHROPIC_API_KEY: value },
+        loginFile: loginFileProbe("/nowhere"),
+      });
+    expect(uses("")).toEqual([
+      { provider: "opencode", key: "ANTHROPIC_API_KEY", kinds: ["issues"], state: "missing" },
+    ]);
+    expect(uses("sk-test")).toMatchObject([{ state: "set" }]);
+  });
+
   test("a kind block's provider adds its key, grouped by provider", () => {
     const config = { ...base, workKinds: { reviews: { provider: "codex" as const } } };
     const uses = providerKeyUses({
