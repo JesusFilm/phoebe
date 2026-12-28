@@ -141,6 +141,7 @@ export function createSentryKind(
   return defineWorkKind<SentryGathered, SentryUnit>({
     name: SENTRY_KIND_NAME,
     oneShotEligible: true,
+    wakeEvents: [],
     promptFile: SENTRY_PROMPT_FILE,
     workspace: "readonly",
     requiredEnv: [SENTRY_TOKEN_ENV],

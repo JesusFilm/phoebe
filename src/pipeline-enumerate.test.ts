@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
@@ -260,6 +260,106 @@ describe("the per-pipeline `env` (#425)", () => {
     );
     expect(pipelines.find((pipeline) => pipeline.name === "intake")?.env).toEqual([]);
   });
+});
+
+describe("the per-pipeline `wakeEvents`", () => {
+  const declaring = (wakeEvents: string): string =>
+    SCRATCH_KIND_SOURCE.replace(
+      'workspace: "scratch",',
+      `workspace: "scratch",\n  wakeEvents: ${wakeEvents},`,
+    );
+  const intakeOf = async (source: string, kinds: Record<string, unknown> = {}) => {
+    const { dir } = kindModule(source);
+    const pipelines = await enumerate(
+      {
+        pipelines: { intake: { kinds: { nudge: "./nudge.ts", ...kinds } } },
+      } as Partial<PhoebeUserConfig>,
+      dir,
+    );
+    return pipelines.find((pipeline) => pipeline.name === "intake");
+  };
+
+  test("the built-in kinds wake on the events they always have", async () => {
+    const [work] = await enumerate();
+    expect(work?.wakeEvents).toEqual([
+      "check_suite",
+      "issue_comment",
+      "issues",
+      "pull_request",
+      "pull_request_review",
+      "pull_request_review_comment",
+      "workflow_run",
+    ]);
+  });
+
+  test("a kind's own events are the pipeline's, and an empty list is kept", async () => {
+    expect((await intakeOf(declaring('["push", "issues"]')))?.wakeEvents).toEqual([
+      "issues",
+      "push",
+    ]);
+    expect((await intakeOf(declaring("[]")))?.wakeEvents).toEqual([]);
+  });
+
+  test("a kind that declares none leaves the pipeline waking on every event", async () => {
+    expect(await intakeOf(SCRATCH_KIND_SOURCE)).not.toHaveProperty("wakeEvents");
+  });
+
+  test("two kinds pool their events, and one that wants every event wins", async () => {
+    const dependencies = "phoebe-agent/kinds/dependencies-work";
+    expect((await intakeOf(declaring('["push"]'), { dependencies }))?.wakeEvents).toEqual([
+      "issue_comment",
+      "issues",
+      "push",
+    ]);
+    expect(await intakeOf(SCRATCH_KIND_SOURCE, { dependencies })).not.toHaveProperty("wakeEvents");
+  });
+
+  test("a kind switched off adds no events", async () => {
+    const pipeline = await intakeOf(declaring("[]"), {
+      dependencies: { path: "phoebe-agent/kinds/dependencies-work", disabled: true },
+    });
+    expect(pipeline?.wakeEvents).toEqual([]);
+  });
+
+  test.each([
+    ["bench", ["pull_request"]],
+    ["dependencies-work", ["issue_comment", "issues"]],
+    ["dependency-security", []],
+    ["dependency-updates", []],
+    ["doc-updates", []],
+    ["flaky-tests", []],
+    ["observer", []],
+    ["plan", ["issue_comment", "issues"]],
+    ["sentry", []],
+    ["skill-updates", []],
+  ])("the catalog's %s wakes on %j", async (folder, wakeEvents) => {
+    const name = folder === "dependencies-work" ? "dependencies" : folder;
+    const required: Record<string, object> = {
+      bench: { suite: "bench/suite.json" },
+      sentry: { org: "acme", project: 1 },
+    };
+    const pipelines = await enumerate({
+      pipelines: {
+        extra: { kinds: { [name]: { path: `phoebe-agent/kinds/${folder}`, ...required[folder] } } },
+      },
+    } as Partial<PhoebeUserConfig>);
+    expect(pipelines.find((pipeline) => pipeline.name === "extra")?.wakeEvents).toEqual(wakeEvents);
+  });
+
+  test("every kind in the catalog says which events wake it", () => {
+    const silent = readdirSync("kinds").filter((folder) => {
+      const index = join("kinds", folder, "index.ts");
+      return existsSync(index) && !readFileSync(index, "utf8").includes("wakeEvents: [");
+    });
+    expect(silent).toEqual([]);
+  });
+
+  test.each(['"issues"', "[1]", '["Issues"]', '["issues.opened"]'])(
+    "a kind whose `wakeEvents` is %s is refused",
+    async (value) => {
+      await expect(intakeOf(declaring(value))).rejects.toThrow(/`wakeEvents`/);
+    },
+  );
 });
 
 describe("enumerateDeclaredEnv", () => {

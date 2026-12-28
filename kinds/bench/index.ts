@@ -262,6 +262,7 @@ export function createBenchKind(
   return defineWorkKind<BenchGathered, BenchUnit | DefaultModelUnit>({
     name: BENCH_KIND_NAME,
     oneShotEligible: true,
+    wakeEvents: ["pull_request"],
     promptFile: BENCH_PROMPT_FILE,
     workspace: "scratch",
     report: {
