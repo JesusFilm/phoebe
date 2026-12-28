@@ -31,6 +31,12 @@ export type Pipeline = {
    */
   kinds: readonly string[];
   /**
+   * The GitHub events that wake this pipeline, pooled over the kinds it
+   * schedules. Unset when one of them wakes on every event, or when the engine
+   * is too old to say; the relay then goes by the kinds' names.
+   */
+  wakeEvents?: readonly string[];
+  /**
    * Hot: this pipeline's spend limits (#990), absent when it declares none or the
    * engine is too old to say. The deployment report evaluates them.
    */
@@ -168,6 +174,7 @@ function parsePipeline(value: unknown): Pipeline {
   }
   const pipeline = value as Record<string, unknown>;
   const { name, disabled, priority, concurrency, needsClone, env, kinds, fingerprint } = pipeline;
+  const wakeEvents = pipeline["wakeEvents"];
   const spend = readSpendField(pipeline["spend"]);
   const tenantSpend = readSpendField(pipeline["tenantSpend"]);
   if (
@@ -189,6 +196,12 @@ function parsePipeline(value: unknown): Pipeline {
   ) {
     throw new PipelineEnumerationError(`pipeline ${name} declared malformed \`kinds\``);
   }
+  if (
+    wakeEvents !== undefined &&
+    (!Array.isArray(wakeEvents) || wakeEvents.some((event) => typeof event !== "string"))
+  ) {
+    throw new PipelineEnumerationError(`pipeline ${name} declared malformed \`wakeEvents\``);
+  }
   return {
     name,
     disabled,
@@ -197,6 +210,7 @@ function parsePipeline(value: unknown): Pipeline {
     needsClone,
     env: (env as string[] | undefined) ?? [],
     kinds: (kinds as string[] | undefined) ?? [],
+    ...(wakeEvents !== undefined ? { wakeEvents: wakeEvents as string[] } : {}),
     ...(spend !== undefined ? { spend } : {}),
     ...(tenantSpend !== undefined ? { tenantSpend } : {}),
     fingerprint,

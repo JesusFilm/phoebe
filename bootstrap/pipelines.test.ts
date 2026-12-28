@@ -403,6 +403,22 @@ describe("a pipeline's scheduled `kinds` (#937)", () => {
     expect(pipelinesOf(withKinds(undefined))[0]?.kinds).toEqual([]);
   });
 
+  test.each([[[]], [["issues", "issue_comment"]]])("carries `wakeEvents` %j", (wakeEvents) => {
+    const printed = JSON.parse(withKinds(["sentry"])) as { pipelines: object[] };
+    printed.pipelines[0] = { ...printed.pipelines[0], wakeEvents };
+    expect(pipelinesOf(JSON.stringify(printed))[0]?.wakeEvents).toEqual(wakeEvents);
+  });
+
+  test("an engine that says nothing about `wakeEvents` leaves them unset", () => {
+    expect(pipelinesOf(withKinds(["sentry"]))[0]).not.toHaveProperty("wakeEvents");
+  });
+
+  test.each(["issues", [1]])("malformed `wakeEvents` %j is a tenant fault", (wakeEvents) => {
+    const printed = JSON.parse(withKinds(["sentry"])) as { pipelines: object[] };
+    printed.pipelines[0] = { ...printed.pipelines[0], wakeEvents };
+    expect(() => pipelinesOf(JSON.stringify(printed))).toThrow(PipelineEnumerationError);
+  });
+
   test("malformed `kinds` is a tenant fault", () => {
     expect(() => pipelinesOf(withKinds("observer"))).toThrow(PipelineEnumerationError);
   });

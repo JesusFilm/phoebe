@@ -459,6 +459,7 @@ export function createDocUpdatesKind(
   return defineWorkKind<DocUpdatesGathered, DocUpdatesUnit>({
     name: DOC_UPDATES_KIND_NAME,
     oneShotEligible: true,
+    wakeEvents: [],
     promptFile: DOC_UPDATES_PROMPT_FILE,
     workspace: "scratch",
     unitKey: "none",

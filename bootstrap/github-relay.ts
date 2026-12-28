@@ -4,12 +4,11 @@ import { dirname, join } from "node:path";
 import type { WakeTarget } from "../src/contracts/remote-protocol.ts";
 import {
   GITHUB_RELAY_DEFAULTS,
-  isWorkKindName,
   readGithubRelayLeniently,
   type ResolvedGithubRelay,
-  type WorkKindName,
 } from "../src/config-schema.ts";
-import type { WakeRouter } from "./wake.ts";
+import { wakeEventsOf } from "../src/wake-events.ts";
+import type { RunningPipeline, WakeRouter } from "./wake.ts";
 
 /** How long the relay client waits before redialling: doubling from the first to the cap. */
 export const RELAY_BACKOFF = Object.freeze({ initialMs: 1_000, maxMs: 60_000 });
@@ -22,21 +21,13 @@ export const RELAY_IDLE_TIMEOUT_MS = 120_000;
 
 const REJECTION_LOG_GAP_MS = 60_000;
 
-/** Which built-in kinds each GitHub event wakes. A custom kind wakes on every event. */
-export const KINDS_BY_EVENT: ReadonlyMap<string, readonly WorkKindName[]> = new Map([
-  ["issues", ["issues", "research"]],
-  ["issue_comment", ["issues", "research", "reviews"]],
-  ["pull_request", ["conflicts", "checks", "reviews"]],
-  ["pull_request_review", ["reviews"]],
-  ["pull_request_review_comment", ["reviews"]],
-  ["check_suite", ["checks"]],
-  ["workflow_run", ["checks"]],
-]);
-
-/** Whether a verified `event` should wake a pipeline that schedules `kind`. */
-export function eventWakesKind(event: string, kind: string): boolean {
-  if (!isWorkKindName(kind)) return true;
-  return KINDS_BY_EVENT.get(event)?.includes(kind) ?? false;
+/** Whether a verified `event` should wake a running pipeline. */
+export function eventWakesPipeline(
+  event: string,
+  pipeline: Pick<RunningPipeline, "kinds" | "wakeEvents">,
+): boolean {
+  if (pipeline.wakeEvents !== undefined) return pipeline.wakeEvents.includes(event);
+  return pipeline.kinds.some((name) => wakeEventsOf({ name })?.includes(event) ?? true);
 }
 
 /** One webhook delivery as the relay carried it: lower-cased headers, and the body's bytes. */
@@ -117,7 +108,7 @@ export function routingFacts(delivery: Delivery): { event: string; repo: string 
 }
 
 /**
- * Wake every running pipeline on `repo` that schedules a kind `event` wakes.
+ * Wake every running pipeline on `repo` that `event` concerns.
  * Each wake is a `webhook` wake, so the router's debounce and floor coalesce
  * a burst. Returns the targets asked.
  */
@@ -130,9 +121,7 @@ export function routeEvent(
   const targets = router
     .running()
     .filter(
-      (pipeline) =>
-        pipeline.repo?.toLowerCase() === wanted &&
-        pipeline.kinds.some((kind) => eventWakesKind(event, kind)),
+      (pipeline) => pipeline.repo?.toLowerCase() === wanted && eventWakesPipeline(event, pipeline),
     )
     .map(({ tenant, pipeline }) => ({ tenant, pipeline }));
   for (const target of targets) router.request({ ...target, source: "webhook" });

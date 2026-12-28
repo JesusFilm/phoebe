@@ -113,6 +113,7 @@ export function createDependencySecurityKind(
   return defineWorkKind<DependencySecurityGathered, ScanUnit>({
     name: DEPENDENCY_SECURITY_KIND_NAME,
     oneShotEligible: true,
+    wakeEvents: [],
     promptFile: DEPENDENCY_DETECT_PROMPT_FILE,
     workspace: "readonly",
     unitKey: "none",

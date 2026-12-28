@@ -60,6 +60,7 @@ export function createDependencyUpdatesKind(
   return defineWorkKind<DependencyUpdatesGathered, ScanUnit>({
     name: DEPENDENCY_UPDATES_KIND_NAME,
     oneShotEligible: true,
+    wakeEvents: [],
     promptFile: DEPENDENCY_DETECT_PROMPT_FILE,
     workspace: "readonly",
     unitKey: "none",

@@ -99,6 +99,7 @@ export function createPlanKind(
     name: PLAN_KIND_NAME,
     oneShotEligible: false,
     pausable: true,
+    wakeEvents: ["issue_comment", "issues"],
     promptFile: PLAN_PROMPT_FILE,
     workspace: "readonly",
     unitKey: "issue",
