@@ -1,4 +1,5 @@
 import type { ConfigFieldFacts, GithubGrant, HarnessName } from "phoebe-agent/contracts";
+import { perProvider } from "phoebe-agent/contracts/agent-providers";
 
 /**
  * The grants GitHub's URL parameters can tick, at the access Phoebe needs.
@@ -57,11 +58,9 @@ export function isPlaceholderSlug(slug: string): boolean {
 }
 
 /** The env var a provider's key goes in, as the config's default `providerEnv` names it. */
-export const PROVIDER_KEYS: Record<HarnessName, string> = {
-  claude: "ANTHROPIC_API_KEY",
-  cursor: "CURSOR_API_KEY",
-  codex: "CODEX_API_KEY",
-};
+export const PROVIDER_KEYS: Record<HarnessName, string> = perProvider(
+  ({ keyVariable }) => keyVariable,
+);
 
 /**
  * The env var this config reads a provider's key from: its `providerEnv`

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { perProvider } from "../src/contracts/agent-providers.ts";
 import type { AgentRunRecord, UnitRecord } from "../src/contracts/unit-record.ts";
 
 /** The instrumentation scope every span is sent under. */
@@ -176,15 +177,13 @@ export type TraceContext = {
   recordedAt: Date;
 };
 
-const PROVIDER_NAMES: Record<string, string> = {
-  claude: "anthropic",
-  codex: "openai",
-  cursor: "cursor",
-};
+const TELEMETRY_VENDORS: Readonly<Record<string, string>> = perProvider(
+  ({ telemetryVendor }) => telemetryVendor,
+);
 
 /** A provider as the GenAI conventions name it; one Phoebe does not know passes through. */
 export function genAiProvider(provider: string): string {
-  return PROVIDER_NAMES[provider] ?? provider;
+  return TELEMETRY_VENDORS[provider] ?? provider;
 }
 
 function sha256(input: string): string {

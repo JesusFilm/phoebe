@@ -304,7 +304,7 @@ const INIT_HELP_TEXT = `phoebe init — scaffold a consumer-owned runtime
 Usage:
   phoebe init [--solo] [dir]        Solo single-tenant deployment (default)
   phoebe init --workspace [dir]     Workspace root (engine + workspace block)
-              [--providers claude,cursor,codex]
+              [--providers ${PROVIDER_NAMES.join(",")}]
                                     Solo and workspace: the agent CLIs the image installs
   phoebe init --tenant [dir]        Workspace child in-tree install
                                     [--slug owner/repo] [--url <git-url>]
@@ -343,7 +343,7 @@ Profiles (mutually exclusive; default is solo):
     Absent origin → placeholder slug/url the operator fills. Re-run refuses if config exists.
 
 Providers (solo and workspace):
-  --providers <list>           Any of claude, cursor, codex, comma-separated. The
+  --providers <list>           Any of ${PROVIDER_NAMES.join(", ")}, comma-separated. The
                                Dockerfile installs those, each pinned, and no others.
                                Without the flag init asks on a terminal, and installs
                                claude when there is no terminal to ask on. A solo

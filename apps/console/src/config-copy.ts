@@ -1,3 +1,9 @@
+import { AGENT_PROVIDER_NAMES, orList } from "phoebe-agent/contracts/agent-providers";
+
+const PROVIDER_CHOICE = orList(
+  AGENT_PROVIDER_NAMES.map((name, index) => (index === 0 ? `${name} (the default)` : name)),
+);
+
 export type SettingCopy = {
   /** The name a person reads, over the path. */
   label: string;
@@ -99,7 +105,7 @@ export const SETTING_COPY: Readonly<Record<string, SettingCopy>> = {
   },
   defaultProvider: {
     label: "Provider",
-    description: "Which agent CLI does the work: claude (the default), cursor or codex.",
+    description: `Which agent CLI does the work: ${PROVIDER_CHOICE}.`,
   },
   model: {
     label: "Model",
