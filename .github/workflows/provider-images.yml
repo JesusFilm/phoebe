@@ -63,7 +63,7 @@ jobs:
         with:
           node-version-file: .node-version
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
       # The scaffold a consumer gets from `phoebe init --providers <one>`, run
       # from this checkout so the template under review is the one built. The
