@@ -40,6 +40,13 @@ export const AGENT_PROVIDERS = [
     telemetryVendor: "opencode",
     keyVariable: "ANTHROPIC_API_KEY",
   },
+  {
+    name: "antigravity",
+    command: "agy",
+    label: "Antigravity",
+    telemetryVendor: "gcp.gemini",
+    keyVariable: "GEMINI_API_KEY",
+  },
 ] as const;
 
 export type AgentProvider = (typeof AGENT_PROVIDERS)[number];

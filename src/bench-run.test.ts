@@ -1238,6 +1238,7 @@ describe("pieces", () => {
         codex: "OPENAI_KEY",
         cursor: "CURSOR_API_KEY",
         opencode: "ANTHROPIC_API_KEY",
+        antigravity: "GEMINI_API_KEY",
       },
     };
     expect(() =>
@@ -1264,6 +1265,7 @@ describe("pieces", () => {
         codex: "CODEX_API_KEY",
         cursor: "CURSOR_API_KEY",
         opencode: "ANTHROPIC_API_KEY",
+        antigravity: "GEMINI_API_KEY",
       },
     };
     const codex = {

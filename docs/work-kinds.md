@@ -1799,7 +1799,7 @@ pipelines: {
 
 The tuning knobs and `PHOEBE_PLAN_*` apply as for any kind. An unknown option fails
 registration. The kind pauses for approval and resumes its session for a revision, so it
-needs a provider that can resume one: `claude`, `codex` or `opencode`. If the kind resolves to `cursor`,
+needs a provider that can resume one: `claude`, `codex` or `opencode`. If the kind resolves to `cursor` or `antigravity`,
 on its first run or on a step-up, `phoebe pipelines` and the pipeline's boot fail with a
 message that names the provider. `pausable: false` fails them too. The kind never runs under
 `--run-once`, which cannot pause.
@@ -2639,7 +2639,9 @@ failure. The claim is released and nothing counts toward quarantine. Cursor supp
 is experimental. Cursor runs under a temporary `HOME` that holds Phoebe's
 `.cursor/mcp.json`, and the run's log warns when the repository has its own. OpenCode
 gets Phoebe's server when its session opens, and loads the servers in the repository's
-own OpenCode config beside it.
+own OpenCode config beside it. Antigravity
+gets Phoebe's server when its session opens too. Nobody has recorded whether it also
+loads a repository's own `mcp_config.json` there.
 
 Typed tool outcomes win over the old markers. When `mark_blocked` ran, the engine
 parks the ticket without scanning comments. When it did not, the engine still reads

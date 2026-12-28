@@ -315,6 +315,7 @@ describe("what the folder says with no container", () => {
       { harness: "cursor", pin: { kind: "absent" } },
       { harness: "codex", pin: { kind: "absent" } },
       { harness: "opencode", pin: { kind: "absent" } },
+      { harness: "antigravity", pin: { kind: "absent" } },
     ]);
     expect(
       directoryFacts(RUNNING, { exists: folder("phoebe.config.ts"), read: () => "x" }).harnessPins,

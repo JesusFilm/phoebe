@@ -1169,6 +1169,21 @@ ${extra}};
     ]);
   });
 
+  test("antigravity with an empty key is reported missing", async () => {
+    const scan = await scanProviderKeys({
+      configPath: write(`  defaultProvider: "antigravity",\n`),
+      env: { GEMINI_API_KEY: "" },
+      loginFile: () => false,
+    });
+    expect(scan).toEqual([
+      expect.objectContaining({
+        provider: "antigravity",
+        key: "GEMINI_API_KEY",
+        state: "missing",
+      }),
+    ]);
+  });
+
   test.each([
     ["step-up's", `stepUps: [{ provider: "codex" }]`],
     ["pre-review's", `preReview: { provider: "codex" }`],

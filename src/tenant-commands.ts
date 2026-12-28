@@ -120,6 +120,8 @@ CURSOR_API_KEY=
 ANTHROPIC_API_KEY=
 CODEX_API_KEY=
 # OpenCode uses ANTHROPIC_API_KEY unless providerEnv.opencode names another.
+# Antigravity signs in with a Gemini API key and nothing else.
+GEMINI_API_KEY=
 
 # --- Sentry work kind (optional) ---
 # Only for a tenant that declares the \`sentry\` catalog kind (docs/work-kinds.md).

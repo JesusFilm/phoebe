@@ -217,6 +217,22 @@ describe("opencode", () => {
   });
 });
 
+describe("antigravity", () => {
+  test("is taken from defaultProvider, a kind's provider and PHOEBE_AGENT, on its default model", () => {
+    const picks = [
+      { config: selectionConfig({ defaultProvider: "antigravity" }), env: {} },
+      { config: selectionConfig({ workKinds: { issues: { provider: "antigravity" } } }), env: {} },
+      { config: selectionConfig({}), env: { PHOEBE_AGENT: "antigravity" } },
+    ];
+    for (const pick of picks) {
+      expect(selectProviderForKind({ kind: "issues", ...pick })).toMatchObject({
+        provider: "antigravity",
+        model: "gemini-3.1-pro",
+      });
+    }
+  });
+});
+
 describe("effort: null — explicit clear (#335)", () => {
   test("null clears a defaultEfforts value for that kind", () => {
     const config = selectionConfig({

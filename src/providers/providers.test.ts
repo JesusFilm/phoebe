@@ -185,6 +185,12 @@ describe("capabilities", () => {
       credentialProxy: false,
       effortFlag: true,
     });
+    expect(PROVIDERS.antigravity.capabilities).toEqual({
+      mcpInjection: "acp",
+      sessionResume: false,
+      credentialProxy: false,
+      effortFlag: true,
+    });
   });
 
   test("resumeRun is present exactly on the providers that declare sessionResume", () => {

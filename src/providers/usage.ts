@@ -191,14 +191,14 @@ export function meterClaudeUsage(): UsageMeter {
  *
  * Claude's own precedence decides: a bearer token or an API key is billed per
  * token; a subscription token, or no credential at all (the on-disk login,
- * docs/claude-subscription-auth.md Approach B), is a plan. OpenCode signs in
- * with a key and nothing else. A provider that reports no cost has no basis.
+ * docs/claude-subscription-auth.md Approach B), is a plan. OpenCode and
+ * Antigravity sign in with a key and nothing else. A provider that reports no cost has no basis.
  */
 export function costBasisFor(
   provider: ProviderName,
   agentEnv: Readonly<Record<string, string>>,
 ): CostBasis | null {
-  if (provider === "opencode") return "api";
+  if (provider === "opencode" || provider === "antigravity") return "api";
   if (provider !== "claude") return null;
   const set = (key: string): boolean => (agentEnv[key] ?? "") !== "";
   if (set("ANTHROPIC_AUTH_TOKEN") || set("ANTHROPIC_API_KEY")) return "api";

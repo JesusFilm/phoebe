@@ -151,7 +151,7 @@ in `container/Dockerfile`) and the engine (`engine.ref` in the config), each
 with a field and a button that runs `upgrade` for that half.
 
 The install tab's **AI harness** section lists every agent CLI the container
-could carry (Cursor's `agent`, Claude Code, Codex, OpenCode): the version
+could carry (Cursor's `agent`, Claude Code, Codex, OpenCode, Antigravity): the version
 `container/Dockerfile` pins, the one the running container has, and, after
 **Check for updates**, the newest published. Each row can pin a version in the
 Dockerfile, add the harness when the Dockerfile lacks it, or remove it, and

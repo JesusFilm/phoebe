@@ -26,6 +26,13 @@ top to bottom. It assumes no `vp` on the target side.
   has not yet run a full unit in a container with a real key. It also loads the
   repository's own OpenCode config, and its key is in the agent's environment.
   Read [configuration.md](configuration.md#opencode) before choosing it.
+  Antigravity takes a Gemini API key in `GEMINI_API_KEY`. Google login and the
+  enterprise sign-in methods are not supported. It does not check the key at
+  sign-in, so a bad key shows as a failed first run. Its units cannot pause to ask
+  a person a question. Its effort values depend on the model, and the default,
+  `gemini-3.1-pro`, offers `low` and `high`. It has not yet run a full unit in a
+  container with a real key. Read [configuration.md](configuration.md#antigravity)
+  before choosing it.
 
 ## 1. Scaffold the runtime
 
@@ -36,7 +43,7 @@ npx --yes phoebe-agent init --providers claude
 ```
 
 `--providers` names the agent CLIs the image installs: any of `claude`,
-`cursor`, `codex`, `opencode`, comma-separated. The image gets a pinned install for each
+`cursor`, `codex`, `opencode`, `antigravity`, comma-separated. The image gets a pinned install for each
 and none for the others, and the config's `defaultProvider` names `claude` if
 you chose it, otherwise the first one listed. Without the flag, `init` asks on a
 terminal and installs `claude` when there is no terminal to ask on.

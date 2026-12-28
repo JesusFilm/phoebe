@@ -6,6 +6,7 @@ const PROVIDER_ENV = {
   cursor: "CURSOR_API_KEY",
   codex: "OPENAI_API_KEY",
   opencode: "ANTHROPIC_API_KEY",
+  antigravity: "GEMINI_API_KEY",
 } as const;
 
 describe("settingsChildEnv", () => {

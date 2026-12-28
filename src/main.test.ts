@@ -7425,6 +7425,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
     definition?: Partial<AnyWorkKindDefinition>;
     notices?: NoticeReceiver;
     unitTools?: Partial<UnitToolGitHub>;
+    spawnAgent?: SpawnAgent;
   }) {
     const dataBase = opts.dataBase ?? tenantRoot();
     const stateDir = derivePaths(minimalUser().repoSlug, dataBase).stateDir;
@@ -7486,7 +7487,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
       notices: opts.notices,
       ...(opts.env !== undefined ? { env: opts.env } : {}),
       recordUnit: (record) => records.push(record),
-      spawnAgent: scriptedAgent(opts.turns, spawns),
+      spawnAgent: opts.spawnAgent ?? scriptedAgent(opts.turns, spawns),
       ...(opts.originHub !== undefined ? { originHub: opts.originHub } : {}),
       ...(opts.git !== undefined ? { git: () => opts.git! } : {}),
       ...(opts.deadlineTimers !== undefined ? { deadlineTimers: opts.deadlineTimers } : {}),
@@ -8780,6 +8781,58 @@ describe("a pausable unit's question for a person (#1139)", () => {
     expect(cursor.spawns[0]!.tools).toEqual(["get_unit", "get_thread", "mark_blocked"]);
     cursor.engine.drain.request();
     await cursorLoop;
+  });
+
+  test("an Antigravity unit is offered the unit tools without ask_human", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoebe-antigravity-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const log = join(dir, "received.jsonl");
+    const model = "gemini-3.1-pro";
+    const script: AcpScript = {
+      log,
+      authMethods: ["gemini-api-key"],
+      options: [
+        { id: "model", category: "model", currentValue: model, options: [{ value: model }] },
+      ],
+      prompt: "hang",
+    };
+    const spawned: { file: string; stop: () => void }[] = [];
+    const h = harness({
+      turns: [],
+      env: { PHOEBE_AGENT: "antigravity", GEMINI_API_KEY: "a-key", HOME: tenantRoot() },
+      spawnAgent: (file) => {
+        const agent = join(import.meta.dirname, "providers", "scripted-acp-agent.ts");
+        const child = spawn(process.execPath, [agent, JSON.stringify(script)], { stdio: "pipe" });
+        spawned.push({ file, stop: () => void child.kill("SIGKILL") });
+        return child;
+      },
+    });
+    const loop = h.engine.loop();
+    const received = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
+    await waitUntil(() => received().includes('"session/prompt"'), "the session to be prompted");
+
+    const opened = received()
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { method?: string; params?: unknown })
+      .find(({ method }) => method === "session/new")!;
+    const [server] = (
+      opened.params as { mcpServers: { url: string; headers: { value: string }[] }[] }
+    ).mcpServers;
+    const token = server!.headers[0]!.value.replace("Bearer ", "");
+    const { result } = await rpc(server!.url, token, 1, "tools/list");
+    expect((result["tools"] as { name: string }[]).map(({ name }) => name)).toEqual([
+      "get_unit",
+      "get_thread",
+      "mark_blocked",
+    ]);
+    expect(spawned.map(({ file }) => file)).toEqual(["agy"]);
+
+    spawned[0]!.stop();
+    await waitUntil(() => h.records.length === 1, "the antigravity run to settle");
+    expect(h.records[0]).toMatchObject({ provider: "antigravity", model });
+    h.engine.drain.request();
+    await loop;
   });
 });
 

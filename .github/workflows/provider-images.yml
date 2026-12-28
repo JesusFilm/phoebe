@@ -54,6 +54,8 @@ jobs:
             command: codex
           - provider: opencode
             command: opencode
+          - provider: antigravity
+            command: agy
     steps:
       - uses: actions/checkout@v7
 
@@ -91,7 +93,7 @@ jobs:
             echo "user: $(id -un) ($(id -u))"
             command -v "$1"
             "$1" --version
-            for other in claude agent codex opencode; do
+            for other in claude agent codex opencode agy; do
               [ "$other" = "$1" ] && continue
               if command -v "$other" >/dev/null 2>&1; then
                 echo "$other is on PATH, but the scaffold installs $1 alone" >&2

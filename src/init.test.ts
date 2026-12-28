@@ -425,6 +425,7 @@ describe("runInit — the providers the image installs (#869)", () => {
     cursor: /^ARG CURSOR_AGENT_VERSION=\S+$/m,
     codex: /^ARG CODEX_VERSION=\d+\.\d+\.\d+$/m,
     opencode: /^ARG OPENCODE_VERSION=\d+\.\d+\.\d+$/m,
+    antigravity: /^ARG ANTIGRAVITY_VERSION=\d+\.\d+\.\d+$/m,
   };
 
   test("installs claude alone by default, and the config names it", () => {
@@ -443,6 +444,18 @@ describe("runInit — the providers the image installs (#869)", () => {
     expect(live).toContain('"opencode-ai@${OPENCODE_VERSION}"');
     expect(live).not.toMatch(/claude-code|CURSOR_AGENT|@openai\/codex/);
     expect(config).toContain('defaultProvider: "opencode",');
+  });
+
+  test("antigravity alone: a pinned version, build and digests, and the config names antigravity", () => {
+    const { dockerfile, config } = scaffold(["antigravity"]);
+    expect(providerBlocksIn(dockerfile)).toEqual(["antigravity"]);
+    const live = instructions(dockerfile);
+    expect(live).toMatch(PINS.antigravity);
+    expect(live).toMatch(/^ARG ANTIGRAVITY_BUILD=\d+$/m);
+    expect(live).toMatch(/^ARG ANTIGRAVITY_SHA256_X64=[0-9a-f]{64}$/m);
+    expect(live).toMatch(/^ARG ANTIGRAVITY_SHA256_ARM64=[0-9a-f]{64}$/m);
+    expect(live).not.toMatch(/claude-code|CURSOR_AGENT|@openai\/codex|opencode/);
+    expect(config).toContain('defaultProvider: "antigravity",');
   });
 
   test("cursor alone: the image puts `agent` on PATH from the checksummed tarball, and the config names cursor", () => {
