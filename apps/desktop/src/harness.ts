@@ -12,6 +12,7 @@ import type {
   HarnessUpdateOutcome,
   ToolAddOutcome,
 } from "phoebe-agent/contracts";
+import { AGENT_PROVIDER_NAMES, perProvider } from "phoebe-agent/contracts/agent-providers";
 import {
   defaultCommandRunner,
   resolveDeploymentCompose,
@@ -24,16 +25,16 @@ import { PHOEBE_SERVICE } from "./container-read.ts";
 import { deploymentDirOf } from "./deployment-dir.ts";
 
 /** Every harness, in the order a page lists them: claude, the default, first. */
-export const HARNESS_NAMES: readonly HarnessName[] = ["claude", "cursor", "codex"];
+export const HARNESS_NAMES: readonly HarnessName[] = AGENT_PROVIDER_NAMES;
 
-/** What each is on disk: the command the engine spawns, and its npm package if it has one. */
-export const HARNESSES: Record<
-  HarnessName,
-  { command: string; package: string | null; arg: string }
-> = {
-  claude: { command: "claude", package: "@anthropic-ai/claude-code", arg: "CLAUDE_CODE_VERSION" },
-  cursor: { command: "agent", package: null, arg: "CURSOR_AGENT_VERSION" },
-  codex: { command: "codex", package: "@openai/codex", arg: "CODEX_VERSION" },
+/** The command the engine spawns for each. */
+export const HARNESS_COMMANDS: Record<HarnessName, string> = perProvider(({ command }) => command);
+
+/** How each is installed: its npm package if it has one, and the `ARG` that pins it. */
+export const HARNESSES: Record<HarnessName, { package: string | null; arg: string }> = {
+  claude: { package: "@anthropic-ai/claude-code", arg: "CLAUDE_CODE_VERSION" },
+  cursor: { package: null, arg: "CURSOR_AGENT_VERSION" },
+  codex: { package: "@openai/codex", arg: "CODEX_VERSION" },
 };
 
 /** The engine's own package: what the image installs to boot from. */
@@ -535,7 +536,7 @@ export function chownArgv(user: string): readonly string[] {
 }
 
 const VERSIONS_SCRIPT =
-  'for c in claude agent codex; do if command -v "$c" >/dev/null 2>&1; then ' +
+  `for c in ${Object.values(HARNESS_COMMANDS).join(" ")}; do if command -v "$c" >/dev/null 2>&1; then ` +
   'printf "%s|%s\\n" "$c" "$(timeout 20 "$c" --version 2>/dev/null | head -n 1)"; ' +
   'else printf "%s|\\n" "$c"; fi; done; ' +
   `printf "${LAUNCHER_PACKAGE}|%s\\n" "$(sed -n 's/.*"version": *"\\([^"]*\\)".*/\\1/p' ` +
@@ -553,10 +554,10 @@ export const VERSIONS_ARGV: readonly string[] = [
 
 /** What the script printed, by harness. A line with no version in it is null. */
 export function parseVersions(stdout: string): Record<HarnessName, string | null> {
-  const versions: Record<HarnessName, string | null> = { claude: null, cursor: null, codex: null };
+  const versions: Record<HarnessName, string | null> = perProvider(() => null);
   for (const line of stdout.split("\n")) {
     const [command, said] = line.trim().split("|");
-    const harness = HARNESS_NAMES.find((name) => HARNESSES[name].command === command);
+    const harness = HARNESS_NAMES.find((name) => HARNESS_COMMANDS[name] === command);
     if (harness === undefined || said === undefined) continue;
     versions[harness] = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/.exec(said)?.[0] ?? null;
   }
@@ -721,11 +722,11 @@ export function applyArgv(
   version: string,
   digests: { x64: string; arm64: string } = { x64: "", arm64: "" },
 ): readonly string[] {
-  const { command, package: pkg } = HARNESSES[harness];
+  const { package: pkg } = HARNESSES[harness];
   const exec = ["exec", "-T", "-u", "root", PHOEBE_SERVICE, "sh", "-c"];
   return pkg === null
     ? [...exec, applyCursorScript(), "sh", version, digests.x64, digests.arm64]
-    : [...exec, applyNpmScript(), "sh", command, pkg, version];
+    : [...exec, applyNpmScript(), "sh", HARNESS_COMMANDS[harness], pkg, version];
 }
 
 /** The two digests a Dockerfile pins for Cursor, empty where it pins none. */
@@ -1102,7 +1103,7 @@ export function createHarness(deps: HarnessDeps = {}) {
       return now === pin.version
         ? { kind: "applied", harness, version: pin.version }
         : refused(
-            `the container's ${HARNESSES[harness].command} answers ${now ?? "nothing"} after the switch`,
+            `the container's ${HARNESS_COMMANDS[harness]} answers ${now ?? "nothing"} after the switch`,
           );
     },
 

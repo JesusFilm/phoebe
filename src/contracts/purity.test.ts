@@ -203,6 +203,7 @@ describe("the rule subpaths resolve to the contracts that define them", () => {
   };
 
   test.each([
+    ["./contracts/agent-providers", "./src/contracts/agent-providers.ts"],
     ["./contracts/alerts", "./src/contracts/alerts.ts"],
     ["./contracts/spend", "./src/contracts/spend.ts"],
   ])("%s is %s for types and import alike", (subpath, file) => {

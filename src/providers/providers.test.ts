@@ -1,5 +1,17 @@
 import { describe, expect, test } from "vite-plus/test";
+import { AGENT_PROVIDERS } from "../contracts/agent-providers.ts";
+import type { ProviderName } from "../config-schema.ts";
+import type { CliDriver } from "./cli-runner.ts";
 import { CLI_DRIVERS, PROVIDERS } from "./providers.ts";
+
+test("each CLI driver spawns the command the provider table names", () => {
+  const drivers: Partial<Record<ProviderName, CliDriver>> = CLI_DRIVERS;
+  for (const { name, command } of AGENT_PROVIDERS) {
+    const driver = drivers[name];
+    if (driver === undefined) continue;
+    expect(driver.buildCommand({ cwd: "/w", prompt: "p", model: "m" }).argv[0], name).toBe(command);
+  }
+});
 
 describe("cursor provider", () => {
   test("builds a print-mode argv with the prompt as the final argument", () => {
