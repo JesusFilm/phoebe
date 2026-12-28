@@ -6,10 +6,12 @@ import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import { subtractPriorUsage } from "../paused-unit.ts";
+import { acpProvider } from "./acp-driver.ts";
 import { PROVIDERS } from "./providers.ts";
 import { runAgent, type RunAgentOptions } from "./run-agent.ts";
 import { SESSION_ID, type AcpScript } from "./scripted-acp-agent.ts";
 import type { AgentEvent, AgentRunRequest, SpawnAgent } from "./types.ts";
+import { meterAcpUsage } from "./usage.ts";
 
 const MODEL = "anthropic/claude-sonnet-5-6";
 const TOKEN = "unit-token-7391";
@@ -357,6 +359,130 @@ describe("unit tools", () => {
       /PHOEBE_MCP_TOKEN/,
     );
     expect(agent.spawned).toEqual([]);
+  });
+});
+
+describe("signing in", () => {
+  const METHOD = "gemini-api-key";
+  const GEMINI = "gemini-3.1-pro";
+  const geminiModel = modelOption(GEMINI, [{ value: GEMINI }]);
+  const thinking = {
+    id: "thought_level",
+    category: "thought_level",
+    currentValue: "low",
+    options: [{ value: "low" }, { value: "high" }],
+  };
+  const recorded = {
+    authMethods: ["oauth-personal", METHOD, "agent-platform"],
+    options: [geminiModel, thinking, MODE],
+    optionsAfter: [geminiModel, thinking, MODE],
+  };
+  const antigravity = { provider: PROVIDERS.antigravity, model: GEMINI };
+
+  test("Antigravity is sent authenticate with its method before session/new, and completes", async () => {
+    const agent = harness(recorded);
+    const result = await agent.run({ ...antigravity, effort: "high", mcpServers: UNIT_TOOLS });
+
+    expect(result).toEqual({ exitCode: 0, resultText: "done", sessionId: SESSION_ID });
+    expect(agent.spawned[0]).toMatchObject({ file: "agy", args: ["acp"] });
+    expect(agent.spawned[0]!.env["AGY_CLI_DISABLE_AUTO_UPDATE"]).toBe("true");
+    expect(agent.methods()).toEqual([
+      "initialize",
+      "authenticate",
+      "session/new",
+      "session/set_config_option",
+      "session/set_config_option",
+      "session/prompt",
+    ]);
+    expect(agent.paramsOf("authenticate")).toEqual([{ methodId: METHOD }]);
+    expect(agent.paramsOf("session/set_config_option")).toEqual([
+      { sessionId: SESSION_ID, configId: "model", value: GEMINI },
+      { sessionId: SESSION_ID, configId: "thought_level", value: "high" },
+    ]);
+  });
+
+  test("a resumed run signs in before the call that reopens the session", async () => {
+    const provider = acpProvider({
+      name: "opencode",
+      args: ["acp"],
+      authMethod: METHOD,
+      capabilities: {
+        mcpInjection: "acp",
+        sessionResume: true,
+        credentialProxy: false,
+        effortFlag: true,
+      },
+      meterUsage: meterAcpUsage,
+      persistSessions: () => ({}),
+    });
+    const agent = harness({ authMethods: [METHOD] });
+    const result = await agent.run({ provider, resumeSessionId: SESSION_ID });
+    expect(result.exitCode).toBe(0);
+    expect(agent.methods().slice(0, 3)).toEqual(["initialize", "authenticate", "session/resume"]);
+  });
+
+  test("a provider that names no method sends no authenticate, whatever the agent offers", async () => {
+    const agent = harness({ authMethods: [METHOD] });
+    const result = await agent.run();
+    expect(result.exitCode).toBe(1);
+    expect(agent.methods()).toEqual(["initialize", "session/new"]);
+  });
+
+  test.each([{ authMethods: ["oauth-personal"] }, { authMethods: undefined }])(
+    "an agent that does not offer the method fails the run before a session opens: %o",
+    async (offers) => {
+      const agent = harness({ ...recorded, ...offers });
+      const result = await agent.run({ ...antigravity, keyVariable: "MY_GEMINI_KEY" });
+      expect(result).toMatchObject({ exitCode: 1, sessionId: null });
+      expect(result.resultText).toContain(METHOD);
+      expect(result.resultText).toContain("MY_GEMINI_KEY");
+      expect(agent.methods()).toEqual(["initialize"]);
+    },
+  );
+
+  test.each([
+    [-32602, "GEMINI_API_KEY is not set; pass an API key in _meta.apiKey"],
+    [-32000, "Authentication required"],
+  ])("an authenticate error %i fails the run before a session opens", async (code, message) => {
+    const agent = harness({ ...recorded, errors: { authenticate: { code, message } } });
+    const result = await agent.run({ ...antigravity, keyVariable: "MY_GEMINI_KEY" });
+    expect(result).toMatchObject({ exitCode: 1, sessionId: null });
+    expect(result.resultText).toContain(message);
+    expect(result.resultText).toContain(METHOD);
+    expect(result.resultText).toContain("MY_GEMINI_KEY");
+    expect(agent.methods()).toEqual(["initialize", "authenticate"]);
+  });
+});
+
+describe("an error the agent reports as text", () => {
+  const GEMINI = "gemini-3.1-pro";
+  const ERROR =
+    "\n⚠ agent executor error: generating and executing: Error 400, API key not valid.\n";
+  const script = {
+    authMethods: ["gemini-api-key"],
+    options: [modelOption(GEMINI, [{ value: GEMINI }])],
+    optionsAfter: [modelOption(GEMINI, [{ value: GEMINI }])],
+    prompt: { stopReason: "end_turn" },
+  };
+  const antigravity = { provider: PROVIDERS.antigravity, model: GEMINI };
+
+  test("fails an Antigravity run that ends on it, though the turn ended normally", async () => {
+    const agent = harness({ ...script, updates: [chunk("Looking."), chunk(ERROR, "msg_2")] });
+    const result = await agent.run(antigravity);
+    expect(result).toMatchObject({ exitCode: 1, sessionId: SESSION_ID });
+    expect(result.resultText).toContain("Error 400, API key not valid.");
+    expect(result.resultText).not.toContain("Looking.");
+  });
+
+  test("does not fail a run that carried on after it, or one that only quotes it", async () => {
+    for (const last of ["Fixed it.", `The log says ${ERROR}`]) {
+      const agent = harness({ ...script, updates: [chunk(ERROR), chunk(last, "msg_2")] });
+      expect((await agent.run(antigravity)).exitCode).toBe(0);
+    }
+  });
+
+  test("means nothing to a provider that names no such text", async () => {
+    expect((await harness({ updates: [chunk(ERROR)] }).run()).exitCode).toBe(0);
   });
 });
 

@@ -34,11 +34,25 @@ export const AGENT_PROVIDERS = [
     keyVariable: "CODEX_API_KEY",
   },
   {
+    name: "pi",
+    command: "pi",
+    label: "Pi",
+    telemetryVendor: "pi",
+    keyVariable: "ANTHROPIC_API_KEY",
+  },
+  {
     name: "opencode",
     command: "opencode",
     label: "OpenCode",
     telemetryVendor: "opencode",
     keyVariable: "ANTHROPIC_API_KEY",
+  },
+  {
+    name: "antigravity",
+    command: "agy",
+    label: "Antigravity",
+    telemetryVendor: "gcp.gemini",
+    keyVariable: "GEMINI_API_KEY",
   },
 ] as const;
 

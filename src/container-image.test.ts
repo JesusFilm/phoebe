@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
@@ -44,7 +45,9 @@ const VERSION_ARG: Record<ProviderName, string> = {
   claude: "CLAUDE_CODE_VERSION",
   cursor: "CURSOR_AGENT_VERSION",
   codex: "CODEX_VERSION",
+  pi: "PI_CODING_AGENT_VERSION",
   opencode: "OPENCODE_VERSION",
+  antigravity: "ANTIGRAVITY_VERSION",
 };
 
 describe.each(Object.entries(DOCKERFILES))("%s", (_label, relPath) => {
@@ -153,6 +156,58 @@ describe("templates/container/Dockerfile carries a pinned block per provider (#8
     expect(block).toContain('test -f "$opencode_bin"');
     expect(block).toContain('"$opencode_bin" --version');
     expect(block).toContain('chmod 0711 "$opencode_bin"');
+  });
+
+  describe("antigravity", () => {
+    const block = providerInstructions(template, "antigravity");
+
+    test("pins a version, a build and a checksum per architecture, and checks the tarball", () => {
+      expect(block).toMatch(/^ARG ANTIGRAVITY_BUILD=\d+$/m);
+      const run = block.slice(block.indexOf("RUN set -eux;"));
+      for (const arch of ["X64", "ARM64"]) {
+        expect(block).toMatch(new RegExp(`^ARG ANTIGRAVITY_SHA256_${arch}=[0-9a-f]{64}$`, "m"));
+        expect(run).toContain(`ANTIGRAVITY_SHA256_${arch}`);
+      }
+      expect(run).toContain("antigravity-cli/${ANTIGRAVITY_VERSION}-${ANTIGRAVITY_BUILD}/");
+      expect(run.indexOf("sha256sum -c")).toBeGreaterThan(-1);
+      expect(run.indexOf("sha256sum -c")).toBeLessThan(run.indexOf("tar -xzf"));
+    });
+
+    test("self-update is off, and the binary ships 0711 on PATH as `agy` once it has run", () => {
+      expect(block).toMatch(/^ENV AGY_CLI_DISABLE_AUTO_UPDATE=true$/m);
+      expect(block).toContain("test -f /opt/antigravity-cli/antigravity;");
+      expect(block).toContain("/opt/antigravity-cli/antigravity --version;");
+      expect(block).toContain("chmod 0711 /opt/antigravity-cli/antigravity;");
+      expect(block).toContain("ln -s /opt/antigravity-cli/antigravity /usr/local/bin/agy");
+    });
+
+    test("another architecture fails the build with a message that names it", () => {
+      const script = block.slice(block.indexOf("RUN ") + "RUN ".length).replaceAll("\\\n", "");
+      const built = spawnSync("sh", ["-c", script], {
+        encoding: "utf8",
+        env: { PATH: process.env["PATH"], TARGETARCH: "riscv64" },
+      });
+      expect(built.status).toBe(1);
+      expect(built.stderr).toContain("Antigravity publishes no build for riscv64");
+    });
+  });
+});
+
+describe("pi in the scaffold (#1251)", () => {
+  const template = read(SCAFFOLD_DOCKERFILE);
+  const block = providerInstructions(template, "pi");
+
+  test("installs the pinned npm package and fails the build if it stops being a node script", () => {
+    expect(block).toContain(
+      'npm install -g "@earendil-works/pi-coding-agent@${PI_CODING_AGENT_VERSION}"',
+    );
+    expect(block).toContain("grep -qx '#!/usr/bin/env node'");
+  });
+
+  test("the node that runs it is made execute-only after the block (#61)", () => {
+    expect(instructionIndex(template, /^RUN chmod 0711 "\$\(command -v node\)"/)).toBeGreaterThan(
+      instructionIndex(template, /^ARG PI_CODING_AGENT_VERSION=/),
+    );
   });
 });
 

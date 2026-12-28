@@ -3,9 +3,21 @@ import type { AgentEvent, Provider } from "./types.ts";
 import type { ProviderName } from "../config-schema.ts";
 import { cliProvider, type CliCommandRequest, type CliDriver } from "./cli-runner.ts";
 import { claudeCredentialProxy, codexCredentialProxy } from "./credential-proxy.ts";
-import { injectClaudeMcp, injectCodexMcp, injectCursorMcp } from "./mcp-injection.ts";
-import { meterAcpUsage, meterClaudeUsage, meterCodexUsage, meterCursorUsage } from "./usage.ts";
-import { claudeSessionStore, codexSessionStore, opencodeSessionStore } from "./session-store.ts";
+import { injectClaudeMcp, injectCodexMcp, injectCursorMcp, injectPiMcp } from "./mcp-injection.ts";
+import {
+  meterAcpUsage,
+  meterClaudeUsage,
+  meterCodexUsage,
+  meterCursorUsage,
+  meterPiUsage,
+  noUsage,
+} from "./usage.ts";
+import {
+  claudeSessionStore,
+  codexSessionStore,
+  opencodeSessionStore,
+  piSessionStore,
+} from "./session-store.ts";
 
 const TOOL_ARG_FIELDS: Record<string, string> = {
   Bash: "command",
@@ -180,16 +192,73 @@ const parseCodexStreamLine = (line: string): AgentEvent[] => {
   return [];
 };
 
-const CURSOR_PROMPT_MAX_BYTES = 120 * 1024;
+const piTextOf = (content: unknown): string => {
+  if (!Array.isArray(content)) return "";
+  return (content as Array<{ type?: unknown; text?: unknown } | null>)
+    .map((block) => (block?.type === "text" && typeof block.text === "string" ? block.text : ""))
+    .join("");
+};
+
+const PI_TOOL_ARG_FIELDS = ["command", "path", "pattern"] as const;
+
+const piToolArg = (args: unknown): string => {
+  if (typeof args !== "object" || args === null) return "";
+  const values = args as Record<string, unknown>;
+  for (const field of PI_TOOL_ARG_FIELDS) {
+    const value = values[field];
+    if (typeof value === "string") return value;
+  }
+  return "";
+};
+
+const parsePiStreamLine = (line: string): AgentEvent[] => {
+  if (!line.startsWith("{")) return [];
+  let obj: Record<string, unknown>;
+  try {
+    obj = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return [];
+  }
+  if (obj["type"] === "session" && typeof obj["id"] === "string") {
+    return [{ type: "session", sessionId: obj["id"] }];
+  }
+  if (obj["type"] === "tool_execution_start" && typeof obj["toolName"] === "string") {
+    return [{ type: "tool_call", name: obj["toolName"], args: piToolArg(obj["args"]) }];
+  }
+  const message = obj["message"] as
+    | { role?: unknown; content?: unknown; stopReason?: unknown; errorMessage?: unknown }
+    | null
+    | undefined;
+  if (obj["type"] !== "message_end" || message?.role !== "assistant") return [];
+  const text = piTextOf(message.content);
+  const events: AgentEvent[] = text === "" ? [] : [{ type: "text", text }];
+  events.push({ type: "result", result: text });
+  if (message.stopReason === "error") {
+    const reason = message.errorMessage;
+    events.push({
+      type: "failed",
+      message:
+        typeof reason === "string" && reason !== ""
+          ? reason
+          : "Pi's last message ended in an error it did not describe.",
+    });
+  }
+  return events;
+};
+
+const ARGV_PROMPT_MAX_BYTES = 120 * 1024;
+
+function assertPromptFitsArgv(cli: string, prompt: string): void {
+  const bytes = Buffer.byteLength(prompt, "utf8");
+  if (bytes <= ARGV_PROMPT_MAX_BYTES) return;
+  throw new Error(
+    `${cli} prompt is ${bytes} bytes (max ${ARGV_PROMPT_MAX_BYTES}). Phoebe passes the ${cli} CLI its prompt as an argv argument; shorten the prompt or use another provider.`,
+  );
+}
 
 const cursorDriver: CliDriver = {
   buildCommand({ prompt, model }) {
-    const bytes = Buffer.byteLength(prompt, "utf8");
-    if (bytes > CURSOR_PROMPT_MAX_BYTES) {
-      throw new Error(
-        `Cursor prompt is ${bytes} bytes (max ${CURSOR_PROMPT_MAX_BYTES}). The Cursor CLI only accepts the prompt as an argv argument; shorten the prompt or use another provider.`,
-      );
-    }
+    assertPromptFitsArgv("Cursor", prompt);
     return {
       argv: [
         "agent",
@@ -257,6 +326,37 @@ const codexDriver: CliDriver = {
   injectMcp: (servers) => injectCodexMcp(servers),
 };
 
+const piPromptNotReadAsAFile = (prompt: string): string =>
+  prompt.startsWith("@") ? `\n${prompt}` : prompt;
+
+const piArgv = (
+  { prompt, model, effort }: CliCommandRequest,
+  session: readonly string[],
+): string[] => {
+  assertPromptFitsArgv("Pi", prompt);
+  return [
+    "pi",
+    "-p",
+    "--mode",
+    "json",
+    "--no-approve",
+    "--model",
+    model,
+    ...(effort === undefined ? [] : ["--thinking", effort]),
+    ...session,
+    "--",
+    piPromptNotReadAsAFile(prompt),
+  ];
+};
+
+const piDriver: CliDriver = {
+  buildCommand: (request) => ({ argv: piArgv(request, []) }),
+  buildResumeCommand: (request) => ({ argv: piArgv(request, ["--session", request.sessionId]) }),
+  parseStreamLine: parsePiStreamLine,
+  injectMcp: injectPiMcp,
+  alwaysStaged: true,
+};
+
 /**
  * The CLI invocation and stream parsing behind each provider driven by a CLI.
  * A provider on another transport has no entry.
@@ -265,6 +365,7 @@ export const CLI_DRIVERS = {
   cursor: cursorDriver,
   claude: claudeDriver,
   codex: codexDriver,
+  pi: piDriver,
 } satisfies Partial<Record<ProviderName, CliDriver>>;
 
 export const PROVIDERS: Record<ProviderName, Provider> = {
@@ -305,6 +406,19 @@ export const PROVIDERS: Record<ProviderName, Provider> = {
     credentialProxy: codexCredentialProxy,
     persistSessions: codexSessionStore,
   }),
+  pi: cliProvider({
+    name: "pi",
+    capabilities: {
+      mcpInjection: "temp-home",
+      sessionResume: true,
+      credentialProxy: false,
+      effortFlag: true,
+    },
+    driver: piDriver,
+    meterUsage: meterPiUsage,
+    persistSessions: piSessionStore,
+    repeatedOnResume: noUsage,
+  }),
   opencode: acpProvider({
     name: "opencode",
     args: ["acp"],
@@ -317,5 +431,19 @@ export const PROVIDERS: Record<ProviderName, Provider> = {
     },
     meterUsage: meterAcpUsage,
     persistSessions: opencodeSessionStore,
+  }),
+  antigravity: acpProvider({
+    name: "antigravity",
+    args: ["acp"],
+    env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+    authMethod: "gemini-api-key",
+    errorPrefix: "⚠ agent executor error:",
+    capabilities: {
+      mcpInjection: "acp",
+      sessionResume: false,
+      credentialProxy: false,
+      effortFlag: true,
+    },
+    meterUsage: meterAcpUsage,
   }),
 };

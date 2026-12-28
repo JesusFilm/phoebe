@@ -7,6 +7,8 @@ export type AcpScript = {
   readonly log: string;
   readonly agentCapabilities?: Record<string, unknown>;
   readonly protocolVersion?: number;
+  /** The auth methods offered. When given, no session opens until `authenticate` names one. */
+  readonly authMethods?: readonly string[];
   /** The configOptions `session/new` and a reopened session answer with. */
   readonly options?: readonly unknown[];
   /** The configOptions `session/set_config_option` answers with. */
@@ -30,6 +32,7 @@ export const SESSION_ID = "ses_scripted";
 
 function main(script: AcpScript): void {
   const waiting = new Map<unknown, () => void>();
+  let signedIn = script.authMethods === undefined;
   const send = (message: Record<string, unknown>): void => {
     process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
   };
@@ -48,6 +51,9 @@ function main(script: AcpScript): void {
         id,
         result: {
           protocolVersion: script.protocolVersion ?? 1,
+          ...(script.authMethods === undefined
+            ? {}
+            : { authMethods: script.authMethods.map((method) => ({ id: method, name: method })) }),
           agentCapabilities: script.agentCapabilities ?? {
             loadSession: true,
             mcpCapabilities: { http: true, sse: true },
@@ -55,6 +61,10 @@ function main(script: AcpScript): void {
           },
         },
       }),
+    authenticate: (id) => {
+      signedIn = true;
+      send({ id, result: {} });
+    },
     "session/new": (id) =>
       send({ id, result: { sessionId: SESSION_ID, configOptions: script.options ?? [] } }),
     "session/resume": (id) => send({ id, result: { configOptions: script.options ?? [] } }),
@@ -90,6 +100,10 @@ function main(script: AcpScript): void {
     if (message.method === undefined) return waiting.get(message.id)?.();
     const error = script.errors?.[message.method];
     if (error !== undefined) return send({ id: message.id, error });
+    if (!signedIn && message.method.startsWith("session/")) {
+      const refusal = { code: -32000, message: "Authentication required" };
+      return send({ id: message.id, error: refusal });
+    }
     void answers[message.method]?.(message.id);
   });
 }

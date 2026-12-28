@@ -112,6 +112,17 @@ describe("providerKeyUses", () => {
     ).toEqual([{ provider: "codex", key: "CODEX_API_KEY", kinds: ["issues"], state: "set" }]);
   });
 
+  test("a pi key that is empty is missing, whatever other key Anthropic would take", () => {
+    const uses = providerKeyUses({
+      kinds: [{ kind: "issues", config: { ...base, defaultProvider: "pi" as const } }],
+      env: { ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "stray" },
+      loginFile: cannotSeeLoginFiles,
+    });
+    expect(uses).toEqual([
+      { provider: "pi", key: "ANTHROPIC_API_KEY", kinds: ["issues"], state: "missing" },
+    ]);
+  });
+
   test("an env flip moves the kind to the provider it will really run", () => {
     const uses = providerKeyUses({
       kinds: [{ kind: "issues", config: base }],

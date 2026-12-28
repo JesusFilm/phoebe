@@ -126,6 +126,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentRunResult> {
       else flushUnfinishedLine();
       if (event.type === "text" && !event.partial) logLines(out, event.text);
       else if (event.type === "tool_call") logLines(out, `${event.name}: ${event.args}`);
+      else if (event.type === "failed") logLines(err, event.message);
       else if (event.type === "mcp_status" && opts.mcpServers?.length && setupProblem === null) {
         setupProblem = mcpStartupProblem(opts.mcpServers, event.servers);
         if (setupProblem !== null) {
