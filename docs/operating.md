@@ -491,6 +491,11 @@ starts an agent for each notice starts one for the sample too.
 Run it where the engine runs, so that it reads the same variables:
 `docker compose exec phoebe phoebe notice test`.
 
+For a workspace tenant it reads only the tenant's own `.env` and secret store, as the
+fleet's engine does. It finds the workspace from the tenant's config path and from the
+directory you run it in. For a tenant that lives outside the workspace directory, run it
+from the workspace root.
+
 ## Picking issues to benchmark: `phoebe bench select`
 
 `phoebe bench select` builds a suite of fixtures for the offline replay

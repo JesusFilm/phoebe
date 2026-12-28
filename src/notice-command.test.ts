@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
@@ -28,6 +28,7 @@ function tenant(opts: { block?: string; dotenv?: string } = {}) {
   );
   if (opts.dotenv !== undefined) writeFileSync(join(root, ".env"), opts.dotenv);
   const requests: Array<{ url: string; headers: Headers; text: string }> = [];
+  const warnings: string[] = [];
   const run = async (
     answer: number | Error,
     env: NodeJS.ProcessEnv = {},
@@ -38,6 +39,7 @@ function tenant(opts: { block?: string; dotenv?: string } = {}) {
       out: (chunk) => {
         text += chunk;
       },
+      warn: (message) => void warnings.push(message),
       processEnv: { PHOEBE_DATA_DIR: dataBase, ...env },
       cwd: root,
       fetchFn: async (url, init) => {
@@ -52,7 +54,7 @@ function tenant(opts: { block?: string; dotenv?: string } = {}) {
     });
     return { ok, text };
   };
-  return { root, stateDir, requests, run };
+  return { root, stateDir, requests, warnings, run };
 }
 
 describe("phoebe notice test", () => {
@@ -143,6 +145,43 @@ describe("phoebe notice test", () => {
     expect(member.requests).toEqual([]);
     writeFileSync(join(member.child, ".env"), `PHOEBE_NOTICE_URL=${URL_VALUE}\n`);
     expect((await member.run(200, {}, member.pick)).ok).toBe(true);
+  });
+
+  test.each(["declared by its path", "declared through a symlink"])(
+    "a workspace tenant outside the root, %s, is found from the working directory",
+    async (how) => {
+      const external = tenant();
+      const workspace = tenant();
+      const entry = how === "declared by its path" ? external.root : "linked";
+      if (entry === "linked") symlinkSync(external.root, join(workspace.root, entry), "dir");
+      writeFileSync(
+        join(workspace.root, "phoebe.config.ts"),
+        `export default { workspace: { tenants: [${JSON.stringify(entry)}] } };\n`,
+      );
+      const pick = ["test", "--config", join(external.root, "phoebe.config.ts")];
+      const env = { PHOEBE_NOTICE_URL: URL_VALUE };
+
+      await expect(workspace.run(200, env, pick)).rejects.toThrow("PHOEBE_NOTICE_URL is not set");
+      expect(workspace.requests).toEqual([]);
+      expect((await external.run(200, env, pick)).ok).toBe(true);
+    },
+  );
+
+  test("a broken workspace above a standalone config is warned about, not fatal", async () => {
+    const outer = tenant();
+    const inner = join(outer.root, "widget");
+    mkdirSync(inner);
+    const rootPath = join(outer.root, "phoebe.config.ts");
+    writeFileSync(join(inner, "phoebe.config.ts"), readFileSync(rootPath, "utf8"));
+    writeFileSync(rootPath, `export default { workspace: { depth: 0 } };\n`);
+    const pick = ["test", "--config", join(inner, "phoebe.config.ts")];
+
+    expect((await outer.run(200, { PHOEBE_NOTICE_URL: URL_VALUE }, pick)).ok).toBe(true);
+    expect(outer.requests).toHaveLength(1);
+    expect(outer.warnings).toEqual([
+      expect.stringContaining(`could not read the workspace at ${outer.root}`),
+    ]);
+    await expect(outer.run(200, { PHOEBE_NOTICE_URL: URL_VALUE })).rejects.toThrow(/depth/);
   });
 
   test("the argv", () => {

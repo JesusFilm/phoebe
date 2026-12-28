@@ -17,6 +17,10 @@ tenant's \`notice\` block names, signed the way a real one is. It makes a single
 try and prints the status that came back. The exit code is non-zero when the
 status is not a 2xx or the request failed. The URL is never printed.
 
+A workspace tenant's variables come from its own .env and secret store, never from
+this shell. With --config on a tenant that lives outside the workspace directory,
+run this from the workspace root, or name it there with --tenant instead.
+
 The receiver treats it as a real notice unless it reads \`test\`. One that starts
 an agent for each notice starts one for this.
 `;
@@ -75,8 +79,9 @@ export function parseNoticeArgs(argv: readonly string[]): ParsedNoticeArgs {
 async function engineEnvOf(
   target: SecretTarget,
   processEnv: NodeJS.ProcessEnv,
+  lookup: { cwd: string; warn: (message: string) => void },
 ): Promise<NodeJS.ProcessEnv> {
-  const inWorkspace = target.inWorkspace || (await isWorkspaceTenant(target.configPath));
+  const inWorkspace = target.inWorkspace || (await isWorkspaceTenant(target.configPath, lookup));
   const env: NodeJS.ProcessEnv = inWorkspace ? {} : { ...processEnv };
   for (const layer of [readEnvFile(target.envPath), tenantSecrets(target.stateDir)]) {
     for (const [key, value] of Object.entries(layer)) if (value !== "") env[key] = value;
@@ -89,6 +94,7 @@ export async function runNoticeCli(
   argv: readonly string[],
   deps: {
     out?: (text: string) => void;
+    warn?: (message: string) => void;
     processEnv?: NodeJS.ProcessEnv;
     cwd?: string;
     fetchFn?: typeof fetch;
@@ -102,10 +108,9 @@ export async function runNoticeCli(
     return { ok: true };
   }
   const processEnv = deps.processEnv ?? process.env;
+  const cwd = deps.cwd ?? process.cwd();
   const target = await resolveSecretTarget({
-    configPath: await followConfigPointer(
-      resolveConfigPath(parsed.configPath, deps.cwd ?? process.cwd()),
-    ),
+    configPath: await followConfigPointer(resolveConfigPath(parsed.configPath, cwd)),
     dataBase: resolveDataBase(processEnv),
     processEnv,
     ...(parsed.tenant !== undefined ? { tenant: parsed.tenant } : {}),
@@ -114,7 +119,10 @@ export async function runNoticeCli(
   if (notice === null) {
     throw new Error(`${slug}'s config has no \`notice\` block, so it sends no notice.`);
   }
-  const env = await engineEnvOf(target, processEnv);
+  const env = await engineEnvOf(target, processEnv, {
+    cwd,
+    warn: deps.warn ?? ((message) => console.warn(message)),
+  });
   const problem = noticeUrlProblem(notice, env);
   if (problem !== null) throw new Error(`${problem} for ${slug}, so there is nowhere to send to.`);
   const secret = noticeSecret(notice, env);
