@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vite-plus/test";
@@ -154,7 +154,13 @@ const SUITE: BenchSuite = {
   skipped: [],
 };
 
-type Origin = { origin: string; heads: Record<string, string>; mainSha: string; baseSha: string };
+type Origin = {
+  origin: string;
+  templateRepo: string;
+  heads: Record<string, string>;
+  mainSha: string;
+  baseSha: string;
+};
 
 const origins = new Map<string, Origin>();
 
@@ -165,6 +171,7 @@ function originWith(mainFiles: Record<string, string>): Origin {
   const base = mkdtempSync(join(root, "origin-"));
   const seed = join(base, "seed");
   const origin = join(base, "origin.git");
+  const templateRepo = join(base, "template-repo");
   mkdirSync(seed);
   git(seed, ["init", "--quiet", "-b", "main"]);
   write(seed, ORIGIN_FILES);
@@ -186,7 +193,8 @@ function originWith(mainFiles: Record<string, string>): Origin {
   }
   const mainSha = git(seed, ["rev-parse", "HEAD"]).trim();
   git(base, ["clone", "--quiet", "--bare", seed, origin]);
-  const result = { origin, heads, mainSha, baseSha };
+  git(base, ["clone", "--quiet", origin, templateRepo]);
+  const result = { origin, templateRepo, heads, mainSha, baseSha };
   origins.set(key, result);
   return result;
 }
@@ -198,13 +206,13 @@ function fixture(
     fixtureBranches?: Record<number, string>;
   } = {},
 ) {
-  const { origin, heads, mainSha, baseSha } = originWith(opts.mainFiles ?? {});
+  const { templateRepo, heads, mainSha, baseSha } = originWith(opts.mainFiles ?? {});
   const base = mkdtempSync(join(root, "fx-"));
   const dataBase = join(base, "data");
   const runtimeRoot = join(base, "runtime");
   const repoDir = join(dataBase, "acme/widget/repo");
   mkdirSync(dirname(repoDir), { recursive: true });
-  git(base, ["clone", "--quiet", origin, repoDir]);
+  cpSync(templateRepo, repoDir, { recursive: true });
   const suite: BenchSuite = {
     ...SUITE,
     fixtures: SUITE.fixtures.map((entry) => {
@@ -400,6 +408,21 @@ const NO_AGENT = {
   regradePr: () => {},
 };
 
+const fastSettingsChild: RunSettingsChild = (child) => {
+  const source = readFileSync(child.configPath, "utf8");
+  const model = /model:\s*"([^"]+)"/.exec(source)?.[1] ?? "claude-sonnet-5-5";
+  return {
+    status: 0,
+    stdout: JSON.stringify({
+      provider: "claude",
+      model,
+      effort: null,
+      promptFile: join(child.cwd, "prompts/issues-prompt.md"),
+    }),
+    stderr: "",
+  };
+};
+
 function harness(opts: {
   branch: keyof typeof BRANCHES;
   suite?: boolean;
@@ -409,6 +432,7 @@ function harness(opts: {
   interrupted?: boolean;
   failAfterTrials?: number;
   env?: NodeJS.ProcessEnv;
+  realSettingsChild?: boolean;
 }) {
   const fx = fixture(opts);
   const scratch = mkdtempSync(join(root, "scratch-"));
@@ -463,7 +487,7 @@ function harness(opts: {
   });
   const runSettingsChild: RunSettingsChild = (child) => {
     childEnvs.push(child.env);
-    return defaultRunSettingsChild(child);
+    return opts.realSettingsChild ? defaultRunSettingsChild(child) : fastSettingsChild(child);
   };
   const kind = createBenchKind(
     cfg,
@@ -760,6 +784,7 @@ describe("run", () => {
   test("the pr contender's settings come from a child whose env holds no GitHub token", async () => {
     const h = harness({
       branch: "model-change",
+      realSettingsChild: true,
       env: {
         PATH: process.env["PATH"],
         HOME: "/home/phoebe",
@@ -1129,7 +1154,7 @@ describe("a bench's spend, through the engine and the supervisor", () => {
     const fake = fakeBench({ failAfterTrials: 2 });
     const w = world({
       prs: [42],
-      env: { PHOEBE_BENCH_RUN_TIMEOUT_MS: "3000" },
+      env: { PHOEBE_BENCH_RUN_TIMEOUT_MS: "300" },
       bench: async (run) => {
         await fake.bench(run).catch(() => {});
         return new Promise(() => {});

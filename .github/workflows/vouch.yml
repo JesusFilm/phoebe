@@ -19,7 +19,7 @@ name: vouch
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+    types: [opened, reopened]
   issues:
     types: [opened, reopened]
   issue_comment:
@@ -41,6 +41,7 @@ permissions:
 jobs:
   collect-targets:
     name: Collect targets
+    if: github.event_name != 'issue_comment' || contains(github.event.comment.body, '/recheck-vouch')
     runs-on: ubuntu-latest
     outputs:
       targets: ${{ steps.collect.outputs.targets }}
