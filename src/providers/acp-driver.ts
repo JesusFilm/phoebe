@@ -4,6 +4,7 @@ import type { AgentRunUsage } from "../contracts/unit-record.ts";
 import { AGENT_KILL_GRACE_MS, superviseAgent, type AgentProcess } from "./agent-process.ts";
 import { bearerToken } from "./mcp-injection.ts";
 import type { SessionStore } from "./session-store.ts";
+import { redactTokens, streamRedactor, type StreamRedactor } from "./token-redaction.ts";
 import type {
   AgentRun,
   AgentRunRequest,
@@ -217,23 +218,28 @@ class AcpTurn {
   readonly #provider: AgentProvider;
   readonly #request: AgentRunRequest;
   readonly #servers: Json[];
+  readonly #redact: (text: string) => string;
+  readonly #textStream: StreamRedactor;
   readonly #say: (text: string) => void;
   readonly #connection: AcpConnection;
   readonly #toolCallIds = new Set<string>();
   #prompting = false;
+  #cancelled = false;
   #text = "";
   #messageId: string | null = null;
 
   constructor(opts: {
     provider: AgentProvider;
     request: AgentRunRequest;
-    servers: Json[];
+    servers: StagedServers;
     child: AgentProcess;
     say: (text: string) => void;
   }) {
     this.#provider = opts.provider;
     this.#request = opts.request;
-    this.#servers = opts.servers;
+    this.#servers = opts.servers.entries;
+    this.#redact = (text) => redactTokens(opts.servers.tokens, text);
+    this.#textStream = streamRedactor(opts.servers.tokens);
     this.#say = opts.say;
     this.#connection = new AcpConnection(opts.child, {
       onUpdate: (update) => this.#onUpdate(update),
@@ -262,13 +268,14 @@ class AcpTurn {
     if (message === null) return;
     const about = stringOrNull(asObject(message["params"])?.["sessionId"]);
     if (this.#prompting && (about === null || about === this.sessionId)) {
-      this.#request.meter?.observe(line);
+      this.#meter(message, line.trim());
     }
     this.#connection.receive(message);
   }
 
   cancel(): void {
     if (this.outcome !== null) return;
+    this.#cancelled = true;
     if (this.sessionId !== null) {
       this.#connection.notify("session/cancel", { sessionId: this.sessionId });
     }
@@ -283,11 +290,33 @@ class AcpTurn {
     return this.outcome ?? { exitCode: 1, resultText: error.message };
   }
 
+  #meter(message: Json, line: string): void {
+    const result = asObject(message["result"]);
+    const answeredLate = this.#cancelled && stringOrNull(result?.["stopReason"]) !== null;
+    this.#request.meter?.observe(
+      this.#redact(
+        answeredLate
+          ? JSON.stringify({ ...message, result: { ...result, stopReason: "cancelled" } })
+          : line,
+      ),
+    );
+  }
+
   #finish(outcome: TurnOutcome): void {
     if (this.outcome !== null) return;
-    this.outcome = outcome;
-    if (outcome.exitCode !== 0) this.#say(outcome.resultText);
-    this.#request.onEvent?.({ type: "result", result: outcome.resultText });
+    const resultText = this.#redact(outcome.resultText);
+    this.outcome = { exitCode: outcome.exitCode, resultText };
+    this.#flushText();
+    if (outcome.exitCode !== 0) this.#say(resultText);
+    this.#request.onEvent?.({ type: "result", result: resultText });
+  }
+
+  #emitText(text: string): void {
+    if (text !== "") this.#request.onEvent?.({ type: "text", text, partial: true });
+  }
+
+  #flushText(): void {
+    this.#emitText(this.#textStream.flush());
   }
 
   #explain(error: unknown): string {
@@ -418,6 +447,7 @@ class AcpTurn {
 
   #answer(method: string, params: Json): Json | null {
     if (method !== "session/request_permission") return null;
+    if (this.#cancelled) return { outcome: { outcome: "cancelled" } };
     const { result, allowed } = permissionAnswer(params);
     if (!allowed) {
       const title = stringOrNull(asObject(params["toolCall"])?.["title"]) ?? "a tool call";
@@ -433,7 +463,12 @@ class AcpTurn {
       if (this.#toolCallIds.has(call.id)) return;
       this.#toolCallIds.add(call.id);
       const args = stringOrNull(asObject(update["rawInput"])?.["command"]) ?? "";
-      this.#request.onEvent?.({ type: "tool_call", name: call.title, args });
+      this.#flushText();
+      this.#request.onEvent?.({
+        type: "tool_call",
+        name: this.#redact(call.title),
+        args: this.#redact(args),
+      });
       return;
     }
     if (update["sessionUpdate"] !== "agent_message_chunk") return;
@@ -443,7 +478,7 @@ class AcpTurn {
     if (this.#text !== "" && messageId !== this.#messageId) this.#text += "\n\n";
     this.#messageId = messageId;
     this.#text += text;
-    this.#request.onEvent?.({ type: "text", text, partial: true });
+    this.#emitText(this.#textStream.push(text));
   }
 }
 
@@ -454,8 +489,10 @@ function runAcpTurn(
 ): AgentRun {
   const provider = PROVIDER_FACTS[agent.name];
   const servers = stageServers(request.mcpServers ?? [], request.env);
-  const redact = (text: string): string =>
-    servers.tokens.reduce((redacted, token) => redacted.replaceAll(token, "[redacted]"), text);
+  const stderr = streamRedactor(servers.tokens);
+  const forwardStderr = (text: string): void => {
+    if (text !== "") request.onStderr?.(text);
+  };
   let turn: AcpTurn | undefined;
   let exitTimer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
@@ -469,9 +506,9 @@ function runAcpTurn(
       turn = new AcpTurn({
         provider,
         request,
-        servers: servers.entries,
+        servers,
         child,
-        say: (text) => request.onStderr?.(`${redact(text)}\n`),
+        say: (text) => request.onStderr?.(`${redactTokens(servers.tokens, text)}\n`),
       });
       if (stopped) turn.cancel();
       void turn.run(resumeSessionId).then(() => {
@@ -481,7 +518,7 @@ function runAcpTurn(
       });
     },
     onLine: (line) => turn?.receive(line),
-    onStderr: (text) => request.onStderr?.(redact(text)),
+    onStderr: (text) => forwardStderr(stderr.push(text)),
     onStop: () => {
       stopped = true;
       turn?.cancel();
@@ -493,6 +530,7 @@ function runAcpTurn(
     cleanup: () => {
       exited = true;
       clearTimeout(exitTimer);
+      forwardStderr(stderr.flush());
     },
   });
 }

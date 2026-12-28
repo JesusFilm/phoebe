@@ -1,7 +1,9 @@
 import { spawn as nodeSpawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough, Writable } from "node:stream";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import { subtractPriorUsage } from "../paused-unit.ts";
 import { PROVIDERS } from "./providers.ts";
@@ -167,6 +169,53 @@ function harness(script: Omit<AcpScript, "log"> = {}) {
   };
 }
 
+function scriptedChild(
+  onPrompt: (
+    reply: (body: Record<string, unknown>) => void,
+    send: (message: Record<string, unknown>) => void,
+  ) => void,
+  onReceived: (message: Received) => void = () => {},
+  indent = "",
+): SpawnAgent {
+  return () => {
+    const stdout = new PassThrough();
+    const child = new EventEmitter();
+    const send = (message: Record<string, unknown>): void => {
+      stdout.write(`${indent}${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+    };
+    const close = (): void => void setImmediate(() => child.emit("close", 0));
+    const stdin = new Writable({
+      write(data, _encoding, done) {
+        const message = JSON.parse(String(data)) as Received;
+        onReceived(message);
+        const reply = (body: Record<string, unknown>): void => send({ id: message.id, ...body });
+        if (message.method === "initialize") reply({ result: { protocolVersion: 1 } });
+        if (message.method === "session/new") {
+          reply({ result: { sessionId: SESSION_ID, configOptions: OPTIONS_AFTER } });
+        }
+        if (message.method === "session/set_config_option") {
+          reply({ result: { configOptions: OPTIONS_AFTER } });
+        }
+        if (message.method === "session/prompt") onPrompt(reply, send);
+        done();
+      },
+      final(done) {
+        close();
+        done();
+      },
+    });
+    return Object.assign(child, {
+      stdin,
+      stdout,
+      stderr: new PassThrough(),
+      kill: () => {
+        close();
+        return true;
+      },
+    });
+  };
+}
+
 const UNIT_TOOLS = [
   {
     name: "phoebe",
@@ -256,6 +305,40 @@ describe("unit tools", () => {
     });
     expect(agent.lines.join("\n")).toContain("connecting with Bearer [redacted]");
     expect(agent.lines.join("\n")).not.toContain(TOKEN);
+  });
+
+  test("the token is redacted from messages, tool calls, the result and the meter", async () => {
+    const agent = harness({
+      updates: [
+        chunk(`key ${TOKEN.slice(0, 5)}`),
+        chunk(`${TOKEN.slice(5)} and ${TOKEN.slice(0, 4)}`),
+        { ...toolCall("call-1", `echo ${TOKEN}`), rawInput: { command: `echo ${TOKEN}` } },
+      ],
+    });
+    const result = await agent.run({ mcpServers: UNIT_TOOLS });
+
+    expect(result.resultText).toBe(`key [redacted] and ${TOKEN.slice(0, 4)}`);
+    expect(agent.events).toContainEqual({
+      type: "tool_call",
+      name: "echo [redacted]",
+      args: "echo [redacted]",
+    });
+    expect(agent.events.flatMap((event) => (event.type === "text" ? [event.text] : []))).toEqual([
+      "key ",
+      "[redacted] and ",
+      TOKEN.slice(0, 4),
+    ]);
+    expect(agent.meter.read().toolCalls).toEqual({ "echo [redacted]": 1 });
+    expect(JSON.stringify([agent.events, agent.lines])).not.toContain(TOKEN);
+  });
+
+  test("the token is redacted from a protocol error", async () => {
+    const agent = harness({
+      errors: { "session/prompt": { code: -32603, message: `bad header ${TOKEN}` } },
+    });
+    const result = await agent.run({ mcpServers: UNIT_TOOLS });
+    expect(result.resultText).toBe("bad header [redacted]");
+    expect(JSON.stringify([agent.events, agent.lines])).not.toContain(TOKEN);
   });
 
   test("an agent that takes no MCP over HTTP fails the run before any prompt", async () => {
@@ -488,6 +571,56 @@ describe("stopping", () => {
     const agent = harness({ prompt: { stopReason: "cancelled", usage } });
     await agent.run();
     expect(agent.meter.read()).toMatchObject({ stopReason: "cancelled", usageComplete: false });
+  });
+
+  test("an answer that lands after a stop leaves the usage incomplete", async () => {
+    const agent = harness();
+    const run = PROVIDERS.opencode.startRun({
+      ...agent.request,
+      spawn: scriptedChild((reply) => {
+        run.stop();
+        reply({ result: RECORDED_RESULT });
+      }),
+    });
+    await run.done;
+    expect(agent.meter.read()).toMatchObject({
+      inputTokens: 92,
+      stopReason: "cancelled",
+      usageComplete: false,
+    });
+  });
+
+  test("an approval asked for after a stop is cancelled", async () => {
+    const agent = harness();
+    const sent: Received[] = [];
+    const run = PROVIDERS.opencode.startRun({
+      ...agent.request,
+      spawn: scriptedChild(
+        (_reply, send) => {
+          run.stop();
+          send({
+            id: "ask-late",
+            method: "session/request_permission",
+            params: { options: [{ optionId: "yes", kind: "allow_always" }] },
+          });
+        },
+        (message) => sent.push(message),
+      ),
+    });
+    await run.done;
+    expect(sent.find(({ id }) => id === "ask-late")?.result).toEqual({
+      outcome: { outcome: "cancelled" },
+    });
+  });
+
+  test("lines with leading space are metered", async () => {
+    const agent = harness();
+    const run = PROVIDERS.opencode.startRun({
+      ...agent.request,
+      spawn: scriptedChild((reply) => reply({ result: RECORDED_RESULT }), undefined, "  "),
+    });
+    expect((await run.done).exitCode).toBe(0);
+    expect(agent.meter.read()).toMatchObject({ inputTokens: 92, usageComplete: true });
   });
 
   test("an agent still alive after its turn is ended, and the turn still counts", async () => {

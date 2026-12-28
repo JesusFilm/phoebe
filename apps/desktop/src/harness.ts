@@ -62,7 +62,11 @@ function argsOf(lines: readonly string[]): Map<string, string> {
 
 function packageSpec(pkg: string): RegExp {
   const escaped = pkg.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  return new RegExp(`(?<![\\w/.=-])${escaped}(?:@([^\\s"'\\\\;&|]+))?(?=[\\s"'\\\\;&|]|$)`, "g");
+  const insideAnOptionValue = `--[\\w-]+=(?:"[^"]*|'[^']*|[^\\s"']*)`;
+  return new RegExp(
+    `(?<!${insideAnOptionValue})(?<![\\w/.=-])${escaped}(?:@([^\\s"'\\\\;&|]+))?(?=[\\s"'\\\\;&|]|$)`,
+    "g",
+  );
 }
 
 function variableOf(spec: string): string | null {
@@ -362,7 +366,11 @@ export function removeHarness(content: string, harness: HarnessName): Removal {
         .replace(/[ \t]*(""|'')/g, "")
         .replace(/[ \t]{2,}/g, " ")
         .trimEnd();
-      if (/^RUN\s+(sudo\s+)?npm\s+(install|i)\s+(-g|--global)(\s+-[-\w=]+)*\s*\\?$/.test(without)) {
+      if (
+        /^RUN\s+(sudo\s+)?npm\s+(install|i)\s+(-g|--global)(\s+-[-\w]+(=("[^"]*"|'[^']*'|[^\s"']*))?)*\s*\\?$/.test(
+          without,
+        )
+      ) {
         const end = instructionEnd(lines, index);
         const continued = lines
           .slice(index + 1, end + 1)
@@ -657,7 +665,8 @@ function refuseWrapped(names: string): readonly string[] {
 }
 
 /**
- * The script that installs `$3` of npm package `$2` and points `$1` at it.
+ * The script that installs `$3` of npm package `$2`, its install script
+ * allowed, and points `$1` at it once the new command answers `--version`.
  * It refuses, before installing anything, when the command is a file the image
  * put there rather than a symlink.
  */
@@ -668,10 +677,12 @@ export function applyNpmScript(paths: ApplyPaths = NPM_APPLY_PATHS): string {
     `b=${shellQuote(paths.binDir)}; r=${shellQuote(paths.installRoot)}`,
     ...refuseWrapped('"$h"'),
     'd="$r/$h-$v"',
-    'if [ ! -e "$d/bin/$h" ]; then',
-    '  rm -rf "$d.tmp"',
-    '  npm install -g --prefix "$d.tmp" "$pkg@$v" >/tmp/phoebe-harness.log 2>&1 ' +
+    'if ! "$d/bin/$h" --version >/dev/null 2>&1; then',
+    '  rm -rf "$d.tmp" "$d"',
+    '  npm install -g --prefix "$d.tmp" "$pkg@$v" --allow-scripts="$pkg" >/tmp/phoebe-harness.log 2>&1 ' +
       "|| { tail -n 3 /tmp/phoebe-harness.log >&2; exit 1; }",
+    '  "$d.tmp/bin/$h" --version >/dev/null 2>&1 ' +
+      '|| { rm -rf "$d.tmp"; echo "$pkg@$v installed, but $h does not run" >&2; exit 1; }',
     '  mkdir -p "$r"; mv "$d.tmp" "$d"',
     "fi",
     'ln -sfn "$d/bin/$h" "$b/$h.new"',

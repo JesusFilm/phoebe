@@ -95,6 +95,10 @@ bootstrapper, not the engine. Use a released tag (or a full SHA) in a real
 deployment; `main` follows the tip and relies on the crash-loop fallback as its
 safety net. See [`upgrading.md`](upgrading.md#pinning-the-engine-version).
 
+If you chose OpenCode, the `v0.7.1` pin above will not run it. No release up to
+`v0.19.1` has the `opencode` provider. Pin a later release, or until one is out,
+the full SHA of a commit on `main` that has it.
+
 ## 4. Build the image and one-shot the engine
 
 The scaffolded `.env` lives at the repo root while the compose files live in

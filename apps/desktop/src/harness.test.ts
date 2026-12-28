@@ -436,6 +436,18 @@ describe("adding Cursor where there is none, and taking a harness out", () => {
     expect(removed.ok && removed.content).not.toContain("opencode");
   });
 
+  test("a quoted allow flag is not read as the package it names", () => {
+    const own = `${BARE}ARG OPENCODE_VERSION=1.19.6\nRUN npm install -g --allow-scripts="opencode-ai" "opencode-ai@\${OPENCODE_VERSION}"\n`;
+    expect(readHarnessPins(own).opencode).toEqual({ kind: "pinned", version: "1.19.6" });
+
+    const moved = rewriteHarnessPin(own, "opencode", "1.20.0");
+    expect(moved.ok && moved.content).toContain("ARG OPENCODE_VERSION=1.20.0\n");
+    expect(moved.ok && moved.content).toContain('--allow-scripts="opencode-ai" ');
+
+    const removed = removeHarness(own, "opencode");
+    expect(removed.ok && removed.content).not.toContain("opencode");
+  });
+
   test("a marked block comes out whole, the Codex launcher's chmod with it", () => {
     const removed = removeHarness(SHIPPED, "codex");
 
@@ -592,6 +604,7 @@ function applyBox() {
   const tools = path.join(top, "tools");
   const tarball = path.join(top, "cursor.tar.gz");
   const called = path.join(top, "called");
+  const broken = path.join(top, "broken");
   mkdirSync(bin);
   mkdirSync(tools);
   const stub = (name: string, body: string) =>
@@ -602,7 +615,8 @@ function applyBox() {
     "npm",
     [
       'p="$4"; v="${5##*@}"; mkdir -p "$p/bin"',
-      'for h in claude codex; do printf \'#!/bin/sh\\necho "%s (fake)"\\n\' "$v" >"$p/bin/$h"; chmod +x "$p/bin/$h"; done',
+      `if [ "$6" = "--allow-scripts=\${5%@*}" ] && [ ! -e "${broken}" ]; then says="echo '$v (fake)'"; else says="exit 1"; fi`,
+      'for h in claude codex opencode; do printf \'#!/bin/sh\\n%s\\n\' "$says" >"$p/bin/$h"; chmod +x "$p/bin/$h"; done',
     ].join("\n"),
   );
   stub("curl", `cp "${tarball}" "$3"`);
@@ -626,6 +640,8 @@ function applyBox() {
       });
       return { code: done.status ?? 1, stdout: done.stdout, stderr: done.stderr };
     },
+    breakInstalls: () => writeFileSync(broken, ""),
+    mendInstalls: () => rmSync(broken),
     remove: () => rmSync(top, { recursive: true, force: true }),
   };
 }
@@ -676,6 +692,36 @@ describe.runIf(process.platform === "linux")(
       expect(readlinkSync(path.join(box.bin, "claude"))).toBe(
         path.join(box.root, "claude-2.1.336", "bin", "claude"),
       );
+      box.remove();
+    });
+
+    test("an install that does not run leaves the old command, and a retry installs again", () => {
+      const box = applyBox();
+      const link = path.join(box.bin, "opencode");
+      symlinkSync("/usr/local/lib/node_modules/opencode-ai/bin/opencode.exe", link);
+      const opencode = ["opencode", "opencode-ai", "1.20.0"];
+      box.breakInstalls();
+
+      const refused = box.run(applyNpmScript(box.npmPaths), opencode);
+
+      expect(refused.code).not.toBe(0);
+      expect(refused.stderr).toBe("opencode-ai@1.20.0 installed, but opencode does not run\n");
+      expect(readlinkSync(link)).toBe("/usr/local/lib/node_modules/opencode-ai/bin/opencode.exe");
+
+      box.mendInstalls();
+      mkdirSync(path.join(box.root, "opencode-1.20.0", "bin"), { recursive: true });
+      writeFileSync(
+        path.join(box.root, "opencode-1.20.0", "bin", "opencode"),
+        "#!/bin/sh\nexit 1\n",
+        {
+          mode: 0o755,
+        },
+      );
+
+      const retried = box.run(applyNpmScript(box.npmPaths), opencode);
+
+      expect(retried).toMatchObject({ code: 0, stdout: "1.20.0 (fake)\n" });
+      expect(readlinkSync(link)).toBe(path.join(box.root, "opencode-1.20.0", "bin", "opencode"));
       box.remove();
     });
 
