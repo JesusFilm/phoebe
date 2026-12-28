@@ -28,7 +28,9 @@ environment launched. T3 Code's own docs call the MCP case an "outside agent"
 2. **Tailscale HTTPS and T3 Connect both work for a container on another machine. Plain HTTP on a
    LAN does not carry the MCP sign-in, and SSH only works as a shell.** T3 Connect needs outbound
    HTTPS from the container and nothing else. Tailscale needs the container on the person's
-   tailnet. Each needs the person's environment running all the time.
+   tailnet. An MCP call needs the person's environment running when it is made, on either route.
+   A webhook sent through T3 Connect can wait up to 24 hours for an offline environment when
+   **Hold webhooks while offline** is on. A webhook sent over Tailscale cannot wait.
 3. **The `/mcp` credential is a 30-day bearer token from an OAuth authorization-code flow with
    PKCE. It has no refresh grant.** A person approves each sign-in, in a signed-in browser or with
    a one-time pairing code, and picks read-only or a permission mode as the ceiling. A headless
@@ -493,9 +495,11 @@ The fact #1200 was waiting on exists: T3 Code accepts thread launches and messag
 on documented routes. The options, from most to least supported, with what each costs.
 
 1. **A webhook task per person, with the #1199 server for the answer.** The person creates one
-   task with the schedule **On webhook**, writes a prompt such as "A Phoebe unit is paused:
-   `{{body.question}}`. Ask me this question, then call `answer_paused` with what I say", and
-   gives Phoebe the URL. Phoebe `POST`s JSON when a unit pauses.
+   task with the schedule **On webhook**, writes a prompt such as "A Phoebe unit is paused on
+   question `{{body.question.id}}`: `{{body.question.text}}`. Ask me this question, then call
+   `answer_paused` with that id and what I say", and gives Phoebe the URL. Phoebe `POST`s JSON
+   with the question's id and text when a unit pauses. `answer_paused` takes both, and the id is
+   what tells two units with the same question apart.
    - Phoebe builds an outbound HTTP call, a secret to hold the URL, an optional HMAC signature,
      and a retry on `429` and `5xx`. No OAuth and nothing to renew.
    - The grant is the narrowest on offer. Phoebe can fire one prompt the person wrote, in the
