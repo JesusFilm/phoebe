@@ -1,0 +1,140 @@
+# What OpenCode does over the Agent Client Protocol
+
+Research for [#1248](https://github.com/JesusFilm/phoebe/issues/1248), which adds an Agent Client
+Protocol (ACP) client driver with OpenCode as its first provider. Recorded 2026-12-28 by driving
+`opencode acp` from the npm package `opencode-ai` at version 1.19.6 on a Linux machine, with a
+throwaway client script and a local HTTP MCP server. The protocol facts come from the
+[ACP schema](https://agentclientprotocol.com/protocol/schema) and
+[OpenCode's ACP page](https://opencode.ai/docs/acp/), both read the same day.
+
+Two limits on what this shows. No Anthropic key was available, so the two prompts ran on
+`opencode/big-pickle`, one of the free models OpenCode hosts. And nothing ran in Phoebe's
+container: no unit, no unit tools, no real worktree.
+
+## Short answers
+
+1. **Unit tools reach the agent.** An HTTP MCP server passed on `session/new`, with an
+   `Authorization` header, received `initialize`, `tools/list` and `tools/call`, each carrying the
+   header. The agent names the tool `<server>_<tool>`, so `phoebe_ping` on the server `phoebe`
+   arrived as `phoebe_phoebe_ping`.
+2. **A session continues in a new process.** A second `opencode acp` process, started on a copy of
+   the first one's data folder, took `session/resume` with the old session id and answered from
+   the earlier turn. The session is in `$XDG_DATA_HOME/opencode`, in `opencode.db`. A copy of that
+   folder alone, with no config, state or cache folder beside it, was enough to open the session.
+3. **A key in the environment enables that vendor's models, with no sign-in call.** With no key,
+   `session/new` offered 9 models, all under `opencode/`. With `ANTHROPIC_API_KEY` set to an
+   invented value it offered 28, including `anthropic/claude-sonnet-5-6`, and
+   `session/set_config_option` accepted that model. No prompt was sent on the invented key, so a
+   real call to Anthropic is not shown here.
+4. **A session starts on a free hosted model unless the client sets one.** The model after
+   `session/new` was `opencode/big-pickle` both times. A model the agent does not offer is refused
+   with `-32602` and the message `model not found`.
+5. **Effort is a second option that appears once the model has one.** After the model was set to
+   `anthropic/claude-sonnet-5-6`, the reply held an option with the id `effort` and the category
+   `thought_level`, with the values `low`, `medium`, `high`, `xhigh`, `max` and `default`.
+   `opencode/big-pickle` has no such option.
+6. **Usage comes twice.** The `session/prompt` result has `usage` with `inputTokens`,
+   `outputTokens`, `totalTokens`, `thoughtTokens` and `cachedReadTokens`. A `usage_update` before
+   it has `used`, `size` and `cost` as an amount and a currency.
+7. **Nothing asked for approval.** Two shell commands and a file write ran in the default `build`
+   mode with no `session/request_permission`. The other mode, `plan`, "Disallows all edit tools".
+8. **A shell call is retitled.** A `tool_call` for a shell command is announced with the title
+   `bash`. Its later `tool_call_update` messages carry the command text as the title.
+9. **It reads the home folder.** `available_commands_update` listed 16 commands, among them skills
+   from the home directory of the user it ran as.
+10. **It exits when stdin closes**, with status 0, as its docs say.
+
+## The first run
+
+Lines starting `>` were sent by the client and lines starting `<` by OpenCode. Long strings and
+lists are cut, the thought chunks are counted and left out, one `config_option_update` that
+repeats the option list is left out, and repeated identical updates are shown once. The working
+directory, the MCP server's port and every session, message and tool call id are replaced.
+
+```text
+> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"phoebe-probe","version":"0"}}}
+< {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":true},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"close":{},"fork":{},"list":{},"resume":{}}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"agentInfo":{"name":"OpenCode","version":"1.19.6"}}}
+> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work","mcpServers":[{"type":"http","name":"phoebe","url":"http://127.0.0.1:<port>/mcp","headers":[{"name":"Authorization","value":"Bearer probe-token"}]}]}}
+< {"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_<id>","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"opencode/big-pickle","options":[{"value":"opencode/big-pickle","name":"OpenCode/Big Pickle"},{"value":"opencode/deepseek-v4.1-flash-free","name":"OpenCode/DeepSeek V4.1 Flash 1214 Free"},"(7 more)"]},{"id":"mode","name":"Session Mode","category":"mode","type":"select","currentValue":"build","options":[{"value":"build","name":"build","description":"The default agent. Executes tools based on configured permissions."},{"value":"plan","name":"plan","description":"Plan mode. Disallows all edit tools."}]}]}}
+> {"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":"ses_<id>","configId":"model","value":"opencode/big-pickle"}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"available_commands_update","availableCommands":"(16 commands)"}}}
+< {"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"opencode/big-pickle","options":[{"value":"opencode/big-pickle","name":"OpenCode/Big Pickle"},{"value":"opencode/deepseek-v4.1-flash-free","name":"OpenCode/DeepSeek V4.1 Flash 1214 Free"},"(7 more)"]},{"id":"mode","name":"Session Mode","category":"mode","type":"select","currentValue":"build","options":[{"value":"build","name":"build","description":"The default agent. Executes tools based on configured permissions."},{"value":"plan","name":"plan","description":"Plan mode. Disallows all edit tools."}]}]}}
+> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"ses_<id>","prompt":[{"type":"text","text":"Call the phoebe_ping tool from the phoebe MCP server. Write the exact text it returns into a new file named he…"}]}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"phoebe_phoebe_ping","kind":"other","status":"pending","locations":[],"rawInput":{}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"in_progress","kind":"other","title":"phoebe_phoebe_ping","locations":[],"rawInput":{}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"pong-7391"}}],"rawOutput":{"output":"pong-7391","metadata":{"truncated":false}}}}}
+   (80 agent_thought_chunk updates)
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call","toolCallId":"call-2","title":"bash","kind":"execute","status":"pending","locations":[{"path":"/work"}],"rawInput":{"cwd":"/work"}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-2","status":"in_progress","kind":"execute","title":"pwd","locations":[{"path":"/work"}],"rawInput":{"command":"pwd","cwd":"/work"}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-2","status":"in_progress","kind":"execute","title":"pwd","locations":[{"path":"/work"}],"rawInput":{"command":"pwd","cwd":"/work"},"content":[{"type":"content","content":{"type":"text","text":"/work\n"}}]}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-2","status":"completed","title":"pwd","content":[{"type":"content","content":{"type":"text","text":"/work\n"}}],"rawOutput":{"output":"/work\n","metadata":{"output":"/work\n","exit":0,"truncated":false}}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call","toolCallId":"call-3","title":"bash","kind":"execute","status":"pending","locations":[{"path":"/work"}],"rawInput":{"cwd":"/work"}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-3","status":"in_progress","kind":"execute","title":"cat > /work/hello.txt <<'EOF'\npong-7391\nEOF","locations":[{"path":"/work"}],"rawInput":{"command":"cat > /work/hello.txt <<'EOF'\npong-7391\nEOF","cwd":"/work"}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-3","status":"completed","title":"cat > /work/hello.txt <<'EOF'\npong-7391\nEOF","content":[{"type":"content","content":{"type":"text","text":"(no output)"}}],"rawOutput":{"output":"(no output)","metadata":{"output":"(no output)","exit":0,"truncated":false}}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"agent_message_chunk","messageId":"msg_<id>","content":{"type":"text","text":"done"}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"usage_update","used":10332,"size":200000,"cost":{"amount":0,"currency":"USD"}}}}
+< {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","usage":{"inputTokens":92,"outputTokens":12,"totalTokens":10354,"thoughtTokens":10,"cachedReadTokens":10240},"_meta":{}}}
+```
+
+## The second run, in a new process
+
+Started on a copy of the first run's XDG folders, with the same working directory.
+
+```text
+> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"phoebe-probe","version":"0"}}}
+< {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":true},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"close":{},"fork":{},"list":{},"resume":{}}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"agentInfo":{"name":"OpenCode","version":"1.19.6"}}}
+> {"jsonrpc":"2.0","id":2,"method":"session/resume","params":{"sessionId":"ses_<id>","cwd":"/work","mcpServers":[{"type":"http","name":"phoebe","url":"http://127.0.0.1:<port>/mcp","headers":[{"name":"Authorization","value":"Bearer probe-token"}]}]}}
+< {"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"opencode/big-pickle","options":[{"value":"opencode/big-pickle","name":"OpenCode/Big Pickle"},{"value":"opencode/deepseek-v4.1-flash-free","name":"OpenCode/DeepSeek V4.1 Flash 1214 Free"},"(7 more)"]},{"id":"mode","name":"Session Mode","category":"mode","type":"select","currentValue":"build","options":[{"value":"build","name":"build","description":"The default agent. Executes tools based on configured permissions."},{"value":"plan","name":"plan","description":"Plan mode. Disallows all edit tools."}]}]}}
+> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"ses_<id>","prompt":[{"type":"text","text":"Without calling any tool, reply with only the exact text the phoebe_ping tool returned earlier in this convers…"}]}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"available_commands_update","availableCommands":"(16 commands)"}}}
+   (64 agent_thought_chunk updates)
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"agent_message_chunk","messageId":"msg_<id>","content":{"type":"text","text":"pong-7391"}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"usage_update","used":10371,"size":200000,"cost":{"amount":0,"currency":"USD"}}}}
+< {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":131,"outputTokens":15,"totalTokens":10467,"thoughtTokens":81,"cachedReadTokens":10240},"_meta":{}}}
+```
+
+## Setting the model and the effort
+
+From a session started with `ANTHROPIC_API_KEY` set to an invented value. The model list is counted.
+
+```text
+> {"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":"ses_<id>","configId":"model","value":"anthropic/claude-sonnet-5-6"}}
+< {"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"anthropic/claude-sonnet-5-6","options":"(28 models)"},{"id":"effort","name":"Effort","description":"Available effort levels for this model","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"},{"value":"xhigh","name":"Xhigh"},{"value":"max","name":"Max"},{"value":"default","name":"Default"}]},{"id":"mode","name":"Session Mode","category":"mode","type":"select","currentValue":"build","options":[{"value":"build","name":"build","description":"The default agent. Executes tools based on configured permissions."},{"value":"plan","name":"plan","description":"Plan mode. Disallows all edit tools."}]}]}}
+> {"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"ses_<id>","configId":"effort","value":"high"}}
+< {"jsonrpc":"2.0","id":4,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"anthropic/claude-sonnet-5-6","options":"(28 models)"},{"id":"effort","name":"Effort","description":"Available effort levels for this model","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"},{"value":"xhigh","name":"Xhigh"},{"value":"max","name":"Max"},{"value":"default","name":"Default"}]},{"id":"mode","name":"Session Mode","category":"mode","type":"select","currentValue":"build","options":[{"value":"build","name":"build","description":"The default agent. Executes tools based on configured permissions."},{"value":"plan","name":"plan","description":"Plan mode. Disallows all edit tools."}]}]}}
+```
+
+The refusal for a model that is not offered, from a session with no key:
+
+```text
+< {"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Invalid params: model not found: anthropic/claude-sonnet-5-6","data":{"providerId":"anthropic","modelId":"anthropic/claude-sonnet-5-6"}}}
+```
+
+## What the protocol says beyond the recording
+
+- `session/resume` is gated by `sessionCapabilities.resume` and does not replay the history.
+  `session/load` is gated by `loadSession` and replays it as `session/update` messages first.
+- An HTTP MCP server is allowed only when the agent advertises `mcpCapabilities.http`. Its
+  `headers` field is a list of `{ name, value }`. Every agent must accept a stdio server.
+- A permission request carries options of the kinds `allow_once`, `allow_always`, `reject_once`
+  and `reject_always`. The client answers `{ outcome: "selected", optionId }` or
+  `{ outcome: "cancelled" }`.
+- The option categories are `mode`, `model`, `model_config`, `speed`, `thought_level` and `other`.
+  The schema says a category "MUST NOT be required for correctness".
+- OpenCode's page says a session runs one prompt at a time, that it uses "the provider credentials
+  it already has", and that client-supplied MCP servers are added "for the life of the
+  `opencode acp` process".
+- OpenCode's page says the servers in the directory's own configuration are used as well, so a
+  client cannot limit a session to the servers it passes.
+
+## Unknowns
+
+- Whether a prompt on a real Anthropic key works from the environment variable alone. The model
+  list says the key was seen. No call was made with it.
+- Whether a session resumes when the working directory's path differs from the one it was made
+  in. OpenCode's page says the client must pass the session's directory "or another directory of
+  the same project". Both runs here used the same path.
+- What OpenCode does when the MCP server is unreachable at `session/new`.
+- Whether any tool in `build` mode ever asks for permission. None did here.
+- How OpenCode behaves when its process is killed in the middle of a turn, and whether the session
+  still resumes afterwards.
