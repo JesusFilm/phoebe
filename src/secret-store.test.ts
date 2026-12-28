@@ -167,6 +167,21 @@ describe("what may be set", () => {
     expect(unsettableReason("GH_APP_PRIVATE_KEY")).toMatch(/deployment-scope/);
   });
 
+  test("the two names a notice block gives are the only PHOEBE_ keys that are settable (#1200)", () => {
+    const noticeEnv = ["PHOEBE_NOTICE_URL", "PHOEBE_NOTICE_SECRET"];
+    const declaredEnv = ["PHOEBE_MODEL"];
+    expect(settableSecretKeys({ declaredEnv, providerEnv: {}, noticeEnv })).toEqual([
+      "GH_TOKEN",
+      "PHOEBE_NOTICE_SECRET",
+      "PHOEBE_NOTICE_URL",
+    ]);
+    expect(settableSecretKeys({ declaredEnv: noticeEnv, providerEnv: {} })).toEqual(["GH_TOKEN"]);
+    expect(
+      settableSecretKeys({ declaredEnv: [], providerEnv: {}, noticeEnv: ["GH_APP_PRIVATE_KEY"] }),
+    ).toEqual(["GH_TOKEN"]);
+    expect(unsettableReason("PHOEBE_NOTICE_URL")).toMatch(/`notice` block/);
+  });
+
   test("a tenant's own GH_TOKEN is settable — it is the agent's, not the clone's", () => {
     expect(unsettableReason("GH_TOKEN")).toBeNull();
   });

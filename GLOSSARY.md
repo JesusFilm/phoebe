@@ -282,6 +282,13 @@ or PR is closed, the label is removed or it is cancelled, and becomes a blocked 
 asks too often or waits too long, or when its kind keeps failing to act on the answer.
 _Avoid_: blocked (that is a ticket a person must unblock by hand), waiting, suspended, parked
 
+**Notice**:
+The HTTP `POST` a tenant's engine sends to the tenant's notice URL when a unit pauses on a
+question, is blocked or is quarantined. One-way: it carries the question or the reason, and
+the answer comes back through a channel that already exists.
+_Avoid_: notification (that is the companion's device notification), alert (the companion
+raises those), webhook (the webhook relay brings GitHub's deliveries in), wake
+
 **Quarantined commit**:
 An engine commit the bootstrapper refuses to launch after it crash-looped, in favour of the
 last commit that ran healthily. Unrelated to a quarantined unit — do not shorten either to

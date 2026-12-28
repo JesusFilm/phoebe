@@ -24,24 +24,25 @@ const ACK_MARKER = "<!-- phoebe-blocked-ack -->";
 const ACK_MARKER_RE = /^<!--\s*phoebe-blocked-ack\s*-->/im;
 
 /**
- * Whether the ticket's latest run left a blocked marker the engine has not acted
- * on yet. `comments` come oldest-first, as `gh` returns them; the scan runs
- * newest-first and stops at the first acknowledgement or unproductive-run marker.
+ * The blocked comment the ticket's latest run left and the engine has not acted
+ * on yet, or `null` when there is none. `comments` come oldest-first, as `gh`
+ * returns them; the scan runs newest-first and stops at the first
+ * acknowledgement or unproductive-run marker.
  * Only Phoebe's own comments count, so a passer-by on a public repo cannot
  * take a ticket out of the queue by pasting the marker.
  */
-export function hasLiveBlockedMarker(
-  comments: readonly { body: string; authorLogin: string | null }[],
+export function liveBlockedComment<T extends { body: string; authorLogin: string | null }>(
+  comments: readonly T[],
   phoebeLogin: string,
-): boolean {
+): T | null {
   for (let i = comments.length - 1; i >= 0; i--) {
     const comment = comments[i]!;
     if (comment.authorLogin !== phoebeLogin) continue;
-    if (ACK_MARKER_RE.test(comment.body)) return false;
-    if (parseUnitTimeoutMarker(comment.body) !== null) return false;
-    if (BLOCKED_MARKER_RE.test(comment.body)) return true;
+    if (ACK_MARKER_RE.test(comment.body)) return null;
+    if (parseUnitTimeoutMarker(comment.body) !== null) return null;
+    if (BLOCKED_MARKER_RE.test(comment.body)) return comment;
   }
-  return false;
+  return null;
 }
 
 /** The acknowledgement the sweep posts when it labels a ticket `phoebe:blocked`. */

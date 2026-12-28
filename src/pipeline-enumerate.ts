@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { matchConfigFlag } from "./cli-flags.ts";
-import { resolveConfig, type PhoebeConfig, type ResolvedPipeline } from "./config-schema.ts";
+import {
+  noticeEnvKeys,
+  resolveConfig,
+  type PhoebeConfig,
+  type ResolvedPipeline,
+} from "./config-schema.ts";
 import { followConfigPointer } from "./config-pointer.ts";
 import { applyEnvOverlay, loadUserConfig, resolveConfigPath } from "./load-config.ts";
 import { resolveDataBase } from "./paths.ts";
@@ -37,7 +42,8 @@ export type EnumeratedPipeline = {
   needsClone: boolean;
   /**
    * The keys this pipeline's work declares (#425): the union of `requiredEnv` over
-   * the kinds it schedules. The supervisor subtracts it against its siblings'
+   * the kinds it schedules, and the variables the tenant's `notice` block names,
+   * which every pipeline reads. The supervisor subtracts it against its siblings'
    * to decide what to take out of the pipeline's child env, and digests the tenant's
    * `.env` through it so a rotation relaunches only the pipelines that see the key.
    */
@@ -217,7 +223,7 @@ export async function enumeratePipelines(
         const mode = registry.get(kind)?.definition.workspace;
         return mode !== undefined && CLONE_WORKSPACE_MODES.has(mode);
       }),
-      env: declaredEnvKeys(scheduled),
+      env: [...new Set([...declaredEnvKeys(scheduled), ...noticeEnvKeys(config.notice)])],
       kinds: scheduled.map((kind) => kind.name),
       ...(wakeEvents !== null ? { wakeEvents } : {}),
       ...(pipeline.spend !== undefined ? { spend: pipeline.spend } : {}),

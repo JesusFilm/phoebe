@@ -1187,6 +1187,13 @@ test("a unit comment longer than one argument may be goes to gh on stdin", () =>
   expect(calls[0]!.input).toBe(body);
 });
 
+test("a unit comment returns the page gh prints, or nothing when it prints none", () => {
+  const url = "https://github.com/acme/widget/issues/1#issuecomment-5";
+  const { github } = clientWith([`${url}\n`, ""]);
+  expect(github.postUnitComment({ objectType: "issue", id: 1 }, "hi")).toBe(url);
+  expect(github.postUnitComment({ objectType: "issue", id: 1 }, "hi")).toBeUndefined();
+});
+
 test("quarantineLabelledAt reads the newest quarantine label event", () => {
   const events = (names: readonly string[]) =>
     JSON.stringify({

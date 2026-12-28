@@ -325,6 +325,14 @@ export const DEPLOYMENT_FACTS: readonly { name: string; why: string }[] = [
     why: "The webhook secret relayed deliveries are verified against (`wake.githubRelay`): a credential, read by the bootstrapper alone.",
   },
   {
+    name: "PHOEBE_NOTICE_URL",
+    why: "The URL a tenant's notices are sent to (`notice.urlEnv`): a capability held in the tenant's secrets.",
+  },
+  {
+    name: "PHOEBE_NOTICE_SECRET",
+    why: "The secret a tenant's notices are signed with (`notice.secretEnv`): a credential held in the tenant's secrets.",
+  },
+  {
     name: "PHOEBE_REMOTE_PORT",
     why: "The loopback port the host overlay publishes; `phoebe start` exports it from `remote.port`, which is its one home.",
   },

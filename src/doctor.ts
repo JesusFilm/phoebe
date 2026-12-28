@@ -60,11 +60,15 @@ import {
   readRemoteField,
   REMOTE_CONTAINER_PORT,
   resolveConfig,
+  resolveNotice,
   resolveRemote,
+  validateNoticeField,
+  type NoticeField,
   type PhoebeConfig,
   type ResolvedGithubRelay,
   type ResolvedRemote,
 } from "./config-schema.ts";
+import { noticeSecret, noticeUrlProblem } from "./notice.ts";
 import { resolveDataBase } from "./paths.ts";
 import { readSecretStore, secretStorePath, tenantStateDir } from "./secret-store.ts";
 import { followConfigPointer } from "./config-pointer.ts";
@@ -1744,6 +1748,34 @@ export const LEGACY_AGENT_GITHUB_TOKEN_CHECK: DoctorCheck = {
     "tools, then remove the setting.",
 };
 
+/**
+ * The `notice` check (#1200): whether a tenant's notices have a URL they can go
+ * to. Null, and so no check at all, without a `notice` block. It reads
+ * variables and sends nothing, because a request could start work at the
+ * receiver, and it never prints a value.
+ */
+export function noticeCheck(
+  block: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+): DoctorCheck | null {
+  if (block === undefined) return null;
+  const id = "notice";
+  try {
+    validateNoticeField(block);
+  } catch (error) {
+    return { id, state: "fail", detail: firstErrorLine(error) };
+  }
+  const notice = resolveNotice(block as NoticeField);
+  const problem = noticeUrlProblem(notice, env);
+  if (problem !== null) return { id, state: "fail", detail: `${problem}, so no notice is sent` };
+  const events = notice.events.length > 0 ? notice.events.join(", ") : "no event";
+  const signed =
+    noticeSecret(notice, env) !== null
+      ? `signed with ${notice.secretEnv}`
+      : `unsigned, because ${notice.secretEnv} is not set`;
+  return { id, state: "ok", detail: `${notice.urlEnv} set; sent on ${events}; ${signed}` };
+}
+
 export async function tenantRow(fields: {
   path: string;
   slug: string | null;
@@ -1780,6 +1812,7 @@ export async function tenantRow(fields: {
   if (fields.configPath !== undefined) {
     let disabled = false;
     let legacyAgentGitHubToken = false;
+    let notice: unknown;
     try {
       const user = applyEnvOverlay(
         await loadUserConfig(fields.configPath),
@@ -1788,6 +1821,7 @@ export async function tenantRow(fields: {
       const anyUser = user as {
         disabled?: unknown;
         legacyAgentGitHubToken?: unknown;
+        notice?: unknown;
         promptFiles?: { issue?: unknown };
         pipelines?: Record<string, { kinds?: Record<string, { promptFile?: unknown }> }>;
         readyLabel?: unknown;
@@ -1801,6 +1835,7 @@ export async function tenantRow(fields: {
       };
       disabled = anyUser.disabled === true;
       legacyAgentGitHubToken = anyUser.legacyAgentGitHubToken === true;
+      notice = anyUser.notice;
       if (typeof anyUser.readyLabel === "string") readyLabel = anyUser.readyLabel;
       if (typeof anyUser.researchLabel === "string") researchLabel = anyUser.researchLabel;
       if (typeof anyUser.processingLabel === "string") processingLabel = anyUser.processingLabel;
@@ -1825,6 +1860,8 @@ export async function tenantRow(fields: {
       });
     }
     if (legacyAgentGitHubToken) checks.push(LEGACY_AGENT_GITHUB_TOKEN_CHECK);
+    const noticeFinding = noticeCheck(notice, fields.env ?? process.env);
+    if (noticeFinding !== null) checks.push(noticeFinding);
   }
 
   if (fields.declaredEnv !== undefined) {
@@ -2398,8 +2435,10 @@ In workspace mode every tenant is swept — token present the way its child read
 it, repo reachable with that token, the four workflow labels present in the
 repo, no open member of a retired feature left wearing one, every env key a
 scheduled work kind declares set in that tenant's .env, the provider key each
-scheduled kind's agent signs in with (the var providerEnv names) set, and (when
-the issues prompt is overridden) that it includes the blocker-recording rule.
+scheduled kind's agent signs in with (the var providerEnv names) set, an https
+notice URL when the config has a \`notice\` block (nothing is sent to it), and
+(when the issues prompt is overridden) that it includes the blocker-recording
+rule.
 
 A run answers within five minutes; a check that does not finish by then reports
 \`?\` (deadline passed) rather than holding the whole report open. The

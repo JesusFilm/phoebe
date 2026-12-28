@@ -405,6 +405,20 @@ describe("the env section", () => {
     expect(report.env?.["SENTRY_AUTH_TOKEN"]).toEqual({ present: false });
   });
 
+  test("the notice block shows names and events, and its variables only as present (#1200)", () => {
+    const report = compute({
+      user: { notice: { events: ["paused"] } },
+      env: { tenant: { PHOEBE_NOTICE_URL: "https://hooks.example.test/url-path-token" } },
+    });
+    expect(report.env).toMatchObject({
+      PHOEBE_NOTICE_URL: { present: true, from: "tenantEnv" },
+      PHOEBE_NOTICE_SECRET: { present: false },
+    });
+    expect(leafAt(report.fields, "notice.urlEnv").value).toBe("PHOEBE_NOTICE_URL");
+    expect(leafAt(report.fields, "notice.events").value).toEqual(["paused"]);
+    expect(JSON.stringify(report)).not.toContain("hooks.example.test");
+  });
+
   test("a blank value is not presence", () => {
     expect(compute({ env: { process: { GH_TOKEN: "" } } }).env?.["GH_TOKEN"]).toEqual({
       present: false,

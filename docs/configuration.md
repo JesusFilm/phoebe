@@ -370,6 +370,157 @@ paired companion raises an informational `needs-input` alert when a unit on a
 pipeline pauses, raises it again when another one does, and clears it once
 none waits. It does not count toward the companion's badge.
 
+## Notices (`notice`)
+
+A `notice` block has the engine send an HTTP `POST` to a URL of yours when a unit needs
+a person:
+
+```ts
+notice: {
+  events: ["paused", "blocked"],
+},
+```
+
+| Field       | Default                                | Meaning                                                                                             |
+| ----------- | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `urlEnv`    | `"PHOEBE_NOTICE_URL"`                  | The name of the variable that holds the URL. The URL has to be `https`.                             |
+| `secretEnv` | `"PHOEBE_NOTICE_SECRET"`               | The name of the variable that holds the signing secret. While it is unset, notices go out unsigned. |
+| `events`    | `["paused", "blocked", "quarantined"]` | Which events send a notice.                                                                         |
+
+With no block the engine sends nothing. An empty block, `notice: {}`, turns on all three
+events with the default names. An unknown field or event is a config error that names it.
+
+The config file holds the names of the two variables, never their values. The URL often
+has a token in its path, so treat it as a secret too. Set both in the tenant's `.env` or
+the [secret store](#tenant-secrets-the-store-and-phoebe-secret):
+
+```sh
+printf %s "$URL" | phoebe secret set PHOEBE_NOTICE_URL
+printf %s "$SECRET" | phoebe secret set PHOEBE_NOTICE_SECRET
+phoebe notice test
+```
+
+`phoebe config`, the deployment report and the logs never show either value. In a
+workspace each tenant has its own block, its own URL and its own secret, and a `notice`
+block on the workspace root is a config error.
+
+### What sends a notice
+
+- **`paused`.** A unit asked a question. Each question sends one notice.
+- **`blocked`.** Phoebe put `phoebe:blocked` on an issue or pull request. That happens
+  when a run says it needs a person, asks more than `maxQuestionsPerUnit` questions, waits
+  past `maxPauseAge`, or when a kind keeps failing to act on an answer.
+- **`quarantined`.** Phoebe stopped retrying a unit whose runs kept going wrong. A unit
+  with no issue or pull request sends one too.
+
+An answer, a cancel, a removed label and a resumed unit send nothing. A bench run sends
+nothing.
+
+The engine puts the label and the comment on GitHub first, so the notice can link the
+comment. If GitHub refused the comment, the notice still goes out, with `commentUrl` set
+to `null`.
+
+### The request
+
+The body is JSON. This is a `paused` notice:
+
+```json
+{
+  "v": 1,
+  "event": "paused",
+  "deliveryId": "5b0c6c0e-6f5e-4c55-9d0b-0f2f7a1f6f0d",
+  "at": "2026-12-01T09:30:00.000Z",
+  "repo": "acme/widget",
+  "kind": "issues",
+  "ref": "issue:12",
+  "unit": {
+    "type": "issue",
+    "number": 12,
+    "title": "Add the widget",
+    "url": "https://github.com/acme/widget/issues/12",
+    "author": "ada",
+    "assignees": ["grace"]
+  },
+  "commentUrl": "https://github.com/acme/widget/issues/12#issuecomment-1",
+  "question": {
+    "id": "9f2c4a1b0d3e5f67",
+    "text": "REST or gRPC?",
+    "context": null,
+    "choices": ["REST", "gRPC"],
+    "allowFreeform": true
+  }
+}
+```
+
+A `blocked` or `quarantined` notice has `reason` in place of `question`: a string that
+says why, in the words of Phoebe's comment. `unit` is `null` for a unit with no issue or
+pull request, and `ref` still names it. `title` and `author` are `null` when the engine
+could not read them from GitHub.
+
+`question.id` is the id that `phoebe answer`, the deployment API and the `answer_paused`
+tool take. A notice only goes one way. Phoebe does not read the response body, so the
+answer has to come back through one of those or a reply on GitHub.
+
+| Header                   | Value                                                                                        |
+| ------------------------ | -------------------------------------------------------------------------------------------- |
+| `Content-Type`           | `application/json`                                                                           |
+| `X-Phoebe-Event`         | The event.                                                                                   |
+| `X-Phoebe-Delivery`      | The same id as `deliveryId`. Every try of one notice carries the same id.                    |
+| `X-Phoebe-Signature-256` | `sha256=` and the hex HMAC-SHA256 of the body's exact bytes. Sent only when a secret is set. |
+
+The signature uses the scheme GitHub signs its webhooks with.
+
+### When the receiver is down
+
+Each try waits 10 seconds for an answer. A network error, a timeout, a `429` or a `5xx`
+gets up to two more tries. Any other status outside `2xx` gets none, and a redirect is
+not followed. When the last try fails, the engine logs one line with the event, the unit
+and the last status or error.
+
+A notice never holds up the engine and never changes how a unit ends. Phoebe stores
+nothing about it, so a notice still in flight when the engine stops is lost. The issue or
+pull request keeps its label and comment either way.
+
+`phoebe notice test` sends one sample notice
+([operating.md](operating.md#checking-the-notice-url-phoebe-notice-test)). `phoebe doctor`
+fails when the block is there and the URL is empty, is not a URL or is not `https`.
+
+### Example: start a T3 Code thread for each question
+
+This was read from T3 Code's source at commit `033208f` (server 0.1.18). Nobody has run
+Phoebe against a T3 Code server yet.
+
+In T3 Code, create a scheduled task with the schedule **On webhook**. T3 Code gives the
+task a URL whose path holds a token. Anyone with the URL can start the task. Then:
+
+1. Turn on **Require signature**. Put a secret of your own in it, and
+   `x-phoebe-signature-256` in the header field. Leave the hex encoding and the `sha256=`
+   prefix as they are.
+2. Set the **Duplicate request key** to `{{headers.x-phoebe-delivery}}`, so a notice that
+   Phoebe retried runs once.
+3. Write the prompt. It is a template that reads the request:
+
+   ```text
+   Phoebe is waiting on an answer about {{body.unit.title}} ({{body.unit.url}}).
+
+   Question {{body.question.id}}: {{body.question.text}}
+
+   Put this question to me and wait for what I say. Then call answer_paused with that
+   question id and my answer. Do not answer it yourself.
+   ```
+
+4. To answer from the thread, add the deployment's MCP server to T3 Code with a session
+   made by `phoebe pair --mcp --label t3 --operate`
+   ([remote.md](remote.md#agent-clients-over-mcp)).
+
+On Phoebe's side, set the task's URL as `PHOEBE_NOTICE_URL` and the same secret as
+`PHOEBE_NOTICE_SECRET`. Use `events: ["paused"]`, since this prompt reads
+`body.question` and the other two events have none.
+
+Each notice that arrives starts an agent and costs a model turn on your provider account.
+That includes the one `phoebe notice test` sends. T3 Code answers `202` when it accepts
+the request, which says nothing about how the run went.
+
 ## Agent GitHub access (`legacyAgentGitHubToken`)
 
 | Field                    | Default | Meaning                                                                                                                                                       |
@@ -1764,14 +1915,17 @@ neither catalogued nor declared a deployment fact below.
 
 ### Facts, not settings
 
-Two `PHOEBE_*` names are **not** settings. They say where things are — written
+Four `PHOEBE_*` names are **not** settings. The first two say where things are — written
 by the scaffolded compose file, reported in the deployment report, never knobs
-you turn to change behaviour:
+you turn to change behaviour. The other two hold values a tenant keeps out of its
+config file, and [`phoebe secret`](#tenant-secrets-the-store-and-phoebe-secret) sets them:
 
-| Env var             | Default              | Meaning                                                                                                            |
-| ------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `PHOEBE_ENGINE_DIR` | `<tmp>/phoebe-agent` | Base dir `phoebe boot` clones a `github` engine source into. Put it on a persistent volume to fetch, not re-clone. |
-| `PHOEBE_DATA_DIR`   | `/data/repos`        | Base dir for derived tenant paths. Each tenant nests under `<base>/<owner>/<repo>/`.                               |
+| Env var                | Default              | Meaning                                                                                                            |
+| ---------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `PHOEBE_ENGINE_DIR`    | `<tmp>/phoebe-agent` | Base dir `phoebe boot` clones a `github` engine source into. Put it on a persistent volume to fetch, not re-clone. |
+| `PHOEBE_DATA_DIR`      | `/data/repos`        | Base dir for derived tenant paths. Each tenant nests under `<base>/<owner>/<repo>/`.                               |
+| `PHOEBE_NOTICE_URL`    | none                 | The `https` URL [notices](#notices-notice) go to, unless the block's `urlEnv` names another variable.              |
+| `PHOEBE_NOTICE_SECRET` | none                 | The secret notices are signed with, unless the block's `secretEnv` names another variable.                         |
 
 `PHOEBE_GH_LOGIN` is neither: it is a credential Phoebe mints and passes along.
 
@@ -1808,11 +1962,11 @@ revoking a secret means rotating it, not deleting it.
 
 **What may be set is derived from your own config**, never a fixed list: every env
 key a scheduled work kind declares in `requiredEnv`, plus `GH_TOKEN`, plus the
-variable names in `providerEnv`. Write a custom kind and its key is settable the
-same day. Three families are refused. The GitHub App credentials are deployment
+variable names in `providerEnv`, plus the two variables a [`notice`](#notices-notice)
+block names. Write a custom kind and its key is settable the same day. Three families are refused. The GitHub App credentials are deployment
 scope, with a blast radius spanning every repo the App is installed on, so they
 stay in the deployment's env-file. The `PHOEBE_*` settings are knobs, not
-secrets. The git identity variables belong to `gitIdentity`.
+secrets. The variables a `notice` block names are the only `PHOEBE_*` names the store takes. The git identity variables belong to `gitIdentity`.
 
 Delivery reuses what already exists. The supervisor's credential lease re-reads
 the store on every request, so a `GH_TOKEN` rotation reaches a running child in

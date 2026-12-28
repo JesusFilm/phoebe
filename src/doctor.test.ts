@@ -724,6 +724,72 @@ describe("tenantRow legacyAgentGitHubToken (#1140)", () => {
   });
 });
 
+describe("tenantRow notice (#1200)", () => {
+  async function noticeCheckFor(notice: string, env: NodeJS.ProcessEnv = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "phoebe-doctor-notice-"));
+    writeFileSync(
+      join(dir, "phoebe.config.ts"),
+      `export const config = {\n  repoSlug: "acme/widget",\n  ${notice}\n};\n`,
+    );
+    const asked: string[] = [];
+    const row = await tenantRow({
+      path: "tenant",
+      slug: "acme/widget",
+      arm: "pat",
+      token: "ghp_tok",
+      envLabel: "/etc/phoebe/.env",
+      fetchFn: (async (url: string | URL | Request) => {
+        asked.push(String(url));
+        return new Response(JSON.stringify({ id: 1, name: "widget" }), { status: 200 });
+      }) as typeof fetch,
+      inContainer: false,
+      configPath: join(dir, "phoebe.config.ts"),
+      env,
+    });
+    expect(asked.filter((url) => url.includes("hooks.example.test"))).toEqual([]);
+    expect(JSON.stringify(row)).not.toContain("url-path-token");
+    return row.checks.find((check) => check.id === "notice");
+  }
+
+  const URL_VALUE = "https://hooks.example.test/url-path-token";
+
+  test("says nothing without the block", async () => {
+    expect(await noticeCheckFor("", { PHOEBE_NOTICE_URL: URL_VALUE })).toBeUndefined();
+  });
+
+  test("fails on a URL no notice can go to, naming the variable", async () => {
+    for (const [value, why] of [
+      ["", "is not set"],
+      ["url-path-token", "is not a URL"],
+      ["http://hooks.example.test/url-path-token", "is not an https URL"],
+    ] as const) {
+      const check = await noticeCheckFor("notice: {},", { PHOEBE_NOTICE_URL: value });
+      expect(check?.state).toBe("fail");
+      expect(check?.detail).toContain(`PHOEBE_NOTICE_URL ${why}`);
+    }
+  });
+
+  test("passes with a URL, noting a secret that is not set", async () => {
+    const block = `notice: { urlEnv: "ACME_HOOK", events: ["paused"] },`;
+    const unsigned = await noticeCheckFor(block, { ACME_HOOK: URL_VALUE });
+    expect(unsigned?.state).toBe("ok");
+    expect(unsigned?.detail).toContain("unsigned, because PHOEBE_NOTICE_SECRET is not set");
+    const signed = await noticeCheckFor(block, {
+      ACME_HOOK: URL_VALUE,
+      PHOEBE_NOTICE_SECRET: "signing-value",
+    });
+    expect(signed?.state).toBe("ok");
+    expect(signed?.detail).toContain("signed with PHOEBE_NOTICE_SECRET");
+    expect(signed?.detail).not.toContain("signing-value");
+  });
+
+  test("fails on a malformed block, saying what is wrong with it", async () => {
+    const check = await noticeCheckFor(`notice: { events: ["answered"] },`);
+    expect(check?.state).toBe("fail");
+    expect(check?.detail).toContain('"answered"');
+  });
+});
+
 describe("tenantRow config load failure regression", () => {
   test("config import failure — labels and prompt-drift both unknown", async () => {
     const mockFetch = async () =>

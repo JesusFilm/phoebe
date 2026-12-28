@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vite-plus/test";
 import {
   assertContenderKeys,
   benchRoot,
@@ -33,7 +33,7 @@ import {
 } from "./bench-run.ts";
 import { isGitHubCredentialKey } from "./agent-env.ts";
 import { readBenchReport, renderBenchReport } from "./bench-report.ts";
-import { resolveConfig, type PhoebeConfig, type StepUp } from "./config-schema.ts";
+import { NOTICE_DEFAULTS, resolveConfig, type PhoebeConfig, type StepUp } from "./config-schema.ts";
 import type { BenchConfig, BenchRunConfig, BenchSuite, BenchTrial } from "./contracts/bench.ts";
 import type { BenchReport } from "./contracts/bench-report.ts";
 import type { SpawnAgent } from "./providers/types.ts";
@@ -341,6 +341,28 @@ describe("runBench", () => {
 
     expect(inside.prCreate).toBe("https://github.com/acme/widget/pull/70");
     expect(trials[0]!.wouldHave.map((write) => write.command)).toEqual(["pr create"]);
+  });
+
+  test("a run under a notice block offers no way to pause, holds no notice variable and sends nothing (#1200)", async () => {
+    const requests: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      requests.push(String(url));
+      return new Response(null, { status: 202 });
+    };
+    onTestFinished(() => {
+      globalThis.fetch = realFetch;
+    });
+    config = { ...config, notice: NOTICE_DEFAULTS };
+    const { lines } = await run(
+      [7, 8],
+      { 7: "none", 8: "commit" },
+      { env: { PHOEBE_NOTICE_URL: "https://hooks.example.test/url-path-token" } },
+    );
+    expect(Object.keys(seen(7).env).filter((key) => key.includes("NOTICE"))).toEqual([]);
+    expect(Object.keys(seen(7).env)).not.toContain("PHOEBE_MCP_TOKEN");
+    expect(requests).toEqual([]);
+    expect(lines.join("\n")).not.toContain("url-path-token");
   });
 
   test("a trial spawns its implementer alone, whatever preReview says (#1182)", async () => {

@@ -2,7 +2,7 @@ import { describe, expect, test } from "vite-plus/test";
 import {
   BLOCKED_MARKER,
   buildBlockedComment,
-  hasLiveBlockedMarker,
+  liveBlockedComment,
   PHOEBE_BLOCKED_LABEL,
 } from "./blocked.ts";
 import { selectIssue, unresolvedBlockerNumbers, type Issue } from "./orchestrator.ts";
@@ -12,48 +12,48 @@ const PHOEBE = "phoebe-bot";
 
 const said = (body: string, authorLogin: string | null = PHOEBE) => ({ body, authorLogin });
 
-describe("hasLiveBlockedMarker", () => {
+describe("liveBlockedComment", () => {
   test("no comments, no marker", () => {
-    expect(hasLiveBlockedMarker([], PHOEBE)).toBe(false);
+    expect(liveBlockedComment([], PHOEBE)).toBeNull();
   });
 
   test("Phoebe's comment carrying the marker on its own line is live", () => {
     const comment = said(`The Question needs a product decision.\n\n${BLOCKED_MARKER}`);
-    expect(hasLiveBlockedMarker([comment], PHOEBE)).toBe(true);
+    expect(liveBlockedComment([comment], PHOEBE)).not.toBeNull();
   });
 
   test("a plain Phoebe comment is not a marker", () => {
-    expect(hasLiveBlockedMarker([said("Tests fail on main; retrying later.")], PHOEBE)).toBe(false);
+    expect(liveBlockedComment([said("Tests fail on main; retrying later.")], PHOEBE)).toBeNull();
   });
 
   test("a marker someone else posted does not count", () => {
-    expect(hasLiveBlockedMarker([said(BLOCKED_MARKER, "drive-by")], PHOEBE)).toBe(false);
-    expect(hasLiveBlockedMarker([said(BLOCKED_MARKER, null)], PHOEBE)).toBe(false);
+    expect(liveBlockedComment([said(BLOCKED_MARKER, "drive-by")], PHOEBE)).toBeNull();
+    expect(liveBlockedComment([said(BLOCKED_MARKER, null)], PHOEBE)).toBeNull();
   });
 
   test("a quoted marker is not a fresh one", () => {
-    expect(hasLiveBlockedMarker([said(`> ${BLOCKED_MARKER}`)], PHOEBE)).toBe(false);
+    expect(liveBlockedComment([said(`> ${BLOCKED_MARKER}`)], PHOEBE)).toBeNull();
   });
 
   test("a human reply after the marker leaves it live", () => {
     const comments = [said(BLOCKED_MARKER), said("Answered above, go ahead.", "human")];
-    expect(hasLiveBlockedMarker(comments, PHOEBE)).toBe(true);
+    expect(liveBlockedComment(comments, PHOEBE)).not.toBeNull();
   });
 
   test("the acknowledgement spends the marker before it", () => {
-    expect(hasLiveBlockedMarker([said(BLOCKED_MARKER), said(buildBlockedComment())], PHOEBE)).toBe(
-      false,
-    );
+    expect(
+      liveBlockedComment([said(BLOCKED_MARKER), said(buildBlockedComment())], PHOEBE),
+    ).toBeNull();
   });
 
   test("an unproductive-run marker spends the marker before it", () => {
     const comments = [said(BLOCKED_MARKER), said(buildUnitTimeoutMarker(1))];
-    expect(hasLiveBlockedMarker(comments, PHOEBE)).toBe(false);
+    expect(liveBlockedComment(comments, PHOEBE)).toBeNull();
   });
 
   test("a new marker after an earlier acknowledgement is live again", () => {
     const comments = [said(BLOCKED_MARKER), said(buildBlockedComment()), said(BLOCKED_MARKER)];
-    expect(hasLiveBlockedMarker(comments, PHOEBE)).toBe(true);
+    expect(liveBlockedComment(comments, PHOEBE)).not.toBeNull();
   });
 });
 

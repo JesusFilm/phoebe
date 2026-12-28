@@ -40,6 +40,7 @@ function anIssue(number: number, over: Partial<UnitIssue> = {}): UnitIssue {
     body: "",
     state: "open",
     author: "alice",
+    assignees: [],
     labels: [],
     url: `https://github.com/acme/widgets/issues/${number}`,
     isPullRequest: false,

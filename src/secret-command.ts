@@ -4,7 +4,7 @@ import { parseDotenv } from "../bootstrap/engine-child-env.ts";
 import { readConfigDir } from "../bootstrap/config-dir.ts";
 import { TENANT_ENV_FILE } from "../bootstrap/tenants.ts";
 import { matchConfigFlag } from "./cli-flags.ts";
-import { resolveConfig } from "./config-schema.ts";
+import { noticeEnvKeys, resolveConfig, type ResolvedNotice } from "./config-schema.ts";
 import { followConfigPointer } from "./config-pointer.ts";
 import { applyEnvOverlay, loadUserConfig, resolveConfigPath } from "./load-config.ts";
 import { resolveDataBase } from "./paths.ts";
@@ -59,9 +59,10 @@ newline stripped:
   printf %s "$ANTHROPIC_API_KEY" | phoebe secret set ANTHROPIC_API_KEY
 
 Settable keys are whatever this tenant reads: every env key its scheduled work
-kinds declare, GH_TOKEN, and the provider key names in \`providerEnv\`. The
-GitHub App credentials are not settable at any scope — their blast radius spans
-every repo the App is installed on, so they stay in the deployment's env-file.
+kinds declare, GH_TOKEN, the provider key names in \`providerEnv\`, and the two
+variables its \`notice\` block names. The GitHub App credentials are not settable
+at any scope — their blast radius spans every repo the App is installed on, so
+they stay in the deployment's env-file.
 
 A successful set runs \`phoebe doctor\`; \`--no-doctor\` skips it. Run against a
 workspace root, \`--tenant\` picks the child; anywhere else the config found is
@@ -149,6 +150,10 @@ export type SecretTarget = {
   stateDir: string;
   /** Every key this tenant may set, derived from its own config. */
   settable: string[];
+  /** The tenant's `notice` block, defaults filled, or null when it has none. */
+  notice: ResolvedNotice | null;
+  /** Whether a workspace runs this tenant, whose child is handed none of the root's secrets. */
+  inWorkspace: boolean;
 };
 
 function readSlug(user: Record<string, unknown>): string | null {
@@ -164,12 +169,12 @@ function envPathFor(configPath: string, user: Record<string, unknown>): string {
   }
 }
 
-async function settableFor(
+async function secretSettingsFor(
   user: Record<string, unknown>,
   configPath: string,
   env: NodeJS.ProcessEnv,
   dataBase: string,
-): Promise<string[]> {
+): Promise<Pick<SecretTarget, "settable" | "notice">> {
   const config = resolveConfig(applyEnvOverlay(user as never, env), { dataBase });
   let declaredEnv: string[] = [];
   try {
@@ -178,7 +183,14 @@ async function settableFor(
   } catch {
     declaredEnv = [];
   }
-  return settableSecretKeys({ declaredEnv, providerEnv: config.providerEnv });
+  return {
+    settable: settableSecretKeys({
+      declaredEnv,
+      providerEnv: config.providerEnv,
+      noticeEnv: noticeEnvKeys(config.notice),
+    }),
+    notice: config.notice ?? null,
+  };
 }
 
 /**
@@ -230,7 +242,8 @@ export async function resolveSecretTarget(opts: {
     configPath,
     envPath: envPathFor(configPath, user),
     stateDir,
-    settable: await settableFor(user, configPath, opts.processEnv, opts.dataBase),
+    inWorkspace: enumeration !== null,
+    ...(await secretSettingsFor(user, configPath, opts.processEnv, opts.dataBase)),
   };
 }
 
@@ -267,7 +280,8 @@ function isSet(value: string | undefined): value is string {
   return typeof value === "string" && value.length > 0;
 }
 
-function readEnvFile(path: string): Record<string, string> {
+/** A tenant's `.env` as its engine child reads it, or nothing when it cannot be read. */
+export function readEnvFile(path: string): Record<string, string> {
   if (!existsSync(path)) return {};
   try {
     return parseDotenv(readFileSync(path, "utf8"));

@@ -23,6 +23,8 @@ import {
   pathEntryOptions,
   workKindOverride,
   type PhoebeUserConfig,
+  NOTICE_DEFAULTS,
+  noticeEnvKeys,
 } from "./config-schema.ts";
 
 function minimalUserConfig(overrides: Partial<PhoebeUserConfig> = {}): PhoebeUserConfig {
@@ -1290,5 +1292,50 @@ describe("wake.githubRelay (#1135)", () => {
     });
     expect(readGithubRelayLeniently({ wake: { githubRelay: { secretEnv: 1 } } })).toBeNull();
     expect(readWakeLeniently({ wake: { githubRelay: {} } })).toEqual(WAKE_DEFAULTS);
+  });
+});
+
+describe("the notice block (#1200)", () => {
+  const validate = (notice: unknown): void =>
+    validateUserConfig(minimalUserConfig({ notice } as Partial<PhoebeUserConfig>));
+
+  test("an empty block takes every default, and no block resolves to none", () => {
+    expect(resolveConfig(minimalUserConfig({ notice: {} })).notice).toEqual(NOTICE_DEFAULTS);
+    expect(resolveConfig(minimalUserConfig()).notice).toBeUndefined();
+    expect(noticeEnvKeys(NOTICE_DEFAULTS)).toEqual(["PHOEBE_NOTICE_URL", "PHOEBE_NOTICE_SECRET"]);
+    expect(noticeEnvKeys(undefined)).toEqual([]);
+  });
+
+  test("the names and the events can each be set", () => {
+    const notice = {
+      urlEnv: "ACME_HOOK",
+      secretEnv: "ACME_HOOK_SECRET",
+      events: ["paused"],
+    } as const;
+    expect(resolveConfig(minimalUserConfig({ notice })).notice).toEqual(notice);
+  });
+
+  test("an unknown event is refused by name", () => {
+    expect(() => validate({ events: ["paused", "answered"] })).toThrow(/"answered"/);
+    expect(() => validate({ events: "paused" })).toThrow(/events/);
+  });
+
+  test("a URL where a variable's name belongs is refused without being repeated", () => {
+    let message = "";
+    try {
+      validate({ urlEnv: "https://hooks.example.test/url-path-token" });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("urlEnv");
+    expect(message).not.toContain("url-path-token");
+  });
+
+  test("an unknown field, one variable for both, and a workspace root are refused", () => {
+    expect(() => validate({ url: "x" })).toThrow(/unknown field "url"/);
+    expect(() => validate({ urlEnv: "ACME_HOOK", secretEnv: "ACME_HOOK" })).toThrow(/ACME_HOOK/);
+    expect(() =>
+      validateUserConfig({ workspace: { depth: 1 }, notice: {} } as unknown as PhoebeUserConfig),
+    ).toThrow(/`notice` on a workspace root/);
   });
 });

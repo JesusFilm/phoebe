@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { providerKeyNames } from "./agent-env.ts";
+import { NOTICE_DEFAULTS } from "./config-schema.ts";
 import { derivePaths } from "./paths.ts";
 import { ENGINE_CREDENTIAL_KEYS } from "./shell-env.ts";
 
@@ -265,6 +266,9 @@ export function unsettableReason(key: string): string | null {
   if ((IDENTITY_KEYS as readonly string[]).includes(key)) {
     return `${key} is commit attribution, not a secret — set \`gitIdentity\` in the config.`;
   }
+  if (key === NOTICE_DEFAULTS.urlEnv || key === NOTICE_DEFAULTS.secretEnv) {
+    return `${key} is read only while the tenant's config has a \`notice\` block that names it.`;
+  }
   if (key.startsWith("PHOEBE_")) {
     return `${key} is a setting, not a secret — \`phoebe config\` is where those live.`;
   }
@@ -277,18 +281,24 @@ export function unsettableReason(key: string): string | null {
  * `declared-env` check already enumerates), `GH_TOKEN`, and the vars
  * `providerEnv` names, minus the three excluded families. So the settable set is
  * exactly the set doctor already knows how to check, and a custom kind's key is
- * settable the day the kind is written.
+ * settable the day the kind is written. The two names a `notice` block gives
+ * (`noticeEnv`) are settable even with a `PHOEBE_` prefix, which nothing else is.
  */
 export function settableSecretKeys(opts: {
   declaredEnv: readonly string[];
   providerEnv: Readonly<Record<string, string>>;
+  noticeEnv?: readonly string[];
 }): string[] {
+  const noticeEnv = opts.noticeEnv ?? [];
   const names = new Set<string>([
     "GH_TOKEN",
     ...opts.declaredEnv,
     ...providerKeyNames(opts.providerEnv),
+    ...noticeEnv,
   ]);
-  return [...names].filter((key) => key.trim().length > 0 && unsettableReason(key) === null).sort();
+  const settable = (key: string): boolean =>
+    unsettableReason(key) === null || (key.startsWith("PHOEBE_") && noticeEnv.includes(key));
+  return [...names].filter((key) => key.trim().length > 0 && settable(key)).sort();
 }
 
 /**

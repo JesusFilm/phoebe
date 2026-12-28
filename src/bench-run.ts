@@ -29,6 +29,7 @@ import {
 } from "./bench-report.ts";
 import {
   DEFAULT_PIPELINE_NAME,
+  noticeEnvKeys,
   PROVIDER_NAMES,
   type PhoebeConfig,
   type ProviderName,
@@ -350,7 +351,11 @@ function trialPromptShellEnv(
   config: PhoebeConfig,
   dirs: TrialDirs,
 ): NodeJS.ProcessEnv {
-  const env = buildPromptShellEnv(withoutGitHub(parentEnv), providerKeyNames(config.providerEnv));
+  const env = buildPromptShellEnv(
+    withoutGitHub(parentEnv),
+    providerKeyNames(config.providerEnv),
+    noticeEnvKeys(config.notice),
+  );
   return { ...env, ...trialOverlay(dirs, env["PATH"]) };
 }
 
@@ -362,6 +367,7 @@ function trialGateEnv(
   const env = buildInstallCommandEnv(
     withoutGitHub(parentEnv),
     providerKeyNames(config.providerEnv),
+    noticeEnvKeys(config.notice),
   );
   const path = env["PATH"];
   return {

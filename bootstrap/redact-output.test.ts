@@ -61,6 +61,7 @@ describe("learned values", () => {
       "API_KEY",
       "AWS_CREDENTIALS",
       "KEY",
+      "PHOEBE_NOTICE_URL",
     ]) {
       expect(SECRET_KEY.test(key), key).toBe(true);
     }

@@ -236,6 +236,20 @@ describe("the per-pipeline `env` (#425)", () => {
     expect(pipelines[0]?.env).toEqual([]);
   });
 
+  test("every pipeline reports the notice block's variables, so none loses them (#1200)", async () => {
+    const { dir } = kindModule(DECLARING_KIND_SOURCE);
+    const pipelines = await enumerate(
+      { notice: {}, pipelines: { intake: { kinds: { nudge: "./nudge.ts" } } } },
+      dir,
+    );
+    const notice = ["PHOEBE_NOTICE_URL", "PHOEBE_NOTICE_SECRET"];
+    expect(pipelines.find((pipeline) => pipeline.name === "intake")?.env).toEqual([
+      "SLACK_BOT_TOKEN",
+      ...notice,
+    ]);
+    expect(pipelines.find((pipeline) => pipeline.name === "work")?.env).toEqual(notice);
+  });
+
   test("the declaring pipeline reports the key and its sibling does not", async () => {
     const { dir } = kindModule(DECLARING_KIND_SOURCE);
     const pipelines = await enumerate(

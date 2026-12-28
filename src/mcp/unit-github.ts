@@ -56,6 +56,7 @@ export type UnitIssue = {
   body: string;
   state: string;
   author: string | null;
+  assignees: string[];
   labels: string[];
   url: string;
   isPullRequest: boolean;
@@ -107,7 +108,8 @@ export type UnitToolGitHub = {
   checkRuns(sha: string, signal: AbortSignal): Promise<UnitCheckRun[]>;
   /** The log of the Actions job behind a check run. */
   checkRunLog(checkRunId: number, signal: AbortSignal): Promise<string>;
-  postComment(number: number, body: string, signal: AbortSignal): Promise<void>;
+  /** Post a comment, and return its page on GitHub. */
+  postComment(number: number, body: string, signal: AbortSignal): Promise<string | undefined>;
   editIssueBody(number: number, body: string, signal: AbortSignal): Promise<void>;
   closeIssue(number: number, signal: AbortSignal): Promise<void>;
   createIssue(
@@ -187,6 +189,7 @@ export function createUnitToolGitHub(repoSlug: string, gh: AsyncGh): UnitToolGit
         body: string | null;
         state: string;
         user: { login: string } | null;
+        assignees?: Array<{ login: string }> | null;
         labels: Array<{ name: string }>;
         html_url: string;
         pull_request?: unknown;
@@ -197,6 +200,7 @@ export function createUnitToolGitHub(repoSlug: string, gh: AsyncGh): UnitToolGit
         body: raw.body ?? "",
         state: raw.state,
         author: raw.user?.login ?? null,
+        assignees: (raw.assignees ?? []).map((assignee) => assignee.login),
         labels: raw.labels.map((label) => label.name),
         url: raw.html_url,
         isPullRequest: raw.pull_request !== undefined,
@@ -249,10 +253,20 @@ export function createUnitToolGitHub(repoSlug: string, gh: AsyncGh): UnitToolGit
       return gh(["api", `${repo}/actions/jobs/${checkRunId}/logs`], { signal });
     },
     async postComment(number, body, signal) {
-      await gh(["api", "--method", "POST", `${repo}/issues/${number}/comments`, "--input", "-"], {
-        signal,
-        input: JSON.stringify({ body }),
-      });
+      const out = await gh(
+        [
+          "api",
+          "--method",
+          "POST",
+          `${repo}/issues/${number}/comments`,
+          "--input",
+          "-",
+          "--jq",
+          ".html_url",
+        ],
+        { signal, input: JSON.stringify({ body }) },
+      );
+      return out.trim() || undefined;
     },
     async editIssueBody(number, body, signal) {
       await send("PATCH", `issues/${number}`, { body }, signal);
