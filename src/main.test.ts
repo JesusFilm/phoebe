@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import {
@@ -85,6 +85,7 @@ import type {
   WorkUnitGitHubTarget,
 } from "./work-kinds/definition.ts";
 import { buildRegistry, type LoadedCustomKind } from "./work-kinds/registry.ts";
+import type { AcpScript } from "./providers/scripted-acp-agent.ts";
 import type { AgentChild, SpawnAgent } from "./providers/types.ts";
 import {
   abandonedRecord,
@@ -3556,6 +3557,46 @@ describe("the unit history", () => {
       costUsd: null,
       usageComplete: false,
       toolCalls: { read: 1 },
+    });
+  });
+
+  test("an OpenCode run records the prompt's usage and what the session cost", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoebe-opencode-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const model = "anthropic/claude-sonnet-5-6";
+    const options = [
+      { id: "model", category: "model", currentValue: model, options: [{ value: model }] },
+    ];
+    const script: AcpScript = {
+      log: join(dir, "received.jsonl"),
+      options,
+      updates: [
+        { sessionUpdate: "tool_call", toolCallId: "c", title: "bash" },
+        { sessionUpdate: "usage_update", cost: { amount: 0.5, currency: "USD" } },
+      ],
+      prompt: { stopReason: "end_turn", usage: { inputTokens: 92, outputTokens: 12 } },
+    };
+    const agentEnvs: Record<string, string>[] = [];
+    const { records } = await unitRecords({
+      agent: (_file, _args, { env }) => {
+        agentEnvs.push(env);
+        const agent = join(import.meta.dirname, "providers", "scripted-acp-agent.ts");
+        return spawn(process.execPath, [agent, JSON.stringify(script)], { stdio: "pipe" });
+      },
+      env: { PHOEBE_AGENT: "opencode", ANTHROPIC_API_KEY: "sk-one", CURSOR_API_KEY: "other" },
+    });
+
+    expect(agentEnvs[0]).toMatchObject({ ANTHROPIC_API_KEY: "sk-one" });
+    expect(agentEnvs[0]).not.toHaveProperty("CURSOR_API_KEY");
+    expect(records[0]).toMatchObject({ provider: "opencode", model });
+    expect(records[0]?.agentRuns[0]).toMatchObject({
+      exitCode: 0,
+      inputTokens: 92,
+      outputTokens: 12,
+      costUsd: 0.5,
+      costBasis: "api",
+      usageComplete: true,
+      toolCalls: { bash: 1 },
     });
   });
 

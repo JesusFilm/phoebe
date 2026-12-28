@@ -83,7 +83,12 @@ describe("a tenant's settings", () => {
 
     expect(field(source, "model")).toMatchObject({
       type: "string",
-      suggestions: ["claude-sonnet-5-6", "composer-2.5", "gpt-5.4-mini"],
+      suggestions: [
+        "claude-sonnet-5-6",
+        "composer-2.5",
+        "gpt-5.4-mini",
+        "anthropic/claude-sonnet-5-6",
+      ],
     });
     expect(field(source, "effort")?.suggestions).toContain("xhigh");
     expect(field(source, "repoSlug")).not.toHaveProperty("suggestions");
@@ -129,7 +134,7 @@ describe("a provider's key name", () => {
     for (const block of ["keyNames", '{ ...keyNames, claude: "X_KEY" }']) {
       const source = config(`  repoSlug: "acme/widget",
   providerEnv: ${block},`);
-      for (const provider of ["claude", "cursor", "codex"]) {
+      for (const provider of ["claude", "cursor", "codex", "opencode"]) {
         expect(field(source, `providerEnv.${provider}`), block).toMatchObject({
           state: "computed",
           raw: block,

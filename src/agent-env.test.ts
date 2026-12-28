@@ -7,6 +7,7 @@ const providerEnv = {
   cursor: "CURSOR_API_KEY",
   claude: "ANTHROPIC_API_KEY",
   codex: "OPENAI_KEY",
+  opencode: "MISTRAL_API_KEY",
 } as const;
 
 const parentEnv = {
@@ -113,6 +114,15 @@ describe("buildAgentEnv", () => {
     const env = buildAgentEnv({ parentEnv, provider: "codex", providerEnv });
     expect(env["OPENAI_KEY"]).toBe("openai-secret");
     expect(env["CODEX_API_KEY"]).toBe("openai-secret");
+  });
+
+  test("OpenCode holds the one variable providerEnv names and no other provider's key", () => {
+    const parent = { ...parentEnv, MISTRAL_API_KEY: "mistral-secret" };
+    const env = buildAgentEnv({ parentEnv: parent, provider: "opencode", providerEnv });
+    expect(env["MISTRAL_API_KEY"]).toBe("mistral-secret");
+    for (const secret of ["anthropic-secret", "cursor-secret", "openai-secret"]) {
+      expect(Object.values(env)).not.toContain(secret);
+    }
   });
 
   test("gitHubToken with no GH_TOKEN in the parent adds nothing", () => {

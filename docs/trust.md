@@ -328,6 +328,8 @@ never gives the key itself.
 - Cursor. Its CLI swaps its key for an access token, which would put a live
   credential back in the agent, so Cursor stays out of the proxy until that
   flow is checked against a real login.
+- OpenCode. It has no proxy route, so its agent holds the real key in its
+  environment.
 - A Claude key under a var name the proxy does not know how to present.
 - An engine with no bootstrapper behind it, such as `phoebe start` on a host,
   and any run whose mint the bootstrapper refused. The engine logs the

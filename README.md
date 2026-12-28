@@ -15,8 +15,8 @@ Between tickets it sweeps the pull requests it has open: it resolves merge
 conflicts, reads and fixes red CI runs, and answers review comments with a
 pushed fix. None of that needs a person at the keyboard.
 
-Phoebe does not ship a model of its own. It drives Claude Code, Cursor, or
-Codex as a child process and is the part those tools lack. It decides what is
+Phoebe does not ship a model of its own. It drives Claude Code, Cursor, Codex, or
+OpenCode as a child process and is the part those tools lack. It decides what is
 next, hands the work over, checks the result, and moves on to the next ticket.
 
 <p align="center">
@@ -135,20 +135,20 @@ const config: PhoebeUserConfig = {
 export default config;
 ```
 
-| Field             | Default                                  | What it controls                                |
-| ----------------- | ---------------------------------------- | ----------------------------------------------- |
-| `repoSlug`        | _required_                               | GitHub `owner/repo` for every `gh` call.        |
-| `repoUrl`         | _required_                               | Clone URL for the container's private clone.    |
-| `installCommand`  | _required_                               | Dependency install run in each worktree.        |
-| `checkCommand`    | _required_                               | Lint/type gate.                                 |
-| `testCommand`     | _required_                               | Test gate.                                      |
-| `defaultBranch`   | `main`                                   | Branch PRs target and worktrees base off.       |
-| `branchPrefix`    | `phoebe/`                                | Prefix for agent branches.                      |
-| `readyLabel`      | `ready-for-agent`                        | Label marking issues Phoebe may pick up.        |
-| `researchLabel`   | `wayfinder:research`                     | Label marking wayfinder research tickets.       |
-| `prOptOutLabel`   | `ready-for-human`                        | Label that hands a PR back to a human.          |
-| `workOrder`       | conflicts→checks→reviews→issues→research | Order the work kinds are tried.                 |
-| `defaultProvider` | `claude`                                 | Agent CLI to drive (`claude`/`cursor`/`codex`). |
+| Field             | Default                                  | What it controls                                           |
+| ----------------- | ---------------------------------------- | ---------------------------------------------------------- |
+| `repoSlug`        | _required_                               | GitHub `owner/repo` for every `gh` call.                   |
+| `repoUrl`         | _required_                               | Clone URL for the container's private clone.               |
+| `installCommand`  | _required_                               | Dependency install run in each worktree.                   |
+| `checkCommand`    | _required_                               | Lint/type gate.                                            |
+| `testCommand`     | _required_                               | Test gate.                                                 |
+| `defaultBranch`   | `main`                                   | Branch PRs target and worktrees base off.                  |
+| `branchPrefix`    | `phoebe/`                                | Prefix for agent branches.                                 |
+| `readyLabel`      | `ready-for-agent`                        | Label marking issues Phoebe may pick up.                   |
+| `researchLabel`   | `wayfinder:research`                     | Label marking wayfinder research tickets.                  |
+| `prOptOutLabel`   | `ready-for-human`                        | Label that hands a PR back to a human.                     |
+| `workOrder`       | conflicts→checks→reviews→issues→research | Order the work kinds are tried.                            |
+| `defaultProvider` | `claude`                                 | Agent CLI to drive (`claude`/`cursor`/`codex`/`opencode`). |
 
 See [`docs/configuration.md`](docs/configuration.md) for the complete field
 reference and the `PHOEBE_*` environment overlay.
