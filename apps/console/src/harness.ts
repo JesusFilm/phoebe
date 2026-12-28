@@ -14,16 +14,11 @@ import type {
   ToolAddOutcome,
   UpgradeOutcome,
 } from "phoebe-agent/contracts";
+import { AGENT_PROVIDER_NAMES, perProvider } from "phoebe-agent/contracts/agent-providers";
 import type { RailProblem } from "./local-install.ts";
 
 /** Each harness by the name its vendor gives it, not the provider's short one. */
-export const HARNESS_LABEL: Record<HarnessName, string> = {
-  claude: "Claude Code",
-  cursor: "Cursor agent",
-  codex: "Codex",
-};
-
-const HARNESS_ORDER: readonly HarnessName[] = ["claude", "cursor", "codex"];
+export const HARNESS_LABEL: Record<HarnessName, string> = perProvider(({ label }) => label);
 
 /**
  * The provider a config runs, off its field facts: the literal it sets, or the
@@ -36,7 +31,7 @@ export function providerOf(fields: readonly ConfigFieldFacts[] | undefined): Har
   if (field === undefined) return null;
   const value =
     field.state === "set" ? field.value : field.state === "unset" ? field.default : null;
-  return HARNESS_ORDER.find((name) => name === value) ?? null;
+  return AGENT_PROVIDER_NAMES.find((name) => name === value) ?? null;
 }
 
 /** A config that runs a harness: a tenant of the workspace, or the solo install itself. */
@@ -91,7 +86,7 @@ export function harnessRows(
           latest: report?.harnesses.find((row) => row.harness === harness)?.latest ?? null,
           behind: null,
         }));
-  return HARNESS_ORDER.flatMap((harness) => {
+  return AGENT_PROVIDER_NAMES.flatMap((harness) => {
     const row = facts.find((candidate) => candidate.harness === harness);
     if (row === undefined) return [];
     const usedBy = users.filter((user) => user.harness === harness).map((user) => user.label);

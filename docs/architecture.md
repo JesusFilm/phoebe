@@ -129,10 +129,11 @@ administration share the clone on git's own ref locking.
 
 The chosen provider runs as a **direct child process** of the engine, not a
 nested container. Providers live in `src/providers/`, and three are supported:
-`cursor`, `claude`, and `codex`. Each wraps its CLI's argv and stream-JSON
-output schema (`src/providers/providers.ts`). Provider and model are chosen per
-run from `config.defaultProvider` / `config.defaultModels`, overridable with
-`PHOEBE_AGENT` / `PHOEBE_MODEL`.
+`claude`, `cursor`, and `codex`. One table, `src/contracts/agent-providers.ts`,
+lists them with their commands, labels and default key variables. Each provider
+wraps its CLI's argv and stream-JSON output schema (`src/providers/providers.ts`).
+Provider and model are chosen per run from `config.defaultProvider` /
+`config.defaultModels`, overridable with `PHOEBE_AGENT` / `PHOEBE_MODEL`.
 
 The child sees a **deliberately narrow env allowlist** (`src/agent-env.ts`):
 `PATH`, `HOME`, the git identity vars, `CI=true`, and **only the active

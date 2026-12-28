@@ -256,12 +256,15 @@ const codexDriver: CliDriver = {
   injectMcp: (servers) => injectCodexMcp(servers),
 };
 
-/** The CLI invocation and stream parsing behind each built-in provider. */
-export const CLI_DRIVERS: Record<ProviderName, CliDriver> = {
+/**
+ * The CLI invocation and stream parsing behind each provider driven by a CLI.
+ * A provider on another transport has no entry.
+ */
+export const CLI_DRIVERS = {
   cursor: cursorDriver,
   claude: claudeDriver,
   codex: codexDriver,
-};
+} satisfies Partial<Record<ProviderName, CliDriver>>;
 
 export const PROVIDERS: Record<ProviderName, Provider> = {
   cursor: cliProvider({

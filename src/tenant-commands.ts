@@ -17,7 +17,8 @@ import {
   type ResolvedWorkspace,
 } from "../bootstrap/workspace-source.ts";
 import { resolveCredentialArm, type CredentialArm } from "../bootstrap/credential-arm.ts";
-import type { ProviderName } from "./config-schema.ts";
+import { PROVIDER_NAMES, type ProviderName } from "./config-schema.ts";
+import { orList } from "./contracts/agent-providers.ts";
 import { loadUserConfig } from "./load-config.ts";
 import { listPipelines, type LoadPipelines, type PipelineListing } from "./pipeline-listing.ts";
 
@@ -89,7 +90,7 @@ const config: PhoebeUserConfig = {
   checkCommand: ${JSON.stringify(fields.checkCommand)},
   testCommand: ${JSON.stringify(fields.testCommand)},
 
-  // The agent that works this repo: "claude", "cursor" or "codex". The
+  // The agent that works this repo: ${orList(PROVIDER_NAMES.map((name) => JSON.stringify(name)))}. The
   // deployment root's container/Dockerfile has to install its CLI.
   defaultProvider: ${JSON.stringify(fields.defaultProvider ?? "claude")},
 

@@ -1,3 +1,4 @@
+import { AGENT_PROVIDER_NAMES, orList } from "./contracts/agent-providers.ts";
 import type { DeploymentReport } from "./contracts/deployment.ts";
 import type {
   HistoryPage,
@@ -41,7 +42,7 @@ Filters (all optional, combined with AND):
   --cell <id>             One cell, by the report's <tenantId>#<pipeline>
   --kind <kind>           issues, reviews, checks, ...
   --outcome <outcome>     completed, unproductive, failed, timed-out or abandoned
-  --provider <name>       claude, cursor or codex
+  --provider <name>       ${orList(AGENT_PROVIDER_NAMES)}
   --model <model>         The model the unit was configured to run on
   --since <date>          Units that started at or after a date or ISO timestamp
 

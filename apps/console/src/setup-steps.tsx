@@ -3,6 +3,7 @@ import type {
   GithubAppCreated,
   GithubAppRequest,
   GithubTokenVerdict,
+  HarnessName,
   LocalInstall,
   LocalReportEvent,
   VerbRun,
@@ -397,6 +398,12 @@ function GithubStep({
   );
 }
 
+const PROVIDER_IN_A_SENTENCE: Record<HarnessName, string> = {
+  claude: "Claude Code",
+  cursor: "Cursor",
+  codex: "Codex",
+};
+
 function ProviderStep({
   install,
   provider,
@@ -407,7 +414,7 @@ function ProviderStep({
   onStart,
 }: {
   install: LocalInstall;
-  provider: string | null;
+  provider: HarnessName | null;
   providerKey: string | null;
   initialised: boolean;
   running: boolean;
@@ -424,14 +431,7 @@ function ProviderStep({
     );
   }
 
-  const name =
-    provider === "claude"
-      ? "Claude Code"
-      : provider === "cursor"
-        ? "Cursor"
-        : provider === "codex"
-          ? "Codex"
-          : null;
+  const name = provider === null ? null : PROVIDER_IN_A_SENTENCE[provider];
 
   return (
     <>

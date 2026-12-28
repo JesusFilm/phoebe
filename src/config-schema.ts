@@ -6,12 +6,14 @@ import { validateGitIdentityField, type GitIdentity } from "../bootstrap/git-ide
 import { derivePaths } from "./paths.ts";
 import { parseDurationMs } from "./duration.ts";
 import { normalizeSpendField, validateSpendField } from "./spend.ts";
+import { AGENT_PROVIDER_NAMES, perProvider } from "./contracts/agent-providers.ts";
+import type { HarnessName } from "./contracts/harness.ts";
 import type { SpendField } from "./contracts/spend.ts";
 import type { RiskRules } from "./risk-grade.ts";
 import type { AnyWorkKindDefinition } from "./work-kinds/definition.ts";
 
-export const PROVIDER_NAMES = ["claude", "cursor", "codex"] as const;
-export type ProviderName = (typeof PROVIDER_NAMES)[number];
+export type ProviderName = HarnessName;
+export const PROVIDER_NAMES: readonly ProviderName[] = AGENT_PROVIDER_NAMES;
 
 export const WORK_KIND_NAMES = ["conflicts", "checks", "reviews", "issues", "research"] as const;
 export type WorkKindName = (typeof WORK_KIND_NAMES)[number];
@@ -1390,11 +1392,7 @@ export const CONFIG_DEFAULTS = {
   } satisfies Record<ProviderName, string>,
   defaultEfforts: {} satisfies Partial<Record<ProviderName, string>>,
   workKinds: {} satisfies WorkKindsField,
-  providerEnv: {
-    cursor: "CURSOR_API_KEY",
-    claude: "ANTHROPIC_API_KEY",
-    codex: "CODEX_API_KEY",
-  } satisfies Record<ProviderName, string>,
+  providerEnv: perProvider<string>(({ keyVariable }) => keyVariable),
   runTimeoutMs: 2_700_000,
   maxUnproductiveRuns: 3,
   maxQuestionsPerUnit: 3,

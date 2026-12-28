@@ -1,5 +1,7 @@
+import type { AgentProvider } from "./agent-providers.ts";
+
 /** A provider's CLI, named as the provider is in the config. */
-export type HarnessName = "cursor" | "claude" | "codex";
+export type HarnessName = AgentProvider["name"];
 
 /** What the Dockerfile says about one harness. */
 export type HarnessPin =

@@ -37,6 +37,10 @@
       "types": "./src/contracts/index.ts",
       "import": "./src/contracts/index.mjs"
     },
+    "./contracts/agent-providers": {
+      "types": "./src/contracts/agent-providers.ts",
+      "import": "./src/contracts/agent-providers.ts"
+    },
     "./contracts/alerts": {
       "types": "./src/contracts/alerts.ts",
       "import": "./src/contracts/alerts.ts"
