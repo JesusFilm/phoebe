@@ -45,6 +45,7 @@ const VERSION_ARG: Record<ProviderName, string> = {
   claude: "CLAUDE_CODE_VERSION",
   cursor: "CURSOR_AGENT_VERSION",
   codex: "CODEX_VERSION",
+  pi: "PI_CODING_AGENT_VERSION",
   opencode: "OPENCODE_VERSION",
   antigravity: "ANTIGRAVITY_VERSION",
 };
@@ -189,6 +190,24 @@ describe("templates/container/Dockerfile carries a pinned block per provider (#8
       expect(built.status).toBe(1);
       expect(built.stderr).toContain("Antigravity publishes no build for riscv64");
     });
+  });
+});
+
+describe("pi in the scaffold (#1251)", () => {
+  const template = read(SCAFFOLD_DOCKERFILE);
+  const block = providerInstructions(template, "pi");
+
+  test("installs the pinned npm package and fails the build if it stops being a node script", () => {
+    expect(block).toContain(
+      'npm install -g "@earendil-works/pi-coding-agent@${PI_CODING_AGENT_VERSION}"',
+    );
+    expect(block).toContain("grep -qx '#!/usr/bin/env node'");
+  });
+
+  test("the node that runs it is made execute-only after the block (#61)", () => {
+    expect(instructionIndex(template, /^RUN chmod 0711 "\$\(command -v node\)"/)).toBeGreaterThan(
+      instructionIndex(template, /^ARG PI_CODING_AGENT_VERSION=/),
+    );
   });
 });
 

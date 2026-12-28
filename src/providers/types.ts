@@ -11,7 +11,7 @@ export type ProviderCapabilities = {
   /**
    * How a run takes per-run MCP servers: `strict` by CLI flags that shut out
    * every other server, `temp-home` through a throwaway `HOME` holding the
-   * CLI's MCP config file, `acp` over the Agent Client Protocol session, and
+   * CLI's MCP config file, or a throwaway config folder, `acp` over the Agent Client Protocol session, and
    * `none` when the provider cannot take them at all.
    */
   readonly mcpInjection: "strict" | "temp-home" | "acp" | "none";
@@ -84,13 +84,15 @@ export type CredentialProxyWiring = {
  * Events a provider reports while a run is in flight. `mcp_status` lists the
  * MCP servers the agent reports at startup and whether each connected. A
  * `partial` text is a piece of a message still being written, so its end is
- * not the end of a line.
+ * not the end of a line. `failed` says the agent's last message was an error:
+ * unless a `result` follows it, the run failed whatever its process exits with.
  */
 export type AgentEvent =
   | { type: "session"; sessionId: string }
   | { type: "mcp_status"; servers: ReadonlyArray<{ name: string; status: string }> }
   | { type: "text"; text: string; partial?: true }
   | { type: "result"; result: string }
+  | { type: "failed"; message: string }
   | { type: "tool_call"; name: string; args: string };
 
 /** Minimal child-process surface so tests can inject a fake spawn. */
@@ -190,7 +192,7 @@ export type Provider = {
   /**
    * The part of a session's earlier totals that a resumed run's own figures
    * repeat. Absent when they repeat all of it, as a CLI that reports totals for
-   * the whole conversation does.
+   * the whole conversation does. An empty usage when they repeat none of it.
    */
   readonly repeatedOnResume?: (prior: AgentRunUsage) => AgentRunUsage;
   /** A fresh meter for one run. */

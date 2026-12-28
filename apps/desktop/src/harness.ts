@@ -96,6 +96,7 @@ export const HARNESSES: Record<HarnessName, HarnessInstall> = {
   claude: { package: "@anthropic-ai/claude-code", arg: "CLAUDE_CODE_VERSION" },
   cursor: { package: null, arg: "CURSOR_AGENT_VERSION", tarball: CURSOR_TARBALL },
   codex: { package: "@openai/codex", arg: "CODEX_VERSION" },
+  pi: { package: "@earendil-works/pi-coding-agent", arg: "PI_CODING_AGENT_VERSION" },
   opencode: { package: "opencode-ai", arg: "OPENCODE_VERSION" },
   antigravity: { package: null, arg: "ANTIGRAVITY_VERSION", tarball: ANTIGRAVITY_TARBALL },
 };

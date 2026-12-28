@@ -177,7 +177,7 @@ A Claude or Codex agent that the engine spawns gets a per-run token in place
 of the key ([Credential proxy](#credential-proxy)).
 Every Phoebe process runs on a node binary shipped non-readable at mode `0711`:
 the vendored cursor node covers the agent process, and the image's system node
-covers the bootstrapper and every engine child. Executing a binary the running
+covers the bootstrapper, every engine child and a Pi agent. Executing a binary the running
 uid cannot read makes the new process **non-dumpable** (the kernel's
 unreadable-binary check in `fs/exec.c`, `would_dump()`) — and a
 non-dumpable process's `/proc/<pid>/environ` is root-owned and unreadable even
@@ -328,7 +328,7 @@ never gives the key itself.
 - Cursor. Its CLI swaps its key for an access token, which would put a live
   credential back in the agent, so Cursor stays out of the proxy until that
   flow is checked against a real login.
-- OpenCode and Antigravity. Neither has a proxy route, so their agents hold the
+- Pi, OpenCode and Antigravity. None has a proxy route, so their agents hold the
   real key in their environment.
 - A Claude key under a var name the proxy does not know how to present.
 - An engine with no bootstrapper behind it, such as `phoebe start` on a host,

@@ -135,7 +135,7 @@ describe("a provider's key name", () => {
     for (const block of ["keyNames", '{ ...keyNames, claude: "X_KEY" }']) {
       const source = config(`  repoSlug: "acme/widget",
   providerEnv: ${block},`);
-      for (const provider of ["claude", "cursor", "codex", "opencode", "antigravity"]) {
+      for (const provider of ["claude", "cursor", "codex", "pi", "opencode", "antigravity"]) {
         expect(field(source, `providerEnv.${provider}`), block).toMatchObject({
           state: "computed",
           raw: block,

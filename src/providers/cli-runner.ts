@@ -58,6 +58,11 @@ export type CliDriver = {
   readonly parseStreamLine: (line: string) => AgentEvent[];
   /** Present when the CLI can take per-run MCP servers. */
   readonly injectMcp?: (servers: readonly McpServer[], stage: McpStage) => McpInjection;
+  /**
+   * Stage a run that has no MCP servers too, for a CLI whose config folder
+   * would otherwise be one that other runs share.
+   */
+  readonly alwaysStaged?: boolean;
 };
 
 type StagedRun = {
@@ -88,7 +93,7 @@ function stageRun(name: ProviderName, request: AgentRunRequest, driver: CliDrive
     ...(request.effort !== undefined ? { effort: request.effort } : {}),
   };
   const servers = request.mcpServers ?? [];
-  if (servers.length === 0) {
+  if (servers.length === 0 && driver.alwaysStaged !== true) {
     return { request: { ...base, mcpArgs: [] }, env: request.env, cleanup: () => {} };
   }
   if (driver.injectMcp === undefined) {
@@ -135,8 +140,17 @@ export function cliProvider(opts: {
   meterUsage: () => UsageMeter;
   credentialProxy?: CredentialProxyWiring;
   persistSessions?: SessionStore;
+  repeatedOnResume?: Provider["repeatedOnResume"];
 }): Provider {
-  const { name, capabilities, driver, meterUsage, credentialProxy, persistSessions } = opts;
+  const {
+    name,
+    capabilities,
+    driver,
+    meterUsage,
+    credentialProxy,
+    persistSessions,
+    repeatedOnResume,
+  } = opts;
   const resume = driver.buildResumeCommand;
   if (capabilities.sessionResume !== (resume !== undefined)) {
     throw new Error(
@@ -159,6 +173,7 @@ export function cliProvider(opts: {
     meterUsage,
     ...(credentialProxy !== undefined ? { credentialProxy } : {}),
     ...(persistSessions !== undefined ? { persistSessions } : {}),
+    ...(repeatedOnResume !== undefined ? { repeatedOnResume } : {}),
     startRun: (request) =>
       runCliCommand(
         name,
@@ -194,6 +209,7 @@ function runCliCommand(
     throw new Error(`Provider "${name}" built an empty command.`);
   }
   let resultText = "";
+  let failed = false;
   let sessionId: string | null = null;
   return superviseAgent(request, {
     file,
@@ -207,12 +223,18 @@ function runCliCommand(
     onLine: (line) => {
       request.meter?.observe(line);
       for (const event of driver.parseStreamLine(line)) {
-        if (event.type === "result") resultText = event.result;
+        if (event.type === "result") {
+          resultText = event.result;
+          failed = false;
+        } else if (event.type === "failed") failed = true;
         else if (event.type === "session") sessionId = event.sessionId;
         request.onEvent?.(event);
       }
     },
     onStderr: (text) => request.onStderr?.(text),
-    result: (code) => ({ exitCode: code ?? 1, resultText, sessionId }),
+    result: (code) => {
+      const exitCode = code ?? 1;
+      return { exitCode: failed && exitCode === 0 ? 1 : exitCode, resultText, sessionId };
+    },
   });
 }

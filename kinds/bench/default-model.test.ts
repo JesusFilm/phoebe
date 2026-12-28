@@ -193,6 +193,7 @@ function deployment(opts: { suite?: string | null } = {}) {
           claude: opts.builtIn,
           cursor: "composer",
           codex: opts.builtIn,
+          pi: opts.builtIn,
           opencode: "vendor/model",
           antigravity: "gemini",
         },

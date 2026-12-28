@@ -21,9 +21,12 @@ top to bottom. It assumes no `vp` on the target side.
 - An API key for the agent provider you plan to use. The default is Claude
   Code (`ANTHROPIC_API_KEY`, or a subscription token: see
   [`claude-subscription-auth.md`](claude-subscription-auth.md)); Cursor takes
-  `CURSOR_API_KEY` and Codex `CODEX_API_KEY`. OpenCode takes the key of the
-  vendor whose model it runs, `ANTHROPIC_API_KEY` by default. OpenCode
-  has not yet run a full unit in a container with a real key. It also loads the
+  `CURSOR_API_KEY` and Codex `CODEX_API_KEY`. Pi takes `ANTHROPIC_API_KEY` for
+  its default model, or another vendor's key
+  ([configuration.md](configuration.md#running-pi)). Pi has not yet run a full
+  unit in a container, so pick another provider for a first install.
+  OpenCode takes the key of the vendor whose model it runs, `ANTHROPIC_API_KEY`
+  by default. OpenCode has not yet run a full unit in a container with a real key. It also loads the
   repository's own OpenCode config, and its key is in the agent's environment.
   Read [configuration.md](configuration.md#opencode) before choosing it.
   Antigravity takes a Gemini API key in `GEMINI_API_KEY`. Google login and the
@@ -43,7 +46,7 @@ npx --yes phoebe-agent init --providers claude
 ```
 
 `--providers` names the agent CLIs the image installs: any of `claude`,
-`cursor`, `codex`, `opencode`, `antigravity`, comma-separated. The image gets a pinned install for each
+`cursor`, `codex`, `pi`, `opencode`, `antigravity`, comma-separated. The image gets a pinned install for each
 and none for the others, and the config's `defaultProvider` names `claude` if
 you chose it, otherwise the first one listed. Without the flag, `init` asks on a
 terminal and installs `claude` when there is no terminal to ask on.

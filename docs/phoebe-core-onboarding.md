@@ -275,6 +275,7 @@ Set:
   | Claude      | `claude`       | `ANTHROPIC_API_KEY`         | `claude-sonnet-5-6`                      |
   | Cursor      | `cursor`       | `CURSOR_API_KEY`            | `composer-2.5`                           |
   | Codex       | `codex`        | `CODEX_API_KEY`             | `gpt-5.4-mini`                           |
+  | Pi          | `pi`           | `ANTHROPIC_API_KEY`         | `anthropic/claude-sonnet-5-6`            |
   | OpenCode    | `opencode`     | `ANTHROPIC_API_KEY`         | `anthropic/claude-sonnet-5-6`            |
   | Antigravity | `antigravity`  | `GEMINI_API_KEY`            | `gemini-3.1-pro`                         |
 
