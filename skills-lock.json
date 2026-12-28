@@ -9,6 +9,13 @@
       "computedHash": "7ff2383b40fe9d8f3e753d267d964fb2b44d120a948fd2a57c3b26ddfc318370",
       "commit": "d1478fcb140db0b93c0c8df17bcfd311844749d0"
     },
+    "catch-up": {
+      "source": "t3dotgg/tstack",
+      "sourceType": "github",
+      "skillPath": "skills/catch-up/SKILL.md",
+      "computedHash": "d5e7b97f1280345739aa97b840cdbbaa0c49386b3b1ad0e0975f584bbcdb68c2",
+      "commit": "b4260d887cf22bd26617cdf86847138577d46414"
+    },
     "code-review": {
       "source": "mattpocock/skills",
       "ref": "v1.3.2",
@@ -96,6 +103,20 @@
       "skillPath": "skills/engineering/improve-codebase-architecture/SKILL.md",
       "computedHash": "f0820b18426a7d9a6c823a890988ba0ac70bf0fd596d30d7ef07c88558728c23",
       "commit": "d1478fcb140db0b93c0c8df17bcfd311844749d0"
+    },
+    "leaving-pr-comments": {
+      "source": "t3dotgg/tstack",
+      "sourceType": "github",
+      "skillPath": "skills/leaving-pr-comments/SKILL.md",
+      "computedHash": "9f449a959f0ec725163fe81aba820eb31ef7fd1959e6bbdfe3a176719367b0f5",
+      "commit": "b4260d887cf22bd26617cdf86847138577d46414"
+    },
+    "modernize": {
+      "source": "t3dotgg/tstack",
+      "sourceType": "github",
+      "skillPath": "skills/modernize/SKILL.md",
+      "computedHash": "0dfcef28bf1f2455748351c498ca3b67fc75e9cdf59524430c909c3965fdcd33",
+      "commit": "b4260d887cf22bd26617cdf86847138577d46414"
     },
     "pr": {
       "source": "mattpocock/skills",

@@ -16,6 +16,7 @@ reviews:
     # re-included). Add a line when a skill is added to skills-lock.json.
     - "!skills-lock.json"
     - "!.agents/skills/ask-matt/**"
+    - "!.agents/skills/catch-up/**"
     - "!.agents/skills/code-review/**"
     - "!.agents/skills/codebase-design/**"
     - "!.agents/skills/diagnosing-bugs/**"
@@ -27,6 +28,8 @@ reviews:
     - "!.agents/skills/implement/**"
     - "!.agents/skills/implement-spec/**"
     - "!.agents/skills/improve-codebase-architecture/**"
+    - "!.agents/skills/leaving-pr-comments/**"
+    - "!.agents/skills/modernize/**"
     - "!.agents/skills/pr/**"
     - "!.agents/skills/prototype/**"
     - "!.agents/skills/research/**"
