@@ -26,9 +26,11 @@ container: no unit, no unit tools, no real worktree.
    invented value it offered 28, including `anthropic/claude-sonnet-5-6`, and
    `session/set_config_option` accepted that model. No prompt was sent on the invented key, so a
    real call to Anthropic is not shown here.
-4. **A session starts on a free hosted model unless the client sets one.** The model after
-   `session/new` was `opencode/big-pickle` both times. A model the agent does not offer is refused
-   with `-32602` and the message `model not found`.
+4. **With no OpenCode config, every session here started on a free hosted model until the client
+   set one.** The model after `session/new` was `opencode/big-pickle` in all four sessions, with
+   and without a key. OpenCode's page says a new session uses "the directory's default model", so
+   a repository's own OpenCode config can name another. That was not tried. A model the agent does
+   not offer is refused with `-32602` and the message `model not found`.
 5. **Effort is a second option that appears once the model has one.** After the model was set to
    `anthropic/claude-sonnet-5-6`, the reply held an option with the id `effort` and the category
    `thought_level`, with the values `low`, `medium`, `high`, `xhigh`, `max` and `default`.
@@ -117,8 +119,9 @@ The refusal for a model that is not offered, from a session with no key:
 - An HTTP MCP server is allowed only when the agent advertises `mcpCapabilities.http`. Its
   `headers` field is a list of `{ name, value }`. Every agent must accept a stdio server.
 - A permission request carries options of the kinds `allow_once`, `allow_always`, `reject_once`
-  and `reject_always`. The client answers `{ outcome: "selected", optionId }` or
-  `{ outcome: "cancelled" }`.
+  and `reject_always`. The outcome is nested in the JSON-RPC result: the client answers with the
+  result `{ outcome: { outcome: "selected", optionId } }` or
+  `{ outcome: { outcome: "cancelled" } }`.
 - The option categories are `mode`, `model`, `model_config`, `speed`, `thought_level` and `other`.
   The schema says a category "MUST NOT be required for correctness".
 - OpenCode's page says a session runs one prompt at a time, that it uses "the provider credentials
@@ -134,6 +137,8 @@ The refusal for a model that is not offered, from a session with no key:
 - Whether a session resumes when the working directory's path differs from the one it was made
   in. OpenCode's page says the client must pass the session's directory "or another directory of
   the same project". Both runs here used the same path.
+- Which model a session starts on when the repository's OpenCode config sets a default, and
+  whether `session/set_config_option` still overrides it. The schema gives no reason it would not.
 - What OpenCode does when the MCP server is unreachable at `session/new`.
 - Whether any tool in `build` mode ever asks for permission. None did here.
 - How OpenCode behaves when its process is killed in the middle of a turn, and whether the session
