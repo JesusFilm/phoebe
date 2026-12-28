@@ -78,6 +78,7 @@ describe("what a Dockerfile says about each harness", () => {
       cursor: { kind: "pinned", version: "2026.07.23-e383d2b" },
       claude: { kind: "absent" },
       codex: { kind: "absent" },
+      opencode: { kind: "absent" },
     });
   });
 
@@ -411,6 +412,30 @@ describe("adding Cursor where there is none, and taking a harness out", () => {
     expect(removed.content).toContain("USER phoebe");
   });
 
+  test("the shipped OpenCode block is a pinned install, not the flag that allows its script", () => {
+    const pin = readHarnessPins(SHIPPED).opencode;
+    expect(pin).toEqual({ kind: "pinned", version: expect.stringMatching(/^\d+\.\d+\.\d+$/) });
+
+    const added = rewriteHarnessPin(BARE, "opencode", "1.20.0", undefined, SHIPPED);
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    expect(readHarnessPins(added.content).opencode).toEqual({ kind: "pinned", version: "1.20.0" });
+    const moved = rewriteHarnessPin(added.content, "opencode", "1.21.0");
+    expect(moved.ok && readHarnessPins(moved.content).opencode).toEqual({
+      kind: "pinned",
+      version: "1.21.0",
+    });
+    expect(moved.ok && moved.content).toContain("--allow-scripts=opencode-ai ");
+    const removed = removeHarness(added.content, "opencode");
+    expect(removed.ok && removed.content).not.toContain("opencode");
+  });
+
+  test("an unmarked OpenCode install comes off whole, its allow flag with it", () => {
+    const own = `${BARE}RUN npm install -g --allow-scripts=opencode-ai opencode-ai@1.19.6\n`;
+    const removed = removeHarness(own, "opencode");
+    expect(removed.ok && removed.content).not.toContain("opencode");
+  });
+
   test("a marked block comes out whole, the Codex launcher's chmod with it", () => {
     const removed = removeHarness(SHIPPED, "codex");
 
@@ -501,9 +526,14 @@ describe("what the container answered", () => {
   test("reads a version out of each CLI's own way of printing one", () => {
     expect(
       parseVersions(
-        "agent|2026.07.23-e383d2b\nclaude|2.1.269 (Claude Code)\ncodex|codex-cli 0.154.0\n",
+        "agent|2026.07.23-e383d2b\nclaude|2.1.269 (Claude Code)\ncodex|codex-cli 0.154.0\nopencode|1.19.6\n",
       ),
-    ).toEqual({ cursor: "2026.07.23-e383d2b", claude: "2.1.269", codex: "0.154.0" });
+    ).toEqual({
+      cursor: "2026.07.23-e383d2b",
+      claude: "2.1.269",
+      codex: "0.154.0",
+      opencode: "1.19.6",
+    });
   });
 
   test("the launcher's version is read off the same output", () => {
@@ -513,7 +543,12 @@ describe("what the container answered", () => {
   });
 
   test("a CLI the container lacks, or one that printed nothing, is null", () => {
-    expect(parseVersions("agent|\nclaude|\n")).toEqual({ cursor: null, claude: null, codex: null });
+    expect(parseVersions("agent|\nclaude|\n")).toEqual({
+      cursor: null,
+      claude: null,
+      codex: null,
+      opencode: null,
+    });
   });
 });
 
@@ -751,6 +786,7 @@ describe("the check and the update", () => {
         if (url.includes("phoebe-agent")) return Promise.resolve('{"version":"0.14.1"}');
         if (url.includes("claude-code")) return Promise.resolve('{"version":"2.1.287"}');
         if (url.includes("codex")) return Promise.resolve('{"version":"0.160.0"}');
+        if (url.includes("opencode-ai")) return Promise.resolve('{"version":"1.20.0"}');
         return Promise.resolve("https://downloads.cursor.com/lab/2026.10.01-e373342/linux/x64/");
       },
       digest: (url) => {
@@ -792,6 +828,7 @@ describe("the check and the update", () => {
         behind: null,
       },
       { harness: "codex", pin: { kind: "absent" }, running: null, latest: null, behind: null },
+      { harness: "opencode", pin: { kind: "absent" }, running: null, latest: null, behind: null },
     ]);
   });
 
@@ -872,7 +909,7 @@ describe("the check and the update", () => {
     const looked = await harness.check({ dir: DIR, running: false, lookUp: true });
     const after = await harness.check({ dir: DIR, running: false, lookUp: false });
 
-    expect(fetched).toHaveLength(4);
+    expect(fetched).toHaveLength(5);
     expect(looked.latestAt).toBe("2026-10-01T12:00:00.000Z");
     expect(looked.launcher).toEqual({
       pin: { kind: "pinned", version: "0.13.2" },
@@ -885,6 +922,7 @@ describe("the check and the update", () => {
       ["2.1.287", true],
       ["2026.10.01-e373342", true],
       ["0.160.0", null],
+      ["1.20.0", null],
     ]);
     expect(after.harnesses.map((row) => row.latest)).toEqual(
       looked.harnesses.map((row) => row.latest),

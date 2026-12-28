@@ -1,10 +1,11 @@
+import { acpProvider } from "./acp-driver.ts";
 import type { AgentEvent, Provider } from "./types.ts";
 import type { ProviderName } from "../config-schema.ts";
 import { cliProvider, type CliCommandRequest, type CliDriver } from "./cli-runner.ts";
 import { claudeCredentialProxy, codexCredentialProxy } from "./credential-proxy.ts";
 import { injectClaudeMcp, injectCodexMcp, injectCursorMcp } from "./mcp-injection.ts";
-import { meterClaudeUsage, meterCodexUsage, meterCursorUsage } from "./usage.ts";
-import { claudeSessionStore, codexSessionStore } from "./session-store.ts";
+import { meterAcpUsage, meterClaudeUsage, meterCodexUsage, meterCursorUsage } from "./usage.ts";
+import { claudeSessionStore, codexSessionStore, opencodeSessionStore } from "./session-store.ts";
 
 const TOOL_ARG_FIELDS: Record<string, string> = {
   Bash: "command",
@@ -303,5 +304,18 @@ export const PROVIDERS: Record<ProviderName, Provider> = {
     meterUsage: meterCodexUsage,
     credentialProxy: codexCredentialProxy,
     persistSessions: codexSessionStore,
+  }),
+  opencode: acpProvider({
+    name: "opencode",
+    args: ["acp"],
+    env: { OPENCODE_DISABLE_AUTOUPDATE: "1" },
+    capabilities: {
+      mcpInjection: "acp",
+      sessionResume: true,
+      credentialProxy: false,
+      effortFlag: true,
+    },
+    meterUsage: meterAcpUsage,
+    persistSessions: opencodeSessionStore,
   }),
 };

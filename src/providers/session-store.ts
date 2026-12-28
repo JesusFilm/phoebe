@@ -76,3 +76,14 @@ export const codexSessionStore: SessionStore = (dir, env) => {
   }
   return { CODEX_HOME: dir };
 };
+
+/**
+ * OpenCode keeps every session in one SQLite file in its data folder. The
+ * folder is found through `XDG_DATA_HOME`, which would also move the data of
+ * every tool the agent runs, the package manager's store included, so only the
+ * file is named: `OPENCODE_DB` is read by OpenCode alone.
+ */
+export const opencodeSessionStore: SessionStore = (dir) => {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return { OPENCODE_DB: join(dir, "opencode.db") };
+};

@@ -424,6 +424,7 @@ describe("runInit — the providers the image installs (#869)", () => {
     claude: /^ARG CLAUDE_CODE_VERSION=\d+\.\d+\.\d+$/m,
     cursor: /^ARG CURSOR_AGENT_VERSION=\S+$/m,
     codex: /^ARG CODEX_VERSION=\d+\.\d+\.\d+$/m,
+    opencode: /^ARG OPENCODE_VERSION=\d+\.\d+\.\d+$/m,
   };
 
   test("installs claude alone by default, and the config names it", () => {
@@ -432,6 +433,16 @@ describe("runInit — the providers the image installs (#869)", () => {
     expect(instructions(dockerfile)).toMatch(PINS.claude);
     expect(instructions(dockerfile)).not.toMatch(/CURSOR_AGENT|CODEX_VERSION|@openai\/codex/);
     expect(config).toContain('defaultProvider: "claude",');
+  });
+
+  test("opencode alone: a pinned block, and the config names opencode", () => {
+    const { dockerfile, config } = scaffold(["opencode"]);
+    expect(providerBlocksIn(dockerfile)).toEqual(["opencode"]);
+    const live = instructions(dockerfile);
+    expect(live).toMatch(PINS.opencode);
+    expect(live).toContain('"opencode-ai@${OPENCODE_VERSION}"');
+    expect(live).not.toMatch(/claude-code|CURSOR_AGENT|@openai\/codex/);
+    expect(config).toContain('defaultProvider: "opencode",');
   });
 
   test("cursor alone: the image puts `agent` on PATH from the checksummed tarball, and the config names cursor", () => {

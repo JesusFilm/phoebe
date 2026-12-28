@@ -35,6 +35,7 @@ export const HARNESSES: Record<HarnessName, { package: string | null; arg: strin
   claude: { package: "@anthropic-ai/claude-code", arg: "CLAUDE_CODE_VERSION" },
   cursor: { package: null, arg: "CURSOR_AGENT_VERSION" },
   codex: { package: "@openai/codex", arg: "CODEX_VERSION" },
+  opencode: { package: "opencode-ai", arg: "OPENCODE_VERSION" },
 };
 
 /** The engine's own package: what the image installs to boot from. */
@@ -61,7 +62,7 @@ function argsOf(lines: readonly string[]): Map<string, string> {
 
 function packageSpec(pkg: string): RegExp {
   const escaped = pkg.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  return new RegExp(`(?<![\\w/.-])${escaped}(?:@([^\\s"'\\\\;&|]+))?(?=[\\s"'\\\\;&|]|$)`, "g");
+  return new RegExp(`(?<![\\w/.=-])${escaped}(?:@([^\\s"'\\\\;&|]+))?(?=[\\s"'\\\\;&|]|$)`, "g");
 }
 
 function variableOf(spec: string): string | null {
@@ -361,7 +362,7 @@ export function removeHarness(content: string, harness: HarnessName): Removal {
         .replace(/[ \t]*(""|'')/g, "")
         .replace(/[ \t]{2,}/g, " ")
         .trimEnd();
-      if (/^RUN\s+(sudo\s+)?npm\s+(install|i)\s+(-g|--global)(\s+-[-\w]+)*\s*\\?$/.test(without)) {
+      if (/^RUN\s+(sudo\s+)?npm\s+(install|i)\s+(-g|--global)(\s+-[-\w=]+)*\s*\\?$/.test(without)) {
         const end = instructionEnd(lines, index);
         const continued = lines
           .slice(index + 1, end + 1)

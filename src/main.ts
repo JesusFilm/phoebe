@@ -1897,7 +1897,9 @@ export function createEngine(options: EngineOptions): Engine {
       meter,
       endedAt: null,
       exitCode: null,
-      ...(opts.priorUsage != null ? { priorUsage: opts.priorUsage } : {}),
+      ...(opts.priorUsage != null
+        ? { priorUsage: provider.repeatedOnResume?.(opts.priorUsage) ?? opts.priorUsage }
+        : {}),
     };
     scope.agentRuns.push(track);
     try {
@@ -1909,6 +1911,7 @@ export function createEngine(options: EngineOptions): Engine {
         cwd: opts.worktreeDir,
         env:
           session === null ? credential.env : { ...credential.env, [MCP_TOKEN_ENV]: session.token },
+        keyVariable: config.providerEnv[provider.name],
         ...(credential.credentialProxy !== undefined
           ? { credentialProxy: credential.credentialProxy }
           : {}),

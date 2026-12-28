@@ -70,6 +70,8 @@ services:
       CODEX_API_KEY: "${CODEX_API_KEY:-}"
       # The Codex key's name before CODEX_API_KEY. Still read when CODEX_API_KEY is unset.
       OPENAI_KEY: "${OPENAI_KEY:-}"
+      # OpenCode reads ANTHROPIC_API_KEY above. If `providerEnv.opencode` names
+      # another vendor's variable, pass it through here too.
       # Where `boot` keeps engine checkouts. Pointed at a named volume below so
       # a restart fetches into an existing clone instead of cloning again.
       PHOEBE_ENGINE_DIR: /data/engine
