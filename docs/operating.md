@@ -473,6 +473,29 @@ has the full rules.
 `--json` prints the same body the deployment API returns
 ([`remote.md`](remote.md)). On the host each verb runs itself in the container.
 
+## Checking the notice URL: `phoebe notice test`
+
+A tenant with a [`notice` block](configuration.md#notices-notice) sends an HTTP request to
+a URL when a unit needs a person. `phoebe notice test` sends one sample:
+
+```sh
+phoebe notice test
+phoebe notice test --tenant acme/widget
+```
+
+The sample is a `paused` notice with `"test": true` in its body, signed the way a real one
+is. The command makes one try and prints the status that came back. It exits 1 when the
+status is not a `2xx` or the request failed. It never prints the URL. A receiver that
+starts an agent for each notice starts one for the sample too.
+
+Run it where the engine runs, so that it reads the same variables:
+`docker compose exec phoebe phoebe notice test`.
+
+For a workspace tenant it reads only the tenant's own `.env` and secret store, as the
+fleet's engine does. It finds the workspace from the tenant's config path and from the
+directory you run it in. For a tenant that lives outside the workspace directory, run it
+from the workspace root.
+
 ## Picking issues to benchmark: `phoebe bench select`
 
 `phoebe bench select` builds a suite of fixtures for the offline replay
@@ -834,7 +857,7 @@ an API account, and the suite. The deployment already has all four. Use the
 
 ## Checking the deployment's health: `phoebe doctor`
 
-`phoebe doctor` (report-only) runs thirteen checks and exits 1 when any fails:
+`phoebe doctor` (report-only) runs the checks below and exits 1 when any fails:
 
 - **cli.** Installed `phoebe-agent` against the npm registry's latest.
 - **engine.** The configured pin against the latest release tag, plus the commit
@@ -875,7 +898,7 @@ supervises with, checking each tenant's `GH_TOKEN` is present the way its
 engine child reads it, and that its repo answers to that token. Held tenants
 surface as failures with their hold reason. `--json` for scripts.
 
-The other six run per tenant:
+The rest run per tenant:
 
 - **labels.** The five workflow labels — `readyLabel`, `processingLabel`,
   `mergedLabel`, `prOptOutLabel` and `phoebe:quarantined` — exist in the
@@ -893,6 +916,10 @@ The other six run per tenant:
   repair is right depends on what you meant by cancelling. The cost is one
   tracker query per label plus the issue graph above whatever they return, paid
   when you run doctor and never per cycle. **Warn, never fail.**
+- **notice.** Only with a [`notice` block](configuration.md#notices-notice). Fails when
+  the variable that holds the URL is empty, or its value is not a URL or not `https`.
+  Passes with a note when no signing secret is set. It names the variables, never prints
+  their values, and sends no request.
 - **stale-state.** The only check that reads the data volume rather than the
   tracker: state under a tenant's data directory that no pipeline
   owns — a deleted or renamed pipeline's `state/<pipeline>/`, a retired kind's
@@ -1187,6 +1214,7 @@ with its value, the thing that supplied it, and whatever it beat. See
 | Run the observer now, outside its schedule    | `phoebe observe`, with `--tenant <owner/repo>` when several tenants declare it and `--lookback <period>` for this run only.                                                     |
 | Make a pipeline look at GitHub now            | `phoebe wake`, with `--tenant <owner/repo>` and `--pipeline <name>` to narrow it.                                                                                               |
 | Answer a question a unit is waiting on        | `phoebe paused` to list them, then `phoebe answer <questionId> <text>` or `phoebe cancel-paused <questionId>`.                                                                  |
+| Hear about it when a unit needs you           | Add a [`notice` block](configuration.md#notices-notice), set `PHOEBE_NOTICE_URL`, then `phoebe notice test`.                                                                    |
 | Pick solved issues to benchmark against       | `phoebe bench select --issues 12,34`, or `--since <date> --limit <n>`, to stdout as JSON.                                                                                       |
 
 ## Running many repos in one container

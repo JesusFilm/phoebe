@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { parseDotenv } from "../bootstrap/engine-child-env.ts";
 import { readConfigDir } from "../bootstrap/config-dir.ts";
 import {
@@ -411,6 +411,52 @@ export async function enumerateWorkspaceTenants(
     tenants: discovery.tenants,
     holds: discovery.holds,
   };
+}
+
+function selfAndAncestors(dir: string): string[] {
+  const parent = dirname(dir);
+  return parent === dir ? [dir] : [dir, ...selfAndAncestors(parent)];
+}
+
+function realPathOf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/**
+ * Whether a workspace runs `configPath` as one of its tenants. For a verb handed a
+ * tenant's own config, which says nothing about the root that runs it. The roots
+ * looked at are the directories above the config and `cwd` with those above it,
+ * since a root can declare a tenant that lives outside its own tree.
+ *
+ * A directory on the way whose `workspace` block will not resolve may have nothing
+ * to do with this tenant, so it is warned about and passed over.
+ */
+export async function isWorkspaceTenant(
+  configPath: string,
+  opts: { cwd: string; warn: (message: string) => void },
+): Promise<boolean> {
+  const wanted = realPathOf(configPath);
+  const roots = new Set(
+    [dirname(resolve(configPath)), dirname(wanted), resolve(opts.cwd)].flatMap(selfAndAncestors),
+  );
+  for (const configDir of roots) {
+    try {
+      const enumeration = await enumerateWorkspaceTenants({ configDir });
+      if (enumeration?.tenants.some((tenant) => realPathOf(tenant.configPath) === wanted)) {
+        return true;
+      }
+    } catch (error) {
+      opts.warn(
+        `[phoebe] could not read the workspace at ${configDir}, so it was not checked for this ` +
+          `tenant: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  return false;
 }
 
 async function listWorkspaceTenants(opts: {

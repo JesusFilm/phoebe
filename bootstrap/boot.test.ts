@@ -8,6 +8,7 @@ import {
   deploymentName,
   engineRefOf,
   isMovingBranch,
+  learnChildSecrets,
   LOCAL_ENGINE_DIR,
   reportPipelineExit,
   reportSpawnFailure,
@@ -24,7 +25,8 @@ import {
   soloPipelineFingerprint,
   workspacePipelineFingerprint,
 } from "./boot.ts";
-import { pipelineLabel, type SupervisedPipeline } from "./pipelines.ts";
+import { IMPLICIT_WORK_PIPELINE, pipelineLabel, type SupervisedPipeline } from "./pipelines.ts";
+import { createRedactor, REDACTED } from "./redact-output.ts";
 import { diffFleet, discoverWorkspaceTenants, type DiscoveredTenant } from "./tenants.ts";
 import { createSlotBroker } from "./slot-broker.ts";
 import { attachCredentialHandler } from "./credential-ipc.ts";
@@ -701,6 +703,28 @@ describe("trackPipelines", () => {
     } finally {
       log.restore();
     }
+  });
+});
+
+describe("learnChildSecrets", () => {
+  test("a notice URL is redacted whatever its variable is called, and no other plain value is", () => {
+    const redactor = createRedactor();
+    const url = "https://hooks.example.test/in/url-path-token";
+    const pipeline = {
+      pipeline: { ...IMPLICIT_WORK_PIPELINE, noticeEnv: ["DELIVERY_ENDPOINT", "DELIVERY_SIGNER"] },
+    } as unknown as SupervisedPipeline;
+    learnChildSecrets(
+      redactor,
+      pipeline,
+      { DELIVERY_ENDPOINT: url, GH_TOKEN: "tenant-token-value", REGION: "eu-west-region" },
+      { DELIVERY_SIGNER: "stored-signing-value" },
+    );
+    expect(redactor.redact(`POST ${url} failed in eu-west-region`)).toBe(
+      `POST ${REDACTED} failed in eu-west-region`,
+    );
+    expect(redactor.redact("tenant-token-value stored-signing-value")).toBe(
+      `${REDACTED} ${REDACTED}`,
+    );
   });
 });
 

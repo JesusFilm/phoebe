@@ -28,6 +28,7 @@ function fakeGitHub(overrides: Partial<UnitToolGitHub> = {}) {
       body: "The widget is broken.",
       state: "open",
       author: "alice",
+      assignees: [],
       labels: ["ready-for-agent"],
       url: `https://github.com/acme/widgets/issues/${number}`,
       isPullRequest: false,
@@ -243,7 +244,16 @@ describe("createUnitToolGitHub", () => {
     const paths = calls.map((call) => call.args.find((arg) => arg.startsWith("repos/")));
     expect(paths.every((path) => path?.startsWith("repos/acme/widgets/"))).toBe(true);
     expect(calls.at(-1)).toEqual({
-      args: ["api", "--method", "POST", "repos/acme/widgets/issues/7/comments", "--input", "-"],
+      args: [
+        "api",
+        "--method",
+        "POST",
+        "repos/acme/widgets/issues/7/comments",
+        "--input",
+        "-",
+        "--jq",
+        ".html_url",
+      ],
       input: '{"body":"hello"}',
     });
   });

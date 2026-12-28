@@ -217,6 +217,28 @@ describe("set, clear, ls", () => {
     expect(readSecretStore(stateDir())).toEqual({});
   });
 
+  test("the variables a notice block names are taken, and no other PHOEBE_ key (#1200)", async () => {
+    writeFileSync(
+      join(root, "phoebe.config.ts"),
+      TENANT_CONFIG.replace(
+        "  providerEnv",
+        `  notice: { secretEnv: "ACME_HOOK_SECRET" },\n  providerEnv`,
+      ),
+    );
+    const { io } = await run(["set", "PHOEBE_NOTICE_URL"], {
+      stdin: pipe("https://hooks.example.test/url-path-token"),
+    });
+    await run(["set", "ACME_HOOK_SECRET"], { stdin: pipe("signing-value") });
+    expect(io.text()).not.toContain("url-path-token");
+    expect(Object.keys(readSecretStore(stateDir())).sort()).toEqual([
+      "ACME_HOOK_SECRET",
+      "PHOEBE_NOTICE_URL",
+    ]);
+    for (const key of ["PHOEBE_MODEL", "PHOEBE_NOTICE_SECRET"]) {
+      await expect(run(["set", key], { stdin: pipe("value") })).rejects.toThrow(key);
+    }
+  });
+
   test("the App key is refused at tenant scope too", async () => {
     await expect(run(["set", "GH_APP_PRIVATE_KEY"], { stdin: pipe("x") })).rejects.toThrow(
       /deployment-scope/,

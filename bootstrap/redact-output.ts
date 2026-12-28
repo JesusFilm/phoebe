@@ -1,7 +1,8 @@
 export const REDACTED = "[redacted]";
 
 /** A key that names a secret: the env var names a store or an `.env` uses for one. */
-export const SECRET_KEY = /TOKEN|SECRET|PASSW|PRIVATE|API_?KEY|CREDENTIAL|AUTH|_KEY$|^KEY$/i;
+export const SECRET_KEY =
+  /TOKEN|SECRET|PASSW|PRIVATE|API_?KEY|CREDENTIAL|AUTH|_KEY$|^KEY$|NOTICE_URL/i;
 
 /** A learned value shorter than this is not worth matching: it would blank prose. */
 export const MIN_SECRET_LENGTH = 8;

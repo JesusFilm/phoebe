@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { BLOCKED_MARKER, hasLiveBlockedMarker } from "./blocked.ts";
+import { BLOCKED_MARKER, liveBlockedComment } from "./blocked.ts";
 import { asPrNumber } from "./branded.ts";
 import { resolveConfig } from "./config-schema.ts";
 import { createGitHubClient, type GhExecutor, type GitHubClient } from "./github-client.ts";
@@ -154,7 +154,7 @@ describe("an App login against the author shapes GitHub returns", () => {
 
   test("the App's blocked marker is live", () => {
     const github = githubWithThread([commentAt(0, APP, `Needs a person.\n\n${BLOCKED_MARKER}`)]);
-    expect(hasLiveBlockedMarker(github.issueTimeoutInputs(7).comments, APP_LOGIN)).toBe(true);
+    expect(liveBlockedComment(github.issueTimeoutInputs(7).comments, APP_LOGIN)).not.toBeNull();
   });
 
   test("a person whose username is the App's slug is not the App", () => {
@@ -165,7 +165,7 @@ describe("an App login against the author shapes GitHub returns", () => {
     const { comments } = github.issueTimeoutInputs(7);
 
     expect(comments.map((comment) => comment.authorLogin)).toEqual([APP_LOGIN, SLUG]);
-    expect(hasLiveBlockedMarker(comments, APP_LOGIN)).toBe(false);
+    expect(liveBlockedComment(comments, APP_LOGIN)).toBeNull();
     expect(decideTimeoutRecord({ comments, phoebeLogin: APP_LOGIN, k: 3 }).count).toBe(1);
   });
 

@@ -28,6 +28,8 @@ function deps(stateDir: string, log: string[]) {
         envPath: "/deploy/.env",
         stateDir,
         settable: ["GH_TOKEN", "ANTHROPIC_API_KEY"],
+        notice: null,
+        inWorkspace: false,
       };
     },
     log: (line: string) => log.push(line),

@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { matchConfigFlag } from "./cli-flags.ts";
-import { resolveConfig, type PhoebeConfig, type ResolvedPipeline } from "./config-schema.ts";
+import {
+  noticeEnvKeys,
+  resolveConfig,
+  type PhoebeConfig,
+  type ResolvedNotice,
+  type ResolvedPipeline,
+} from "./config-schema.ts";
 import { followConfigPointer } from "./config-pointer.ts";
 import { applyEnvOverlay, loadUserConfig, resolveConfigPath } from "./load-config.ts";
 import { resolveDataBase } from "./paths.ts";
@@ -37,11 +43,18 @@ export type EnumeratedPipeline = {
   needsClone: boolean;
   /**
    * The keys this pipeline's work declares (#425): the union of `requiredEnv` over
-   * the kinds it schedules. The supervisor subtracts it against its siblings'
+   * the kinds it schedules, and the variables the tenant's `notice` block names,
+   * which every pipeline reads. The supervisor subtracts it against its siblings'
    * to decide what to take out of the pipeline's child env, and digests the tenant's
    * `.env` through it so a rotation relaunches only the pipelines that see the key.
    */
   env: string[];
+  /**
+   * The two variables the tenant's `notice` block names, absent without a block.
+   * They are in `env` too; the supervisor reads them here to redact their values,
+   * whatever the tenant called them.
+   */
+  noticeEnv?: string[];
   /**
    * The kinds this pipeline schedules, in work order (#937). The supervisor reads
    * it for one thing: which pipeline a manual observer run goes to.
@@ -98,11 +111,19 @@ function canonicalJson(value: unknown): string {
  * Deliberately not covering tenant-wide fields (`repoSlug`, `gitIdentity`, the
  * deprecated top-level `promptFiles`): a change there is not attributable to
  * one pipeline, and the supervisor fans those out to every pipeline of the tenant.
+ *
+ * The `notice` block is the exception. The supervisor skips that fan-out for a
+ * tenant whose same edit also moved a pipeline or a hot knob, and an engine reads
+ * the block once, at start, so it would keep sending the old events.
  */
-export function pipelineFingerprint(name: string, pipeline: ResolvedPipeline): string {
+export function pipelineFingerprint(
+  name: string,
+  pipeline: ResolvedPipeline,
+  notice?: ResolvedNotice,
+): string {
   const cold = { ...pipeline, spend: undefined };
   return createHash("sha256")
-    .update(canonicalJson({ name, pipeline: cold }))
+    .update(canonicalJson({ name, pipeline: cold, notice }))
     .digest("hex")
     .slice(0, 16);
 }
@@ -208,6 +229,7 @@ export async function enumeratePipelines(
     const owned = pipelineOwnedKinds({ pipelines: config.pipelines, name, pipeline });
     const scheduled = scheduledKindsOf(config, name, pipeline, registry);
     const wakeEvents = pooledWakeEvents(scheduled);
+    const noticeEnv = noticeEnvKeys(config.notice);
     return {
       name,
       disabled: pipeline.disabled,
@@ -217,12 +239,13 @@ export async function enumeratePipelines(
         const mode = registry.get(kind)?.definition.workspace;
         return mode !== undefined && CLONE_WORKSPACE_MODES.has(mode);
       }),
-      env: declaredEnvKeys(scheduled),
+      env: [...new Set([...declaredEnvKeys(scheduled), ...noticeEnv])],
+      ...(noticeEnv.length > 0 ? { noticeEnv } : {}),
       kinds: scheduled.map((kind) => kind.name),
       ...(wakeEvents !== null ? { wakeEvents } : {}),
       ...(pipeline.spend !== undefined ? { spend: pipeline.spend } : {}),
       ...(config.spend !== undefined ? { tenantSpend: config.spend } : {}),
-      fingerprint: pipelineFingerprint(name, pipeline),
+      fingerprint: pipelineFingerprint(name, pipeline, config.notice),
     };
   });
 }

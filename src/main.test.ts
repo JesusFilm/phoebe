@@ -22,7 +22,8 @@ import {
   type PrNumber,
   type Sha,
 } from "./branded.ts";
-import { resolveConfig, type PhoebeUserConfig } from "./config-schema.ts";
+import { resolveConfig, type NoticeEvent, type PhoebeUserConfig } from "./config-schema.ts";
+import type { NoticeTransport } from "./notice.ts";
 import type { GitRunner } from "./git-model.ts";
 import { createOriginHub, type OriginHub } from "./origin-hub.ts";
 import { claudeSessionProject } from "./providers/session-store.ts";
@@ -127,6 +128,86 @@ function minimalUser(): PhoebeUserConfig {
     checkCommand: "npm run check",
     testCommand: "npm test",
     readyCommand: "npm run ready",
+  };
+}
+
+type SentNotice = {
+  url: string;
+  headers: Headers;
+  body: Record<string, unknown> & { event: string; deliveryId: string };
+};
+
+type NoticeReceiver = {
+  sent: SentNotice[];
+  events: () => string[];
+  config: Partial<PhoebeUserConfig>;
+  env: NodeJS.ProcessEnv;
+  transport: NoticeTransport;
+};
+
+const NOTICE_URL = "https://hooks.example.test/in/url-path-token";
+
+function unreadableUnits(): UnitToolGitHub {
+  const refuse = (): never => {
+    throw new Error("this test reads no unit from GitHub");
+  };
+  return {
+    issue: refuse,
+    pull: refuse,
+    comments: refuse,
+    checkRuns: refuse,
+    checkRunLog: refuse,
+    postComment: refuse,
+    editIssueBody: refuse,
+    closeIssue: refuse,
+    createIssue: refuse,
+    addLabels: refuse,
+    retitlePull: refuse,
+    reviewThreads: refuse,
+    replyToReviewThread: refuse,
+    resolveReviewThread: refuse,
+    checkJob: refuse,
+    rerunFailedJobs: refuse,
+  };
+}
+
+function rejectedOnAbort(signal: AbortSignal): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason as Error));
+  });
+}
+
+function noticeReceiver(
+  opts: {
+    events?: readonly NoticeEvent[];
+    declared?: boolean;
+    timeoutMs?: number;
+    answer?: () => Promise<Response>;
+  } = {},
+): NoticeReceiver {
+  const sent: SentNotice[] = [];
+  const answer = opts.answer ?? (async () => new Response(null, { status: 202 }));
+  return {
+    sent,
+    events: () => sent.map((notice) => notice.body.event),
+    config:
+      opts.declared === false
+        ? {}
+        : { notice: opts.events !== undefined ? { events: opts.events } : {} },
+    env: { PHOEBE_NOTICE_URL: NOTICE_URL },
+    transport: {
+      retryDelaysMs: [1, 1],
+      closeGraceMs: 50,
+      ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+      fetchFn: async (url, init) => {
+        sent.push({
+          url: String(url),
+          headers: new Headers(init!.headers),
+          body: JSON.parse(String(init!.body)) as SentNotice["body"],
+        });
+        return Promise.race([answer(), rejectedOnAbort(init!.signal!)]);
+      },
+    },
   };
 }
 
@@ -372,6 +453,7 @@ async function runCycle(opts: {
   files?: Record<string, string>;
   materializeWorktrees?: boolean;
   proxyClient?: ProxyClient;
+  notices?: NoticeReceiver;
 }): Promise<CycleResult> {
   const { git: stub, calls: gitCalls } = stubGit(
     opts.shas ?? {},
@@ -397,16 +479,19 @@ async function runCycle(opts: {
   const events: UnitRef[] = [];
   const records = opts.records ?? [];
   const config = resolveConfig(
-    { ...minimalUser(), ...opts.config },
+    { ...minimalUser(), ...opts.notices?.config, ...opts.config },
     opts.dataBase !== undefined ? { dataBase: opts.dataBase } : {},
   );
   const engine = createEngine({
     config,
+    ...(opts.notices !== undefined
+      ? { noticeTransport: opts.notices.transport, unitToolGitHub: unreadableUnits() }
+      : {}),
     ...(opts.pipeline !== undefined ? { pipeline: opts.pipeline } : {}),
     ...(opts.deployment === null ? {} : { deployment: opts.deployment ?? DEPLOYMENT }),
     ...(opts.spawnAgent !== undefined ? { spawnAgent: opts.spawnAgent } : {}),
     registry: buildRegistry(config, opts.customKinds ?? []),
-    env: opts.env ?? {},
+    env: { ...opts.notices?.env, ...opts.env },
     ...(opts.inContainer !== undefined ? { inContainer: opts.inContainer } : {}),
     github: stubGitHub(opts.github),
     git,
@@ -1722,10 +1807,15 @@ describe("--dry-run", () => {
 });
 
 describe("the stranded-unit sweep", () => {
-  function sweepCycle(github: GitHubStubOverrides, config?: Partial<PhoebeUserConfig>) {
+  function sweepCycle(
+    github: GitHubStubOverrides,
+    config?: Partial<PhoebeUserConfig>,
+    notices?: NoticeReceiver,
+  ) {
     return runCycle({
       env: { GH_TOKEN: "a-token" },
       config: { workOrder: ["issues"], ...config },
+      ...(notices !== undefined ? { notices } : {}),
       github: { listReadyIssues: () => [], ...github },
       run: { runOnce: true, dryRun: false },
     });
@@ -2118,6 +2208,34 @@ describe("the stranded-unit sweep", () => {
       expect(result.lines).toContain(
         `${TAG} Labelled issue #7 phoebe:blocked — its run says it needs a human.`,
       );
+    });
+
+    test("sends one blocked notice with the marker comment's words (#1200)", async () => {
+      const { overrides } = writeRecorder();
+      const receiver = noticeReceiver();
+      const url = "https://github.com/acme/widget/issues/7#issuecomment-1";
+      const inputs = blockedInputs()();
+      overrides.issueTimeoutInputs = () => ({
+        ...inputs,
+        comments: inputs.comments.map((comment) => ({ ...comment, url })),
+      });
+      await sweepCycle(
+        {
+          ...overrides,
+          listLabeledIssues: () => [claimed(7)],
+          blockerPrState: () => ({ hasOpenPr: false, hasMergedPr: false }),
+        },
+        {},
+        receiver,
+      );
+
+      expect(receiver.sent).toHaveLength(1);
+      expect(receiver.sent[0]!.body).toMatchObject({
+        event: "blocked",
+        ref: "issue:7",
+        reason: "The Question needs a product decision.",
+        commentUrl: url,
+      });
     });
 
     test("creates the label in a repo that has never seen it", async () => {
@@ -3398,7 +3516,7 @@ describe("the unit history", () => {
     env: { PHOEBE_AGENT: agent, PHOEBE_RUN_TIMEOUT_MS: "20" },
     github: {
       prTimeoutInputs: () => ({ comments: [], extraActivityAt: null, baseline: "sha:abc" }),
-      postUnitComment: () => {},
+      postUnitComment: () => undefined,
     },
   });
 
@@ -3945,6 +4063,7 @@ function concurrentEngine(opts: {
   unitToolGitHub?: UnitToolGitHub;
   deadlineTimers?: DeadlineTimers;
   config?: Partial<PhoebeUserConfig>;
+  notices?: NoticeReceiver | undefined;
 }): {
   drain: ReturnType<typeof manualDrain>;
   lines: string[];
@@ -3957,11 +4076,12 @@ function concurrentEngine(opts: {
     {
       ...minimalUser(),
       workOrder: opts.workOrder ?? opts.kinds.map((gated) => gated.kind.name),
+      ...opts.notices?.config,
       ...opts.config,
     },
     opts.dataBase !== undefined ? { dataBase: opts.dataBase } : {},
   );
-  const env: NodeJS.ProcessEnv = { GH_TOKEN: "t0", ...opts.env };
+  const env: NodeJS.ProcessEnv = { GH_TOKEN: "t0", ...opts.notices?.env, ...opts.env };
   let snapshot: StatusSnapshot | null = opts.inherited ?? null;
   const lines: string[] = [];
   const snapshotWriter: SnapshotWriterDeps = {
@@ -3997,8 +4117,9 @@ function concurrentEngine(opts: {
     },
     ...(opts.originHub !== undefined ? { originHub: opts.originHub } : {}),
     ...(opts.spawnAgent !== undefined ? { spawnAgent: opts.spawnAgent } : {}),
-    ...(opts.unitToolGitHub !== undefined ? { unitToolGitHub: opts.unitToolGitHub } : {}),
+    unitToolGitHub: opts.unitToolGitHub ?? unreadableUnits(),
     ...(opts.deadlineTimers !== undefined ? { deadlineTimers: opts.deadlineTimers } : {}),
+    ...(opts.notices !== undefined ? { noticeTransport: opts.notices.transport } : {}),
     drain,
     slotClient: opts.slotClient ?? null,
     credentialClient: opts.credentialClient ?? null,
@@ -5122,6 +5243,34 @@ describe("the in-memory quarantine for units with no GitHub target", () => {
     await loop;
   });
 
+  test("sends one quarantined notice with no unit in it, only the ref (#1200)", async () => {
+    const hanging = hangingKind();
+    const receiver = noticeReceiver();
+    const engine = concurrentEngine({
+      kinds: [hanging],
+      concurrency: 1,
+      env: quarantineEnv(2),
+      notices: receiver,
+    });
+    const loop = engine.loop();
+    await waitUntil(
+      () => engine.lines.some((line) => line.includes("quarantined in memory — dropped")),
+      "the quarantined pick to be dropped",
+    );
+    engine.drain.request();
+    await loop;
+
+    expect(receiver.sent).toHaveLength(1);
+    expect(receiver.sent[0]!.body).toMatchObject({
+      event: "quarantined",
+      kind: "opaque",
+      ref: "thread:1",
+      unit: null,
+      commentUrl: null,
+    });
+    expect(receiver.sent[0]!.body["reason"]).toContain("2 times in a row");
+  });
+
   test("a kind honouring ctx.quarantined stops offering the unit itself", async () => {
     const hanging = hangingKind({ honoursQuarantine: true });
     const engine = concurrentEngine({ kinds: [hanging], concurrency: 1, env: quarantineEnv(2) });
@@ -5173,7 +5322,10 @@ describe("the in-memory quarantine for units with no GitHub target", () => {
       env: quarantineEnv(5),
       github: {
         prTimeoutInputs: () => ({ comments: [], extraActivityAt: null, baseline: "sha:abc" }),
-        postUnitComment: (target, body) => posted.push({ id: target.id, body }),
+        postUnitComment: (target, body) => {
+          posted.push({ id: target.id, body });
+          return undefined;
+        },
       },
     });
     const loop = engine.loop();
@@ -5399,6 +5551,7 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
       runTools?: readonly UnitToolDefinition[];
     };
     unitToolGitHub?: UnitToolGitHub;
+    notices?: NoticeReceiver;
   }) {
     const writes: string[] = [];
     const records: UnitRecordInput[] = [];
@@ -5443,6 +5596,7 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
     const engine = concurrentEngine({
       kinds: [{ kind }],
       concurrency: 1,
+      notices: opts.notices,
       recordUnit: (record) => records.push(record),
       ...(opts.agentThenThrow !== undefined
         ? { spawnAgent: opts.agentThenThrow.spawnAgent, dataBase: opts.agentThenThrow.dataBase }
@@ -5489,6 +5643,7 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
         },
         postUnitComment: (target, body) => {
           writes.push(`comment issue #${target.id} ${body}`);
+          return `https://github.com/acme/widget/issues/${target.id}#issuecomment-${writes.length}`;
         },
       },
     });
@@ -5514,6 +5669,37 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
 
     engine.drain.request();
     await loop;
+  });
+
+  test("a quarantine sends one notice with the escalation comment, and a count does not (#1200)", async () => {
+    for (const priorMarkers of [0, 2]) {
+      const receiver = noticeReceiver();
+      const { engine, writes, records } = claimingEngine({
+        state: "open",
+        priorMarkers,
+        notices: receiver,
+      });
+      const loop = engine.loop();
+      await waitUntil(() => records.length === 1, "the run to be recorded");
+      engine.drain.request();
+      await loop;
+
+      if (priorMarkers === 0) {
+        expect(receiver.sent).toEqual([]);
+        continue;
+      }
+      expect(receiver.sent).toHaveLength(1);
+      const { body } = receiver.sent[0]!;
+      expect(body).toMatchObject({
+        event: "quarantined",
+        kind: "tickets",
+        ref: `issue:${TICKET}`,
+        unit: { type: "issue", number: TICKET },
+        commentUrl: `https://github.com/acme/widget/issues/${TICKET}#issuecomment-${writes.length}`,
+      });
+      expect(body["reason"]).not.toContain("<!--");
+      expect(writes.at(-1)).toContain(body["reason"]);
+    }
   });
 
   test("the run that reaches K is the record that says quarantined", async () => {
@@ -5666,6 +5852,7 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
           checkRunLog: unused,
           postComment: async (number, body) => {
             posted.push(`#${number} ${body}`);
+            return `https://github.com/acme/widget/issues/${number}#issuecomment-${posted.length}`;
           },
           editIssueBody: unused,
           closeIssue: unused,
@@ -5691,9 +5878,11 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
       const dataBase = tenantRoot();
       const sights: McpSight[] = [];
       const { github, posted } = toolGitHub();
+      const receiver = noticeReceiver();
       const { engine, writes, records } = claimingEngine({
         state: "open",
         priorMarkers: 0,
+        notices: receiver,
         unitToolGitHub: github,
         agent: {
           promptFile: promptIn(dataBase),
@@ -5723,6 +5912,15 @@ describe("an issue-keyed run that ends with its claim on and no PR", () => {
 
       engine.drain.request();
       await loop;
+      expect(
+        receiver.sent.map(({ body }) => [body.event, body["reason"], body["commentUrl"]]),
+      ).toEqual([
+        [
+          "blocked",
+          "Pick the API.",
+          `https://github.com/acme/widget/issues/${TICKET}#issuecomment-1`,
+        ],
+      ]);
     });
 
     test("a custom kind's tools and its run's tools are served beside the shared ones, bound to the unit", async () => {
@@ -6590,6 +6788,7 @@ describe("a PR unit whose push throws after its agent ran (#1025)", () => {
     agentRuns: boolean;
     github?: boolean;
     refusesComments?: boolean;
+    notices?: NoticeReceiver;
   }) {
     const dataBase = tenantRoot();
     const promptFile = join(dataBase, "fixer-prompt.md");
@@ -6635,6 +6834,7 @@ describe("a PR unit whose push throws after its agent ran (#1025)", () => {
       concurrency: 1,
       dataBase,
       spawnAgent: silentAgent(),
+      notices: opts.notices,
       env: { PHOEBE_MAX_UNPRODUCTIVE_RUNS: "2" },
       recordUnit: (record) => records.push(record),
       github: {
@@ -6665,9 +6865,11 @@ describe("a PR unit whose push throws after its agent ran (#1025)", () => {
     buildUnitTimeoutComment({ count, k: 2, cause: "failed" });
 
   test("is quarantined after one failure when its PR refuses the comment that counts it", async () => {
+    const receiver = noticeReceiver();
     const { engine, writes, records, runs } = pushFailingEngine({
       agentRuns: true,
       refusesComments: true,
+      notices: receiver,
     });
     const loop = engine.loop();
     await waitUntil(() => records.length === 1, "the failed run");
@@ -6677,6 +6879,34 @@ describe("a PR unit whose push throws after its agent ran (#1025)", () => {
     expect(runs()).toBe(1);
     expect(records[0]?.quarantined).toBe(true);
     expect(writes).toEqual([`add-label pr #${PR} ${PHOEBE_QUARANTINE_LABEL}`]);
+
+    engine.drain.request();
+    await loop;
+    expect(receiver.sent).toHaveLength(1);
+    expect(receiver.sent[0]!.body).toMatchObject({
+      event: "quarantined",
+      unit: { type: "pr", number: PR, url: `https://github.com/acme/widget/pull/${PR}` },
+      commentUrl: null,
+    });
+    expect(receiver.sent[0]!.body["reason"]).toContain("GitHub refuses comments");
+  });
+
+  test("a receiver that never answers changes neither the outcomes nor the count (#1200)", async () => {
+    const receiver = noticeReceiver({ answer: () => new Promise(() => {}), timeoutMs: 60_000 });
+    const { engine, writes, records, runs } = pushFailingEngine({
+      agentRuns: true,
+      notices: receiver,
+    });
+    const loop = engine.loop();
+    await waitUntil(() => receiver.sent.length === 1, "the notice to be tried");
+
+    expect(runs()).toBe(2);
+    expect(records.map((record) => [record.outcome, record.quarantined])).toEqual([
+      ["failed", false],
+      ["failed", true],
+    ]);
+    expect(writes).toContain(`add-label pr #${PR} ${PHOEBE_QUARANTINE_LABEL}`);
+    expect(writes).toHaveLength(4);
 
     engine.drain.request();
     await loop;
@@ -6870,7 +7100,10 @@ describe("a unit's step-ups after bad runs (#1170)", () => {
         prTimeoutInputs: readThread,
         issueTimeoutInputs: readThread,
         addUnitLabel: () => {},
-        postUnitComment: (_target, body) => say(PHOEBE_LOGIN, body),
+        postUnitComment: (_target, body) => {
+          say(PHOEBE_LOGIN, body);
+          return undefined;
+        },
       },
     });
     const finish = async (): Promise<void> => {
@@ -7149,6 +7382,8 @@ describe("a pausable unit's question for a person (#1139)", () => {
     branchPrs?: GitHubClient["branchPrs"];
     deadlineTimers?: DeadlineTimers;
     definition?: Partial<AnyWorkKindDefinition>;
+    notices?: NoticeReceiver;
+    unitTools?: Partial<UnitToolGitHub>;
   }) {
     const dataBase = opts.dataBase ?? tenantRoot();
     const stateDir = derivePaths(minimalUser().repoSlug, dataBase).stateDir;
@@ -7207,6 +7442,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
       kinds: [{ kind }, ...(opts.siblings ?? []).map((sibling) => ({ kind: sibling }))],
       concurrency: 1,
       dataBase,
+      notices: opts.notices,
       ...(opts.env !== undefined ? { env: opts.env } : {}),
       recordUnit: (record) => records.push(record),
       spawnAgent: scriptedAgent(opts.turns, spawns),
@@ -7244,6 +7480,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
         resolveReviewThread: notInThisTest,
         checkJob: notInThisTest,
         rerunFailedJobs: notInThisTest,
+        ...opts.unitTools,
       },
       github: {
         listQuarantinedIssues: () => [],
@@ -8239,6 +8476,253 @@ describe("a pausable unit's question for a person (#1139)", () => {
     });
   });
 
+  describe("notices (#1200)", () => {
+    const QUESTION_URL = `https://github.com/acme/widget/issues/${TICKET}#issuecomment-1`;
+    const ISSUE_FACTS = {
+      number: TICKET,
+      title: "Add the widget",
+      body: "",
+      state: "open",
+      author: "ada",
+      assignees: ["grace"],
+      labels: ["tickets"],
+      url: `https://github.com/acme/widget/issues/${TICKET}`,
+      isPullRequest: false,
+    };
+
+    async function run(h: ReturnType<typeof harness>, until: () => boolean): Promise<void> {
+      const loop = h.engine.loop();
+      await waitUntil(until, "the engine to get there");
+      await settle();
+      h.engine.drain.request();
+      await loop;
+    }
+
+    test("a pause sends the question, the unit and the comment, once the label and comment are up", async () => {
+      const receiver = noticeReceiver();
+      const order: string[] = [];
+      const h = harness({
+        turns: [{ calls: [ASK] }],
+        notices: receiver,
+        unitTools: { issue: async () => ISSUE_FACTS },
+        github: {
+          addUnitLabel: (_target, label) => {
+            order.push(`${label} after ${receiver.sent.length} notices`);
+          },
+          postUnitComment: () => {
+            order.push(`comment after ${receiver.sent.length} notices`);
+            return QUESTION_URL;
+          },
+        },
+      });
+      await run(h, () => receiver.sent.length === 1);
+
+      expect(order).toEqual(["phoebe:paused after 0 notices", "comment after 0 notices"]);
+      expect(receiver.sent).toHaveLength(1);
+      const { url, headers, body } = receiver.sent[0]!;
+      const { question } = readPausedState(h.stateDir, "work", UNIT)!;
+      expect(url).toBe(NOTICE_URL);
+      expect(body).toEqual({
+        v: 1,
+        event: "paused",
+        deliveryId: headers.get("x-phoebe-delivery"),
+        at: "2026-08-19T00:00:00.000Z",
+        repo: "acme/widget",
+        kind: "tickets",
+        ref: `issue:${TICKET}`,
+        unit: {
+          type: "issue",
+          number: TICKET,
+          title: "Add the widget",
+          url: `https://github.com/acme/widget/issues/${TICKET}`,
+          author: "ada",
+          assignees: ["grace"],
+        },
+        commentUrl: QUESTION_URL,
+        question: {
+          id: question.id,
+          text: "REST or gRPC?",
+          context: null,
+          choices: ["REST", "gRPC"],
+          allowFreeform: true,
+        },
+      });
+      expect(h.engine.lines.join("\n")).not.toContain("url-path-token");
+      expect(JSON.stringify(h.spawns.map((spawn) => spawn.env))).not.toContain("url-path-token");
+    });
+
+    test("without the block nothing is sent, whatever the variables hold", async () => {
+      const receiver = noticeReceiver({ declared: false });
+      const h = harness({ turns: [{ calls: [ASK] }], notices: receiver });
+      await run(h, () => h.records.length === 1);
+      expect(receiver.sent).toEqual([]);
+    });
+
+    test("a URL that is not https sends nothing and says so without printing it", async () => {
+      const receiver = noticeReceiver();
+      const starting = captureConsole();
+      onTestFinished(starting.restore);
+      const h = harness({
+        turns: [{ calls: [ASK] }],
+        notices: receiver,
+        env: { PHOEBE_NOTICE_URL: "http://hooks.example.test/url-path-token" },
+      });
+      starting.restore();
+      await run(h, () => h.records.length === 1);
+      expect(receiver.sent).toEqual([]);
+      const lines = [...starting.lines, ...h.engine.lines];
+      const said = lines.filter((line) => line.includes("PHOEBE_NOTICE_URL"));
+      expect(said).toHaveLength(1);
+      expect(said[0]).toContain("is not an https URL");
+      expect(lines.join("\n")).not.toContain("url-path-token");
+    });
+
+    test("a unit that asks twice sends two notices, and resuming it sends none", async () => {
+      const receiver = noticeReceiver();
+      const h = harness({
+        turns: [{ calls: [ASK] }, { calls: [ASK] }],
+        notices: receiver,
+      });
+      const loop = h.engine.loop();
+      await waitUntil(() => receiver.sent.length === 1, "the first notice");
+      await waitUntil(() => h.records.length === 1, "the first pause");
+      writePausedState(h.stateDir, {
+        ...readPausedState(h.stateDir, "work", UNIT)!,
+        answer: { text: "REST.", answeredAt: "2026-08-19T00:00:00.000Z", by: "ada" },
+      });
+      h.engine.drain.tick();
+      await waitUntil(() => h.records.length === 2, "the second pause");
+      await waitUntil(() => receiver.sent.length === 2, "the second notice");
+      h.engine.drain.request();
+      await loop;
+
+      expect(receiver.events()).toEqual(["paused", "paused"]);
+      expect(new Set(receiver.sent.map(({ body }) => body.deliveryId)).size).toBe(2);
+      const ids = receiver.sent.map(({ body }) => (body["question"] as { id: string }).id);
+      expect(new Set(ids).size).toBe(2);
+    });
+
+    test("a question GitHub refuses is still sent, once, with no comment link", async () => {
+      const receiver = noticeReceiver();
+      let refusals = 0;
+      const h = harness({
+        turns: [{ calls: [ASK] }],
+        notices: receiver,
+        github: {
+          postUnitComment: () => {
+            if (refusals === 2) return QUESTION_URL;
+            refusals += 1;
+            throw new Error("HTTP 502");
+          },
+        },
+      });
+      const loop = h.engine.loop();
+      const announced = (): boolean =>
+        readPausedState(h.stateDir, "work", UNIT)?.channel["github"] !== undefined;
+      for (let pass = 0; pass < 50 && !announced(); pass++) {
+        h.engine.drain.tick();
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(announced()).toBe(true);
+      h.engine.drain.request();
+      await loop;
+
+      expect(refusals).toBe(2);
+      expect(receiver.sent.map(({ body }) => [body.event, body["commentUrl"]])).toEqual([
+        ["paused", null],
+      ]);
+    });
+
+    test("asking too often, waiting too long and a blocked PR each send one blocked notice", async () => {
+      const capped = noticeReceiver();
+      const cappedRun = harness({
+        offered: false,
+        hasPr: false,
+        turns: [{ calls: [ASK] }],
+        notices: capped,
+        unitTools: { postComment: async () => QUESTION_URL },
+      });
+      pausedOn(cappedRun.stateDir, { questionCount: 3 });
+      await run(cappedRun, () => cappedRun.records.length === 1);
+      expect(capped.events()).toEqual(["blocked"]);
+      expect(capped.sent[0]!.body["reason"]).toContain("> REST or gRPC?");
+      expect(capped.sent[0]!.body["reason"]).not.toContain("<!--");
+      expect(capped.sent[0]!.body["commentUrl"]).toBe(QUESTION_URL);
+
+      const expired = noticeReceiver();
+      const expiredRun = harness({
+        offered: false,
+        turns: [],
+        notices: expired,
+        github: { postUnitComment: () => QUESTION_URL },
+      });
+      pausedOn(expiredRun.stateDir, { askedAt: "2026-08-11T00:00:00.000Z", answer: null });
+      await run(expiredRun, () => readPausedState(expiredRun.stateDir, "work", UNIT) === null);
+      expect(expired.events()).toEqual(["blocked"]);
+      expect(expired.sent[0]!.body["reason"]).toContain("nobody answered within 7d");
+      expect(expired.sent[0]!.body["commentUrl"]).toBe(QUESTION_URL);
+
+      const blockedPr = noticeReceiver();
+      const prRun = harness({
+        offered: false,
+        turns: [{ calls: [ASK] }],
+        notices: blockedPr,
+        unitTools: { postComment: async () => "https://github.com/acme/widget/pull/9#c1" },
+        github: { observedPrs: () => [{ number: 9, state: "open" }] as never },
+        definition: { run: (_unit: unknown, ctx: WorkKindRunCtx) => ctx.agent.run() },
+      });
+      pausedOn(prRun.stateDir, {
+        unit: { kind: "tickets", id: "pr:9" },
+        payload: { ref: "pr:9", github: { objectType: "pr", id: 9 } },
+        target: { objectType: "pr", id: 9 },
+        questionCount: 3,
+      });
+      await run(prRun, () => prRun.records.length === 1);
+      expect(prRun.writes).toContain("add-label pr #9 phoebe:blocked");
+      expect(blockedPr.sent).toHaveLength(1);
+      expect(blockedPr.sent[0]!.body).toMatchObject({
+        event: "blocked",
+        ref: "pr:9",
+        unit: { type: "pr", number: 9 },
+        commentUrl: "https://github.com/acme/widget/pull/9#c1",
+      });
+    });
+
+    test("an event the block leaves out sends nothing", async () => {
+      const receiver = noticeReceiver({ events: ["paused"] });
+      const h = harness({ offered: false, turns: [], notices: receiver });
+      pausedOn(h.stateDir, { askedAt: "2026-08-11T00:00:00.000Z", answer: null });
+      await run(h, () => readPausedState(h.stateDir, "work", UNIT) === null);
+      expect(h.writes).toContain(`add-label issue #${TICKET} phoebe:blocked`);
+      expect(receiver.sent).toEqual([]);
+
+      const asked = harness({ turns: [{ calls: [ASK] }], notices: receiver });
+      await run(asked, () => receiver.sent.length === 1);
+      expect(receiver.events()).toEqual(["paused"]);
+    });
+
+    test("a receiver that never answers does not hold up the pause", async () => {
+      const receiver = noticeReceiver({ timeoutMs: 40, answer: () => new Promise(() => {}) });
+      const h = harness({ turns: [{ calls: [ASK] }], notices: receiver });
+      const loop = h.engine.loop();
+      await waitUntil(() => receiver.sent.length === 1, "the first try");
+      expect(h.writes).toContain(`add-label issue #${TICKET} phoebe:paused`);
+      await waitUntil(() => h.records.length === 1, "the pause to be recorded");
+      expect(h.records[0]).toMatchObject({ outcome: "paused", quarantined: false });
+      const failed = (): string[] =>
+        h.engine.lines.filter((line) => line.includes("Could not send the paused notice"));
+      await waitUntil(() => failed().length === 1, "the failure to be logged");
+      h.engine.drain.request();
+      await loop;
+
+      expect(receiver.sent).toHaveLength(3);
+      expect(failed()).toHaveLength(1);
+      expect(failed()[0]).toContain(`for tickets issue:${TICKET}`);
+      expect(failed()[0]).toContain("no answer within 0.04 s (3 tries)");
+      expect(h.engine.lines.join("\n")).not.toContain("hooks.example.test");
+    });
+  });
+
   test("no ask_human on a kind that is not pausable, or on a provider that cannot resume a session", async () => {
     const off = harness({ pausable: false, turns: [{}] });
     const offLoop = off.engine.loop();
@@ -8293,6 +8777,7 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
       turns?: Turn[];
       definition?: Partial<AnyWorkKindDefinition>;
       github?: GitHubStubOverrides;
+      notices?: NoticeReceiver;
     } = {},
   ) {
     const dataBase = tenantRoot();
@@ -8383,6 +8868,7 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
       kinds: [{ kind }],
       concurrency: 1,
       dataBase,
+      notices: opts.notices,
       pausedVerbs,
       recordUnit: (record) => records.push(record),
       spawnAgent,
@@ -8494,7 +8980,8 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
   }
 
   test("a collaborator's reply after the question comment takes the label off and resumes the session with it on the same pass", async () => {
-    const h = harness();
+    const receiver = noticeReceiver();
+    const h = harness({ notices: receiver });
     pausedOn(h.stateDir);
     h.thread.comments.push(reply({ id: 1, body: "1 — the clients already speak it." }));
     const loop = h.engine.loop();
@@ -8515,6 +9002,7 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
 
     h.engine.drain.request();
     await loop;
+    expect(receiver.sent).toEqual([]);
   });
 
   test("strangers, bots, Phoebe itself and comments older than the question leave the unit paused, and each is logged once", async () => {
@@ -8553,7 +9041,8 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
   });
 
   test("closing the issue before an answer drops the paused state and the checkpoint ref without resuming", async () => {
-    const h = harness();
+    const receiver = noticeReceiver();
+    const h = harness({ notices: receiver });
     pausedOn(h.stateDir);
     h.thread.state = "closed";
     const loop = h.engine.loop();
@@ -8569,10 +9058,12 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
 
     h.engine.drain.request();
     await loop;
+    expect(receiver.sent).toEqual([]);
   });
 
   test("taking phoebe:paused off by hand drops the paused work, and the ticket goes back to selection as a fresh run", async () => {
-    const h = harness({ offered: true, turns: [{}] });
+    const receiver = noticeReceiver();
+    const h = harness({ offered: true, turns: [{}], notices: receiver });
     pausedOn(h.stateDir);
     h.thread.labels = ["tickets"];
     const loop = h.engine.loop();
@@ -8588,6 +9079,7 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
 
     h.engine.drain.request();
     await loop;
+    expect(receiver.sent).toEqual([]);
   });
 
   describe("an answer to a kind's own question (#1181)", () => {
@@ -8661,7 +9153,9 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
 
     test("a handler that throws hears the same answer each pass, and the third throw in a row parks the issue with the error", async () => {
       const heard: WorkKindAnswer[] = [];
+      const receiver = noticeReceiver();
       const h = harness({
+        notices: receiver,
         definition: {
           onAnswer: (_unit, answered) => {
             heard.push(structuredClone(answered));
@@ -8700,6 +9194,10 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
       expect(droppedCheckpoint(h.gitCalls)).toBe(true);
       h.engine.drain.request();
       await loop;
+      expect(receiver.events()).toEqual(["blocked"]);
+      const reason = receiver.sent[0]!.body["reason"];
+      expect(reason).toContain("failed 3 times in a row");
+      expect(h.writes[2]).toContain(reason);
     });
 
     test("a settle takes off a phoebe:paused label the answer could not", async () => {
@@ -8726,7 +9224,9 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
       let calls = 0;
       let refusing = true;
       const parked: string[] = [];
+      const receiver = noticeReceiver();
       const h = harness({
+        notices: receiver,
         definition: {
           onAnswer: () => {
             calls += 1;
@@ -8763,6 +9263,9 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
       expect(parked[0]).toContain("still down");
       h.engine.drain.request();
       await loop;
+      expect(receiver.sent.map(({ body }) => [body.event, body["commentUrl"]])).toEqual([
+        ["blocked", null],
+      ]);
     });
 
     test("a handler that returns neither outcome counts as a failure", async () => {
@@ -8790,6 +9293,22 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
       text: "2",
       by: "device:laptop",
     };
+
+    test("the question id a paused notice carries is the one that answers it (#1200)", async () => {
+      const receiver = noticeReceiver();
+      const h = harness({ turns: [{}], notices: receiver });
+      pausedOn(h.stateDir, { channel: {} });
+      const loop = h.engine.loop();
+      await waitUntil(() => receiver.sent.length === 1, "the paused notice");
+      const { id } = receiver.sent[0]!.body["question"] as { id: string };
+
+      expect(h.verb({ ...ANSWER, questionId: id })).toMatchObject({ outcome: "answered" });
+      h.engine.drain.tick();
+      await waitUntil(() => h.records.length === 1, "the resumed segment to be recorded");
+      h.engine.drain.request();
+      await loop;
+      expect(receiver.events()).toEqual(["paused"]);
+    });
 
     test("an answer is recorded, mirrored to the issue, unlabels it, and the unit resumes with it", async () => {
       const h = harness({ turns: [{}] });
@@ -8889,7 +9408,8 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
     });
 
     test("cancelling unlabels the issue, says so there, and drops the state and the checkpoint ref", () => {
-      const h = harness();
+      const receiver = noticeReceiver();
+      const h = harness({ notices: receiver });
       pausedOn(h.stateDir);
 
       expect(h.verb({ verb: "cancel", questionId: "q1", by: "shell" })).toEqual({
@@ -8902,6 +9422,7 @@ describe("answering a paused unit over GitHub comments (#1141)", () => {
       expect(h.writes[1]).toBe(`remove-label issue #${TICKET} phoebe:paused`);
       expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
       expect(droppedCheckpoint(h.gitCalls)).toBe(true);
+      expect(receiver.sent).toEqual([]);
     });
 
     test("a question no unit waits on is not found, and an empty answer is refused", () => {

@@ -419,6 +419,19 @@ describe("a pipeline's scheduled `kinds` (#937)", () => {
     expect(() => pipelinesOf(JSON.stringify(printed))).toThrow(PipelineEnumerationError);
   });
 
+  test("the notice block's variables come back as names, and none when there is no block", () => {
+    const printed = JSON.parse(withKinds(["issues"])) as { pipelines: object[] };
+    expect(pipelinesOf(JSON.stringify(printed))[0]).not.toHaveProperty("noticeEnv");
+    printed.pipelines[0] = { ...printed.pipelines[0], noticeEnv: ["ACME_HOOK"] };
+    expect(pipelinesOf(JSON.stringify(printed))[0]?.noticeEnv).toEqual(["ACME_HOOK"]);
+  });
+
+  test.each(["ACME_HOOK", [1]])("a malformed `noticeEnv` %j is a tenant fault", (noticeEnv) => {
+    const printed = JSON.parse(withKinds(["issues"])) as { pipelines: object[] };
+    printed.pipelines[0] = { ...printed.pipelines[0], noticeEnv };
+    expect(() => pipelinesOf(JSON.stringify(printed))).toThrow(/malformed `noticeEnv`/);
+  });
+
   test("malformed `kinds` is a tenant fault", () => {
     expect(() => pipelinesOf(withKinds("observer"))).toThrow(PipelineEnumerationError);
   });

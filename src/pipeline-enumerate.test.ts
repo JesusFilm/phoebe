@@ -236,6 +236,39 @@ describe("the per-pipeline `env` (#425)", () => {
     expect(pipelines[0]?.env).toEqual([]);
   });
 
+  test("every pipeline reports the notice block's variables, so none loses them (#1200)", async () => {
+    const { dir } = kindModule(DECLARING_KIND_SOURCE);
+    const pipelines = await enumerate(
+      { notice: {}, pipelines: { intake: { kinds: { nudge: "./nudge.ts" } } } },
+      dir,
+    );
+    const notice = ["PHOEBE_NOTICE_URL", "PHOEBE_NOTICE_SECRET"];
+    expect(pipelines.find((pipeline) => pipeline.name === "intake")?.env).toEqual([
+      "SLACK_BOT_TOKEN",
+      ...notice,
+    ]);
+    expect(pipelines.find((pipeline) => pipeline.name === "work")?.env).toEqual(notice);
+    expect(pipelines.map((pipeline) => pipeline.noticeEnv)).toEqual([notice, notice]);
+  });
+
+  test("an edit to the notice events moves every pipeline, a hot edit beside it or not", async () => {
+    const { dir } = kindModule(DECLARING_KIND_SOURCE);
+    const enumerated = (event: string, priority: number) =>
+      enumerate(
+        {
+          notice: { events: [event] },
+          pipelines: { intake: { priority, kinds: { nudge: "./nudge.ts" } } },
+        } as Partial<PhoebeUserConfig>,
+        dir,
+      );
+    const before = await enumerated("paused", 0);
+    const after = await enumerated("blocked", 5);
+    expect(after.map(({ name }) => name)).toEqual(before.map(({ name }) => name));
+    for (const [index, { fingerprint }] of after.entries()) {
+      expect(fingerprint).not.toBe(before[index]?.fingerprint);
+    }
+  });
+
   test("the declaring pipeline reports the key and its sibling does not", async () => {
     const { dir } = kindModule(DECLARING_KIND_SOURCE);
     const pipelines = await enumerate(

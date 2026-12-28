@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { parseDotenv } from "../bootstrap/engine-child-env.ts";
 import { readConfigDir } from "../bootstrap/config-dir.ts";
 import { TENANT_ENV_FILE } from "../bootstrap/tenants.ts";
-import { resolveConfig } from "./config-schema.ts";
+import { noticeEnvKeys, resolveConfig } from "./config-schema.ts";
 import type { SecretListing, SecretsSection, TenantSecrets } from "./contracts/secrets.ts";
 import { applyEnvOverlay, loadUserConfig } from "./load-config.ts";
 import { enumerateDeclaredEnv } from "./pipeline-enumerate.ts";
@@ -145,7 +145,11 @@ async function settableFor(
   } catch {
     declaredEnv = [];
   }
-  return settableSecretKeys({ declaredEnv, providerEnv: config.providerEnv });
+  return settableSecretKeys({
+    declaredEnv,
+    providerEnv: config.providerEnv,
+    noticeEnv: noticeEnvKeys(config.notice),
+  });
 }
 
 function readSlug(user: Record<string, unknown>): string | null {

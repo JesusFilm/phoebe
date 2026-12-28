@@ -93,7 +93,20 @@ import {
 } from "./paused-github.ts";
 import { parseDurationMs } from "./duration.ts";
 import type { AgentRunRecord, AgentRunRole, AgentRunUsage } from "./contracts/unit-record.ts";
-import { DEFAULT_PIPELINE_NAME, workKindOverride, type PhoebeConfig } from "./config-schema.ts";
+import {
+  DEFAULT_PIPELINE_NAME,
+  noticeEnvKeys,
+  workKindOverride,
+  type NoticeEvent,
+  type PhoebeConfig,
+} from "./config-schema.ts";
+import {
+  createNoticeSender,
+  noticeQuestion,
+  noticeReason,
+  type NoticeMessage,
+  type NoticeTransport,
+} from "./notice.ts";
 import {
   preReviewOf,
   selectPreReviewer,
@@ -265,7 +278,7 @@ import {
 import {
   BLOCKED_MARKER,
   buildBlockedComment,
-  hasLiveBlockedMarker,
+  liveBlockedComment,
   PHOEBE_BLOCKED,
   PHOEBE_BLOCKED_LABEL,
 } from "./blocked.ts";
@@ -531,6 +544,8 @@ export type EngineOptions = {
    * a double.
    */
   unitToolGitHub?: UnitToolGitHub;
+  /** How notices are posted (#1200). Defaults to real requests; a cycle test hands in a double. */
+  noticeTransport?: NoticeTransport;
   /** Per-unit observability (#73): the tagged log line and the status snapshot. */
   emitUnitEvent: EmitUnitEvent;
   /**
@@ -855,7 +870,7 @@ export function createEngine(options: EngineOptions): Engine {
   const scheduledKinds = (kinds: readonly string[] = workOrder): DeclaringKind[] =>
     kinds.map((kind) => ({ name: kind, definition: registeredKind(registry, kind).definition }));
 
-  const pipelineDeclaredEnv = declaredEnvKeys(scheduledKinds());
+  const childHiddenEnv = [...declaredEnvKeys(scheduledKinds()), ...noticeEnvKeys(config.notice)];
 
   const loggedMissingEnv = new Set<string>();
   const schedulableKinds = (kinds: readonly string[]): readonly string[] => {
@@ -925,20 +940,28 @@ export function createEngine(options: EngineOptions): Engine {
       const counts = memoryTimeoutsFor(ref.kind);
       const previous = counts.get(ref.id);
       const revision = picked.unit.revision;
+      const limit = maxUnproductiveRuns();
       const carried = previous !== undefined && previous.revision === revision ? previous.count : 0;
       const count = carried + 1;
       counts.set(ref.id, { count, revision });
-      const quarantined = count >= maxUnproductiveRuns();
+      const quarantined = count >= limit;
+      const until =
+        revision === undefined
+          ? `until this process restarts`
+          : `until a pick of it carries a different revision than "${revision}"`;
       log.warn(
         `${ref.kind} ${ref.id} ${what} ${count}× — the unit carries no GitHub ` +
           `target, so there is no escalation surface; counting in memory only.` +
-          (quarantined
-            ? ` It is quarantined in memory from now on, ` +
-              (revision === undefined
-                ? `until this process restarts.`
-                : `until a pick of it carries a different revision than "${revision}".`)
-            : ""),
+          (quarantined ? ` It is quarantined in memory from now on, ${until}.` : ""),
       );
+      if (quarantined && carried < limit) {
+        sendNotice(ref, null, null, {
+          event: "quarantined",
+          reason:
+            `The \`${ref.kind}\` work on ${ref.id} ${what} ${count} times in a row. Phoebe ` +
+            `quarantined it in memory and will not retry it ${until}.`,
+        });
+      }
       return quarantined;
     }
     const target: UnitTarget = ghTarget;
@@ -954,6 +977,7 @@ export function createEngine(options: EngineOptions): Engine {
         k,
       });
       const strike = postStrike({
+        ref,
         target,
         quarantine,
         comment: buildUnitTimeoutComment({
@@ -1005,12 +1029,13 @@ export function createEngine(options: EngineOptions): Engine {
   }
 
   function postStrike(opts: {
+    ref: UnitRef;
     target: UnitTarget;
     quarantine: boolean;
     comment: string;
     escalation: string;
   }): "counted" | "quarantined" | "uncountable" {
-    const { target, quarantine } = opts;
+    const { ref, target, quarantine } = opts;
     let uncounted: unknown = null;
     try {
       github.postUnitComment(target, opts.comment);
@@ -1026,10 +1051,18 @@ export function createEngine(options: EngineOptions): Engine {
           `because GitHub refused one and its runs can't be counted without it — ` +
           `${errorText(uncounted)}. It stays quarantined until someone removes the label.`,
       );
+      sendNotice(ref, target, null, {
+        event: "quarantined",
+        reason:
+          `GitHub refuses comments on ${describeUnitTarget(target)}, so Phoebe cannot count the ` +
+          `runs that go wrong on it. Phoebe quarantined it after the last one, and it stays ` +
+          `quarantined until someone removes the \`${PHOEBE_QUARANTINE_LABEL}\` label.`,
+      });
       return "uncountable";
     }
+    let commentUrl: string | undefined;
     try {
-      github.postUnitComment(target, opts.escalation);
+      commentUrl = github.postUnitComment(target, opts.escalation);
     } catch (error) {
       log.warn(
         `Labelled ${describeUnitTarget(target)} ${PHOEBE_QUARANTINE_LABEL}, but could not post ` +
@@ -1037,6 +1070,10 @@ export function createEngine(options: EngineOptions): Engine {
           `someone removes the label.`,
       );
     }
+    sendNotice(ref, target, commentUrl, {
+      event: "quarantined",
+      reason: noticeReason(opts.escalation),
+    });
     return "quarantined";
   }
 
@@ -1225,7 +1262,7 @@ export function createEngine(options: EngineOptions): Engine {
       convention,
       worktreeDir,
       title,
-      buildInstallCommandEnv(env, providerKeyNames(config.providerEnv), pipelineDeclaredEnv),
+      buildInstallCommandEnv(env, providerKeyNames(config.providerEnv), childHiddenEnv),
     );
     return verdict === null ? titleProblems(convention, title).length === 0 : verdict.ok;
   }
@@ -1440,20 +1477,33 @@ export function createEngine(options: EngineOptions): Engine {
     if (scope === undefined && !stillClaimed(issueNumber)) return "left";
     let settled: ClaimSettlement = "left";
     try {
+      const ref: UnitRef = scope?.ref ?? { kind, id: `issue:${issueNumber}` };
       const target: UnitTarget = { objectType: "issue", id: issueNumber };
-      const markBlocked = (why: string): ClaimSettlement => {
+      const markBlocked = (
+        why: string,
+        said: { reason: string; commentUrl?: string },
+      ): ClaimSettlement => {
         addLabelCreatingIfMissing(github, issueNumber, PHOEBE_BLOCKED, (line) => log.say(line));
         github.removeIssueLabel(issueNumber, config.processingLabel);
         settled = "blocked";
-        github.postUnitComment(target, buildBlockedComment());
+        try {
+          github.postUnitComment(target, buildBlockedComment());
+        } finally {
+          sendBlockedNotice(ref, target, said);
+        }
         log.say(`Labelled ${label} ${PHOEBE_BLOCKED_LABEL} — ${why}.`);
         return settled;
       };
-      if (scope?.toolOutcome.blocked != null) return markBlocked("its run called mark_blocked");
+      const reported = scope?.toolOutcome.blocked ?? null;
+      if (reported !== null) return markBlocked("its run called mark_blocked", reported);
       const login = github.resolveLogin(env["PHOEBE_GH_LOGIN"]);
       const inputs = github.issueTimeoutInputs(issueNumber);
-      if (hasLiveBlockedMarker(inputs.comments, login)) {
-        return markBlocked("its run says it needs a human");
+      const blockedComment = liveBlockedComment(inputs.comments, login);
+      if (blockedComment !== null) {
+        return markBlocked("its run says it needs a human", {
+          reason: blockedComment.body,
+          ...(blockedComment.url !== undefined ? { commentUrl: blockedComment.url } : {}),
+        });
       }
       github.removeIssueLabel(issueNumber, config.processingLabel);
       settled = { rearmed: true, quarantined: false };
@@ -1467,6 +1517,7 @@ export function createEngine(options: EngineOptions): Engine {
       const settingsAt = (badRuns: number): ProviderSelection =>
         settingsAfter(kind, registeredKind(registry, kind).definition, badRuns);
       const strike = postStrike({
+        ref,
         target,
         quarantine,
         comment: buildUnitTimeoutComment({
@@ -1731,6 +1782,45 @@ export function createEngine(options: EngineOptions): Engine {
     });
   }
 
+  const notices =
+    config.notice === undefined || dryRun
+      ? null
+      : createNoticeSender({
+          notice: config.notice,
+          env,
+          repo: config.repoSlug,
+          readUnit: (number, signal) => unitToolGitHub.issue(number, signal),
+          now: () => clock.now(),
+          log: (line) => log.warn(line),
+          ...(options.noticeTransport !== undefined ? { transport: options.noticeTransport } : {}),
+        });
+
+  function sendNotice(
+    unit: UnitRef,
+    target: UnitTarget | null,
+    commentUrl: string | null | undefined,
+    message: NoticeMessage,
+  ): void {
+    notices?.send({
+      kind: unit.kind,
+      ref: unit.id,
+      target,
+      commentUrl: commentUrl ?? null,
+      ...message,
+    });
+  }
+
+  function sendBlockedNotice(
+    unit: UnitRef,
+    target: UnitTarget,
+    said: { reason: string; commentUrl?: string | undefined },
+  ): void {
+    sendNotice(unit, target, said.commentUrl, {
+      event: "blocked",
+      reason: noticeReason(said.reason),
+    });
+  }
+
   async function closeMcpHost(): Promise<void> {
     if (mcpHost === null) return;
     const host = mcpHost;
@@ -1879,7 +1969,7 @@ export function createEngine(options: EngineOptions): Engine {
           ...buildDefaultPromptArgs(config, titleConvention()),
           ...opts.promptArgs,
         },
-        promptShell(worktreeDir, env, providerKeyNames(config.providerEnv), pipelineDeclaredEnv),
+        promptShell(worktreeDir, env, providerKeyNames(config.providerEnv), childHiddenEnv),
         signal,
       );
     const resume = scope.resume !== null && !scope.resumeTaken ? scope.resume : null;
@@ -2051,7 +2141,7 @@ export function createEngine(options: EngineOptions): Engine {
           ISSUE_NUMBER: String(issueNumber),
           PR_BASE: opts.baseBranch,
         },
-        promptShell(worktreeDir, env, providerKeyNames(config.providerEnv), pipelineDeclaredEnv),
+        promptShell(worktreeDir, env, providerKeyNames(config.providerEnv), childHiddenEnv),
         signal,
       ),
       promptSha: promptShaOf(template),
@@ -2341,7 +2431,7 @@ export function createEngine(options: EngineOptions): Engine {
         worktreeDir,
         env,
         providerKeyNames(config.providerEnv),
-        pipelineDeclaredEnv,
+        childHiddenEnv,
         scope.echo,
       );
       if (opts.primeBlockerMerges !== undefined) {
@@ -2515,7 +2605,7 @@ export function createEngine(options: EngineOptions): Engine {
         worktreeDir,
         env,
         providerKeyNames(config.providerEnv),
-        pipelineDeclaredEnv,
+        childHiddenEnv,
         scope.echo,
       );
 
@@ -3049,10 +3139,12 @@ export function createEngine(options: EngineOptions): Engine {
 
   function parkBlockedPr(picked: PickedWorkUnit, scope: UnitScope): void {
     const target = picked.unit.github;
-    if (scope.toolOutcome.blocked === null || target?.objectType !== "pr") return;
+    const { blocked } = scope.toolOutcome;
+    if (blocked === null || target?.objectType !== "pr") return;
     try {
       addUnitLabelCreatingIfMissing(github, target, PHOEBE_BLOCKED, (line) => log.say(line));
       log.say(`Labelled PR #${target.id} ${PHOEBE_BLOCKED_LABEL} — its run needs a person.`);
+      sendBlockedNotice(scope.ref, target, blocked);
     } catch (error) {
       log.fail(
         `Could not label PR #${target.id} ${PHOEBE_BLOCKED_LABEL} — ` +
@@ -3333,19 +3425,24 @@ export function createEngine(options: EngineOptions): Engine {
     const { count, error } = state.kindPause!.failures!;
     const target = state.target;
     if (target !== null) {
+      const comment = answerFailedComment({
+        question: state.question,
+        answer: state.answer!,
+        failures: count,
+        error: redactSecretText(error),
+        marker: BLOCKED_MARKER,
+      });
+      let labelled = false;
       try {
         addUnitLabelCreatingIfMissing(github, target, PHOEBE_BLOCKED, (line) => log.say(line));
-        github.postUnitComment(
-          target,
-          answerFailedComment({
-            question: state.question,
-            answer: state.answer!,
-            failures: count,
-            error: redactSecretText(error),
-            marker: BLOCKED_MARKER,
-          }),
-        );
+        labelled = true;
+        const commentUrl = github.postUnitComment(target, comment);
+        sendNoticeOnce(state, commentUrl, { event: "blocked", reason: noticeReason(comment) });
       } catch (parkError) {
+        if (labelled) {
+          sendNoticeOnce(state, null, { event: "blocked", reason: noticeReason(comment) });
+          noteNoticed(state, "blocked");
+        }
         log.fail(
           `Could not park ${label} after its answer kept failing — ` +
             `${errorText(parkError)}; trying again next pass.`,
@@ -3500,21 +3597,26 @@ export function createEngine(options: EngineOptions): Engine {
     const target = state.target;
     if (target !== null) {
       try {
+        const comment = pauseExpiredComment({
+          question: state.question,
+          maxPauseAge: config.maxPauseAge,
+          marker: BLOCKED_MARKER,
+        });
+        const earlierUrl = state.channel["expiryCommentUrl"];
+        let commentUrl = typeof earlierUrl === "string" ? earlierUrl : undefined;
         if (state.channel["expiryCommentedFor"] !== state.question.id) {
-          github.postUnitComment(
-            target,
-            pauseExpiredComment({
-              question: state.question,
-              maxPauseAge: config.maxPauseAge,
-              marker: BLOCKED_MARKER,
-            }),
-          );
+          commentUrl = github.postUnitComment(target, comment);
           writePausedState(config.paths.stateDir, {
             ...state,
-            channel: { ...state.channel, expiryCommentedFor: state.question.id },
+            channel: {
+              ...state.channel,
+              expiryCommentedFor: state.question.id,
+              expiryCommentUrl: commentUrl,
+            },
           });
         }
         addUnitLabelCreatingIfMissing(github, target, PHOEBE_BLOCKED, (line) => log.say(line));
+        sendNoticeOnce(state, commentUrl, { event: "blocked", reason: noticeReason(comment) });
       } catch (error) {
         log.fail(
           `Could not park ${label} after its question went unanswered — ` +
@@ -3547,7 +3649,10 @@ export function createEngine(options: EngineOptions): Engine {
 
   function announcePause(state: PausedUnitState): PausedUnitState {
     const target = state.target;
-    if (target === null || githubChannelOf(state.channel, state.question.id) !== null) {
+    if (githubChannelOf(state.channel, state.question.id) !== null) return state;
+    const message: NoticeMessage = { event: "paused", question: noticeQuestion(state.question) };
+    if (target === null) {
+      sendNoticeOnce(state, null, message);
       return state;
     }
     const where = describeUnitTarget(target);
@@ -3555,9 +3660,10 @@ export function createEngine(options: EngineOptions): Engine {
       questionId: state.question.id,
       postedAt: clock.now().toISOString(),
     };
+    let commentUrl: string | undefined;
     try {
       addUnitLabelCreatingIfMissing(github, target, PHOEBE_PAUSED, (line) => log.say(line));
-      github.postUnitComment(
+      commentUrl = github.postUnitComment(
         target,
         pausedQuestionComment({
           question: state.question,
@@ -3572,8 +3678,10 @@ export function createEngine(options: EngineOptions): Engine {
         `Could not ask question ${state.question.id} on ${where} — ` +
           `${error instanceof Error ? error.message : String(error)}; trying again next pass.`,
       );
-      return state;
+      sendNoticeOnce(state, null, message);
+      return noteNoticed(state, "paused");
     }
+    sendNoticeOnce(state, commentUrl, message);
     const title = readUnitTitle(target);
     const announced: PausedUnitState = {
       ...state,
@@ -3592,6 +3700,40 @@ export function createEngine(options: EngineOptions): Engine {
       `Asked question ${state.question.id} on ${where} and labelled it ${PHOEBE_PAUSED_LABEL}.`,
     );
     return announced;
+  }
+
+  const noticedQuestions = new Set<string>();
+
+  function notedNotice(state: PausedUnitState, event: NoticeEvent): boolean {
+    return state.channel[`${event}NoticeFor`] === state.question.id;
+  }
+
+  function sendNoticeOnce(
+    state: PausedUnitState,
+    commentUrl: string | null | undefined,
+    message: NoticeMessage,
+  ): void {
+    const key = `${message.event} ${state.question.id}`;
+    if (noticedQuestions.has(key) || notedNotice(state, message.event)) return;
+    noticedQuestions.add(key);
+    sendNotice(state.unit, state.target, commentUrl, message);
+  }
+
+  function noteNoticed(state: PausedUnitState, event: NoticeEvent): PausedUnitState {
+    if (notices === null || notedNotice(state, event)) return state;
+    const noted: PausedUnitState = {
+      ...state,
+      channel: { ...state.channel, [`${event}NoticeFor`]: state.question.id },
+    };
+    try {
+      writePausedState(config.paths.stateDir, noted);
+    } catch (error) {
+      log.warn(
+        `Could not note on ${state.unit.kind} ${state.unit.id}'s paused state that its ${event} ` +
+          `notice was sent, so it may be sent again — ${errorText(error)}`,
+      );
+    }
+    return noted;
   }
 
   function readUnitTitle(target: UnitTarget): string | null {
@@ -4076,6 +4218,7 @@ export function createEngine(options: EngineOptions): Engine {
       await runPasses();
     } finally {
       await closeMcpHost();
+      await notices?.close();
     }
   }
 

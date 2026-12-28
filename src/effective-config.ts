@@ -20,6 +20,8 @@ import {
   DEPRECATED_PIPELINE_ALIASES,
   PIPELINE_DEFAULTS,
   PROMPT_FILE_KEY_BY_KIND,
+  NOTICE_DEFAULTS,
+  noticeEnvKeys,
   resolveConfig,
   WORK_KIND_NAMES,
   workKindOverride,
@@ -399,6 +401,19 @@ function globalFields(pass: Pass): EffectiveFields {
     }),
   };
 
+  fields["notice"] = Object.fromEntries(
+    (["urlEnv", "secretEnv", "events"] as const).map((key) => [
+      key,
+      leafFrom(
+        [
+          ...fileCandidate(user.notice?.[key], configPath),
+          ...fallback(user.notice === undefined ? undefined : NOTICE_DEFAULTS[key]),
+        ],
+        "engine",
+      ),
+    ]),
+  );
+
   const paths: EffectiveFields = {};
   for (const [name, value] of Object.entries(config.paths)) {
     paths[name] = leafFrom(derive(value, "repoSlug"), "both");
@@ -644,6 +659,7 @@ function envSection(opts: {
   const names = [
     ...ENGINE_CREDENTIAL_KEYS,
     ...providerKeyNames(opts.config.providerEnv),
+    ...noticeEnvKeys(opts.config.notice),
     ...opts.declaredEnv,
     ...Object.keys(opts.layers.store ?? {}),
   ];

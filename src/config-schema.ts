@@ -818,6 +818,44 @@ export const WAKE_DEFAULTS: ResolvedWake = Object.freeze({
   minIntervalMs: 5_000,
 });
 
+/** The moments a tenant's notice can report, each one a unit starting to wait for a person. */
+export const NOTICE_EVENTS = ["paused", "blocked", "quarantined"] as const;
+
+/** One of {@link NOTICE_EVENTS}. */
+export type NoticeEvent = (typeof NOTICE_EVENTS)[number];
+
+/**
+ * Where the engine sends a notice when a unit pauses on a question, is blocked
+ * or is quarantined (#1200). The block turns notices on; its absence leaves
+ * them off. `urlEnv` and `secretEnv` name environment variables, read from the
+ * tenant's secrets and never from config:
+ *
+ * - `urlEnv`: the `https` URL each notice is sent to. Default
+ *   `PHOEBE_NOTICE_URL`.
+ * - `secretEnv`: the secret a notice is signed with. Default
+ *   `PHOEBE_NOTICE_SECRET`. While the variable is unset, notices go unsigned.
+ * - `events`: which moments send one. Default all of {@link NOTICE_EVENTS}.
+ */
+export type NoticeField = {
+  urlEnv?: string;
+  secretEnv?: string;
+  events?: readonly NoticeEvent[];
+};
+
+/** The `notice` block with its defaults filled. */
+export type ResolvedNotice = {
+  urlEnv: string;
+  secretEnv: string;
+  events: readonly NoticeEvent[];
+};
+
+/** What an empty `notice` block means. */
+export const NOTICE_DEFAULTS: ResolvedNotice = Object.freeze({
+  urlEnv: "PHOEBE_NOTICE_URL",
+  secretEnv: "PHOEBE_NOTICE_SECRET",
+  events: NOTICE_EVENTS,
+});
+
 /** The transport arms a `remote` block may name. */
 export type RemoteArm = RemoteField["tailscale"];
 
@@ -1085,6 +1123,11 @@ export type PhoebeConfig = {
    */
   risk?: RiskRules;
   /**
+   * Where notices go when a unit needs a person (#1200). Absent when the tenant
+   * declares no `notice` block, which means none is sent.
+   */
+  notice?: ResolvedNotice;
+  /**
    * Per-tenant filesystem layout. Not user-supplied: derived from `repoSlug`
    * and the deployment data base by `resolveConfig` (see src/paths.ts, #58/#62).
    */
@@ -1294,6 +1337,12 @@ export type PhoebeUserConfig = {
    * `pipelines`. No block means nothing is graded.
    */
   risk?: RiskField;
+  /**
+   * Sends an HTTP `POST` when a unit pauses on a question, is blocked or is
+   * quarantined (#1200); see {@link NoticeField}. Tenant-only, like
+   * `pipelines`. No block means nothing is sent.
+   */
+  notice?: NoticeField;
 };
 
 /**
@@ -1497,6 +1546,15 @@ export function validateUserConfig(user: PhoebeUserConfig): void {
     }
     validateRiskField(user.risk);
   }
+  if (user.notice !== undefined) {
+    if (user.workspace !== undefined) {
+      throw new Error(
+        `phoebe.config.ts declares \`notice\` on a workspace root. Each tenant has its own ` +
+          `notice URL, so the block goes on a tenant config.`,
+      );
+    }
+    validateNoticeField(user.notice);
+  }
   if (user.workspace !== undefined) {
     validateWorkspaceField(user.workspace);
   }
@@ -1644,6 +1702,84 @@ export function validateGithubRelayField(relay: GithubRelayField): void {
       );
     }
   }
+}
+
+const NOTICE_FIELDS: readonly string[] = [
+  "urlEnv",
+  "secretEnv",
+  "events",
+] satisfies (keyof NoticeField)[];
+
+const NOTICE_DEFAULT_NAMES: readonly string[] = [NOTICE_DEFAULTS.urlEnv, NOTICE_DEFAULTS.secretEnv];
+
+/** Reject a malformed `notice` block: two variable names and a list of events, and nothing else. */
+export function validateNoticeField(notice: unknown): void {
+  if (typeof notice !== "object" || notice === null || Array.isArray(notice)) {
+    throw new Error(
+      `phoebe.config.ts \`notice\` must be an object with optional \`urlEnv\`, \`secretEnv\` ` +
+        `and \`events\`. The URL itself goes in the tenant's secrets, never in config.`,
+    );
+  }
+  for (const key of Object.keys(notice)) {
+    if (NOTICE_FIELDS.includes(key)) continue;
+    throw new Error(
+      `phoebe.config.ts \`notice\` names unknown field "${key}". The block holds only ` +
+        `\`urlEnv\`, \`secretEnv\` and \`events\`.`,
+    );
+  }
+  const block = notice as Record<string, unknown>;
+  for (const key of ["urlEnv", "secretEnv"]) {
+    const name = block[key];
+    if (name === undefined || (typeof name === "string" && ENV_NAME.test(name))) continue;
+    throw new Error(
+      `phoebe.config.ts \`notice.${key}\` must name an environment variable, letters, digits ` +
+        `and underscores. The value itself goes in the tenant's secrets, never in config.`,
+    );
+  }
+  const { urlEnv, secretEnv } = resolveNotice(block as NoticeField);
+  for (const [key, name] of Object.entries({ urlEnv, secretEnv })) {
+    if (!name.startsWith("PHOEBE_") || NOTICE_DEFAULT_NAMES.includes(name)) continue;
+    throw new Error(
+      `phoebe.config.ts \`notice.${key}\` names ${name}. Names that start with PHOEBE_ belong ` +
+        `to Phoebe's own settings, whose values \`phoebe config\` prints. Pick a name without ` +
+        `that prefix, or leave the field out for ${NOTICE_DEFAULTS[key as "urlEnv" | "secretEnv"]}.`,
+    );
+  }
+  if (urlEnv === secretEnv) {
+    throw new Error(
+      `phoebe.config.ts \`notice.urlEnv\` and \`notice.secretEnv\` both name ${urlEnv}. The URL ` +
+        `and the signing secret need a variable each.`,
+    );
+  }
+  const events = block["events"];
+  if (events === undefined) return;
+  if (!Array.isArray(events)) {
+    throw new Error(
+      `phoebe.config.ts \`notice.events\` must be a list drawn from ${NOTICE_EVENTS.join(", ")} ` +
+        `(got ${JSON.stringify(events)}).`,
+    );
+  }
+  for (const event of events) {
+    if ((NOTICE_EVENTS as readonly unknown[]).includes(event)) continue;
+    throw new Error(
+      `phoebe.config.ts \`notice.events\` names unknown event ${JSON.stringify(event)}. ` +
+        `The events are ${NOTICE_EVENTS.join(", ")}.`,
+    );
+  }
+}
+
+/** A valid `notice` block with its defaults filled. */
+export function resolveNotice(notice: NoticeField): ResolvedNotice {
+  return {
+    urlEnv: notice.urlEnv ?? NOTICE_DEFAULTS.urlEnv,
+    secretEnv: notice.secretEnv ?? NOTICE_DEFAULTS.secretEnv,
+    events: notice.events ?? NOTICE_DEFAULTS.events,
+  };
+}
+
+/** The variables that hold a notice's URL and signing secret, or none without a `notice` block. */
+export function noticeEnvKeys(notice: ResolvedNotice | undefined): string[] {
+  return notice === undefined ? [] : [notice.urlEnv, notice.secretEnv];
 }
 
 /**
@@ -2263,6 +2399,7 @@ export function resolveConfig(
     disabled: user.disabled ?? CONFIG_DEFAULTS.disabled,
     ...spendOf(user),
     ...riskOf(user),
+    ...(user.notice !== undefined ? { notice: resolveNotice(user.notice) } : {}),
     paths: derivePaths(user.repoSlug, opts.dataBase),
   };
 }

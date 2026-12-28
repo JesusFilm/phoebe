@@ -203,7 +203,13 @@ export type PrGradeFacts = {
  * placeholder `""` this used to carry could not make that promise — it read as a
  * login, and an unresolved Phoebe login was the same `""`.
  */
-export type GhComment = { body: string; createdAt: string; authorLogin: string | null };
+export type GhComment = {
+  body: string;
+  createdAt: string;
+  authorLogin: string | null;
+  /** The comment's page on GitHub, when the read carried it. */
+  url?: string;
+};
 
 /** An issue's state as GitHub reports it: open, or closed with a reason. */
 export type IssueStateInfo = {
@@ -555,9 +561,9 @@ export type GitHubClient = {
   /**
    * Captured, so a failure carries gh's stderr and `isCommentRefusedError` can
    * tell a refusal from a bad moment. Never retried: a post whose reply was lost
-   * may have landed.
+   * may have landed. Returns the comment's page on GitHub, when gh printed it.
    */
-  postUnitComment(target: UnitTarget, body: string): void;
+  postUnitComment(target: UnitTarget, body: string): string | undefined;
   /**
    * Add `label` to an issue or PR. Captured exec, like `addIssueLabel`, so the
    * caller can tell a missing label apart — the quarantine write goes through
@@ -765,7 +771,7 @@ const THREAD_COMMENTS_QUERY = `query($owner:String!,$repo:String!,$number:Int!,$
 }
 fragment page on IssueCommentConnection {
   pageInfo { hasNextPage endCursor }
-  nodes { body createdAt author { __typename login } }
+  nodes { body createdAt url author { __typename login } }
 }`;
 
 function errorText(error: unknown): string {
@@ -1128,13 +1134,14 @@ export function createGitHubClient({
     }));
   }
 
-  type RawComment = { body: string; createdAt: string; author: GhAuthor | null };
+  type RawComment = { body: string; createdAt: string; url?: string; author: GhAuthor | null };
 
   function toGhComments(comments: readonly RawComment[]): GhComment[] {
     return comments.map((c) => ({
       body: c.body,
       createdAt: c.createdAt,
       authorLogin: restLogin(c.author),
+      ...(c.url !== undefined ? { url: c.url } : {}),
     }));
   }
 
@@ -2016,7 +2023,7 @@ export function createGitHubClient({
     },
 
     postUnitComment: (target, body) => {
-      rawExec(
+      const out = rawExec(
         [
           target.objectType,
           "comment",
@@ -2028,6 +2035,7 @@ export function createGitHubClient({
         ],
         { input: body },
       );
+      return /https:\/\/\S+/.exec(out ?? "")?.[0];
     },
 
     addUnitLabel: (target, label) => {

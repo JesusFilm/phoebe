@@ -50,7 +50,8 @@ export type ReviewFinish = { handled: boolean };
  * `unconfirmedReruns` hold the per-unit caps.
  */
 export type UnitToolOutcome = {
-  blocked: { reason: string } | null;
+  /** Why the run needs a person, and the comment that says so, when its page is known. */
+  blocked: { reason: string; commentUrl?: string } | null;
   /** The question recorded by `ask_human` or a kind's own tool, which pauses the unit once the run ends. */
   paused: AskedQuestion | null;
   /** What the kind's tool kept with {@link UnitToolOutcome.paused}. `null` when `ask_human` asked. */
@@ -229,8 +230,12 @@ function markBlocked(github: UnitToolGitHub, outcome: UnitToolOutcome): ServedUn
       const target = requireTarget(ctx);
       const reason = String(args["reason"]).trim();
       if (reason === "") throw new Error("reason must not be empty");
-      await github.postComment(target.id, `${reason}\n\n${BLOCKED_MARKER}`, ctx.signal);
-      outcome.blocked = { reason };
+      const commentUrl = await github.postComment(
+        target.id,
+        `${reason}\n\n${BLOCKED_MARKER}`,
+        ctx.signal,
+      );
+      outcome.blocked = { reason, ...(commentUrl !== undefined ? { commentUrl } : {}) };
       return `Recorded: ${describeTarget(target)} is blocked on a person. The engine labels it once this run ends. End your turn now.`;
     },
   };
@@ -293,8 +298,9 @@ async function recordPause(
       maxQuestions: allowance.max,
       marker: BLOCKED_MARKER,
     });
-    if (ctx.target !== null) await github.postComment(ctx.target.id, reason, ctx.signal);
-    outcome.blocked = { reason };
+    const commentUrl =
+      ctx.target !== null ? await github.postComment(ctx.target.id, reason, ctx.signal) : undefined;
+    outcome.blocked = { reason, ...(commentUrl !== undefined ? { commentUrl } : {}) };
     return `This unit has already asked ${allowance.max} question${allowance.max === 1 ? "" : "s"}, the most it may. The engine parks it as blocked once this run ends. End your turn now.`;
   }
   const unsavable = allowance.unsavable?.() ?? null;
