@@ -52,7 +52,7 @@ export function resolveDependenciesOptions(raw: unknown, at: string): Dependenci
 }
 
 export function createDependenciesKind(options: DependenciesKindOptions): AnyWorkKindDefinition {
-  return issueProducerKind({
+  const kind = issueProducerKind({
     name: DEPENDENCIES_KIND_NAME,
     promptFile: DEPENDENCIES_PROMPT_FILE,
     noun: `${options.label} ticket(s)`,
@@ -66,6 +66,7 @@ export function createDependenciesKind(options: DependenciesKindOptions): AnyWor
       return marker === null ? null : renderMarker(marker);
     },
   });
+  return { ...kind, wakeEvents: ["issue_comment", "issues"] };
 }
 
 /**

@@ -43,6 +43,8 @@ export type RunningPipeline = WakeTarget & {
   /** `owner/repo`, once discovery or the engine's status has said; null before. */
   repo: string | null;
   kinds: readonly string[];
+  /** The GitHub events that wake it. Unset leaves that to its kinds' names. */
+  wakeEvents?: readonly string[];
 };
 
 type Entry = { pipeline: SupervisedPipeline; child: BrokerChild | null };
@@ -279,11 +281,13 @@ export function createWakeRouter(deps: WakeRouterDeps): WakeRouter {
       for (const [id, entry] of entries) {
         if (entry.child === null) continue;
         const cell = cells.get(id);
+        const { wakeEvents } = entry.pipeline.pipeline;
         out.push({
           tenant: tenantOf(cell, entry),
           pipeline: entry.pipeline.pipeline.name,
           repo: entry.pipeline.tenant.slug ?? cell?.tenant.slug ?? cell?.snapshot?.tenant ?? null,
           kinds: entry.pipeline.pipeline.kinds,
+          ...(wakeEvents !== undefined ? { wakeEvents } : {}),
         });
       }
       return out;

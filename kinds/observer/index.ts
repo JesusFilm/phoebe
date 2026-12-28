@@ -362,6 +362,7 @@ export function createObserverKind(
   return defineWorkKind<ObserverGathered, ObserverUnit>({
     name: OBSERVER_KIND_NAME,
     oneShotEligible: true,
+    wakeEvents: [],
     promptFile: OBSERVER_PROMPT_FILE,
     legacyAgentGitHubToken: true,
     workspace: "readonly",

@@ -2063,6 +2063,7 @@ export default {
   agentEnv: ["SLACK_BOT_TOKEN"],     // the subset its agent children may see
   mcpTools: [/* … */],          // unit tools its agent runs get (see Unit tools below)
   pausable: true,               // may its units pause on a question for a person?
+  wakeEvents: ["issues"],       // GitHub events that wake its pipeline early (see below)
   model: "…", effort: "…",      // optional agent defaults (see tuning below)
   stepUps: [{ model: "…" }],    // settings for the runs after a bad run (see tuning below)
   preReview: true,              // with unitKey "issue" only: a second reader before the PR (see tuning below)
@@ -2449,6 +2450,25 @@ yours to implement, and all five are one-liners once you know they are yours.
   factory runs during enumeration, so the throw fails that tenant's pipeline list
   loudly at the right moment, rather than surfacing as a missing file mid-unit
   weeks later.
+
+### Which events wake a kind: `wakeEvents`
+
+With a [webhook relay](remote.md#github-webhooks-through-an-outbound-relay) set
+up, a GitHub event can wake a pipeline before its poll interval runs out.
+`wakeEvents` lists the events that matter to your kind, spelled as GitHub's
+`X-GitHub-Event` header spells them:
+
+```ts
+wakeEvents: ["issues", "issue_comment"],
+```
+
+Set `wakeEvents: []` for a kind that runs on its own schedule or reads something
+other than GitHub. Leave the field out and every event for the repository wakes
+the pipeline. A pipeline wakes on an event any of its scheduled kinds names, so
+one kind without `wakeEvents` makes the whole pipeline wake on everything. A
+`pausable` kind should name `issue_comment`, because people answer its questions
+in comments. The repository's webhook has to send an event before it can wake
+anything.
 
 ### Declared keys: `requiredEnv` and `agentEnv`
 
