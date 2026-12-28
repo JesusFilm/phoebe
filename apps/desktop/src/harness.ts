@@ -35,6 +35,7 @@ export const HARNESSES: Record<HarnessName, { package: string | null; arg: strin
   claude: { package: "@anthropic-ai/claude-code", arg: "CLAUDE_CODE_VERSION" },
   cursor: { package: null, arg: "CURSOR_AGENT_VERSION" },
   codex: { package: "@openai/codex", arg: "CODEX_VERSION" },
+  pi: { package: "@earendil-works/pi-coding-agent", arg: "PI_CODING_AGENT_VERSION" },
 };
 
 /** The engine's own package: what the image installs to boot from. */

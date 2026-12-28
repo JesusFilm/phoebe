@@ -1389,6 +1389,7 @@ export const CONFIG_DEFAULTS = {
     claude: "claude-sonnet-5-6",
     cursor: "composer-2.5",
     codex: "gpt-5.4-mini",
+    pi: "anthropic/claude-sonnet-5-6",
   } satisfies Record<ProviderName, string>,
   defaultEfforts: {} satisfies Partial<Record<ProviderName, string>>,
   workKinds: {} satisfies WorkKindsField,

@@ -112,7 +112,7 @@ COPY --from=renovate-build /usr/local/lib/node_modules/renovate /usr/local/lib/n
 RUN ln -s ../lib/node_modules/renovate/dist/renovate.js /usr/local/bin/renovate
 
 # Provider agent CLIs. The engine spawns the selected provider's CLI as a child
-# (`claude`, `agent` for cursor, or `codex`), so the one matching your
+# (`claude`, `agent` for cursor, `codex` or `pi`), so the one matching your
 # `defaultProvider` / `PHOEBE_AGENT` must be on PATH, or the run dies with
 # `spawn <cli> ENOENT`. `phoebe init` wrote a block below for each provider you
 # chose (`--providers`, or its question on a terminal) and none for the rest.
@@ -226,14 +226,28 @@ RUN npm install -g "@openai/codex@${CODEX_VERSION}" \
  && chmod 0711 $codex_bin
 # phoebe:end-provider codex
 
+# phoebe:provider pi
+# Pi, which the "pi" provider spawns as `pi`. Pinned like Claude Code; npm's
+# integrity hash covers the tarball, and nothing updates it at run time (`pi
+# update` is a command a person runs). The package ships no binary of its own:
+# `pi` is a script the system node runs, so the long-lived process holding the
+# provider key is that node, which the `chmod 0711` below the provider blocks
+# makes execute-only (#61). Keep that line if you copy this block elsewhere.
+# The `grep` fails the build if a release stops being a node script, since a
+# binary would need a chmod of its own.
+ARG PI_CODING_AGENT_VERSION=1.12.0
+RUN npm install -g "@earendil-works/pi-coding-agent@${PI_CODING_AGENT_VERSION}" \
+ && head -n 1 "$(command -v pi)" | grep -qx '#!/usr/bin/env node'
+# phoebe:end-provider pi
+
 # The system node — used by the supervisor (`phoebe boot`), every engine child,
-# and the Codex launcher — is made execute-only, like Cursor's
+# the Codex launcher, and Pi — is made execute-only, like Cursor's
 # vendored `node` in its block above. Those long-lived processes hold the
 # deployment GH_TOKEN and any provider key. Making this binary non-readable to
 # others (root-owned 0711) causes the kernel to make each exec non-dumpable
 # (the unreadable-binary path in fs/exec.c, not AT_SECURE) — a same-uid sibling
 # cannot read /proc/<pid>/environ to lift those secrets. Execute-only ELFs load
-# fine; the shebang shims (`npm`, `codex`) are read by the *kernel*,
+# fine; the shebang shims (`npm`, `codex`, `pi`) are read by the *kernel*,
 # not by node. Together with the provider blocks' own chmods this covers every
 # Phoebe process in the image.
 RUN chmod 0711 "$(command -v node)"

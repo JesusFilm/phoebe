@@ -1,4 +1,4 @@
-import { providerKeyNames } from "../agent-env.ts";
+import { reservedProviderKeyNames } from "../agent-env.ts";
 import {
   isWorkKindName,
   registeredKindNames,
@@ -62,7 +62,7 @@ export function buildRegistry(
   customs: readonly LoadedCustomKind[] = [],
 ): WorkKindRegistry {
   const registry = new Map<string, RegisteredWorkKind>();
-  const providerKeys = providerKeyNames(config.providerEnv);
+  const providerKeys = reservedProviderKeyNames(config);
 
   const withDeclaredPrompt = (
     name: string,

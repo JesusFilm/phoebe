@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vite-plus/test";
-import { buildAgentEnv, providerKeyNames, providerKeySource } from "./agent-env.ts";
+import {
+  buildAgentEnv,
+  providerKeyNames,
+  providerKeySource,
+  reservedProviderKeyNames,
+} from "./agent-env.ts";
 import { CONFIG_DEFAULTS } from "./config-schema.ts";
 import { GH_APP_ENV_PREFIX } from "./gh-app.ts";
 
@@ -7,6 +12,7 @@ const providerEnv = {
   cursor: "CURSOR_API_KEY",
   claude: "ANTHROPIC_API_KEY",
   codex: "OPENAI_KEY",
+  pi: "PI_VENDOR_KEY",
 } as const;
 
 const parentEnv = {
@@ -25,6 +31,25 @@ const parentEnv = {
 };
 
 describe("buildAgentEnv", () => {
+  test("a pi agent holds the variable providerEnv.pi names and no other provider credential", () => {
+    const keys = (piKey: string) =>
+      Object.keys(
+        buildAgentEnv({
+          parentEnv: {
+            ...parentEnv,
+            [piKey]: "pi-secret",
+            ANTHROPIC_AUTH_TOKEN: "stray",
+            CLAUDE_CODE_OAUTH_TOKEN: "stray",
+            CODEX_API_KEY: "stray",
+          },
+          provider: "pi",
+          providerEnv: { ...CONFIG_DEFAULTS.providerEnv, pi: piKey },
+        }),
+      ).filter((key) => /KEY|TOKEN/.test(key));
+    expect(keys(CONFIG_DEFAULTS.providerEnv.pi)).toEqual(["ANTHROPIC_API_KEY"]);
+    expect(keys("OPENAI_API_KEY")).toEqual(["OPENAI_API_KEY"]);
+  });
+
   test("never holds an OTEL_* variable, even one a kind's agentEnv names (#993)", () => {
     const otel = {
       OTEL_EXPORTER_OTLP_ENDPOINT: "https://collector.example.com:4318",
@@ -287,5 +312,30 @@ describe("the Codex key (#1130)", () => {
       "CODEX_API_KEY",
       "MY_CODEX_KEY",
     ]);
+  });
+});
+
+describe("reservedProviderKeyNames (#1251)", () => {
+  const reserved = (
+    moved: Partial<typeof CONFIG_DEFAULTS.providerEnv>,
+    defaultProvider: "claude" | "pi" = "claude",
+  ) =>
+    reservedProviderKeyNames({
+      providerEnv: { ...CONFIG_DEFAULTS.providerEnv, ...moved },
+      defaultProvider,
+    });
+
+  test("the key claude and pi share is reserved while either is on it by choice", () => {
+    expect(reserved({})).toContain("ANTHROPIC_API_KEY");
+    expect(reserved({ pi: "OPENAI_API_KEY" })).toEqual(
+      expect.arrayContaining(["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]),
+    );
+    expect(reserved({ claude: "MY_KEY" }, "pi")).toContain("ANTHROPIC_API_KEY");
+  });
+
+  test("moving claude off it frees it for a kind when pi is not the default", () => {
+    const names = reserved({ claude: "MY_KEY" });
+    expect(names).toContain("MY_KEY");
+    expect(names).not.toContain("ANTHROPIC_API_KEY");
   });
 });

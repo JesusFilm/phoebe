@@ -424,6 +424,7 @@ describe("runInit — the providers the image installs (#869)", () => {
     claude: /^ARG CLAUDE_CODE_VERSION=\d+\.\d+\.\d+$/m,
     cursor: /^ARG CURSOR_AGENT_VERSION=\S+$/m,
     codex: /^ARG CODEX_VERSION=\d+\.\d+\.\d+$/m,
+    pi: /^ARG PI_CODING_AGENT_VERSION=\d+\.\d+\.\d+$/m,
   };
 
   test("installs claude alone by default, and the config names it", () => {
@@ -461,19 +462,19 @@ describe("runInit — the providers the image installs (#869)", () => {
   });
 
   test("every block it writes pins its version", () => {
-    const { dockerfile } = scaffold(["claude", "cursor", "codex"]);
+    const { dockerfile } = scaffold(["claude", "cursor", "codex", "pi"]);
     const live = instructions(dockerfile);
-    for (const provider of ["claude", "cursor", "codex"] as const) {
+    for (const provider of ["claude", "cursor", "codex", "pi"] as const) {
       expect(live, provider).toMatch(PINS[provider]);
     }
     expect(live).not.toMatch(
-      /npm install -g "?@(anthropic-ai\/claude-code|openai\/codex)"?(\s|$)/m,
+      /npm install -g "?@(anthropic-ai\/claude-code|openai\/codex|earendil-works\/pi-coding-agent)"?(\s|$)/m,
     );
     expect(live).not.toMatch(/curl[^\n]*\|\s*(bash|sh)\b/);
   });
 
   test("the scaffolded config resolves to the provider the image installs", async () => {
-    for (const providers of [["claude"], ["cursor"], ["codex"]] as const) {
+    for (const providers of [["claude"], ["cursor"], ["codex"], ["pi"]] as const) {
       const target = makeTempDir();
       runInit({ targetDir: target, providers });
       const { default: user } = (await import(join(target, "phoebe.config.ts"))) as {

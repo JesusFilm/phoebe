@@ -1,4 +1,5 @@
 import type { PhoebeConfig, ProviderName } from "./config-schema.ts";
+import { AGENT_PROVIDERS } from "./contracts/agent-providers.ts";
 
 const BASE_ALLOWLIST = [
   "PATH",
@@ -66,6 +67,25 @@ export function providerKeyNames(
     if (cliKey !== undefined) names.add(cliKey);
   }
   return [...names];
+}
+
+/**
+ * The provider key names a kind may not declare: {@link providerKeyNames}, less
+ * a default nobody chose. Claude and Pi default to the same variable, so a
+ * tenant that moved `providerEnv.claude` off it and does not run Pi by default
+ * can still give that variable to a kind of its own.
+ */
+export function reservedProviderKeyNames(
+  config: Pick<PhoebeConfig, "providerEnv" | "defaultProvider">,
+): string[] {
+  const { providerEnv, defaultProvider } = config;
+  const chosen = AGENT_PROVIDERS.filter(({ name, keyVariable }) => {
+    if (name === defaultProvider || providerEnv[name] !== keyVariable) return true;
+    return !AGENT_PROVIDERS.some(
+      (other) => other.keyVariable === keyVariable && providerEnv[other.name] !== keyVariable,
+    );
+  });
+  return providerKeyNames(Object.fromEntries(chosen.map(({ name }) => [name, providerEnv[name]])));
 }
 
 /** Env names that carry a GitHub credential. */

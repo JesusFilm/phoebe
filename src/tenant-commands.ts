@@ -119,6 +119,8 @@ GH_TOKEN=
 CURSOR_API_KEY=
 ANTHROPIC_API_KEY=
 CODEX_API_KEY=
+# The \`pi\` provider reads ANTHROPIC_API_KEY too, unless \`providerEnv.pi\` names
+# another vendor's key.
 
 # --- Sentry work kind (optional) ---
 # Only for a tenant that declares the \`sentry\` catalog kind (docs/work-kinds.md).

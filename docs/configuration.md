@@ -270,7 +270,7 @@ it.
 | `pauseAnswerAuthors`  | `[]`    | GitHub handles whose reply answers a question, on top of the repository's owners, members and collaborators.                                                               |
 
 An agent run of a pausable kind gets the `ask_human` tool on its MCP server
-when its provider can resume a session (`claude` and `codex`; not `cursor`).
+when its provider can resume a session (`claude`, `codex` and `pi`; not `cursor`).
 The `issues`, `research`, `reviews`, `dependencies` and `plan` kinds are pausable.
 Any other kind pauses only when its definition or its config block sets
 `pausable: true`, and `pausable: false` in a kind block turns it off.
@@ -879,13 +879,13 @@ See [`work-kinds.md`](work-kinds.md).
 
 ## Providers & models
 
-| Field             | Default                                                                             | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ----------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `defaultProvider` | `"claude"`                                                                          | Which agent CLI to drive: `claude`, `cursor`, or `codex`. The image has to install it; see [Adding a provider after init](#adding-a-provider-after-init).                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `defaultModels`   | `{ claude: "claude-sonnet-5-6", cursor: "composer-2.5", codex: "gpt-5.4-mini" }`    | Per-provider model. Merged key-by-key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `defaultEfforts`  | `{}`                                                                                | Per-provider reasoning effort, merged key-by-key. Only `claude` honours it today (`--effort`, one of `low`, `medium`, `high`, `xhigh`, `max`); `cursor` and `codex` ignore it. A provider left unset gets **no** effort flag, so its CLI default stands.                                                                                                                                                                                                                                                                                                                              |
-| `providerEnv`     | `{ claude: "ANTHROPIC_API_KEY", cursor: "CURSOR_API_KEY", codex: "CODEX_API_KEY" }` | Env var holding each provider's API key. This is the only key the agent child inherits for the active provider. If a pipeline's provider has no value in its var, the pipeline does not boot and `phoebe doctor` fails its `provider-key` check. Codex reads its key only from `CODEX_API_KEY`, so a Codex agent gets the key under that name too, whichever var `providerEnv.codex` names. Earlier versions defaulted `providerEnv.codex` to `OPENAI_KEY`. While `CODEX_API_KEY` is unset, a set `OPENAI_KEY` still counts, and doctor's `provider-key` check asks you to rename it. |
-| `workKinds`       | `{}`                                                                                | **Deprecated alias** for [`pipelines.work.kinds`](#pipelines); still honoured. Per-work-kind overrides, e.g. `{ reviews: { provider: "claude", model: "claude-haiku-4-5", effort: "low" } }`. Keys are the work kinds — a built-in name is a tuning block, any other name declares a tenant-authored kind, described below.                                                                                                                                                                                                                                                           |
+| Field             | Default                                                                                                             | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `defaultProvider` | `"claude"`                                                                                                          | Which agent CLI to drive: `claude`, `cursor`, `codex`, or `pi`. The image has to install it; see [Adding a provider after init](#adding-a-provider-after-init).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `defaultModels`   | `{ claude: "claude-sonnet-5-6", cursor: "composer-2.5", codex: "gpt-5.4-mini", pi: "anthropic/claude-sonnet-5-6" }` | Per-provider model. Merged key-by-key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `defaultEfforts`  | `{}`                                                                                                                | Per-provider reasoning effort, merged key-by-key. `claude` takes it as `--effort` (`low`, `medium`, `high`, `xhigh` or `max`) and `pi` as `--thinking` (the same levels, plus `off` and `minimal`); `cursor` and `codex` ignore it. A provider left unset gets **no** effort flag, so its CLI default stands.                                                                                                                                                                                                                                                                                                                                          |
+| `providerEnv`     | `{ claude: "ANTHROPIC_API_KEY", cursor: "CURSOR_API_KEY", codex: "CODEX_API_KEY", pi: "ANTHROPIC_API_KEY" }`        | Env var holding each provider's API key. This is the only key the agent child inherits for the active provider. If a pipeline's provider has no value in its var, the pipeline does not boot and `phoebe doctor` fails its `provider-key` check. Codex reads its key only from `CODEX_API_KEY`, so a Codex agent gets the key under that name too, whichever var `providerEnv.codex` names. Earlier versions defaulted `providerEnv.codex` to `OPENAI_KEY`. While `CODEX_API_KEY` is unset, a set `OPENAI_KEY` still counts, and doctor's `provider-key` check asks you to rename it. For Pi on another vendor's model, see [Running Pi](#running-pi). |
+| `workKinds`       | `{}`                                                                                                                | **Deprecated alias** for [`pipelines.work.kinds`](#pipelines); still honoured. Per-work-kind overrides, e.g. `{ reviews: { provider: "claude", model: "claude-haiku-4-5", effort: "low" } }`. Keys are the work kinds — a built-in name is a tuning block, any other name declares a tenant-authored kind, described below.                                                                                                                                                                                                                                                                                                                            |
 
 `PHOEBE_DEFAULT_PROVIDER` (permanent alias `PHOEBE_AGENT`), `PHOEBE_MODEL`, and
 `PHOEBE_EFFORT` set the same three leaves for one run, without editing the
@@ -901,7 +901,7 @@ the agent its image installs. If you move `engine.ref` by hand instead, run
 ### Adding a provider after init
 
 The engine spawns the provider's CLI by name (`claude`, `agent` for Cursor,
-`codex`), so a provider runs only if `container/Dockerfile` installs it.
+`codex`, `pi`), so a provider runs only if `container/Dockerfile` installs it.
 `phoebe init` writes an install block for each provider you chose
 (`--providers`, or its question on a terminal) and none for the others.
 
@@ -909,7 +909,7 @@ To add one later:
 
 1. Copy its block into `container/Dockerfile`. The shipped template
    (`templates/container/Dockerfile` in the `phoebe-agent` package) carries
-   all three, each between a `# phoebe:provider <name>` line and a
+   all four, each between a `# phoebe:provider <name>` line and a
    `# phoebe:end-provider <name>` line. Put it beside the blocks you have,
    before `USER phoebe`: the install runs as root. Each block pins its
    version, and Cursor's also pins a sha256 per architecture. Another way to get
@@ -925,6 +925,39 @@ To drop a provider, delete its whole block, including the
 `# phoebe:provider <name>` and `# phoebe:end-provider <name>` lines, then rebuild.
 A block that keeps its markers but loses its install lines still counts as an
 installed provider.
+
+### Running Pi
+
+`defaultProvider: "pi"` runs [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)
+as `pi -p --mode json`. Pi has not yet run a full unit in a container. The
+driver was written from two recorded runs of the CLI, and
+[#1251](https://github.com/JesusFilm/phoebe/issues/1251) tracks the first real
+unit.
+
+Pi runs models from many vendors, and a model's name starts with its vendor. The
+default is `anthropic/claude-sonnet-5-6`, on the key in `ANTHROPIC_API_KEY`. For
+another vendor, set the model and the variable that vendor's key is in:
+
+```ts
+defaultProvider: "pi",
+defaultModels: { pi: "openai/gpt-5.4" },
+providerEnv: { pi: "OPENAI_API_KEY" },
+```
+
+The variable has to be one Pi reads for that vendor. The scaffolded
+`container/compose.yml` passes the container a fixed list of variables, so add a
+line for this one under `environment:` there. A workspace child's own `.env`
+needs no such line.
+
+- **One key.** A Pi agent's environment holds the variable `providerEnv.pi`
+  names and no other provider's key. The real key sits there, as Cursor's does:
+  Pi does not go through the
+  [credential proxy](trust.md#credential-proxy).
+- **Project files.** Every run passes `--no-approve`, so Pi does not load the
+  settings, extensions or MCP servers in a repository's `.pi/` folder. It still
+  reads the repository's `AGENTS.md`.
+- **Prompt size.** Pi gets its prompt as a command-line argument, as Cursor
+  does. A prompt over 120 KiB fails the run before Pi starts.
 
 ### Per-work-kind overrides
 
@@ -1901,7 +1934,7 @@ bootstrapper-only setting never reaches an engine child.
 | `PHOEBE_DRAFT_PRS`                        | `draftPrs`                       | engine       | `skip-non-phoebe` \| `skip-all` \| `include`.                                                                                                                |
 | `PHOEBE_FEATURE_BRANCH_CATCH_UP`          | `featureBranchCatchUp`           | engine       | `true` \| `false`.                                                                                                                                           |
 | `PHOEBE_CLEAR_ERRORS_ON_START`            | `clearErrorsOnStart`             | engine       | `true` \| `false`.                                                                                                                                           |
-| `PHOEBE_DEFAULT_PROVIDER`                 | `defaultProvider`                | engine       | `claude` \| `cursor` \| `codex`. Per kind: `PHOEBE_<KIND>_PROVIDER`.                                                                                         |
+| `PHOEBE_DEFAULT_PROVIDER`                 | `defaultProvider`                | engine       | `claude` \| `cursor` \| `codex` \| `pi`. Per kind: `PHOEBE_<KIND>_PROVIDER`.                                                                                 |
 | `PHOEBE_MODEL`                            | `model`                          | engine       | For the active provider. Per kind: `PHOEBE_<KIND>_MODEL`.                                                                                                    |
 | `PHOEBE_EFFORT`                           | `effort`                         | engine       | For the active provider; only `claude` honours it. Per kind: `PHOEBE_<KIND>_EFFORT`.                                                                         |
 | `PHOEBE_RUN_TIMEOUT_MS`                   | `runTimeoutMs`                   | engine       | Default 2700000 (45 min). Per kind: `PHOEBE_<KIND>_RUN_TIMEOUT_MS`.                                                                                          |
@@ -1912,7 +1945,7 @@ bootstrapper-only setting never reaches an engine child.
 | `PHOEBE_BENCH_SUITE`                      | `kinds.bench.suite`              | engine       | The [`bench`](work-kinds.md#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in) kind's suite file, relative to the deployment directory. |
 | `PHOEBE_BENCH_MAX_FIXTURES`               | `kinds.bench.maxFixtures`        | engine       | Default 10. The newest fixtures, by PR number.                                                                                                               |
 | `PHOEBE_BENCH_REPEAT`                     | `kinds.bench.repeat`             | engine       | Default 1.                                                                                                                                                   |
-| `PHOEBE_BENCH_JUDGE_PROVIDER`             | `kinds.bench.judge.provider`     | engine       | `claude` \| `cursor` \| `codex`. The judge is on once its provider and model are both set.                                                                   |
+| `PHOEBE_BENCH_JUDGE_PROVIDER`             | `kinds.bench.judge.provider`     | engine       | `claude` \| `cursor` \| `codex` \| `pi`. The judge is on once its provider and model are both set.                                                           |
 | `PHOEBE_BENCH_JUDGE_MODEL`                | `kinds.bench.judge.model`        | engine       |                                                                                                                                                              |
 | `PHOEBE_BENCH_BENCH_NEW_DEFAULT`          | `kinds.bench.benchNewDefault`    | engine       | Default `false`. `true` runs a [default-model bench](work-kinds.md#default-model-bench) when a release changes the engine's default model.                   |
 | `PHOEBE_DEPLOYMENT_SLOT_CAP`              | `deployment.slotCap`             | bootstrapper | Default `max(concurrency)` across live pipelines. See [Concurrency](#concurrency-the-pipelines-knob-and-the-fleets-cap).                                     |

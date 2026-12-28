@@ -1897,7 +1897,9 @@ export function createEngine(options: EngineOptions): Engine {
       meter,
       endedAt: null,
       exitCode: null,
-      ...(opts.priorUsage != null ? { priorUsage: opts.priorUsage } : {}),
+      ...(opts.priorUsage != null && provider.metersEachRunAlone !== true
+        ? { priorUsage: opts.priorUsage }
+        : {}),
     };
     scope.agentRuns.push(track);
     try {

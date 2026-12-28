@@ -78,6 +78,7 @@ describe("what a Dockerfile says about each harness", () => {
       cursor: { kind: "pinned", version: "2026.07.23-e383d2b" },
       claude: { kind: "absent" },
       codex: { kind: "absent" },
+      pi: { kind: "absent" },
     });
   });
 
@@ -270,6 +271,20 @@ describe("pinning a harness", () => {
     const drop = lines.indexOf("# Drop privileges.");
     expect(lines.slice(drop - 2, drop)).toEqual(["# phoebe:end-provider codex", ""]);
     expect(out.content).toContain("ARG CODEX_VERSION=0.160.0\n");
+  });
+
+  test("pi is added as its block, moved to another version, and removed", () => {
+    const added = rewriteHarnessPin(TEMPLATE, "pi", "1.11.0", undefined, SHIPPED);
+    expect(added).toMatchObject({ ok: true, from: null });
+    if (!added.ok) return;
+    expect(readHarnessPins(added.content).pi).toEqual({ kind: "pinned", version: "1.11.0" });
+
+    const moved = rewriteHarnessPin(added.content, "pi", "1.12.0");
+    expect(moved).toMatchObject({ ok: true, from: "1.11.0" });
+    if (!moved.ok) return;
+    expect(moved.content).toContain("ARG PI_CODING_AGENT_VERSION=1.12.0\n");
+
+    expect(removeHarness(moved.content, "pi")).toEqual({ ok: true, content: TEMPLATE });
   });
 
   test("a Dockerfile with nowhere to put it is refused with where to get the block", () => {
@@ -501,9 +516,14 @@ describe("what the container answered", () => {
   test("reads a version out of each CLI's own way of printing one", () => {
     expect(
       parseVersions(
-        "agent|2026.07.23-e383d2b\nclaude|2.1.269 (Claude Code)\ncodex|codex-cli 0.154.0\n",
+        "agent|2026.07.23-e383d2b\nclaude|2.1.269 (Claude Code)\ncodex|codex-cli 0.154.0\npi|1.12.0\n",
       ),
-    ).toEqual({ cursor: "2026.07.23-e383d2b", claude: "2.1.269", codex: "0.154.0" });
+    ).toEqual({
+      cursor: "2026.07.23-e383d2b",
+      claude: "2.1.269",
+      codex: "0.154.0",
+      pi: "1.12.0",
+    });
   });
 
   test("the launcher's version is read off the same output", () => {
@@ -513,7 +533,12 @@ describe("what the container answered", () => {
   });
 
   test("a CLI the container lacks, or one that printed nothing, is null", () => {
-    expect(parseVersions("agent|\nclaude|\n")).toEqual({ cursor: null, claude: null, codex: null });
+    expect(parseVersions("agent|\nclaude|\n")).toEqual({
+      cursor: null,
+      claude: null,
+      codex: null,
+      pi: null,
+    });
   });
 });
 
@@ -751,6 +776,7 @@ describe("the check and the update", () => {
         if (url.includes("phoebe-agent")) return Promise.resolve('{"version":"0.14.1"}');
         if (url.includes("claude-code")) return Promise.resolve('{"version":"2.1.287"}');
         if (url.includes("codex")) return Promise.resolve('{"version":"0.160.0"}');
+        if (url.includes("pi-coding-agent")) return Promise.resolve('{"version":"1.12.0"}');
         return Promise.resolve("https://downloads.cursor.com/lab/2026.10.01-e373342/linux/x64/");
       },
       digest: (url) => {
@@ -792,6 +818,7 @@ describe("the check and the update", () => {
         behind: null,
       },
       { harness: "codex", pin: { kind: "absent" }, running: null, latest: null, behind: null },
+      { harness: "pi", pin: { kind: "absent" }, running: null, latest: null, behind: null },
     ]);
   });
 
@@ -872,7 +899,7 @@ describe("the check and the update", () => {
     const looked = await harness.check({ dir: DIR, running: false, lookUp: true });
     const after = await harness.check({ dir: DIR, running: false, lookUp: false });
 
-    expect(fetched).toHaveLength(4);
+    expect(fetched).toHaveLength(5);
     expect(looked.latestAt).toBe("2026-10-01T12:00:00.000Z");
     expect(looked.launcher).toEqual({
       pin: { kind: "pinned", version: "0.13.2" },
@@ -885,6 +912,7 @@ describe("the check and the update", () => {
       ["2.1.287", true],
       ["2026.10.01-e373342", true],
       ["0.160.0", null],
+      ["1.12.0", null],
     ]);
     expect(after.harnesses.map((row) => row.latest)).toEqual(
       looked.harnesses.map((row) => row.latest),

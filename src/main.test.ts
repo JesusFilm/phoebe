@@ -7260,6 +7260,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
     inputTokens?: number;
     exitCode?: number;
     beforeExit?: () => void | Promise<void>;
+    stream?: readonly unknown[];
   };
 
   type Spawn = {
@@ -7320,6 +7321,11 @@ describe("a pausable unit's question for a person (#1139)", () => {
       }
       void (async () => {
         await new Promise((resolve) => setTimeout(resolve, 1));
+        if (turn.stream !== undefined) {
+          for (const value of turn.stream) line(value);
+          events.emit("close", turn.exitCode ?? 0);
+          return;
+        }
         if (turn.sessionId !== null) {
           line({
             type: "system",
@@ -7758,6 +7764,52 @@ describe("a pausable unit's question for a person (#1139)", () => {
     expect(h.records[0]!.agentRuns[0]!.costUsd).toBeCloseTo(0.25);
     expect(h.records[0]!.agentRuns[0]!.inputTokens).toBe(50);
     expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("a resumed pi run reads its session from the engine's folder and keeps its own usage whole (#1251)", async () => {
+    const usage = { input: 4, output: 7, cost: { total: 0.25 } };
+    const h = harness({
+      offered: false,
+      env: { ANTHROPIC_API_KEY: "k", ANTHROPIC_AUTH_TOKEN: "stray" },
+      turns: [
+        {
+          stream: [
+            { type: "session", id: "sess-1" },
+            {
+              type: "message_end",
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: "done" }],
+                usage,
+                stopReason: "stop",
+              },
+            },
+            { type: "agent_settled", aborted: false },
+          ],
+        },
+      ],
+    });
+    pausedOn(h.stateDir, {
+      provider: "pi",
+      model: "anthropic/claude-sonnet-5-6",
+      priorUsageTotals: { ...noUsage(), costUsd: 0.5, inputTokens: 300, usageComplete: true },
+    });
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the resumed segment to be recorded");
+
+    const { file, args, env } = h.spawns[0]!;
+    expect(file).toBe("pi");
+    expect(args[args.indexOf("--session") + 1]).toBe("sess-1");
+    expect(env["PI_CODING_AGENT_SESSION_DIR"]).toBe(join(h.stateDir, "work", "sessions", "pi"));
+    expect(env["ANTHROPIC_API_KEY"]).toBe("k");
+    expect(env["ANTHROPIC_AUTH_TOKEN"]).toBeUndefined();
+    expect(h.records[0]).toMatchObject({ outcome: "completed", provider: "pi" });
+    expect(h.records[0]!.agentRuns).toMatchObject([
+      { costUsd: 0.25, costBasis: "api", inputTokens: 4, outputTokens: 7, usageComplete: true },
+    ]);
 
     h.engine.drain.request();
     await loop;

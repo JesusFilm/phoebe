@@ -69,6 +69,11 @@ export type CliDriver = {
   readonly parseStreamLine: (line: string) => AgentEvent[];
   /** Present when the CLI can take per-run MCP servers. */
   readonly injectMcp?: (servers: readonly McpServer[], stage: McpStage) => McpInjection;
+  /**
+   * Stage a run that has no MCP servers too, for a CLI whose config folder
+   * would otherwise be one that other runs share.
+   */
+  readonly alwaysStaged?: boolean;
 };
 
 const defaultSpawn: SpawnAgent = (file, args, opts) =>
@@ -102,7 +107,7 @@ function stageRun(name: ProviderName, request: AgentRunRequest, driver: CliDrive
     ...(request.effort !== undefined ? { effort: request.effort } : {}),
   };
   const servers = request.mcpServers ?? [];
-  if (servers.length === 0) {
+  if (servers.length === 0 && driver.alwaysStaged !== true) {
     return { request: { ...base, mcpArgs: [] }, env: request.env, cleanup: () => {} };
   }
   if (driver.injectMcp === undefined) {
@@ -149,6 +154,7 @@ export function cliProvider(opts: {
   meterUsage: () => UsageMeter;
   credentialProxy?: CredentialProxyWiring;
   persistSessions?: SessionStore;
+  metersEachRunAlone?: boolean;
 }): Provider {
   const { name, capabilities, driver, meterUsage, credentialProxy, persistSessions } = opts;
   const resume = driver.buildResumeCommand;
@@ -173,6 +179,7 @@ export function cliProvider(opts: {
     meterUsage,
     ...(credentialProxy !== undefined ? { credentialProxy } : {}),
     ...(persistSessions !== undefined ? { persistSessions } : {}),
+    ...(opts.metersEachRunAlone === true ? { metersEachRunAlone: true } : {}),
     startRun: (request) =>
       runCliCommand(
         name,
@@ -253,13 +260,17 @@ function runCliCommand(
     }
 
     let resultText = "";
+    let failed = false;
     let sessionId: string | null = null;
     let stdoutBuffer = "";
 
     const handleLine = (line: string): void => {
       request.meter?.observe(line);
       for (const event of driver.parseStreamLine(line)) {
-        if (event.type === "result") resultText = event.result;
+        if (event.type === "result") {
+          resultText = event.result;
+          failed = false;
+        } else if (event.type === "failed") failed = true;
         else if (event.type === "session") sessionId = event.sessionId;
         request.onEvent?.(event);
       }
@@ -269,7 +280,8 @@ function runCliCommand(
       if (exited) return;
       if (stdoutBuffer) handleLine(stdoutBuffer);
       release();
-      resolve({ exitCode: code ?? 1, resultText, sessionId });
+      const exitCode = code ?? 1;
+      resolve({ exitCode: failed && exitCode === 0 ? 1 : exitCode, resultText, sessionId });
     };
 
     child.stdout.on("data", (chunk) => {

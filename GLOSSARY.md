@@ -417,6 +417,12 @@ The rule that only selection and dry runs happen on the host — a real work uni
 inside the container.
 _Avoid_: guard, host check
 
+**Provider**:
+A coding agent Phoebe can run a unit on, named in config and driven through its CLI or over
+the Agent Client Protocol.
+_Avoid_: harness (that is a provider's CLI as installed in an image), vendor (that is whose
+model a run uses), agent (an agent run is one invocation of a provider)
+
 **Agent run**:
 One spawn of a provider CLI inside a work unit. A unit has zero or more: a clean merge
 spawns none, and a kind may spawn several.

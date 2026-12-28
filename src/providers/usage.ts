@@ -187,13 +187,14 @@ export function meterClaudeUsage(): UsageMeter {
  *
  * Claude's own precedence decides: a bearer token or an API key is billed per
  * token; a subscription token, or no credential at all (the on-disk login,
- * docs/claude-subscription-auth.md Approach B), is a plan. A provider that
- * reports no cost has no basis.
+ * docs/claude-subscription-auth.md Approach B), is a plan. Pi signs in with an
+ * API key and nothing else. A provider that reports no cost has no basis.
  */
 export function costBasisFor(
   provider: ProviderName,
   agentEnv: Readonly<Record<string, string>>,
 ): CostBasis | null {
+  if (provider === "pi") return "api";
   if (provider !== "claude") return null;
   const set = (key: string): boolean => (agentEnv[key] ?? "") !== "";
   if (set("ANTHROPIC_AUTH_TOKEN") || set("ANTHROPIC_API_KEY")) return "api";
@@ -349,6 +350,75 @@ export function meterCodexUsage(): UsageMeter {
         reasoningTokens: numberOrNull(usage["reasoning_output_tokens"]),
         stopReason,
         usageComplete: true,
+        toolCalls: { ...toolCalls },
+      };
+    },
+  };
+}
+
+/**
+ * Pi's meter. Pi reports usage on each assistant `message_end` and no total for
+ * the run, so the messages are added up. `cost.total` is Pi's own figure, from
+ * its price list. A resumed run's stream holds that run's messages alone.
+ *
+ * `agent_settled` is the line after which nothing more happens; `agent_end` can
+ * be followed by a retry. A run killed before `agent_settled` keeps the
+ * messages that ended.
+ */
+export function meterPiUsage(): UsageMeter {
+  const toolCalls: Record<string, number> = {};
+  const callIds = new Set<string>();
+  const usages: Json[] = [];
+  const costs: Json[] = [];
+  const models: string[] = [];
+  let turns = 0;
+  let stopReason: string | null = null;
+  let settled = false;
+
+  return {
+    observe(line) {
+      const obj = parseObject(line);
+      if (obj === null) return;
+      const type = obj["type"];
+      if (type === "agent_settled") {
+        settled = true;
+      } else if (type === "tool_execution_start") {
+        const name = stringOrNull(obj["toolName"]);
+        if (name === null) return;
+        const id = stringOrNull(obj["toolCallId"]);
+        if (id !== null) {
+          if (callIds.has(id)) return;
+          callIds.add(id);
+        }
+        countToolCall(toolCalls, name);
+      } else if (type === "message_end") {
+        const message = asObject(obj["message"]);
+        if (message?.["role"] !== "assistant") return;
+        turns += 1;
+        stopReason = stringOrNull(message["stopReason"]);
+        const model = stringOrNull(message["model"]);
+        if (model !== null && !models.includes(model)) models.push(model);
+        const usage = asObject(message["usage"]);
+        if (usage === null) return;
+        usages.push(usage);
+        const cost = asObject(usage["cost"]);
+        if (cost !== null) costs.push(cost);
+      }
+    },
+
+    read() {
+      return {
+        ...noUsage(),
+        inputTokens: sumField(usages, "input"),
+        outputTokens: sumField(usages, "output"),
+        cacheReadTokens: sumField(usages, "cacheRead"),
+        cacheWriteTokens: sumField(usages, "cacheWrite"),
+        reasoningTokens: sumField(usages, "reasoning"),
+        costUsd: sumField(costs, "total"),
+        turns: turns > 0 ? turns : null,
+        stopReason,
+        reportedModels: [...models],
+        usageComplete: settled,
         toolCalls: { ...toolCalls },
       };
     },

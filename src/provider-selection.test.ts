@@ -23,6 +23,19 @@ describe("the env var naming scheme", () => {
   });
 });
 
+describe("pi is accepted wherever a provider is named", () => {
+  const onPi = { provider: "pi", model: "anthropic/claude-sonnet-5-6", effort: undefined };
+
+  test.each([
+    ["defaultProvider", { defaultProvider: "pi" as const }, {}],
+    ["a kind's provider", { workKinds: { issues: { provider: "pi" as const } } }, {}],
+    ["PHOEBE_AGENT", {}, { PHOEBE_AGENT: "pi" }],
+  ])("through %s", (_where, overrides, env) => {
+    const config = selectionConfig(overrides);
+    expect(selectProviderForKind({ kind: "issues", env, config })).toEqual(onPi);
+  });
+});
+
 describe("with no overrides anywhere", () => {
   test("every kind runs on the repo defaults", () => {
     const config = selectionConfig();

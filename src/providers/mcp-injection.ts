@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { McpInjection, McpStage } from "./cli-runner.ts";
+import { PI_SESSION_DIR_ENV } from "./session-store.ts";
 import type { McpServer } from "./types.ts";
 
 /** How long a CLI waits for the MCP server to start, in seconds. */
@@ -145,4 +146,47 @@ export function injectCursorMcp(servers: readonly McpServer[], stage: McpStage):
       ]
     : [];
   return { args: [], env: { HOME: stage.dir }, warnings };
+}
+
+function piConfigEntry(server: McpServer, stage: McpStage): Record<string, unknown> {
+  if (server.transport === "stdio") {
+    return {
+      command: server.command,
+      args: server.args ?? [],
+      env: server.env ?? {},
+      exposure: "direct",
+    };
+  }
+  return {
+    url: server.url,
+    ...(bearerToken(server, stage) !== null
+      ? { headers: { Authorization: `Bearer \${${server.bearerTokenEnvVar}}` } }
+      : {}),
+    exposure: "direct",
+  };
+}
+
+/**
+ * Pi: a config folder of the run's own, named by `PI_CODING_AGENT_DIR`, whose
+ * `mcp.json` is the only file in it when Pi starts. Pi fills the token in from
+ * its environment, so the file holds the variable's name. `direct` declares
+ * each tool to the model; Pi's default would leave them to its script runner.
+ *
+ * Sessions the engine does not keep go in the same folder. Pi reads a
+ * repository's `sessionDir` setting even when it is told not to trust the
+ * repository, and the variable outranks that setting.
+ */
+export function injectPiMcp(servers: readonly McpServer[], stage: McpStage): McpInjection {
+  writePrivateJson(join(stage.dir, "mcp.json"), {
+    mcpServers: Object.fromEntries(
+      servers.map((server) => [server.name, piConfigEntry(server, stage)]),
+    ),
+  });
+  return {
+    args: [],
+    env: {
+      PI_CODING_AGENT_DIR: stage.dir,
+      [PI_SESSION_DIR_ENV]: stage.env[PI_SESSION_DIR_ENV] ?? join(stage.dir, "sessions"),
+    },
+  };
 }

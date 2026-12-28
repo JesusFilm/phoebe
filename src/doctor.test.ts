@@ -1041,6 +1041,15 @@ describe("providerKeyCheck", () => {
     expect(check.detail).toMatch(/Not logged in/);
   });
 
+  test("a pi pipeline whose key is empty fails (#1251)", () => {
+    const check = providerKeyCheck(
+      [{ provider: "pi", key: "ANTHROPIC_API_KEY", kinds: ["default/issues"], state: "missing" }],
+      envLabel,
+    );
+    expect(check.state).toBe("fail");
+    expect(check.detail).toContain("providerEnv.pi names ANTHROPIC_API_KEY, which is unset");
+  });
+
   test("a set key passes and never prints the value", () => {
     const check = providerKeyCheck(
       [{ provider: "claude", key: "ANTHROPIC_API_KEY", kinds: ["default/issues"], state: "set" }],
