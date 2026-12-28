@@ -30,11 +30,12 @@ on:
     # gate and turns the check green without an empty push.
     types: [opened, reopened, synchronize, labeled, unlabeled, ready_for_review]
 
-# Least privilege: this gate only reads the repo. It runs on `pull_request`
-# (not `pull_request_target`), so the fork code it checks out is untrusted and
-# holds a read-only token — it must stay that way.
+# Least privilege: this gate only reads the repo and PR file list. It runs on
+# `pull_request` (not `pull_request_target`), so the fork code it checks out is
+# untrusted and holds a read-only token — it must stay that way.
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: changeset-${{ github.ref }}
@@ -49,54 +50,17 @@ jobs:
       !contains(github.event.pull_request.labels.*.name, 'skip-changeset')
     runs-on: ubuntu-latest
     steps:
-      # fetch-depth: 0 is what makes `--since` work: at full depth
-      # actions/checkout fetches every head into `refs/remotes/origin/*`, so the
-      # base branch exists locally for the diff. At the default depth of 1 only
-      # the PR merge ref is fetched and `origin/<base>` would not resolve.
       - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v6
         with:
-          fetch-depth: 0
+          node-version-file: .node-version
 
-      # Same toolchain as the ready gate: installs `vp` and the Node version
-      # pinned in .node-version, and caches the pnpm store.
-      - uses: voidzero-dev/setup-vp@v1
-        with:
-          cache: true
-
-      # `changeset` is a devDependency, so it has to be installed before it can
-      # be run. Nothing here needs postinstall scripts.
-      - run: vp install --frozen-lockfile --ignore-scripts
-
-      # The base ref is passed through `env:` rather than interpolated into the
-      # script body — same rule the vouch workflow follows for values that come
-      # off the event payload.
+      # Pull request metadata is passed through `env:` rather than interpolated
+      # into the script body.
       - name: Require a changeset
         env:
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-        run: |
-          set -euo pipefail
-          if vp exec changeset status --since "origin/$BASE_REF"; then
-            exit 0
-          fi
-          cat >&2 <<'MSG'
-
-          ── This PR changes phoebe-agent but has no changeset ──────────────
-
-          Release notes and the version bump both come from changesets, so a
-          merge without one ships nothing. Add one on your branch:
-
-              pnpm changeset
-
-          Pick patch / minor / major, write a one-line summary aimed at someone
-          reading the CHANGELOG, and commit the generated .changeset/*.md file.
-
-          If this PR genuinely changes nothing a consumer would notice — docs,
-          CI, tests, internal refactors with no behaviour change — a maintainer
-          can label it `skip-changeset` instead. Applying the label re-runs
-          this check.
-
-          See docs/releasing.md.
-          ───────────────────────────────────────────────────────────────────
-
-          MSG
-          exit 1
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: node scripts/check-changeset.ts

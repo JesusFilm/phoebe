@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -13,7 +14,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vite-plus/test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+} from "vite-plus/test";
 import {
   assertContenderKeys,
   benchRoot,
@@ -205,6 +215,37 @@ describe("runBench", () => {
       .map((line) => JSON.parse(line) as BenchTrial);
   }
 
+  let templateRoot: string;
+  let templateHub: string;
+  let templateBaseSha: string;
+  let templateFutureSha: string;
+  let templateBrokenSha: string;
+
+  beforeAll(() => {
+    templateRoot = mkdtempSync(join(tmpdir(), "phoebe-bench-run-tpl-"));
+    templateHub = join(templateRoot, "hub");
+    mkdirSync(templateHub, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main", templateHub]);
+    writeFileSync(join(templateHub, "seed"), "seed\n");
+    git(templateHub, "add", ".");
+    git(templateHub, "commit", "-q", "-m", "seed");
+    templateBaseSha = git(templateHub, "rev-parse", "HEAD");
+    writeFileSync(join(templateHub, "fixed.txt"), "the merged answer\n");
+    git(templateHub, "add", ".");
+    git(templateHub, "commit", "-q", "-m", "Phoebe: the merged fix");
+    templateFutureSha = git(templateHub, "rev-parse", "HEAD");
+    git(templateHub, "checkout", "-q", "-b", "broken", templateBaseSha);
+    writeFileSync(join(templateHub, "fixed.txt"), "rotted\n");
+    git(templateHub, "add", ".");
+    git(templateHub, "commit", "-q", "-m", "Phoebe: a fix that no longer passes");
+    templateBrokenSha = git(templateHub, "rev-parse", "HEAD");
+    git(templateHub, "checkout", "-q", "main");
+  });
+
+  afterAll(() => {
+    rmSync(templateRoot, { recursive: true, force: true });
+  });
+
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "phoebe-bench-run-"));
     runtimeRoot = join(root, "runtime");
@@ -225,22 +266,11 @@ describe("runBench", () => {
       { dataBase: join(root, "data") },
     );
     const hub = config.paths.repoDir;
-    mkdirSync(hub, { recursive: true });
-    execFileSync("git", ["init", "-q", "-b", "main", hub]);
-    writeFileSync(join(hub, "seed"), "seed\n");
-    git(hub, "add", ".");
-    git(hub, "commit", "-q", "-m", "seed");
-    baseSha = git(hub, "rev-parse", "HEAD");
-    writeFileSync(join(hub, "fixed.txt"), "the merged answer\n");
-    git(hub, "add", ".");
-    git(hub, "commit", "-q", "-m", "Phoebe: the merged fix");
-    futureSha = git(hub, "rev-parse", "HEAD");
-    git(hub, "checkout", "-q", "-b", "broken", baseSha);
-    writeFileSync(join(hub, "fixed.txt"), "rotted\n");
-    git(hub, "add", ".");
-    git(hub, "commit", "-q", "-m", "Phoebe: a fix that no longer passes");
-    brokenSha = git(hub, "rev-parse", "HEAD");
-    git(hub, "checkout", "-q", "main");
+    mkdirSync(dirname(hub), { recursive: true });
+    cpSync(templateHub, hub, { recursive: true });
+    baseSha = templateBaseSha;
+    futureSha = templateFutureSha;
+    brokenSha = templateBrokenSha;
 
     const promptPath = join(runtimeRoot, config.promptFiles.issue);
     mkdirSync(dirname(promptPath), { recursive: true });
@@ -884,9 +914,13 @@ describe("runBench", () => {
     let mainSha: string;
     let prSha: string;
     let guidance: BenchGuidance;
+    let guidanceTemplateHub: string;
+    let guidanceBaseSha: string;
+    let guidanceFutureSha: string;
+    let guidanceMainSha: string;
+    let guidancePrSha: string;
 
-    function commit(files: Record<string, string | null>, message: string): string {
-      const hub = config.paths.repoDir;
+    function commitIn(hub: string, files: Record<string, string | null>, message: string): string {
       for (const [path, content] of Object.entries(files)) {
         if (content === null) rmSync(join(hub, path));
         else {
@@ -899,10 +933,16 @@ describe("runBench", () => {
       return git(hub, "rev-parse", "HEAD");
     }
 
-    beforeEach(() => {
-      const hub = config.paths.repoDir;
-      git(hub, "checkout", "-q", "-B", "main", baseSha);
-      baseSha = commit(
+    function commit(files: Record<string, string | null>, message: string): string {
+      return commitIn(config.paths.repoDir, files, message);
+    }
+
+    beforeAll(() => {
+      guidanceTemplateHub = join(templateRoot, "guidance-hub");
+      cpSync(templateHub, guidanceTemplateHub, { recursive: true });
+      git(guidanceTemplateHub, "checkout", "-q", "-B", "main", templateBaseSha);
+      guidanceBaseSha = commitIn(
+        guidanceTemplateHub,
         {
           "AGENTS.md": "old rules\n",
           "CLAUDE.md": "old claude\n",
@@ -911,8 +951,13 @@ describe("runBench", () => {
         },
         "the base",
       );
-      futureSha = commit({ "fixed.txt": "the merged answer\n" }, "Phoebe: the merged fix");
-      mainSha = commit(
+      guidanceFutureSha = commitIn(
+        guidanceTemplateHub,
+        { "fixed.txt": "the merged answer\n" },
+        "Phoebe: the merged fix",
+      );
+      guidanceMainSha = commitIn(
+        guidanceTemplateHub,
         {
           "AGENTS.md": "main rules\n",
           "CLAUDE.md": "new claude\n",
@@ -923,10 +968,21 @@ describe("runBench", () => {
         },
         "main moves on",
       );
-      prSha = commit(
+      guidancePrSha = commitIn(
+        guidanceTemplateHub,
         { "AGENTS.md": "pr rules\n", ".claude/skills/new/SKILL.md": "new\n" },
         "the PR",
       );
+    });
+
+    beforeEach(() => {
+      const hub = config.paths.repoDir;
+      rmSync(hub, { recursive: true, force: true });
+      cpSync(guidanceTemplateHub, hub, { recursive: true });
+      baseSha = guidanceBaseSha;
+      futureSha = guidanceFutureSha;
+      mainSha = guidanceMainSha;
+      prSha = guidancePrSha;
       guidance = { contenders: { main: mainSha, pr: prSha }, baselines: mainSha };
     });
 
