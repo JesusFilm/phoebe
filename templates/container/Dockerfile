@@ -112,8 +112,8 @@ COPY --from=renovate-build /usr/local/lib/node_modules/renovate /usr/local/lib/n
 RUN ln -s ../lib/node_modules/renovate/dist/renovate.js /usr/local/bin/renovate
 
 # Provider agent CLIs. The engine spawns the selected provider's CLI as a child
-# (`claude`, `agent` for cursor, `codex` or `opencode`), so the one matching your
-# `defaultProvider` / `PHOEBE_AGENT` must be on PATH, or the run dies with
+# (`claude`, `agent` for cursor, `codex`, `opencode`, or `agy` for antigravity),
+# so the one matching your `defaultProvider` / `PHOEBE_AGENT` must be on PATH, or the run dies with
 # `spawn <cli> ENOENT`. `phoebe init` wrote a block below for each provider you
 # chose (`--providers`, or its question on a terminal) and none for the rest.
 # To add one later, copy its block from the shipped template; see
@@ -247,6 +247,55 @@ RUN npm install -g --allow-scripts=opencode-ai "opencode-ai@${OPENCODE_VERSION}"
  && "$opencode_bin" --version \
  && chmod 0711 "$opencode_bin"
 # phoebe:end-provider opencode
+
+# phoebe:provider antigravity
+# Google's Antigravity CLI, which the "antigravity" provider spawns as `agy acp`.
+# Its documented installer, a `curl … | bash` one-liner, takes the newest build
+# and turns on self-updates, so this fetches the same tarball at a pinned version
+# and build instead. Google publishes a SHA-512 for its newest build only. The
+# digests below were computed on 2026-12-28 from tarballs that matched it.
+#
+# To bump by hand: read the version, the build and the SHA-512 for each
+# architecture from the two manifests the installer reads,
+#   https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json
+#   https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json
+# download both tarballs, check them with `sha512sum`, and pin the `sha256sum` of
+# each. The number after the version in the URL is the build. All four ARGs move
+# together.
+#
+# The tarball holds one native binary, `antigravity`. It is the long-lived process
+# holding the provider key, so it is made execute-only for the same reason as
+# Cursor's `node` (#61): a same-uid sibling tenant cannot read its
+# /proc/<pid>/environ. The `test` fails the build if a release renames it, and
+# `--version` fails it if the binary does not run here.
+#
+# The ENV keeps Antigravity on this version when a person runs it in the
+# container. The engine sets the same variable on every agent run.
+ARG ANTIGRAVITY_VERSION=1.6.4
+ARG ANTIGRAVITY_BUILD=4620199824064512
+ARG ANTIGRAVITY_SHA256_X64=67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0
+ARG ANTIGRAVITY_SHA256_ARM64=eeade1b2b4f13bb950c1eceea202ba3ed3476ddc09a356ee442c711293361564
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
+# Set by BuildKit; the fallback keeps the classic builder working.
+ARG TARGETARCH
+RUN set -eux; \
+    agy_arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$agy_arch" in \
+      amd64) agy_path=linux-x64/cli_linux_x64;   agy_sha="${ANTIGRAVITY_SHA256_X64}" ;; \
+      arm64) agy_path=linux-arm/cli_linux_arm64; agy_sha="${ANTIGRAVITY_SHA256_ARM64}" ;; \
+      *) echo "Antigravity publishes no build for ${agy_arch}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/antigravity.tar.gz \
+      "https://storage.googleapis.com/antigravity-public/antigravity-cli/${ANTIGRAVITY_VERSION}-${ANTIGRAVITY_BUILD}/${agy_path}.tar.gz"; \
+    echo "${agy_sha}  /tmp/antigravity.tar.gz" | sha256sum -c -; \
+    mkdir -p /opt/antigravity-cli; \
+    tar -xzf /tmp/antigravity.tar.gz -C /opt/antigravity-cli; \
+    rm /tmp/antigravity.tar.gz; \
+    test -f /opt/antigravity-cli/antigravity; \
+    /opt/antigravity-cli/antigravity --version; \
+    chmod 0711 /opt/antigravity-cli/antigravity; \
+    ln -s /opt/antigravity-cli/antigravity /usr/local/bin/agy
+# phoebe:end-provider antigravity
 
 # The system node — used by the supervisor (`phoebe boot`), every engine child,
 # and the Codex launcher — is made execute-only, like Cursor's

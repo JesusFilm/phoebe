@@ -310,6 +310,7 @@ describe("unitTraceRequest", () => {
     ["opencode", "anthropic/claude-sonnet-5-6", "anthropic"],
     ["opencode", "big-pickle", "opencode"],
     ["opencode", null, "opencode"],
+    ["antigravity", "gemini-3.1-pro", "gcp.gemini"],
     ["claude", "arn:aws:bedrock:us-east-1:1:inference-profile/claude", "anthropic"],
   ])("%s on the model %s reports the vendor %s", (provider, model, vendor) => {
     for (const span of spansOf(unitRecord({ provider, model }))) {

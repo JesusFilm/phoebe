@@ -72,6 +72,8 @@ services:
       OPENAI_KEY: "${OPENAI_KEY:-}"
       # OpenCode reads ANTHROPIC_API_KEY above. If `providerEnv.opencode` names
       # another vendor's variable, pass it through here too.
+      # Antigravity's key, a Gemini API key.
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       # Where `boot` keeps engine checkouts. Pointed at a named volume below so
       # a restart fetches into an existing clone instead of cloning again.
       PHOEBE_ENGINE_DIR: /data/engine

@@ -6,6 +6,7 @@ import { bearerToken } from "./mcp-injection.ts";
 import type { SessionStore } from "./session-store.ts";
 import { redactTokens, streamRedactor, type StreamRedactor } from "./token-redaction.ts";
 import type {
+  AgentResumeRequest,
   AgentRun,
   AgentRunRequest,
   AgentRunResult,
@@ -36,6 +37,16 @@ export type AcpAgent = {
   readonly args: readonly string[];
   /** Added to every run's env. */
   readonly env?: Readonly<Record<string, string>>;
+  /**
+   * The ACP auth method to sign in with before a session opens. Leave it out
+   * for an agent that signs in by itself.
+   */
+  readonly authMethod?: string;
+  /**
+   * How a message starts when the agent reports an error as text and still ends
+   * its turn normally. A turn whose last message starts this way is a failed run.
+   */
+  readonly errorPrefix?: string;
 };
 
 type TurnOutcome = Pick<AgentRunResult, "exitCode" | "resultText">;
@@ -169,8 +180,14 @@ function configOptionsOf(result: Json): ConfigOption[] {
   });
 }
 
-function offered(option: ConfigOption): string {
-  return `It offers: ${option.values.join(", ") || "none"}.`;
+function offered(values: readonly string[]): string {
+  return `It offers: ${values.join(", ") || "none"}.`;
+}
+
+function authMethodsOf(initialized: Json): string[] {
+  const methods = initialized["authMethods"];
+  if (!Array.isArray(methods)) return [];
+  return methods.flatMap((entry) => stringOrNull(asObject(entry)?.["id"]) ?? []);
 }
 
 function permissionAnswer(params: Json): { result: Json; allowed: boolean } {
@@ -216,6 +233,7 @@ class AcpTurn {
   outcome: TurnOutcome | null = null;
 
   readonly #provider: AgentProvider;
+  readonly #agent: AcpAgent;
   readonly #request: AgentRunRequest;
   readonly #servers: Json[];
   readonly #redact: (text: string) => string;
@@ -226,16 +244,19 @@ class AcpTurn {
   #prompting = false;
   #cancelled = false;
   #text = "";
+  #lastMessage = "";
   #messageId: string | null = null;
 
   constructor(opts: {
     provider: AgentProvider;
+    agent: AcpAgent;
     request: AgentRunRequest;
     servers: StagedServers;
     child: AgentProcess;
     say: (text: string) => void;
   }) {
     this.#provider = opts.provider;
+    this.#agent = opts.agent;
     this.#request = opts.request;
     this.#servers = opts.servers.entries;
     this.#redact = (text) => redactTokens(opts.servers.tokens, text);
@@ -250,6 +271,11 @@ class AcpTurn {
   async run(resumeSessionId: string | null): Promise<void> {
     try {
       const stopReason = await this.#converse(resumeSessionId);
+      if (stopReason === "end_turn" && this.#endedOnError()) {
+        throw new Error(
+          `${this.#provider.label} ended its turn on an error: ${this.#lastMessage.trim()}`,
+        );
+      }
       this.#finish(
         stopReason === "end_turn"
           ? { exitCode: 0, resultText: this.#text }
@@ -261,6 +287,11 @@ class AcpTurn {
     } catch (error) {
       this.#finish({ exitCode: 1, resultText: this.#explain(error) });
     }
+  }
+
+  #endedOnError(): boolean {
+    const { errorPrefix } = this.#agent;
+    return errorPrefix !== undefined && this.#lastMessage.trimStart().startsWith(errorPrefix);
   }
 
   receive(line: string): void {
@@ -319,17 +350,21 @@ class AcpTurn {
     this.#emitText(this.#textStream.flush());
   }
 
+  #keySource(): string {
+    return `Its key is read from ${this.#request.keyVariable ?? this.#provider.keyVariable}.`;
+  }
+
   #explain(error: unknown): string {
     if (error instanceof AcpError && error.code === AUTH_REQUIRED) {
-      const key = this.#request.keyVariable ?? this.#provider.keyVariable;
-      return `${this.#provider.label} could not sign in (${error.message}). Its key is read from ${key}.`;
+      return `${this.#provider.label} could not sign in (${error.message}). ${this.#keySource()}`;
     }
     return errorText(error);
   }
 
   async #converse(resumeSessionId: string | null): Promise<string | null> {
-    const agentCapabilities = await this.#initialize();
-    const opened = await this.#openSession(agentCapabilities, resumeSessionId);
+    const { capabilities, authMethods } = await this.#initialize();
+    await this.#signIn(authMethods);
+    const opened = await this.#openSession(capabilities, resumeSessionId);
     const options = await this.#setModel(configOptionsOf(opened));
     await this.#setEffort(options);
     this.#prompting = true;
@@ -340,7 +375,7 @@ class AcpTurn {
     return stringOrNull(result["stopReason"]);
   }
 
-  async #initialize(): Promise<Json> {
+  async #initialize(): Promise<{ capabilities: Json; authMethods: string[] }> {
     const { label } = this.#provider;
     const result = await this.#connection.request("initialize", {
       protocolVersion: PROTOCOL_VERSION,
@@ -359,7 +394,26 @@ class AcpTurn {
         `${label} does not take MCP servers over HTTP, so this run would have no unit tools.`,
       );
     }
-    return capabilities;
+    return { capabilities, authMethods: authMethodsOf(result) };
+  }
+
+  async #signIn(authMethods: readonly string[]): Promise<void> {
+    const { label } = this.#provider;
+    const methodId = this.#agent.authMethod;
+    if (methodId === undefined) return;
+    if (!authMethods.includes(methodId)) {
+      throw new Error(
+        `${label} does not offer the sign-in method ${methodId}. ${offered(authMethods)} ${this.#keySource()}`,
+      );
+    }
+    try {
+      await this.#connection.request("authenticate", { methodId });
+    } catch (error) {
+      if (!(error instanceof AcpError)) throw error;
+      throw new Error(
+        `${label} could not sign in with ${methodId} (${error.message}). ${this.#keySource()}`,
+      );
+    }
   }
 
   async #openSession(capabilities: Json, resumeSessionId: string | null): Promise<Json> {
@@ -401,7 +455,7 @@ class AcpTurn {
       throw new Error(`${label} offers no choice of model, so it cannot be set to ${model}.`);
     }
     if (!option.values.includes(model)) {
-      throw new Error(`${label} does not offer the model ${model}. ${offered(option)}`);
+      throw new Error(`${label} does not offer the model ${model}. ${offered(option.values)}`);
     }
     const after = await this.#setOption(option, model);
     const current = after.find(({ category }) => category === "model")?.currentValue ?? model;
@@ -422,7 +476,7 @@ class AcpTurn {
     }
     if (!option.values.includes(effort)) {
       throw new Error(
-        `${label} does not offer the effort ${effort} for ${model}. ${offered(option)}`,
+        `${label} does not offer the effort ${effort} for ${model}. ${offered(option.values)}`,
       );
     }
     await this.#setOption(option, effort);
@@ -440,7 +494,7 @@ class AcpTurn {
     } catch (error) {
       if (!(error instanceof AcpError) || error.code === AUTH_REQUIRED) throw error;
       throw new Error(
-        `${this.#provider.label} refused ${option.id} ${value} (${error.message}). ${offered(option)}`,
+        `${this.#provider.label} refused ${option.id} ${value} (${error.message}). ${offered(option.values)}`,
       );
     }
   }
@@ -475,9 +529,13 @@ class AcpTurn {
     const text = stringOrNull(asObject(update["content"])?.["text"]);
     if (text === null) return;
     const messageId = stringOrNull(update["messageId"]);
-    if (this.#text !== "" && messageId !== this.#messageId) this.#text += "\n\n";
+    if (messageId !== this.#messageId) {
+      if (this.#text !== "") this.#text += "\n\n";
+      this.#lastMessage = "";
+    }
     this.#messageId = messageId;
     this.#text += text;
+    this.#lastMessage += text;
     this.#emitText(this.#textStream.push(text));
   }
 }
@@ -505,6 +563,7 @@ function runAcpTurn(
     onStart: (child) => {
       turn = new AcpTurn({
         provider,
+        agent,
         request,
         servers,
         child,
@@ -539,33 +598,42 @@ function acpRepeatedOnResume(prior: AgentRunUsage): AgentRunUsage {
   return { ...noUsage(), costUsd: prior.costUsd };
 }
 
+type AcpCapabilities = ProviderCapabilities & { mcpInjection: "acp"; credentialProxy: false };
+
+type AcpSessions =
+  | {
+      capabilities: AcpCapabilities & { sessionResume: true };
+      persistSessions: SessionStore;
+    }
+  | {
+      capabilities: AcpCapabilities & { sessionResume: false };
+      persistSessions?: never;
+    };
+
 /**
  * Wraps an {@link AcpAgent} as a {@link Provider}: one process, one session and
  * one prompt a run, over ACP version 1. The agent gets no file system, terminal
  * or form from Phoebe, every approval it asks for is given, and a failed run
  * carries its reason as `resultText`. A resumed run's token counts are its own,
  * and its `usage_update` carries the session's cost so far, so the cost is all
- * that {@link Provider.repeatedOnResume} takes off.
+ * that {@link Provider.repeatedOnResume} takes off. An agent whose sessions
+ * cannot be kept declares `sessionResume: false` and has no session store.
  */
 export function acpProvider(
-  opts: AcpAgent & {
-    capabilities: ProviderCapabilities & {
-      mcpInjection: "acp";
-      sessionResume: true;
-      credentialProxy: false;
-    };
-    meterUsage: () => UsageMeter;
-    persistSessions: SessionStore;
-  },
+  opts: AcpAgent & AcpSessions & { meterUsage: () => UsageMeter },
 ): Provider {
   const { capabilities, meterUsage, persistSessions, ...agent } = opts;
   return {
     name: agent.name,
     capabilities,
     meterUsage,
-    persistSessions,
-    repeatedOnResume: acpRepeatedOnResume,
     startRun: (request) => runAcpTurn(agent, request, null),
-    resumeRun: (request) => runAcpTurn(agent, request, request.sessionId),
+    ...(persistSessions === undefined
+      ? {}
+      : {
+          persistSessions,
+          repeatedOnResume: acpRepeatedOnResume,
+          resumeRun: (request: AgentResumeRequest) => runAcpTurn(agent, request, request.sessionId),
+        }),
   };
 }

@@ -318,4 +318,18 @@ export const PROVIDERS: Record<ProviderName, Provider> = {
     meterUsage: meterAcpUsage,
     persistSessions: opencodeSessionStore,
   }),
+  antigravity: acpProvider({
+    name: "antigravity",
+    args: ["acp"],
+    env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+    authMethod: "gemini-api-key",
+    errorPrefix: "⚠ agent executor error:",
+    capabilities: {
+      mcpInjection: "acp",
+      sessionResume: false,
+      credentialProxy: false,
+      effortFlag: true,
+    },
+    meterUsage: meterAcpUsage,
+  }),
 };

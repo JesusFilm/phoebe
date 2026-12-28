@@ -8,6 +8,7 @@ const providerEnv = {
   claude: "ANTHROPIC_API_KEY",
   codex: "OPENAI_KEY",
   opencode: "MISTRAL_API_KEY",
+  antigravity: "GEMINI_API_KEY",
 } as const;
 
 const parentEnv = {
@@ -123,6 +124,27 @@ describe("buildAgentEnv", () => {
     for (const secret of ["anthropic-secret", "cursor-secret", "openai-secret"]) {
       expect(Object.values(env)).not.toContain(secret);
     }
+  });
+
+  test("Antigravity holds its key, and no other provider's", () => {
+    const parent = { ...parentEnv, GEMINI_API_KEY: "gemini-secret" };
+    const env = buildAgentEnv({ parentEnv: parent, provider: "antigravity", providerEnv });
+    expect(env["GEMINI_API_KEY"]).toBe("gemini-secret");
+    for (const secret of ["anthropic-secret", "cursor-secret", "openai-secret"]) {
+      expect(Object.values(env)).not.toContain(secret);
+    }
+    expect(
+      buildAgentEnv({ parentEnv: parent, provider: "claude", providerEnv }),
+    ).not.toHaveProperty("GEMINI_API_KEY");
+  });
+
+  test("Antigravity's key also travels as GEMINI_API_KEY, the one name its CLI reads", () => {
+    const env = buildAgentEnv({
+      parentEnv: { ...parentEnv, MY_GEMINI_KEY: "mine", GEMINI_API_KEY: "someone else's" },
+      provider: "antigravity",
+      providerEnv: { ...providerEnv, antigravity: "MY_GEMINI_KEY" },
+    });
+    expect(env).toMatchObject({ MY_GEMINI_KEY: "mine", GEMINI_API_KEY: "mine" });
   });
 
   test("gitHubToken with no GH_TOKEN in the parent adds nothing", () => {
@@ -291,6 +313,7 @@ describe("the Codex key (#1130)", () => {
       "ANTHROPIC_API_KEY",
       "CODEX_API_KEY",
       "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
       "OPENAI_KEY",
     ]);
     expect(providerKeyNames({ codex: "MY_CODEX_KEY" }).sort()).toEqual([
