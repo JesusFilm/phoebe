@@ -112,7 +112,7 @@ COPY --from=renovate-build /usr/local/lib/node_modules/renovate /usr/local/lib/n
 RUN ln -s ../lib/node_modules/renovate/dist/renovate.js /usr/local/bin/renovate
 
 # Provider agent CLIs. The engine spawns the selected provider's CLI as a child
-# (`claude`, `agent` for cursor, or `codex`), so the one matching your
+# (`claude`, `agent` for cursor, `codex` or `opencode`), so the one matching your
 # `defaultProvider` / `PHOEBE_AGENT` must be on PATH, or the run dies with
 # `spawn <cli> ENOENT`. `phoebe init` wrote a block below for each provider you
 # chose (`--providers`, or its question on a terminal) and none for the rest.
@@ -225,6 +225,28 @@ RUN npm install -g "@openai/codex@${CODEX_VERSION}" \
  && test -n "$codex_bin" \
  && chmod 0711 $codex_bin
 # phoebe:end-provider codex
+
+# phoebe:provider opencode
+# OpenCode, which the "opencode" provider spawns as `opencode acp`. Pinned like
+# Claude Code; npm's integrity hash covers the tarball. The package's install
+# script links the native binary for this machine at bin/opencode.exe, on Linux
+# too, and npm runs that script only for a package it is told to allow. That
+# binary is the long-lived process holding the provider key, so it is made
+# execute-only for the same reason as Cursor's `node` (#61): a same-uid sibling
+# tenant cannot read its /proc/<pid>/environ. The `test` fails the build if a
+# release moves the binary. Until the install script runs, a stub that only
+# prints an error sits at the same path, so `--version` checks for that.
+#
+# The ENV keeps OpenCode on this version when a person runs it in the container.
+# The engine sets the same variable on every agent run.
+ARG OPENCODE_VERSION=1.19.6
+ENV OPENCODE_DISABLE_AUTOUPDATE=1
+RUN npm install -g --allow-scripts=opencode-ai "opencode-ai@${OPENCODE_VERSION}" \
+ && opencode_bin="$(npm root -g)/opencode-ai/bin/opencode.exe" \
+ && test -f "$opencode_bin" \
+ && "$opencode_bin" --version \
+ && chmod 0711 "$opencode_bin"
+# phoebe:end-provider opencode
 
 # The system node — used by the supervisor (`phoebe boot`), every engine child,
 # and the Codex launcher — is made execute-only, like Cursor's

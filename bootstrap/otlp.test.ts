@@ -306,6 +306,17 @@ describe("unitTraceRequest", () => {
     expect(attrs(run!.attributes)["gen_ai.provider.name"]).toBe(expected);
   });
 
+  test.each([
+    ["opencode", "anthropic/claude-sonnet-5-6", "anthropic"],
+    ["opencode", "big-pickle", "opencode"],
+    ["opencode", null, "opencode"],
+    ["claude", "arn:aws:bedrock:us-east-1:1:inference-profile/claude", "anthropic"],
+  ])("%s on the model %s reports the vendor %s", (provider, model, vendor) => {
+    for (const span of spansOf(unitRecord({ provider, model }))) {
+      expect(attrs(span.attributes)["gen_ai.provider.name"]).toBe(vendor);
+    }
+  });
+
   test.each(["failed", "timed-out"] as const)(
     "a %s unit is ERROR, with the outcome as error.type",
     (outcome) => {

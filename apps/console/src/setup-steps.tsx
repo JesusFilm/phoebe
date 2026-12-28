@@ -402,6 +402,7 @@ const PROVIDER_IN_A_SENTENCE: Record<HarnessName, string> = {
   claude: "Claude Code",
   cursor: "Cursor",
   codex: "Codex",
+  opencode: "OpenCode",
 };
 
 function ProviderStep({

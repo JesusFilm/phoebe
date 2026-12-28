@@ -119,6 +119,7 @@ GH_TOKEN=
 CURSOR_API_KEY=
 ANTHROPIC_API_KEY=
 CODEX_API_KEY=
+# OpenCode uses ANTHROPIC_API_KEY unless providerEnv.opencode names another.
 
 # --- Sentry work kind (optional) ---
 # Only for a tenant that declares the \`sentry\` catalog kind (docs/work-kinds.md).

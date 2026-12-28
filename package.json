@@ -23,7 +23,8 @@
     "!**/*.test.ts",
     "!src/test-setup.ts",
     "!src/github-stub.ts",
-    "!src/issue-run-harness.ts"
+    "!src/issue-run-harness.ts",
+    "!src/providers/scripted-acp-agent.ts"
   ],
   "type": "module",
   "main": "./bootstrap/index.mjs",

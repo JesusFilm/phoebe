@@ -44,6 +44,7 @@ const VERSION_ARG: Record<ProviderName, string> = {
   claude: "CLAUDE_CODE_VERSION",
   cursor: "CURSOR_AGENT_VERSION",
   codex: "CODEX_VERSION",
+  opencode: "OPENCODE_VERSION",
 };
 
 describe.each(Object.entries(DOCKERFILES))("%s", (_label, relPath) => {
@@ -142,6 +143,16 @@ describe("templates/container/Dockerfile carries a pinned block per provider (#8
     expect(block).toContain('npm install -g "@openai/codex@${CODEX_VERSION}"');
     expect(block).toContain('test -n "$codex_bin"');
     expect(block).toContain("chmod 0711 $codex_bin");
+  });
+
+  test("opencode: auto-update is off, its native binary ships 0711, and the build fails if it is not found", () => {
+    const block = providerInstructions(template, "opencode");
+    expect(block).toMatch(/^ENV OPENCODE_DISABLE_AUTOUPDATE=1$/m);
+    expect(block).toContain('"opencode-ai@${OPENCODE_VERSION}"');
+    expect(block).toContain('opencode_bin="$(npm root -g)/opencode-ai/bin/opencode.exe"');
+    expect(block).toContain('test -f "$opencode_bin"');
+    expect(block).toContain('"$opencode_bin" --version');
+    expect(block).toContain('chmod 0711 "$opencode_bin"');
   });
 });
 

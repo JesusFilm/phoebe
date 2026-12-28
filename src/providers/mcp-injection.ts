@@ -9,7 +9,11 @@ export const MCP_STARTUP_TIMEOUT_SEC = 30;
 /** How long a CLI waits on one MCP tool call, in seconds. */
 export const MCP_TOOL_TIMEOUT_SEC = 60;
 
-function bearerToken(server: McpServer & { transport: "http" }, stage: McpStage): string | null {
+/** The token an HTTP server's `bearerTokenEnvVar` names, or null when it names none. */
+export function bearerToken(
+  server: McpServer & { transport: "http" },
+  stage: Pick<McpStage, "env">,
+): string | null {
   if (server.bearerTokenEnvVar === undefined) return null;
   const token = stage.env[server.bearerTokenEnvVar];
   if (token === undefined || token === "") {

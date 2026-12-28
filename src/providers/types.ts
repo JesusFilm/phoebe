@@ -82,12 +82,14 @@ export type CredentialProxyWiring = {
 
 /**
  * Events a provider reports while a run is in flight. `mcp_status` lists the
- * MCP servers the agent reports at startup and whether each connected.
+ * MCP servers the agent reports at startup and whether each connected. A
+ * `partial` text is a piece of a message still being written, so its end is
+ * not the end of a line.
  */
 export type AgentEvent =
   | { type: "session"; sessionId: string }
   | { type: "mcp_status"; servers: ReadonlyArray<{ name: string; status: string }> }
-  | { type: "text"; text: string }
+  | { type: "text"; text: string; partial?: true }
   | { type: "result"; result: string }
   | { type: "tool_call"; name: string; args: string };
 
@@ -95,7 +97,11 @@ export type AgentEvent =
 export type AgentChild = {
   stdout: { on(event: "data", listener: (chunk: Buffer | string) => void): unknown };
   stderr: { on(event: "data", listener: (chunk: Buffer | string) => void): unknown };
-  stdin: { write(data: string): unknown; end(): unknown };
+  stdin: {
+    write(data: string): unknown;
+    end(): unknown;
+    on?(event: "error", listener: (err: Error) => void): unknown;
+  };
   on(event: "error", listener: (err: Error) => void): unknown;
   on(event: "close", listener: (code: number | null) => void): unknown;
   /** Terminate the child: SIGTERM, escalated to SIGKILL when the run is stopped (#72). */
@@ -121,6 +127,8 @@ export type AgentRunRequest = {
   readonly effort?: string;
   readonly cwd: string;
   readonly env: Record<string, string>;
+  /** The env var this run's key is read from, for a message about signing in. */
+  readonly keyVariable?: string;
   /** Per-run MCP servers, wired in the way `capabilities.mcpInjection` names. */
   readonly mcpServers?: readonly McpServer[];
   /**
@@ -163,8 +171,8 @@ export type AgentRun = {
 
 /**
  * One coding agent behind a transport-agnostic runner boundary. The built-in
- * providers drive their CLI as a subprocess; an ACP driver would implement
- * the same shape over JSON-RPC.
+ * providers drive a CLI's output stream (`cli-runner.ts`) or speak the Agent
+ * Client Protocol to it (`acp-driver.ts`).
  */
 export type Provider = {
   readonly name: ProviderName;
@@ -179,13 +187,19 @@ export type Provider = {
    * exactly when `capabilities.sessionResume` is set.
    */
   readonly persistSessions?: SessionStore;
+  /**
+   * The part of a session's earlier totals that a resumed run's own figures
+   * repeat. Absent when they repeat all of it, as a CLI that reports totals for
+   * the whole conversation does.
+   */
+  readonly repeatedOnResume?: (prior: AgentRunUsage) => AgentRunUsage;
   /** A fresh meter for one run. */
   meterUsage(): UsageMeter;
 };
 
 /**
  * Reads the usage a provider CLI reports out of its stdout stream (#926). Fed
- * every raw line as it arrives, and read whenever the unit settles — which, for
+ * every raw line of the run as it arrives, and read whenever the unit settles — which, for
  * a run its budget killed, is before the child has exited. So `read` answers
  * with whatever has arrived so far, at any moment.
  */
