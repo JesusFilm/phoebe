@@ -346,6 +346,25 @@ describe("the section on screen", () => {
     ]);
   });
 
+  test("pi is listed under its label with its pinned and latest versions", () => {
+    const base = event();
+    const withPi = {
+      ...base,
+      directory: {
+        ...base.directory,
+        harnessPins: [
+          { harness: "pi" as const, pin: { kind: "pinned" as const, version: "1.11.0" } },
+        ],
+      },
+    };
+    const [row] = harnessRows(null, withPi, []);
+    expect(row).toMatchObject({ harness: "pi", label: "Pi" });
+    const markup = panel({ rows: [{ ...row!, latest: "1.12.0" }] });
+    expect(markup).toContain("Pi");
+    expect(markup).toContain("1.11.0");
+    expect(markup).toContain("1.12.0");
+  });
+
   test("an installed harness can be removed, and asks first", () => {
     const markup = panel({ onRemove: () => undefined });
 

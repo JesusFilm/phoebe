@@ -7,6 +7,7 @@ const providerEnv = {
   cursor: "CURSOR_API_KEY",
   claude: "ANTHROPIC_API_KEY",
   codex: "OPENAI_KEY",
+  pi: "PI_VENDOR_KEY",
   opencode: "MISTRAL_API_KEY",
   antigravity: "GEMINI_API_KEY",
 } as const;
@@ -27,6 +28,25 @@ const parentEnv = {
 };
 
 describe("buildAgentEnv", () => {
+  test("a pi agent holds the variable providerEnv.pi names and no other provider credential", () => {
+    const keys = (piKey: string) =>
+      Object.keys(
+        buildAgentEnv({
+          parentEnv: {
+            ...parentEnv,
+            [piKey]: "pi-secret",
+            ANTHROPIC_AUTH_TOKEN: "stray",
+            CLAUDE_CODE_OAUTH_TOKEN: "stray",
+            CODEX_API_KEY: "stray",
+          },
+          provider: "pi",
+          providerEnv: { ...CONFIG_DEFAULTS.providerEnv, pi: piKey },
+        }),
+      ).filter((key) => /KEY|TOKEN/.test(key));
+    expect(keys(CONFIG_DEFAULTS.providerEnv.pi)).toEqual(["ANTHROPIC_API_KEY"]);
+    expect(keys("OPENAI_API_KEY")).toEqual(["OPENAI_API_KEY"]);
+  });
+
   test("never holds an OTEL_* variable, even one a kind's agentEnv names (#993)", () => {
     const otel = {
       OTEL_EXPORTER_OTLP_ENDPOINT: "https://collector.example.com:4318",

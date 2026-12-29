@@ -5,6 +5,7 @@ const PROVIDER_ENV = {
   claude: "ANTHROPIC_API_KEY",
   cursor: "CURSOR_API_KEY",
   codex: "OPENAI_API_KEY",
+  pi: "ANTHROPIC_API_KEY",
   opencode: "ANTHROPIC_API_KEY",
   antigravity: "GEMINI_API_KEY",
 } as const;

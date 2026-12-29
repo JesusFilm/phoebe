@@ -20,8 +20,8 @@ const config: PhoebeUserConfig = {
   checkCommand: "npm run check",
   testCommand: "npm test",
 
-  // The agent that does the work: "claude", "cursor", "codex", "opencode" or
-  // "antigravity". The image has to install its CLI, so this names one that
+  // The agent that does the work: "claude", "cursor", "codex", "pi", "opencode"
+  // or "antigravity". The image has to install its CLI, so this names one that
   // container/Dockerfile installs.
   // `phoebe init` installed the ones you chose and named one of them here. To
   // switch to one it did not install, add its block to the Dockerfile first

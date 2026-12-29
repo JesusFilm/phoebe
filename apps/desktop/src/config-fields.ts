@@ -25,7 +25,7 @@ type Row = Pick<
 };
 
 const SUGGESTIONS: Readonly<Record<string, readonly string[]>> = {
-  model: Object.values(CONFIG_DEFAULTS.defaultModels),
+  model: [...new Set(Object.values(CONFIG_DEFAULTS.defaultModels))],
   effort: ["low", "medium", "high", "xhigh", "max"],
   defaultBranch: ["main", "master", "develop"],
 };

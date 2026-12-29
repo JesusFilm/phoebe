@@ -17,7 +17,7 @@ export function providerBlockEnd(provider: ProviderName): string {
 /**
  * Read a `--providers` value, or an answer to init's question: names separated
  * by commas or spaces, each one of {@link PROVIDER_NAMES}. Order is kept and a
- * repeat is dropped. An empty list or an unknown name throws, naming the three.
+ * repeat is dropped. An empty list or an unknown name throws, naming them all.
  */
 export function parseProviders(raw: string): ProviderName[] {
   const names = raw
