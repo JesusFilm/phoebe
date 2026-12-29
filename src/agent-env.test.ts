@@ -10,6 +10,7 @@ const providerEnv = {
   pi: "PI_VENDOR_KEY",
   opencode: "MISTRAL_API_KEY",
   antigravity: "GEMINI_API_KEY",
+  grok: "XAI_API_KEY",
 } as const;
 
 const parentEnv = {
@@ -165,6 +166,20 @@ describe("buildAgentEnv", () => {
       providerEnv: { ...providerEnv, antigravity: "MY_GEMINI_KEY" },
     });
     expect(env).toMatchObject({ MY_GEMINI_KEY: "mine", GEMINI_API_KEY: "mine" });
+  });
+
+  test("Grok holds its key as XAI_API_KEY whatever variable names it, and no other provider's", () => {
+    const parent = { ...parentEnv, GEMINI_API_KEY: "gemini-secret", MY_XAI_KEY: "xai-secret" };
+    const named = { ...providerEnv, grok: "MY_XAI_KEY" };
+    const env = buildAgentEnv({ parentEnv: parent, provider: "grok", providerEnv: named });
+    expect(env).toMatchObject({ MY_XAI_KEY: "xai-secret", XAI_API_KEY: "xai-secret" });
+    for (const secret of ["anthropic-secret", "cursor-secret", "openai-secret", "gemini-secret"]) {
+      expect(Object.values(env)).not.toContain(secret);
+    }
+    expect(buildAgentEnv({ parentEnv: parent, provider: "grok", providerEnv })).not.toHaveProperty(
+      "XAI_API_KEY",
+    );
+    expect(providerKeyNames(named)).toEqual(expect.arrayContaining(["MY_XAI_KEY", "XAI_API_KEY"]));
   });
 
   test("gitHubToken with no GH_TOKEN in the parent adds nothing", () => {
@@ -335,6 +350,7 @@ describe("the Codex key (#1130)", () => {
       "CURSOR_API_KEY",
       "GEMINI_API_KEY",
       "OPENAI_KEY",
+      "XAI_API_KEY",
     ]);
     expect(providerKeyNames({ codex: "MY_CODEX_KEY" }).sort()).toEqual([
       "CODEX_API_KEY",

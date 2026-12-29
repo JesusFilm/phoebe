@@ -36,6 +36,11 @@ top to bottom. It assumes no `vp` on the target side.
   `gemini-3.1-pro`, offers `low` and `high`. It has not yet run a full unit in a
   container with a real key. Read [configuration.md](configuration.md#antigravity)
   before choosing it.
+  Grok runs on a Grok subscription instead of a key. A person has to approve the
+  sign-in in a browser once, and the sign-in needs a named volume, so an agent
+  cannot finish this install alone. The steps are in
+  [configuration.md](configuration.md#grok). Phoebe also accepts an `XAI_API_KEY`, but
+  nobody has tested a real one. Grok has not yet run a full unit in a container.
 
 ## 1. Scaffold the runtime
 
@@ -46,7 +51,7 @@ npx --yes phoebe-agent init --providers claude
 ```
 
 `--providers` names the agent CLIs the image installs: any of `claude`,
-`cursor`, `codex`, `pi`, `opencode`, `antigravity`, comma-separated. The image gets a pinned install for each
+`cursor`, `codex`, `pi`, `opencode`, `antigravity`, `grok`, comma-separated. The image gets a pinned install for each
 and none for the others, and the config's `defaultProvider` names `claude` if
 you chose it, otherwise the first one listed. Without the flag, `init` asks on a
 terminal and installs `claude` when there is no terminal to ask on.

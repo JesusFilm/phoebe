@@ -951,8 +951,10 @@ The rest run per tenant:
   `Not logged in` on its first unit, so the engine refuses to boot that pipeline
   too. A Claude login at `~/.claude/.credentials.json` counts as a key; that is
   [Approach B](claude-subscription-auth.md#approach-b-hoist-your-existing-on-disk-login)
-  of the subscription setup. Doctor run from the host cannot see that file, so
-  there a missing Claude key is a warn. Doctor never tests whether a key works,
+  of the subscription setup. A Codex login at `~/.codex/auth.json` and a
+  [Grok login](configuration.md#grok) at `~/.grok/auth.json` count the same way.
+  Doctor run from the host cannot see those files, so
+  there a missing key for one of the three is a warn. Doctor never tests whether a key works,
   and never prints one.
 - **step-ups.** Shown when a kind sets `stepUps`. It warns about each entry that
   can never run because `maxUnproductiveRuns` quarantines the unit first, and

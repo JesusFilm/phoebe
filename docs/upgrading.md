@@ -31,7 +31,7 @@ npx --yes phoebe-agent init --providers claude,cursor  # install both agent CLIs
 
 On a terminal `init` asks two questions: whether Phoebe's own crash reports go
 to the maintainers, and which agent CLIs the image installs (any of `claude`,
-`cursor`, `codex`, `pi`, `opencode`, `antigravity`; `claude` if you just press Enter). `--providers` answers
+`cursor`, `codex`, `pi`, `opencode`, `antigravity`, `grok`; `claude` if you just press Enter). `--providers` answers
 the second without a terminal, and with neither `init` installs `claude`.
 
 It writes these files. All of them are consumer-owned, so commit them:

@@ -278,6 +278,10 @@ Set:
   | Pi          | `pi`           | `ANTHROPIC_API_KEY`         | `anthropic/claude-sonnet-5-6`            |
   | OpenCode    | `opencode`     | `ANTHROPIC_API_KEY`         | `anthropic/claude-sonnet-5-6`            |
   | Antigravity | `antigravity`  | `GEMINI_API_KEY`            | `gemini-3.1-pro`                         |
+  | Grok        | `grok`         | `XAI_API_KEY`               | `grok-4.7`                               |
+
+  Grok can sign in from a file instead of a key
+  ([configuration.md](configuration.md#grok)).
 
   Leaving `PHOEBE_AGENT` unset falls back to `defaultProvider`, which `phoebe
   init` writes into the config (`claude` unless you chose otherwise). Setting

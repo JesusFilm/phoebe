@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readlinkSync, symlinkSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { loginFilePath } from "./login-files.ts";
 
 /**
  * Point a provider CLI's session state at `dir`, a fixed path on the data
@@ -94,4 +95,16 @@ export const piSessionStore: SessionStore = (dir) => {
 export const opencodeSessionStore: SessionStore = (dir) => {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   return { OPENCODE_DB: join(dir, "opencode.db") };
+};
+
+/**
+ * Grok keeps its sessions under `GROK_HOME`, which is also where it looks for
+ * its login file. Every refresh replaces the refresh token, so all runs have to
+ * read and write the one file under `HOME`: `GROK_AUTH_PATH` names it, and it is
+ * neither copied nor linked.
+ */
+export const grokSessionStore: SessionStore = (dir, env) => {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const loginFile = loginFilePath("grok", env["HOME"]);
+  return { GROK_HOME: dir, ...(loginFile === null ? {} : { GROK_AUTH_PATH: loginFile }) };
 };

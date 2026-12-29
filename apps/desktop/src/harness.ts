@@ -60,6 +60,10 @@ const ANTIGRAVITY_DOWNLOADS = "storage.googleapis.com/antigravity-public/antigra
 const ANTIGRAVITY_MANIFESTS =
   "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
 
+const NPM_REGISTRY = "https://registry.npmjs.org";
+const GROK_LAUNCHER_PACKAGE = "@xai-official/grok";
+const GROK_DOWNLOADS = "registry.npmjs.org/@xai-official/grok-linux-";
+
 const CURSOR_TARBALL: TarballInstall = {
   label: "Cursor agent",
   downloads: CURSOR_DOWNLOADS,
@@ -87,6 +91,16 @@ const ANTIGRAVITY_TARBALL: TarballInstall = {
   ],
 };
 
+const GROK_TARBALL: TarballInstall = {
+  label: "Grok",
+  downloads: GROK_DOWNLOADS,
+  installer: "x.ai/cli/install",
+  shaArgs: { x64: "GROK_SHA256_X64", arm64: "GROK_SHA256_ARM64" },
+  latest: (fetchText) => latestOnNpm(GROK_LAUNCHER_PACKAGE, fetchText),
+  pinsFor: grokPins,
+  apply: (version, { x64, arm64 }) => [applyGrokScript(), version, x64, arm64],
+};
+
 type HarnessInstall =
   | { readonly package: string; readonly arg: string }
   | { readonly package: null; readonly arg: string; readonly tarball: TarballInstall };
@@ -99,6 +113,7 @@ export const HARNESSES: Record<HarnessName, HarnessInstall> = {
   pi: { package: "@earendil-works/pi-coding-agent", arg: "PI_CODING_AGENT_VERSION" },
   opencode: { package: "opencode-ai", arg: "OPENCODE_VERSION" },
   antigravity: { package: null, arg: "ANTIGRAVITY_VERSION", tarball: ANTIGRAVITY_TARBALL },
+  grok: { package: null, arg: "GROK_VERSION", tarball: GROK_TARBALL },
 };
 
 /** What a tarball harness is pinned by besides its version. */
@@ -852,6 +867,43 @@ export function applyAntigravityScript(paths: ApplyPaths = TARBALL_APPLY_PATHS):
   ].join("\n");
 }
 
+const UNPACK_BROTLI =
+  'const fs = require("node:fs"); fs.writeFileSync(process.argv[2], require("node:zlib").brotliDecompressSync(fs.readFileSync(process.argv[1])))';
+
+/**
+ * The script that installs Grok `$1`, checked against `$2` (x64) or `$3`
+ * (arm64), and points `grok` at it. The container's own node unpacks the binary,
+ * which the package holds Brotli-compressed. It refuses, before downloading
+ * anything, when `grok` is a file the image put there or no digest is pinned.
+ */
+export function applyGrokScript(paths: ApplyPaths = TARBALL_APPLY_PATHS): string {
+  return [
+    "set -eu",
+    'v="$1"',
+    `b=${shellQuote(paths.binDir)}; r=${shellQuote(paths.installRoot)}`,
+    ...refuseWrapped("grok"),
+    'case "$(dpkg --print-architecture 2>/dev/null || uname -m)" in',
+    '  amd64|x86_64) a=x64; s="$2" ;;',
+    '  arm64|aarch64) a=arm64; s="$3" ;;',
+    '  *) echo "Grok publishes no build for this architecture" >&2; exit 1 ;;',
+    "esac",
+    'if [ -z "$s" ]; then echo "the Dockerfile pins no digest for Grok" >&2; exit 1; fi',
+    'd="$r/grok-cli-$v"',
+    'if [ ! -x "$d/grok" ]; then',
+    "  t=$(mktemp)",
+    `  curl -fsSL -o "$t" "https://${GROK_DOWNLOADS}$a/-/grok-linux-$a-$v.tgz"`,
+    '  echo "$s  $t" | sha256sum -c - >/dev/null',
+    '  rm -rf "$d.tmp"; mkdir -p "$d.tmp"',
+    '  tar --strip-components=2 -xzf "$t" -C "$d.tmp" package/bin/grok.br',
+    `  node -e ${shellQuote(UNPACK_BROTLI)} "$d.tmp/grok.br" "$d.tmp/grok"`,
+    '  chmod 0711 "$d.tmp/grok"; rm -f "$t" "$d.tmp/grok.br"; mv "$d.tmp" "$d"',
+    "fi",
+    'ln -sfn "$d/grok" "$b/grok.new"',
+    'mv -Tf "$b/grok.new" "$b/grok"',
+    '"$b/grok" --version 2>/dev/null | head -n 1',
+  ].join("\n");
+}
+
 /**
  * The exec that puts `version` of one harness into the running container. As
  * root, because `/usr/local/bin` and `/opt` are root's in the image; the engine
@@ -968,6 +1020,38 @@ async function antigravityPins(
   return { x64: x64Digest, arm64: arm64Digest, build: x64.build };
 }
 
+async function grokDigest(
+  version: string,
+  arch: "x64" | "arm64",
+  { fetchText, digest }: { fetchText: TextFetcher; digest: Digester },
+): Promise<string> {
+  const manifest = `${NPM_REGISTRY}/@xai-official/grok-linux-${arch}/${version}`;
+  const { dist } = JSON.parse(await fetchText(manifest)) as { dist?: { integrity?: unknown } };
+  const integrity = dist?.integrity;
+  const sha512 =
+    typeof integrity === "string" ? /^sha512-([A-Za-z0-9+/]{86}==)$/.exec(integrity)?.[1] : null;
+  if (!sha512) throw new Error(`${manifest} publishes no SHA-512 to check the tarball against`);
+  return digest(grokTarball(version, arch), Buffer.from(sha512, "base64").toString("hex"));
+}
+
+async function grokPins(
+  version: string,
+  ask: { fetchText: TextFetcher; digest: Digester },
+): Promise<TarballPins> {
+  const [x64, arm64] = await Promise.all([
+    grokDigest(version, "x64", ask),
+    grokDigest(version, "arm64", ask),
+  ]);
+  return { x64, arm64 };
+}
+
+async function latestOnNpm(pkg: string, fetchText: TextFetcher): Promise<string | null> {
+  const body = JSON.parse(await fetchText(`${NPM_REGISTRY}/${pkg}/latest`)) as {
+    version?: unknown;
+  };
+  return typeof body.version === "string" && SAFE_VERSION.test(body.version) ? body.version : null;
+}
+
 /** The newest published version of one harness, or null when it cannot be had. */
 export async function latestVersion(
   harness: HarnessName,
@@ -975,13 +1059,9 @@ export async function latestVersion(
 ): Promise<string | null> {
   const install = HARNESSES[harness];
   try {
-    if (install.package === null) return await install.tarball.latest(fetchText);
-    const body = JSON.parse(
-      await fetchText(`https://registry.npmjs.org/${install.package}/latest`),
-    ) as { version?: unknown };
-    return typeof body.version === "string" && SAFE_VERSION.test(body.version)
-      ? body.version
-      : null;
+    return install.package === null
+      ? await install.tarball.latest(fetchText)
+      : await latestOnNpm(install.package, fetchText);
   } catch {
     return null;
   }
@@ -992,12 +1072,7 @@ export async function latestLauncherVersion(
   fetchText: TextFetcher = defaultFetchText,
 ): Promise<string | null> {
   try {
-    const body = JSON.parse(
-      await fetchText(`https://registry.npmjs.org/${LAUNCHER_PACKAGE}/latest`),
-    ) as { version?: unknown };
-    return typeof body.version === "string" && SAFE_VERSION.test(body.version)
-      ? body.version
-      : null;
+    return await latestOnNpm(LAUNCHER_PACKAGE, fetchText);
   } catch {
     return null;
   }
@@ -1049,6 +1124,11 @@ async function cursorPins(version: string, { digest }: { digest: Digester }): Pr
 export function antigravityTarball(version: string, build: string, arch: "x64" | "arm64"): string {
   const file = arch === "x64" ? "linux-x64/cli_linux_x64" : "linux-arm/cli_linux_arm64";
   return `https://${ANTIGRAVITY_DOWNLOADS}/${version}-${build}/${file}.tar.gz`;
+}
+
+/** Where npm serves one architecture's package of one version of Grok. */
+export function grokTarball(version: string, arch: "x64" | "arm64"): string {
+  return `https://${GROK_DOWNLOADS}${arch}/-/grok-linux-${arch}-${version}.tgz`;
 }
 
 export type HarnessDeps = {

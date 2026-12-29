@@ -89,6 +89,7 @@ describe("a tenant's settings", () => {
         "gpt-5.4-mini",
         "anthropic/claude-sonnet-5-6",
         "gemini-3.1-pro",
+        "grok-4.7",
       ],
     });
     expect(field(source, "effort")?.suggestions).toContain("xhigh");
@@ -135,7 +136,15 @@ describe("a provider's key name", () => {
     for (const block of ["keyNames", '{ ...keyNames, claude: "X_KEY" }']) {
       const source = config(`  repoSlug: "acme/widget",
   providerEnv: ${block},`);
-      for (const provider of ["claude", "cursor", "codex", "pi", "opencode", "antigravity"]) {
+      for (const provider of [
+        "claude",
+        "cursor",
+        "codex",
+        "pi",
+        "opencode",
+        "antigravity",
+        "grok",
+      ]) {
         expect(field(source, `providerEnv.${provider}`), block).toMatchObject({
           state: "computed",
           raw: block,

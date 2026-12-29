@@ -74,6 +74,8 @@ services:
       # another vendor's variable, pass it through here too.
       # Antigravity's key, a Gemini API key.
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      # Grok's key, for a run with no login file (docs/configuration.md → "Grok").
+      XAI_API_KEY: "${XAI_API_KEY:-}"
       # Where `boot` keeps engine checkouts. Pointed at a named volume below so
       # a restart fetches into an existing clone instead of cloning again.
       PHOEBE_ENGINE_DIR: /data/engine

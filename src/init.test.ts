@@ -427,6 +427,7 @@ describe("runInit — the providers the image installs (#869)", () => {
     pi: /^ARG PI_CODING_AGENT_VERSION=\d+\.\d+\.\d+$/m,
     opencode: /^ARG OPENCODE_VERSION=\d+\.\d+\.\d+$/m,
     antigravity: /^ARG ANTIGRAVITY_VERSION=\d+\.\d+\.\d+$/m,
+    grok: /^ARG GROK_VERSION=\d+\.\d+\.\d+$/m,
   };
 
   test("installs claude alone by default, and the config names it", () => {
@@ -457,6 +458,17 @@ describe("runInit — the providers the image installs (#869)", () => {
     expect(live).toMatch(/^ARG ANTIGRAVITY_SHA256_ARM64=[0-9a-f]{64}$/m);
     expect(live).not.toMatch(/claude-code|CURSOR_AGENT|@openai\/codex|opencode/);
     expect(config).toContain('defaultProvider: "antigravity",');
+  });
+
+  test("grok alone: a pinned version and digests, and the config names grok", () => {
+    const { dockerfile, config } = scaffold(["grok"]);
+    expect(providerBlocksIn(dockerfile)).toEqual(["grok"]);
+    const live = instructions(dockerfile);
+    expect(live).toMatch(PINS.grok);
+    expect(live).toMatch(/^ARG GROK_SHA256_X64=[0-9a-f]{64}$/m);
+    expect(live).toMatch(/^ARG GROK_SHA256_ARM64=[0-9a-f]{64}$/m);
+    expect(live).not.toMatch(/claude-code|CURSOR_AGENT|@openai\/codex|opencode|ANTIGRAVITY/);
+    expect(config).toContain('defaultProvider: "grok",');
   });
 
   test("cursor alone: the image puts `agent` on PATH from the checksummed tarball, and the config names cursor", () => {

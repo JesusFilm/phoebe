@@ -3600,6 +3600,49 @@ describe("the unit history", () => {
     });
   });
 
+  test.each([
+    { login: true, key: undefined, costBasis: "subscription-estimate" },
+    { login: true, key: "a-key", costBasis: "subscription-estimate" },
+    { login: false, key: "a-key", costBasis: "api" },
+  ])("a Grok run's cost basis follows the login file: %o", async ({ login, key, costBasis }) => {
+    const home = mkdtempSync(join(tmpdir(), "phoebe-grok-"));
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+    if (login) {
+      mkdirSync(join(home, ".grok"));
+      writeFileSync(join(home, ".grok", "auth.json"), "{}");
+    }
+    const model = "grok-4.7";
+    const script: AcpScript = {
+      log: join(home, "received.jsonl"),
+      options: [
+        { id: "model", category: "model", currentValue: model, options: [{ value: model }] },
+      ],
+      prompt: {
+        stopReason: "end_turn",
+        _meta: { usage: { outputTokens: 451, costUsdTicks: 595000000 } },
+      },
+    };
+    const { records } = await unitRecords({
+      agent: () => {
+        const agent = join(import.meta.dirname, "providers", "scripted-acp-agent.ts");
+        return spawn(process.execPath, [agent, JSON.stringify(script)], { stdio: "pipe" });
+      },
+      env: {
+        PHOEBE_AGENT: "grok",
+        HOME: home,
+        ...(key === undefined ? {} : { XAI_API_KEY: key }),
+      },
+    });
+
+    expect(records[0]).toMatchObject({ provider: "grok", model });
+    expect(records[0]?.agentRuns[0]).toMatchObject({
+      exitCode: 0,
+      outputTokens: 451,
+      costUsd: 0.0595,
+      costBasis,
+    });
+  });
+
   test("a Codex run records turn.completed with cached tokens out of the input", async () => {
     const { records } = await unitRecords({
       agent: scriptedAgent([codexToolLine, codexTurnLine], 0),
@@ -8883,6 +8926,55 @@ describe("a pausable unit's question for a person (#1139)", () => {
     spawned[0]!.stop();
     await waitUntil(() => h.records.length === 1, "the antigravity run to settle");
     expect(h.records[0]).toMatchObject({ provider: "antigravity", model });
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("a Grok unit is offered ask_human, on sessions the engine keeps and the one login file", async () => {
+    const home = tenantRoot();
+    const log = join(home, "received.jsonl");
+    const model = "grok-4.7";
+    const script: AcpScript = {
+      log,
+      options: [
+        { id: "model", category: "model", currentValue: model, options: [{ value: model }] },
+      ],
+      prompt: "hang",
+    };
+    const spawned: { file: string; env: Record<string, string>; stop: () => void }[] = [];
+    const h = harness({
+      turns: [],
+      env: { PHOEBE_AGENT: "grok", HOME: home },
+      spawnAgent: (file, _args, { env }) => {
+        const agent = join(import.meta.dirname, "providers", "scripted-acp-agent.ts");
+        const child = spawn(process.execPath, [agent, JSON.stringify(script)], { stdio: "pipe" });
+        spawned.push({ file, env, stop: () => void child.kill("SIGKILL") });
+        return child;
+      },
+    });
+    const loop = h.engine.loop();
+    const received = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
+    await waitUntil(() => received().includes('"session/prompt"'), "the session to be prompted");
+
+    const { url } = received()
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { method?: string; params?: unknown })
+      .flatMap(({ method, params }) =>
+        method === "session/new" ? (params as { mcpServers: { url: string }[] }).mcpServers : [],
+      )[0]!;
+    const { file, env, stop } = spawned[0]!;
+    const { result } = await rpc(url, env["PHOEBE_MCP_TOKEN"]!, 1, "tools/list");
+    expect((result["tools"] as { name: string }[]).map(({ name }) => name)).toContain("ask_human");
+    expect(file).toBe("grok");
+    expect(env).toMatchObject({
+      GROK_HOME: join(h.stateDir, "work", "sessions", "grok"),
+      GROK_AUTH_PATH: join(home, ".grok", "auth.json"),
+      GROK_DISABLE_AUTOUPDATER: "1",
+    });
+
+    stop();
+    await waitUntil(() => h.records.length === 1, "the grok run to settle");
     h.engine.drain.request();
     await loop;
   });

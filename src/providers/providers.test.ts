@@ -191,6 +191,12 @@ describe("capabilities", () => {
       credentialProxy: false,
       effortFlag: true,
     });
+    expect(PROVIDERS.grok.capabilities).toEqual({
+      mcpInjection: "acp",
+      sessionResume: true,
+      credentialProxy: false,
+      effortFlag: true,
+    });
   });
 
   test("resumeRun is present exactly on the providers that declare sessionResume", () => {

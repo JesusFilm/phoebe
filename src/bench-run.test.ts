@@ -1240,6 +1240,7 @@ describe("pieces", () => {
         pi: "PI_KEY",
         opencode: "ANTHROPIC_API_KEY",
         antigravity: "GEMINI_API_KEY",
+        grok: "XAI_API_KEY",
       },
     };
     expect(() =>
@@ -1268,6 +1269,7 @@ describe("pieces", () => {
         pi: "PI_KEY",
         opencode: "ANTHROPIC_API_KEY",
         antigravity: "GEMINI_API_KEY",
+        grok: "XAI_API_KEY",
       },
     };
     const codex = {

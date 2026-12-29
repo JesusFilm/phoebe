@@ -810,3 +810,177 @@ describe("resuming", () => {
     expect(alone.costUsd).toBeCloseTo(0.15);
   });
 });
+
+describe("a recorded Grok turn", () => {
+  const GROK = "grok-4.7";
+  const grokModel = modelOption(GROK, [{ value: GROK }, { value: "grok-4.6" }]);
+  const reasoning = {
+    id: "reasoning_effort",
+    category: "thought_level",
+    type: "select",
+    currentValue: "high",
+    options: ["minimal", "low", "medium", "high", "xhigh"].map((value) => ({ value })),
+  };
+  const recordedUsage = {
+    inputTokens: 64877,
+    outputTokens: 451,
+    totalTokens: 65328,
+    cachedReadTokens: 48640,
+    cacheCreationTokens: 0,
+    reasoningTokens: 379,
+    modelCalls: 4,
+    costUsdTicks: 595000000,
+    numTurns: 4,
+  };
+  const promptResult = (usage: Record<string, unknown>) => ({
+    stopReason: "end_turn",
+    _meta: {
+      totalTokens: 17730,
+      modelId: GROK,
+      inputTokens: 17695,
+      outputTokens: 28,
+      cachedReadTokens: 17280,
+      reasoningTokens: 26,
+      usage,
+    },
+  });
+  const script = {
+    authMethods: ["cached_token", "grok.com"],
+    signedIn: true,
+    agentCapabilities: {
+      loadSession: true,
+      mcpCapabilities: { http: true, sse: true },
+      sessionCapabilities: { list: {}, resume: {}, close: {} },
+    },
+    options: [grokModel, reasoning],
+    optionsAfter: [grokModel, reasoning],
+    updates: [
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "call-1",
+        title: "use_tool",
+        rawInput: { tool_name: "phoebe__get_number", tool_input: {} },
+      },
+      chunk("done"),
+    ],
+    prompt: promptResult(recordedUsage),
+  };
+  const grokRun = async (
+    changes: Omit<AcpScript, "log"> = {},
+    overrides: Partial<RunAgentOptions> = {},
+  ) => {
+    const agent = harness({ ...script, ...changes });
+    const meter = PROVIDERS.grok.meterUsage();
+    const result = await agent.run({
+      provider: PROVIDERS.grok,
+      model: GROK,
+      mcpServers: UNIT_TOOLS,
+      meter,
+      ...overrides,
+    });
+    return { agent, result, usage: meter.read() };
+  };
+
+  test("opens a session on the saved sign-in with no authenticate, and sends the AGENTS.md rule", async () => {
+    const { agent, result } = await grokRun({}, { effort: "xhigh" });
+
+    expect(result).toEqual({ exitCode: 0, resultText: "done", sessionId: SESSION_ID });
+    expect(agent.spawned[0]).toMatchObject({
+      file: "grok",
+      args: ["agent", "--always-approve", "--no-leader", "stdio"],
+    });
+    expect(agent.spawned[0]!.env["GROK_DISABLE_AUTOUPDATER"]).toBe("1");
+    expect(agent.methods()).toEqual([
+      "initialize",
+      "session/new",
+      "session/set_config_option",
+      "session/set_config_option",
+      "session/prompt",
+    ]);
+    expect(agent.paramsOf("session/new")[0]).toMatchObject({
+      mcpServers: [{ name: "phoebe", headers: [{ value: `Bearer ${TOKEN}` }] }],
+      _meta: { rules: expect.stringContaining("AGENTS.md") },
+    });
+    expect(agent.paramsOf("session/set_config_option")).toEqual([
+      { sessionId: SESSION_ID, configId: "model", value: GROK },
+      { sessionId: SESSION_ID, configId: "reasoning_effort", value: "xhigh" },
+    ]);
+  });
+
+  test("other ACP providers send no _meta", async () => {
+    const opencode = harness();
+    await opencode.run();
+    expect(opencode.paramsOf("session/new")[0]).not.toHaveProperty("_meta");
+
+    const gemini = modelOption("gemini-3.1-pro", [{ value: "gemini-3.1-pro" }]);
+    const antigravity = harness({
+      authMethods: ["gemini-api-key"],
+      options: [gemini],
+      optionsAfter: [gemini],
+    });
+    await antigravity.run({ provider: PROVIDERS.antigravity, model: "gemini-3.1-pro" });
+    expect(antigravity.paramsOf("session/new")[0]).not.toHaveProperty("_meta");
+  });
+
+  test("reads the whole turn's usage and its cost in dollars", async () => {
+    const { usage } = await grokRun();
+    expect(usage).toMatchObject({
+      inputTokens: 16237,
+      outputTokens: 451,
+      cacheReadTokens: 48640,
+      cacheWriteTokens: 0,
+      reasoningTokens: 379,
+      costUsd: 0.0595,
+      stopReason: "end_turn",
+      usageComplete: true,
+    });
+  });
+
+  test("a cost Grok leaves out is unknown, and usage it calls incomplete is recorded so", async () => {
+    const { costUsdTicks: _left, ...uncosted } = recordedUsage;
+    const { usage } = await grokRun({
+      prompt: promptResult({ ...uncosted, usageIsIncomplete: true }),
+    });
+    expect(usage).toMatchObject({ outputTokens: 451, costUsd: null, usageComplete: false });
+  });
+
+  test("uncached input never goes below zero", async () => {
+    const { usage } = await grokRun({
+      prompt: promptResult({ inputTokens: 5, cachedReadTokens: 9 }),
+    });
+    expect(usage).toMatchObject({ inputTokens: 0, cacheReadTokens: 9 });
+  });
+
+  test("an MCP call is reported and counted under the tool it calls", async () => {
+    const { agent, usage } = await grokRun();
+    expect(agent.events).toContainEqual({
+      type: "tool_call",
+      name: "phoebe__get_number",
+      args: "",
+    });
+    expect(usage.toolCalls).toEqual({ phoebe__get_number: 1 });
+  });
+
+  test("another agent's tool of the same title keeps its title", async () => {
+    const agent = harness({ updates: script.updates });
+    const meter = PROVIDERS.opencode.meterUsage();
+    await agent.run({ meter });
+    expect(agent.events).toContainEqual({ type: "tool_call", name: "use_tool", args: "" });
+    expect(meter.read().toolCalls).toEqual({ use_tool: 1 });
+  });
+
+  test("a resumed run records its own tokens and cost with nothing taken off", async () => {
+    const { usage: prior } = await grokRun();
+    const { agent, usage } = await grokRun({}, { resumeSessionId: SESSION_ID });
+    expect(agent.methods().slice(0, 2)).toEqual(["initialize", "session/resume"]);
+    expect(subtractPriorUsage(usage, PROVIDERS.grok.repeatedOnResume!(prior))).toEqual(usage);
+  });
+
+  test("with no sign-in saved, the run fails before any prompt", async () => {
+    const { agent, result } = await grokRun({ signedIn: false });
+    expect(result).toMatchObject({ exitCode: 1, sessionId: null });
+    expect(result.resultText).toContain("Authentication required");
+    expect(result.resultText).toContain("run `grok login --device-code` in the container");
+    expect(agent.methods()).toEqual(["initialize", "session/new"]);
+  });
+});

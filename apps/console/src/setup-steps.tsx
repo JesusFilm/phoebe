@@ -405,6 +405,7 @@ const PROVIDER_IN_A_SENTENCE: Record<HarnessName, string> = {
   pi: "Pi",
   opencode: "OpenCode",
   antigravity: "Antigravity",
+  grok: "Grok",
 };
 
 function ProviderStep({
@@ -454,7 +455,9 @@ function ProviderStep({
           The config runs {name}, which reads its key from <code>{providerKey}</code>.
           {provider === "claude"
             ? " A Claude subscription works too: Sign in to Claude, under AI harness below, takes a token instead of a key."
-            : ""}
+            : provider === "grok"
+              ? " A Grok subscription works too, with no key: the Grok section of docs/configuration.md has the sign-in command."
+              : ""}
         </p>
       )}
       <form
