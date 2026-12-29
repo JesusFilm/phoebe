@@ -149,9 +149,11 @@ the session. It has three assistant messages, one for each model call:
 | Sum                      |     8 |    139 |      21289 |       10779 |       0.0304824 |
 
 The prompt result's `usage` is the third row. The cost in `usage_update` is the sum. `used` is
-10781, the third row's total of 10788 less its 7 output tokens. So at this version a client on ACP
-gets the turn's cost and not the turn's token counts. The session's totals are in the export, as
-`info.tokens` and `info.cost`, and in the `session` row of `opencode.db`.
+10781, the third row's total of 10788 less its 7 output tokens. So in this run a client on ACP
+gets the turn's cost and not the turn's token counts. The run is one prompt in a new session, so
+the session's cost and the turn's cost are the same figure. After `session/resume` they may
+differ, and that is not recorded here. The session's totals are in the export, as `info.tokens`
+and `info.cost`, and in the `session` row of `opencode.db`.
 
 OpenCode's `inputTokens` leaves out cached tokens: 2, beside 10668 read from the cache.
 
