@@ -1233,7 +1233,14 @@ describe("pieces", () => {
     });
     const config = {
       repoSlug: "acme/widget",
-      providerEnv: { claude: "ANTHROPIC_API_KEY", codex: "OPENAI_KEY", cursor: "CURSOR_API_KEY" },
+      providerEnv: {
+        claude: "ANTHROPIC_API_KEY",
+        codex: "OPENAI_KEY",
+        cursor: "CURSOR_API_KEY",
+        pi: "PI_KEY",
+        opencode: "ANTHROPIC_API_KEY",
+        antigravity: "GEMINI_API_KEY",
+      },
     };
     expect(() =>
       assertContenderKeys({
@@ -1258,6 +1265,9 @@ describe("pieces", () => {
         claude: "ANTHROPIC_API_KEY",
         codex: "CODEX_API_KEY",
         cursor: "CURSOR_API_KEY",
+        pi: "PI_KEY",
+        opencode: "ANTHROPIC_API_KEY",
+        antigravity: "GEMINI_API_KEY",
       },
     };
     const codex = {

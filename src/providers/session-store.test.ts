@@ -5,13 +5,21 @@ import {
   readlinkSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
-import { claudeSessionProject, claudeSessionStore, codexSessionStore } from "./session-store.ts";
+import { buildAgentEnv } from "../agent-env.ts";
+import { CONFIG_DEFAULTS } from "../config-schema.ts";
+import {
+  claudeSessionProject,
+  claudeSessionStore,
+  codexSessionStore,
+  opencodeSessionStore,
+} from "./session-store.ts";
 
 function scratch(): string {
   const root = mkdtempSync(join(tmpdir(), "phoebe-session-store-"));
@@ -103,5 +111,27 @@ describe("codexSessionStore", () => {
 
     expect(codexSessionStore(dir, { HOME: home })).toEqual({ CODEX_HOME: dir });
     expect(readlinkSync(join(dir, "auth.json"))).toBe(join(home, ".codex", "auth.json"));
+  });
+});
+
+describe("opencodeSessionStore", () => {
+  test("puts the session file in the engine's folder and moves no other tool's data", () => {
+    const root = scratch();
+    const dir = join(root, "sessions", "opencode");
+    const envFor = (provider: "claude" | "opencode") =>
+      buildAgentEnv({
+        parentEnv: { HOME: join(root, "home"), PATH: "/usr/bin", ANTHROPIC_API_KEY: "k" },
+        provider,
+        providerEnv: CONFIG_DEFAULTS.providerEnv,
+      });
+    const base = envFor("opencode");
+
+    const added = opencodeSessionStore(dir, base);
+
+    expect(added).toEqual({ OPENCODE_DB: join(dir, "opencode.db") });
+    expect(statSync(dir).isDirectory()).toBe(true);
+    const { OPENCODE_DB: _db, ...rest } = { ...base, ...added };
+    expect(rest).toEqual(envFor("claude"));
+    expect(rest).not.toHaveProperty("XDG_DATA_HOME");
   });
 });

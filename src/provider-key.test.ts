@@ -56,6 +56,19 @@ describe("providerKeyUses", () => {
     expect(use).toMatchObject({ key: "CLAUDE_CODE_OAUTH_TOKEN", state: "missing" });
   });
 
+  test("OpenCode with an empty key is missing: it has no login file to stand in", () => {
+    const uses = (value: string) =>
+      providerKeyUses({
+        kinds: [{ kind: "issues", config: { ...base, defaultProvider: "opencode" as const } }],
+        env: { ANTHROPIC_API_KEY: value },
+        loginFile: loginFileProbe("/nowhere"),
+      });
+    expect(uses("")).toEqual([
+      { provider: "opencode", key: "ANTHROPIC_API_KEY", kinds: ["issues"], state: "missing" },
+    ]);
+    expect(uses("sk-test")).toMatchObject([{ state: "set" }]);
+  });
+
   test("a kind block's provider adds its key, grouped by provider", () => {
     const config = { ...base, workKinds: { reviews: { provider: "codex" as const } } };
     const uses = providerKeyUses({
@@ -97,6 +110,17 @@ describe("providerKeyUses", () => {
         loginFile: noLogin,
       }),
     ).toEqual([{ provider: "codex", key: "CODEX_API_KEY", kinds: ["issues"], state: "set" }]);
+  });
+
+  test("a pi key that is empty is missing, whatever other key Anthropic would take", () => {
+    const uses = providerKeyUses({
+      kinds: [{ kind: "issues", config: { ...base, defaultProvider: "pi" as const } }],
+      env: { ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "stray" },
+      loginFile: cannotSeeLoginFiles,
+    });
+    expect(uses).toEqual([
+      { provider: "pi", key: "ANTHROPIC_API_KEY", kinds: ["issues"], state: "missing" },
+    ]);
   });
 
   test("an env flip moves the kind to the provider it will really run", () => {

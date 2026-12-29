@@ -343,7 +343,8 @@ reported for the run. Each trace has these spans:
   `gen_ai.provider.name` and `gen_ai.request.model`.
 - An `invoke_agent <kind>` child span covers each agent run. It carries the GenAI
   attributes `gen_ai.operation.name`, `gen_ai.agent.name`, `gen_ai.provider.name`
-  (`anthropic`, `openai` or `cursor`), `gen_ai.request.model` and the
+  (such as `anthropic`, `openai`, `cursor` or `gcp.gemini`, or the vendor in a
+  `vendor/model` name), `gen_ai.request.model` and the
   `gen_ai.usage.*` token counts. Cost, cost basis, turns, stop reason, usage
   completeness, exit code, prompt SHA, reported models and the tool-call total
   go under `phoebe.agent_run.*`.

@@ -16,11 +16,13 @@ const OTEL_PREFIX = "OTEL_";
 /**
  * The env var a provider CLI reads its key from, for a provider whose CLI
  * reads one fixed name whatever `providerEnv` says. Codex reads
- * `CODEX_API_KEY` and no other key from the environment, so a codex agent
- * holds its key under that name as well as the configured one.
+ * `CODEX_API_KEY` and Antigravity `GEMINI_API_KEY`, and no other key from the
+ * environment, so their agents hold the key under that name as well as the
+ * configured one.
  */
 export const PROVIDER_CLI_KEYS: Partial<Record<ProviderName, string>> = {
   codex: "CODEX_API_KEY",
+  antigravity: "GEMINI_API_KEY",
 };
 
 /**

@@ -7,6 +7,9 @@ const providerEnv = {
   cursor: "CURSOR_API_KEY",
   claude: "ANTHROPIC_API_KEY",
   codex: "OPENAI_KEY",
+  pi: "PI_VENDOR_KEY",
+  opencode: "MISTRAL_API_KEY",
+  antigravity: "GEMINI_API_KEY",
 } as const;
 
 const parentEnv = {
@@ -25,6 +28,25 @@ const parentEnv = {
 };
 
 describe("buildAgentEnv", () => {
+  test("a pi agent holds the variable providerEnv.pi names and no other provider credential", () => {
+    const keys = (piKey: string) =>
+      Object.keys(
+        buildAgentEnv({
+          parentEnv: {
+            ...parentEnv,
+            [piKey]: "pi-secret",
+            ANTHROPIC_AUTH_TOKEN: "stray",
+            CLAUDE_CODE_OAUTH_TOKEN: "stray",
+            CODEX_API_KEY: "stray",
+          },
+          provider: "pi",
+          providerEnv: { ...CONFIG_DEFAULTS.providerEnv, pi: piKey },
+        }),
+      ).filter((key) => /KEY|TOKEN/.test(key));
+    expect(keys(CONFIG_DEFAULTS.providerEnv.pi)).toEqual(["ANTHROPIC_API_KEY"]);
+    expect(keys("OPENAI_API_KEY")).toEqual(["OPENAI_API_KEY"]);
+  });
+
   test("never holds an OTEL_* variable, even one a kind's agentEnv names (#993)", () => {
     const otel = {
       OTEL_EXPORTER_OTLP_ENDPOINT: "https://collector.example.com:4318",
@@ -113,6 +135,36 @@ describe("buildAgentEnv", () => {
     const env = buildAgentEnv({ parentEnv, provider: "codex", providerEnv });
     expect(env["OPENAI_KEY"]).toBe("openai-secret");
     expect(env["CODEX_API_KEY"]).toBe("openai-secret");
+  });
+
+  test("OpenCode holds the one variable providerEnv names and no other provider's key", () => {
+    const parent = { ...parentEnv, MISTRAL_API_KEY: "mistral-secret" };
+    const env = buildAgentEnv({ parentEnv: parent, provider: "opencode", providerEnv });
+    expect(env["MISTRAL_API_KEY"]).toBe("mistral-secret");
+    for (const secret of ["anthropic-secret", "cursor-secret", "openai-secret"]) {
+      expect(Object.values(env)).not.toContain(secret);
+    }
+  });
+
+  test("Antigravity holds its key, and no other provider's", () => {
+    const parent = { ...parentEnv, GEMINI_API_KEY: "gemini-secret" };
+    const env = buildAgentEnv({ parentEnv: parent, provider: "antigravity", providerEnv });
+    expect(env["GEMINI_API_KEY"]).toBe("gemini-secret");
+    for (const secret of ["anthropic-secret", "cursor-secret", "openai-secret"]) {
+      expect(Object.values(env)).not.toContain(secret);
+    }
+    expect(
+      buildAgentEnv({ parentEnv: parent, provider: "claude", providerEnv }),
+    ).not.toHaveProperty("GEMINI_API_KEY");
+  });
+
+  test("Antigravity's key also travels as GEMINI_API_KEY, the one name its CLI reads", () => {
+    const env = buildAgentEnv({
+      parentEnv: { ...parentEnv, MY_GEMINI_KEY: "mine", GEMINI_API_KEY: "someone else's" },
+      provider: "antigravity",
+      providerEnv: { ...providerEnv, antigravity: "MY_GEMINI_KEY" },
+    });
+    expect(env).toMatchObject({ MY_GEMINI_KEY: "mine", GEMINI_API_KEY: "mine" });
   });
 
   test("gitHubToken with no GH_TOKEN in the parent adds nothing", () => {
@@ -281,6 +333,7 @@ describe("the Codex key (#1130)", () => {
       "ANTHROPIC_API_KEY",
       "CODEX_API_KEY",
       "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
       "OPENAI_KEY",
     ]);
     expect(providerKeyNames({ codex: "MY_CODEX_KEY" }).sort()).toEqual([

@@ -181,8 +181,16 @@ const TELEMETRY_VENDORS: Readonly<Record<string, string>> = perProvider(
   ({ telemetryVendor }) => telemetryVendor,
 );
 
-/** A provider as the GenAI conventions name it; one Phoebe does not know passes through. */
-export function genAiProvider(provider: string): string {
+const VENDOR_IN_MODEL = /^([a-z0-9][a-z0-9_.-]*)\/./i;
+
+/**
+ * Who serves a run's model, as the GenAI conventions name it. A model named
+ * `vendor/model` says so itself. Otherwise the provider does, and one Phoebe
+ * does not know passes through.
+ */
+export function genAiProvider(provider: string, model: string | null): string {
+  const vendor = model === null ? undefined : VENDOR_IN_MODEL.exec(model)?.[1];
+  if (vendor !== undefined) return vendor.toLowerCase();
   return TELEMETRY_VENDORS[provider] ?? provider;
 }
 
@@ -266,7 +274,7 @@ function unitSpan(record: UnitRecord, traceId: string, startMs: number, endMs: n
     .string("phoebe.engine_commit", record.engineCommit)
     .string(
       "gen_ai.provider.name",
-      record.provider === null ? null : genAiProvider(record.provider),
+      record.provider === null ? null : genAiProvider(record.provider, record.model),
     )
     .string("gen_ai.request.model", record.model)
     .string("error.type", failed ? record.outcome : null);
@@ -308,7 +316,9 @@ function runSpan(
     .string("gen_ai.agent.name", record.unit.kind)
     .string(
       "gen_ai.provider.name",
-      record.provider === null || !onUnitSettings ? null : genAiProvider(record.provider),
+      record.provider === null || !onUnitSettings
+        ? null
+        : genAiProvider(record.provider, record.model),
     )
     .string("gen_ai.request.model", onUnitSettings ? record.model : null)
     .string("phoebe.agent_run.role", run.role ?? null)

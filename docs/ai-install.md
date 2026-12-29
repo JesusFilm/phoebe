@@ -21,7 +21,21 @@ top to bottom. It assumes no `vp` on the target side.
 - An API key for the agent provider you plan to use. The default is Claude
   Code (`ANTHROPIC_API_KEY`, or a subscription token: see
   [`claude-subscription-auth.md`](claude-subscription-auth.md)); Cursor takes
-  `CURSOR_API_KEY` and Codex `CODEX_API_KEY`.
+  `CURSOR_API_KEY` and Codex `CODEX_API_KEY`. Pi takes `ANTHROPIC_API_KEY` for
+  its default model, or another vendor's key
+  ([configuration.md](configuration.md#running-pi)). Pi has not yet run a full
+  unit in a container, so pick another provider for a first install.
+  OpenCode takes the key of the vendor whose model it runs, `ANTHROPIC_API_KEY`
+  by default. OpenCode has not yet run a full unit in a container with a real key. It also loads the
+  repository's own OpenCode config, and its key is in the agent's environment.
+  Read [configuration.md](configuration.md#opencode) before choosing it.
+  Antigravity takes a Gemini API key in `GEMINI_API_KEY`. Google login and the
+  enterprise sign-in methods are not supported. It does not check the key at
+  sign-in, so a bad key shows as a failed first run. Its units cannot pause to ask
+  a person a question. Its effort values depend on the model, and the default,
+  `gemini-3.1-pro`, offers `low` and `high`. It has not yet run a full unit in a
+  container with a real key. Read [configuration.md](configuration.md#antigravity)
+  before choosing it.
 
 ## 1. Scaffold the runtime
 
@@ -32,7 +46,7 @@ npx --yes phoebe-agent init --providers claude
 ```
 
 `--providers` names the agent CLIs the image installs: any of `claude`,
-`cursor`, `codex`, comma-separated. The image gets a pinned install for each
+`cursor`, `codex`, `pi`, `opencode`, `antigravity`, comma-separated. The image gets a pinned install for each
 and none for the others, and the config's `defaultProvider` names `claude` if
 you chose it, otherwise the first one listed. Without the flag, `init` asks on a
 terminal and installs `claude` when there is no terminal to ask on.
@@ -90,6 +104,10 @@ cannot resolve.
 bootstrapper, not the engine. Use a released tag (or a full SHA) in a real
 deployment; `main` follows the tip and relies on the crash-loop fallback as its
 safety net. See [`upgrading.md`](upgrading.md#pinning-the-engine-version).
+
+If you chose OpenCode, the `v0.7.1` pin above will not run it. No release up to
+`v0.19.1` has the `opencode` provider. Pin a later release, or until one is out,
+the full SHA of a commit on `main` that has it.
 
 ## 4. Build the image and one-shot the engine
 

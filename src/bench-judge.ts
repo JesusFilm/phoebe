@@ -242,6 +242,7 @@ export async function judgeTrial(opts: {
               prompt: judgePrompt(fixture),
               cwd: inputs,
               env,
+              keyVariable: config.providerEnv[provider.name],
               signal: AbortSignal.any([deadline, opts.signal]),
               tenant: config.repoSlug,
               pipeline: "bench",

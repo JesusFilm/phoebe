@@ -112,8 +112,9 @@ COPY --from=renovate-build /usr/local/lib/node_modules/renovate /usr/local/lib/n
 RUN ln -s ../lib/node_modules/renovate/dist/renovate.js /usr/local/bin/renovate
 
 # Provider agent CLIs. The engine spawns the selected provider's CLI as a child
-# (`claude`, `agent` for cursor, or `codex`), so the one matching your
-# `defaultProvider` / `PHOEBE_AGENT` must be on PATH, or the run dies with
+# (`claude`, `agent` for cursor, `codex`, `pi`, `opencode`, or `agy` for
+# antigravity), so the one matching your `defaultProvider` / `PHOEBE_AGENT` must
+# be on PATH, or the run dies with
 # `spawn <cli> ENOENT`. `phoebe init` wrote a block below for each provider you
 # chose (`--providers`, or its question on a terminal) and none for the rest.
 # To add one later, copy its block from the shipped template; see
@@ -226,14 +227,99 @@ RUN npm install -g "@openai/codex@${CODEX_VERSION}" \
  && chmod 0711 $codex_bin
 # phoebe:end-provider codex
 
+# phoebe:provider pi
+# Pi, which the "pi" provider spawns as `pi`. Pinned like Claude Code; npm's
+# integrity hash covers the tarball, and nothing updates it at run time (`pi
+# update` is a command a person runs). The package ships no binary of its own:
+# `pi` is a script the system node runs, so the long-lived process holding the
+# provider key is that node, which the `chmod 0711` below the provider blocks
+# makes execute-only (#61). Keep that line if you copy this block elsewhere.
+# The `grep` fails the build if a release stops being a node script, since a
+# binary would need a chmod of its own.
+ARG PI_CODING_AGENT_VERSION=1.12.0
+RUN npm install -g "@earendil-works/pi-coding-agent@${PI_CODING_AGENT_VERSION}" \
+ && head -n 1 "$(command -v pi)" | grep -qx '#!/usr/bin/env node'
+# phoebe:end-provider pi
+
+# phoebe:provider opencode
+# OpenCode, which the "opencode" provider spawns as `opencode acp`. Pinned like
+# Claude Code; npm's integrity hash covers the tarball. The package's install
+# script links the native binary for this machine at bin/opencode.exe, on Linux
+# too, and npm runs that script only for a package it is told to allow. That
+# binary is the long-lived process holding the provider key, so it is made
+# execute-only for the same reason as Cursor's `node` (#61): a same-uid sibling
+# tenant cannot read its /proc/<pid>/environ. The `test` fails the build if a
+# release moves the binary. Until the install script runs, a stub that only
+# prints an error sits at the same path, so `--version` checks for that.
+#
+# The ENV keeps OpenCode on this version when a person runs it in the container.
+# The engine sets the same variable on every agent run.
+ARG OPENCODE_VERSION=1.19.6
+ENV OPENCODE_DISABLE_AUTOUPDATE=1
+RUN npm install -g --allow-scripts=opencode-ai "opencode-ai@${OPENCODE_VERSION}" \
+ && opencode_bin="$(npm root -g)/opencode-ai/bin/opencode.exe" \
+ && test -f "$opencode_bin" \
+ && "$opencode_bin" --version \
+ && chmod 0711 "$opencode_bin"
+# phoebe:end-provider opencode
+
+# phoebe:provider antigravity
+# Google's Antigravity CLI, which the "antigravity" provider spawns as `agy acp`.
+# Its documented installer, a `curl … | bash` one-liner, takes the newest build
+# and turns on self-updates, so this fetches the same tarball at a pinned version
+# and build instead. Google publishes a SHA-512 for its newest build only. The
+# digests below were computed on 2026-12-28 from tarballs that matched it.
+#
+# To bump by hand: read the version, the build and the SHA-512 for each
+# architecture from the two manifests the installer reads,
+#   https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json
+#   https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json
+# download both tarballs, check them with `sha512sum`, and pin the `sha256sum` of
+# each. The number after the version in the URL is the build. All four ARGs move
+# together.
+#
+# The tarball holds one native binary, `antigravity`. It is the long-lived process
+# holding the provider key, so it is made execute-only for the same reason as
+# Cursor's `node` (#61): a same-uid sibling tenant cannot read its
+# /proc/<pid>/environ. The `test` fails the build if a release renames it, and
+# `--version` fails it if the binary does not run here.
+#
+# The ENV keeps Antigravity on this version when a person runs it in the
+# container. The engine sets the same variable on every agent run.
+ARG ANTIGRAVITY_VERSION=1.6.4
+ARG ANTIGRAVITY_BUILD=4620199824064512
+ARG ANTIGRAVITY_SHA256_X64=67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0
+ARG ANTIGRAVITY_SHA256_ARM64=eeade1b2b4f13bb950c1eceea202ba3ed3476ddc09a356ee442c711293361564
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
+# Set by BuildKit; the fallback keeps the classic builder working.
+ARG TARGETARCH
+RUN set -eux; \
+    agy_arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$agy_arch" in \
+      amd64) agy_path=linux-x64/cli_linux_x64;   agy_sha="${ANTIGRAVITY_SHA256_X64}" ;; \
+      arm64) agy_path=linux-arm/cli_linux_arm64; agy_sha="${ANTIGRAVITY_SHA256_ARM64}" ;; \
+      *) echo "Antigravity publishes no build for ${agy_arch}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/antigravity.tar.gz \
+      "https://storage.googleapis.com/antigravity-public/antigravity-cli/${ANTIGRAVITY_VERSION}-${ANTIGRAVITY_BUILD}/${agy_path}.tar.gz"; \
+    echo "${agy_sha}  /tmp/antigravity.tar.gz" | sha256sum -c -; \
+    mkdir -p /opt/antigravity-cli; \
+    tar -xzf /tmp/antigravity.tar.gz -C /opt/antigravity-cli; \
+    rm /tmp/antigravity.tar.gz; \
+    test -f /opt/antigravity-cli/antigravity; \
+    /opt/antigravity-cli/antigravity --version; \
+    chmod 0711 /opt/antigravity-cli/antigravity; \
+    ln -s /opt/antigravity-cli/antigravity /usr/local/bin/agy
+# phoebe:end-provider antigravity
+
 # The system node — used by the supervisor (`phoebe boot`), every engine child,
-# and the Codex launcher — is made execute-only, like Cursor's
+# the Codex launcher, and Pi — is made execute-only, like Cursor's
 # vendored `node` in its block above. Those long-lived processes hold the
 # deployment GH_TOKEN and any provider key. Making this binary non-readable to
 # others (root-owned 0711) causes the kernel to make each exec non-dumpable
 # (the unreadable-binary path in fs/exec.c, not AT_SECURE) — a same-uid sibling
 # cannot read /proc/<pid>/environ to lift those secrets. Execute-only ELFs load
-# fine; the shebang shims (`npm`, `codex`) are read by the *kernel*,
+# fine; the shebang shims (`npm`, `codex`, `pi`) are read by the *kernel*,
 # not by node. Together with the provider blocks' own chmods this covers every
 # Phoebe process in the image.
 RUN chmod 0711 "$(command -v node)"
