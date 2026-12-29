@@ -28,6 +28,11 @@ on:
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - ".github/workflows/dogfood-image.yml"
+  push:
+    branches: [main]
+    paths:
+      - ".phoebe/container/**"
+      - ".github/workflows/dogfood-image.yml"
 
 # Least privilege: this job only reads the repo.
 permissions:
@@ -44,10 +49,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: docker/setup-buildx-action@v3
+
       # The same build context compose uses (`build.context: .` in
       # .phoebe/container/compose.yml).
       - name: Build the dogfood image
-        run: docker build --tag phoebe-runtime:ci .phoebe/container
+        uses: docker/build-push-action@v6
+        with:
+          context: .phoebe/container
+          load: true
+          tags: phoebe-runtime:ci
+          cache-from: type=gha,scope=dogfood-image
+          cache-to: type=gha,scope=dogfood-image,mode=max
 
       # The checkout goes in as a `git archive` stream rather than a bind mount:
       # the runner's workspace belongs to its own uid, and uid 10001 has to

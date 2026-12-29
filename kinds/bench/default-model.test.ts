@@ -189,7 +189,14 @@ function deployment(opts: { suite?: string | null } = {}) {
       {
         runBench: bench,
         runtimeRoot: dir,
-        builtInModels: { claude: opts.builtIn, cursor: "composer", codex: opts.builtIn },
+        builtInModels: {
+          claude: opts.builtIn,
+          cursor: "composer",
+          codex: opts.builtIn,
+          pi: opts.builtIn,
+          opencode: "vendor/model",
+          antigravity: "gemini",
+        },
       },
     );
     const scratch = mkdtempSync(join(root, "scratch-"));

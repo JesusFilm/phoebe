@@ -23,6 +23,19 @@ describe("the env var naming scheme", () => {
   });
 });
 
+describe("pi is accepted wherever a provider is named", () => {
+  const onPi = { provider: "pi", model: "anthropic/claude-sonnet-5-6", effort: undefined };
+
+  test.each([
+    ["defaultProvider", { defaultProvider: "pi" as const }, {}],
+    ["a kind's provider", { workKinds: { issues: { provider: "pi" as const } } }, {}],
+    ["PHOEBE_AGENT", {}, { PHOEBE_AGENT: "pi" }],
+  ])("through %s", (_where, overrides, env) => {
+    const config = selectionConfig(overrides);
+    expect(selectProviderForKind({ kind: "issues", env, config })).toEqual(onPi);
+  });
+});
+
 describe("with no overrides anywhere", () => {
   test("every kind runs on the repo defaults", () => {
     const config = selectionConfig();
@@ -198,6 +211,38 @@ describe("per-kind config vs global env", () => {
     });
     expect(picked.provider).toBe("claude");
     expect(picked.model).toBe("claude-haiku-4-5");
+  });
+});
+
+describe("opencode", () => {
+  test("is taken from defaultProvider, a kind's provider and PHOEBE_AGENT, on its default model", () => {
+    const picks = [
+      { config: selectionConfig({ defaultProvider: "opencode" }), env: {} },
+      { config: selectionConfig({ workKinds: { issues: { provider: "opencode" } } }), env: {} },
+      { config: selectionConfig({}), env: { PHOEBE_AGENT: "opencode" } },
+    ];
+    for (const pick of picks) {
+      expect(selectProviderForKind({ kind: "issues", ...pick })).toMatchObject({
+        provider: "opencode",
+        model: "anthropic/claude-sonnet-5-6",
+      });
+    }
+  });
+});
+
+describe("antigravity", () => {
+  test("is taken from defaultProvider, a kind's provider and PHOEBE_AGENT, on its default model", () => {
+    const picks = [
+      { config: selectionConfig({ defaultProvider: "antigravity" }), env: {} },
+      { config: selectionConfig({ workKinds: { issues: { provider: "antigravity" } } }), env: {} },
+      { config: selectionConfig({}), env: { PHOEBE_AGENT: "antigravity" } },
+    ];
+    for (const pick of picks) {
+      expect(selectProviderForKind({ kind: "issues", ...pick })).toMatchObject({
+        provider: "antigravity",
+        model: "gemini-3.1-pro",
+      });
+    }
   });
 });
 

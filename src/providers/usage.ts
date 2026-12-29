@@ -45,9 +45,11 @@ export function countToolCall(counts: Record<string, number>, name: string): voi
   bump(named < TOOL_CALL_NAMES_MAX ? name : OTHER_TOOL_CALLS);
 }
 
-type Json = Record<string, unknown>;
+/** A JSON object nobody has checked the fields of. */
+export type Json = Record<string, unknown>;
 
-function parseObject(line: string): Json | null {
+/** One line as a JSON object, or null when it is anything else. */
+export function parseObject(line: string): Json | null {
   if (!line.startsWith("{")) return null;
   try {
     const value: unknown = JSON.parse(line);
@@ -59,7 +61,8 @@ function parseObject(line: string): Json | null {
   }
 }
 
-function asObject(value: unknown): Json | null {
+/** The value when it is a plain object, else null. */
+export function asObject(value: unknown): Json | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Json)
     : null;
@@ -69,7 +72,8 @@ function numberOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-function stringOrNull(value: unknown): string | null {
+/** The value when it is a string with something in it, else null. */
+export function stringOrNull(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
@@ -187,13 +191,15 @@ export function meterClaudeUsage(): UsageMeter {
  *
  * Claude's own precedence decides: a bearer token or an API key is billed per
  * token; a subscription token, or no credential at all (the on-disk login,
- * docs/claude-subscription-auth.md Approach B), is a plan. A provider that
- * reports no cost has no basis.
+ * docs/claude-subscription-auth.md Approach B), is a plan. Pi, OpenCode and
+ * Antigravity sign in with a key and nothing else. A provider that reports no
+ * cost has no basis.
  */
 export function costBasisFor(
   provider: ProviderName,
   agentEnv: Readonly<Record<string, string>>,
 ): CostBasis | null {
+  if (provider === "pi" || provider === "opencode" || provider === "antigravity") return "api";
   if (provider !== "claude") return null;
   const set = (key: string): boolean => (agentEnv[key] ?? "") !== "";
   if (set("ANTHROPIC_AUTH_TOKEN") || set("ANTHROPIC_API_KEY")) return "api";
@@ -353,4 +359,144 @@ export function meterCodexUsage(): UsageMeter {
       };
     },
   };
+}
+
+/**
+ * Pi's meter. Pi reports usage on each assistant `message_end` and no total for
+ * the run, so the messages are added up. `cost.total` is Pi's own figure, from
+ * its price list. A resumed run's stream holds that run's messages alone.
+ *
+ * `agent_settled` is the line after which nothing more happens; `agent_end` can
+ * be followed by a retry. A run killed before `agent_settled` keeps the
+ * messages that ended.
+ */
+export function meterPiUsage(): UsageMeter {
+  const toolCalls: Record<string, number> = {};
+  const callIds = new Set<string>();
+  const usages: Json[] = [];
+  const costs: Json[] = [];
+  const models: string[] = [];
+  let turns = 0;
+  let stopReason: string | null = null;
+  let settled = false;
+
+  return {
+    observe(line) {
+      const obj = parseObject(line);
+      if (obj === null) return;
+      const type = obj["type"];
+      if (type === "agent_settled") {
+        settled = true;
+      } else if (type === "tool_execution_start") {
+        const name = stringOrNull(obj["toolName"]);
+        if (name === null) return;
+        const id = stringOrNull(obj["toolCallId"]);
+        if (id !== null) {
+          if (callIds.has(id)) return;
+          callIds.add(id);
+        }
+        countToolCall(toolCalls, name);
+      } else if (type === "message_end") {
+        const message = asObject(obj["message"]);
+        if (message?.["role"] !== "assistant") return;
+        turns += 1;
+        stopReason = stringOrNull(message["stopReason"]);
+        const model = stringOrNull(message["model"]);
+        if (model !== null && !models.includes(model)) models.push(model);
+        const usage = asObject(message["usage"]);
+        if (usage === null) return;
+        usages.push(usage);
+        const cost = asObject(usage["cost"]);
+        if (cost !== null) costs.push(cost);
+      }
+    },
+
+    read() {
+      return {
+        ...noUsage(),
+        inputTokens: sumField(usages, "input"),
+        outputTokens: sumField(usages, "output"),
+        cacheReadTokens: sumField(usages, "cacheRead"),
+        cacheWriteTokens: sumField(usages, "cacheWrite"),
+        reasoningTokens: sumField(usages, "reasoning"),
+        costUsd: sumField(costs, "total"),
+        turns: turns > 0 ? turns : null,
+        stopReason,
+        reportedModels: [...models],
+        usageComplete: settled,
+        toolCalls: { ...toolCalls },
+      };
+    },
+  };
+}
+
+/**
+ * The meter for an agent on the Agent Client Protocol. The token counts and
+ * the stop reason come from the `session/prompt` result, the only response
+ * with a `stopReason`. The cost is the last `usage_update` in US dollars, and
+ * it covers the session so far. The protocol has no field for turns, duration
+ * or model.
+ *
+ * A turn that was cancelled reports on nothing the agent finished, so its usage
+ * is incomplete, as it is for a run that ended with no prompt result.
+ *
+ * Tool calls count once per `toolCallId`, under the title the agent first
+ * announced. OpenCode later retitles a shell call with its command.
+ *
+ * The driver feeds it only what arrives after the prompt, so a history the
+ * agent replays when it reopens a session is not counted again.
+ */
+export function meterAcpUsage(): UsageMeter {
+  const toolCalls: Record<string, number> = {};
+  const callIds = new Set<string>();
+  let costUsd: number | null = null;
+  let result: Json | null = null;
+
+  return {
+    observe(line) {
+      const message = parseObject(line);
+      if (message === null) return;
+      const response = asObject(message["result"]);
+      if (response !== null && stringOrNull(response["stopReason"]) !== null) {
+        result = response;
+        return;
+      }
+      const update = asObject(asObject(message["params"])?.["update"]);
+      if (update === null) return;
+      if (update["sessionUpdate"] === "usage_update") {
+        const cost = asObject(update["cost"]);
+        if (cost?.["currency"] === "USD") costUsd = numberOrNull(cost["amount"]) ?? costUsd;
+        return;
+      }
+      const call = announcedToolCall(update);
+      if (call === null || callIds.has(call.id)) return;
+      callIds.add(call.id);
+      countToolCall(toolCalls, call.title);
+    },
+
+    read() {
+      const usage = asObject(result?.["usage"]);
+      const stopReason = stringOrNull(result?.["stopReason"]);
+      return {
+        ...noUsage(),
+        inputTokens: numberOrNull(usage?.["inputTokens"]),
+        outputTokens: numberOrNull(usage?.["outputTokens"]),
+        cacheReadTokens: numberOrNull(usage?.["cachedReadTokens"]),
+        cacheWriteTokens: numberOrNull(usage?.["cachedWriteTokens"]),
+        reasoningTokens: numberOrNull(usage?.["thoughtTokens"]),
+        costUsd,
+        stopReason,
+        usageComplete: stopReason !== null && stopReason !== "cancelled",
+        toolCalls: { ...toolCalls },
+      };
+    },
+  };
+}
+
+/** The tool call an ACP `tool_call` update announces, under the title it was first given. */
+export function announcedToolCall(update: Json): { id: string; title: string } | null {
+  if (update["sessionUpdate"] !== "tool_call") return null;
+  const id = stringOrNull(update["toolCallId"]);
+  const title = stringOrNull(update["title"]);
+  return id === null || title === null ? null : { id, title };
 }

@@ -1,0 +1,30 @@
+{"type":"session","version":3,"id":"<session-id>","timestamp":"2026-12-28T22:27:16.474Z","cwd":"/work"}
+{"type":"agent_start"}
+{"type":"turn_start"}
+{"type":"message_start","message":{"role":"system","content":"","sections":"(cut)"}}
+{"type":"message_end","message":{"role":"system","content":"","sections":"(cut)"}}
+{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Call the phoebe_ping tool. Write the exact text it returns into a new file named…"}]}}
+{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Call the phoebe_ping tool. Write the exact text it returns into a new file named…"}]}}
+{"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending"}}
+{"type":"message_update","usage":{"input":4,"output":32,"cacheRead":0,"cacheWrite":2496,"totalTokens":2532,"cost":{"input":0.000008,"output":0.00032,"cacheRead":0,"cacheWrite":0.00624,"total":0.006568,"totalFromProvider":false},"cacheWrite1h":0},"assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"<call-1>","toolName":"mcp__phoebe__phoebe_ping"}}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"<call-1>","name":"mcp__phoebe__phoebe_ping","arguments":{}}],"provider":"anthropic","model":"claude-sonnet-5-6","usage":{"input":4,"output":39,"cacheRead":0,"cacheWrite":2496,"totalTokens":2539,"cost":{"input":0.000008,"output":0.00039,"cacheRead":0,"cacheWrite":0.00624,"total":0.006638,"totalFromProvider":false},"cacheWrite1h":0,"reasoning":0},"stopReason":"toolUse","rawStopReason":"tool_use","thinkingLevel":"low"}}
+{"type":"tool_execution_start","toolCallId":"<call-1>","toolName":"mcp__phoebe__phoebe_ping","args":{}}
+{"type":"tool_execution_end","toolCallId":"<call-1>","toolName":"mcp__phoebe__phoebe_ping","result":{"content":[{"type":"text","text":"pong-7391"}],"details":{"server":"phoebe","tool":"phoebe_ping"},"structuredContent":{"content":[{"type":"text","text":"pong-7391"}]}},"isError":false,"durationMs":7}
+{"type":"message_start","message":{"role":"toolResult","toolName":"mcp__phoebe__phoebe_ping","content":[{"type":"text","text":"pong-7391"}],"isError":false}}
+{"type":"message_end","message":{"role":"toolResult","toolName":"mcp__phoebe__phoebe_ping","content":[{"type":"text","text":"pong-7391"}],"isError":false}}
+{"type":"turn_end","message":{"role":"assistant","stopReason":"toolUse","usage":"(as in message_end)"},"toolResults":"(1)"}
+{"type":"turn_start"}
+{"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending"}}
+{"type":"message_update","usage":{"input":2,"output":16,"cacheRead":2496,"cacheWrite":51,"totalTokens":2565,"cost":{"input":0.000004,"output":0.00016,"cacheRead":0.0002496,"cacheWrite":0.0001275,"total":0.0005411,"totalFromProvider":false},"cacheWrite1h":0},"assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"<call-2>","toolName":"write"}}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"<call-2>","name":"write","arguments":{"path":"hello-pi.txt","content":"pong-7391"}}],"provider":"anthropic","model":"claude-sonnet-5-6","usage":{"input":2,"output":77,"cacheRead":2496,"cacheWrite":51,"totalTokens":2626,"cost":{"input":0.000004,"output":0.00077,"cacheRead":0.0002496,"cacheWrite":0.0001275,"total":0.0011511,"totalFromProvider":false},"cacheWrite1h":0,"reasoning":0},"stopReason":"toolUse","rawStopReason":"tool_use","thinkingLevel":"low"}}
+{"type":"tool_execution_start","toolCallId":"<call-2>","toolName":"write","args":{"path":"hello-pi.txt","content":"pong-7391"}}
+{"type":"tool_execution_end","toolCallId":"<call-2>","toolName":"write","result":{"content":[{"type":"text","text":"Successfully wrote to hello-pi.txt"}]},"isError":false,"durationMs":3}
+{"type":"message_start","message":{"role":"toolResult","toolName":"write","content":[{"type":"text","text":"Successfully wrote to hello-pi.txt"}],"isError":false}}
+{"type":"message_end","message":{"role":"toolResult","toolName":"write","content":[{"type":"text","text":"Successfully wrote to hello-pi.txt"}],"isError":false}}
+{"type":"turn_end","message":{"role":"assistant","stopReason":"toolUse","usage":"(as in message_end)"},"toolResults":"(1)"}
+{"type":"turn_start"}
+{"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending"}}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"provider":"anthropic","model":"claude-sonnet-5-6","usage":{"input":2,"output":3,"cacheRead":2547,"cacheWrite":98,"totalTokens":2650,"cost":{"input":0.000004,"output":0.00003,"cacheRead":0.0002547,"cacheWrite":0.000245,"total":0.0005337,"totalFromProvider":false},"cacheWrite1h":0,"reasoning":0},"stopReason":"stop","rawStopReason":"end_turn","thinkingLevel":"low"}}
+{"type":"turn_end","message":{"role":"assistant","stopReason":"stop","usage":"(as in message_end)"},"toolResults":"(0)"}
+{"type":"agent_end","messages":"(7 messages)","willRetry":false}
+{"type":"agent_settled","aborted":false}

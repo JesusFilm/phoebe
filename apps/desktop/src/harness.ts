@@ -30,19 +30,87 @@ export const HARNESS_NAMES: readonly HarnessName[] = AGENT_PROVIDER_NAMES;
 /** The command the engine spawns for each. */
 export const HARNESS_COMMANDS: Record<HarnessName, string> = perProvider(({ command }) => command);
 
-/** How each is installed: its npm package if it has one, and the `ARG` that pins it. */
-export const HARNESSES: Record<HarnessName, { package: string | null; arg: string }> = {
-  claude: { package: "@anthropic-ai/claude-code", arg: "CLAUDE_CODE_VERSION" },
-  cursor: { package: null, arg: "CURSOR_AGENT_VERSION" },
-  codex: { package: "@openai/codex", arg: "CODEX_VERSION" },
+/** A harness installed from its vendor's own tarball, one per architecture. */
+export type TarballInstall = {
+  /** The vendor's name for it, as a refusal says it. */
+  readonly label: string;
+  /** What a line that fetches the pinned tarball contains. */
+  readonly downloads: string;
+  /** What a line that pipes the vendor's installer, which pins nothing, contains. */
+  readonly installer: string;
+  readonly shaArgs: { readonly x64: string; readonly arm64: string };
+  /** The `ARG` for the build number, for a vendor whose tarball URL has one. */
+  readonly buildArg?: string;
+  /** The newest published version, or null when the vendor's answer names none. */
+  readonly latest: (fetchText: TextFetcher) => Promise<string | null>;
+  /** What to pin `version` by. Throws when the vendor serves nothing to pin. */
+  readonly pinsFor: (
+    version: string,
+    ask: { fetchText: TextFetcher; digest: Digester },
+  ) => Promise<TarballPins>;
+  /** The script that puts it into a running container, then the script's arguments. */
+  readonly apply: (version: string, pins: TarballPins) => readonly [string, ...string[]];
 };
-
-/** The engine's own package: what the image installs to boot from. */
-export const LAUNCHER_PACKAGE = "phoebe-agent";
 
 const CURSOR_SHA_ARGS = { x64: "CURSOR_AGENT_SHA256_X64", arm64: "CURSOR_AGENT_SHA256_ARM64" };
 const CURSOR_DOWNLOADS = "downloads.cursor.com";
 const CURSOR_INSTALLER = "https://cursor.com/install";
+
+const ANTIGRAVITY_DOWNLOADS = "storage.googleapis.com/antigravity-public/antigravity-cli";
+const ANTIGRAVITY_MANIFESTS =
+  "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
+
+const CURSOR_TARBALL: TarballInstall = {
+  label: "Cursor agent",
+  downloads: CURSOR_DOWNLOADS,
+  installer: "cursor.com/install",
+  shaArgs: CURSOR_SHA_ARGS,
+  latest: latestCursor,
+  pinsFor: cursorPins,
+  apply: (version, { x64, arm64 }) => [applyCursorScript(), version, x64, arm64],
+};
+
+const ANTIGRAVITY_TARBALL: TarballInstall = {
+  label: "Antigravity",
+  downloads: ANTIGRAVITY_DOWNLOADS,
+  installer: "antigravity.google/cli/install",
+  shaArgs: { x64: "ANTIGRAVITY_SHA256_X64", arm64: "ANTIGRAVITY_SHA256_ARM64" },
+  buildArg: "ANTIGRAVITY_BUILD",
+  latest: async (fetchText) => (await antigravityRelease("x64", fetchText)).version,
+  pinsFor: antigravityPins,
+  apply: (version, { x64, arm64, build = "" }) => [
+    applyAntigravityScript(),
+    version,
+    build,
+    x64,
+    arm64,
+  ],
+};
+
+type HarnessInstall =
+  | { readonly package: string; readonly arg: string }
+  | { readonly package: null; readonly arg: string; readonly tarball: TarballInstall };
+
+/** How each is installed, from npm or a vendor's tarball, and the `ARG` that pins it. */
+export const HARNESSES: Record<HarnessName, HarnessInstall> = {
+  claude: { package: "@anthropic-ai/claude-code", arg: "CLAUDE_CODE_VERSION" },
+  cursor: { package: null, arg: "CURSOR_AGENT_VERSION", tarball: CURSOR_TARBALL },
+  codex: { package: "@openai/codex", arg: "CODEX_VERSION" },
+  pi: { package: "@earendil-works/pi-coding-agent", arg: "PI_CODING_AGENT_VERSION" },
+  opencode: { package: "opencode-ai", arg: "OPENCODE_VERSION" },
+  antigravity: { package: null, arg: "ANTIGRAVITY_VERSION", tarball: ANTIGRAVITY_TARBALL },
+};
+
+/** What a tarball harness is pinned by besides its version. */
+export type TarballPins = {
+  readonly x64: string;
+  readonly arm64: string;
+  /** The build number, for a vendor whose tarball URL has one. */
+  readonly build?: string;
+};
+
+/** The engine's own package: what the image installs to boot from. */
+export const LAUNCHER_PACKAGE = "phoebe-agent";
 
 const SAFE_VERSION = /^[0-9][0-9A-Za-z.-]{0,63}$/;
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/;
@@ -61,7 +129,11 @@ function argsOf(lines: readonly string[]): Map<string, string> {
 
 function packageSpec(pkg: string): RegExp {
   const escaped = pkg.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  return new RegExp(`(?<![\\w/.-])${escaped}(?:@([^\\s"'\\\\;&|]+))?(?=[\\s"'\\\\;&|]|$)`, "g");
+  const insideAnOptionValue = `--[\\w-]+=(?:"[^"]*|'[^']*|[^\\s"']*)`;
+  return new RegExp(
+    `(?<!${insideAnOptionValue})(?<![\\w/.=-])${escaped}(?:@([^\\s"'\\\\;&|]+))?(?=[\\s"'\\\\;&|]|$)`,
+    "g",
+  );
 }
 
 function variableOf(spec: string): string | null {
@@ -77,21 +149,24 @@ export function readHarnessPins(content: string): Record<HarnessName, HarnessPin
   const pins = {} as Record<HarnessName, HarnessPin>;
 
   for (const harness of HARNESS_NAMES) {
-    const { package: pkg } = HARNESSES[harness];
-    if (pkg === null) {
-      const version = args.get(HARNESSES.cursor.arg);
-      if (version !== undefined && live.some((line) => line.includes(CURSOR_DOWNLOADS))) {
-        pins[harness] = { kind: "pinned", version };
-      } else if (live.some((line) => line.includes("cursor.com/install"))) {
-        pins[harness] = { kind: "unpinned" };
-      } else {
-        pins[harness] = { kind: "absent" };
-      }
-      continue;
-    }
-    pins[harness] = packagePin(live, args, pkg);
+    const install = HARNESSES[harness];
+    pins[harness] =
+      install.package === null
+        ? tarballPin(live, args.get(install.arg), install.tarball)
+        : packagePin(live, args, install.package);
   }
   return pins;
+}
+
+function tarballPin(
+  live: readonly string[],
+  version: string | undefined,
+  { downloads, installer }: TarballInstall,
+): HarnessPin {
+  if (version !== undefined && live.some((line) => line.includes(downloads))) {
+    return { kind: "pinned", version };
+  }
+  return live.some((line) => line.includes(installer)) ? { kind: "unpinned" } : { kind: "absent" };
 }
 
 function packagePin(
@@ -125,10 +200,14 @@ export function readLauncherPin(content: string): HarnessPin {
   );
 }
 
+function needsTarballPins(content: string, { shaArgs, buildArg }: TarballInstall): boolean {
+  const args = argsOf(content.split(/\r?\n/));
+  return buildArg !== undefined || args.has(shaArgs.x64) || args.has(shaArgs.arm64);
+}
+
 /** Whether moving Cursor's pin in this Dockerfile needs the two digests. */
 export function needsCursorDigests(content: string): boolean {
-  const args = argsOf(content.split(/\r?\n/));
-  return args.has(CURSOR_SHA_ARGS.x64) || args.has(CURSOR_SHA_ARGS.arm64);
+  return needsTarballPins(content, CURSOR_TARBALL);
 }
 
 export type PinRewrite =
@@ -146,6 +225,18 @@ function setArg(lines: string[], name: string, value: string): boolean {
     }
   }
   return moved;
+}
+
+function setTarballPins(
+  lines: string[],
+  { shaArgs, buildArg }: TarballInstall,
+  pins: TarballPins,
+): boolean {
+  return [
+    setArg(lines, shaArgs.x64, pins.x64),
+    setArg(lines, shaArgs.arm64, pins.arm64),
+    buildArg === undefined || (pins.build !== undefined && setArg(lines, buildArg, pins.build)),
+  ].every(Boolean);
 }
 
 function insertionPoint(lines: readonly string[]): { index: number; after: boolean } | null {
@@ -184,27 +275,28 @@ function insertionPoint(lines: readonly string[]): { index: number; after: boole
  * The Dockerfile with one harness pinned to `version`.
  *
  * An npm harness is rewritten where it is installed: the ARG its spec names, or
- * the spec itself, and a bare package name gains one. Cursor's three ARGs move
- * together. One the Dockerfile does not install at all is added as its block
- * from `template`, the shipped templates/container/Dockerfile, pinned to
- * `version` and put beside the global installs already there
- * ({@link insertionPoint}).
+ * the spec itself, and a bare package name gains one. A tarball harness's
+ * version, digests and build number move together. One the Dockerfile does not
+ * install at all is added as its block from `template`, the shipped
+ * templates/container/Dockerfile, pinned to `version` and put beside the global
+ * installs already there ({@link insertionPoint}).
  */
 export function rewriteHarnessPin(
   content: string,
   harness: HarnessName,
   version: string,
-  digests?: { x64: string; arm64: string },
+  pins?: TarballPins,
   template?: string,
 ): PinRewrite {
   const newline = content.includes("\r\n") ? "\r\n" : "\n";
   const lines = content.split(/\r?\n/);
   const before = readHarnessPins(content)[harness];
   const from = before.kind === "pinned" ? before.version : null;
-  const { package: pkg, arg } = HARNESSES[harness];
+  const install = HARNESSES[harness];
+  const { arg } = install;
 
   if (before.kind === "absent") {
-    if (pkg === null && digests === undefined) {
+    if (install.package === null && pins === undefined) {
       return { ok: false, why: "the tarball digests were not computed", instruction: null };
     }
     const scaffold = `Copy the ${harness} block from a container/Dockerfile scaffolded with \`phoebe init --providers ${harness}\``;
@@ -218,10 +310,8 @@ export function rewriteHarnessPin(
     }
     const pinned =
       setArg(block, arg, version) &&
-      (pkg !== null ||
-        (digests !== undefined &&
-          setArg(block, CURSOR_SHA_ARGS.x64, digests.x64) &&
-          setArg(block, CURSOR_SHA_ARGS.arm64, digests.arm64)));
+      (install.package !== null ||
+        (pins !== undefined && setTarballPins(block, install.tarball, pins)));
     if (!pinned) {
       return {
         ok: false,
@@ -241,21 +331,23 @@ export function rewriteHarnessPin(
     return { ok: true, content: lines.join(newline), from };
   }
 
-  if (pkg === null) {
+  if (install.package === null) {
+    const { tarball } = install;
+    const instruction = `Copy the ${tarball.label} block from a freshly scaffolded container/Dockerfile, then pin it here.`;
     if (!setArg(lines, arg, version)) {
-      return {
-        ok: false,
-        why: `this Dockerfile has no ${arg} to move`,
-        instruction:
-          "Copy the Cursor agent block from a freshly scaffolded container/Dockerfile, then pin it here.",
-      };
+      return { ok: false, why: `this Dockerfile has no ${arg} to move`, instruction };
     }
-    if (needsCursorDigests(content)) {
-      if (digests === undefined) {
+    if (needsTarballPins(content, tarball)) {
+      if (pins === undefined) {
         return { ok: false, why: "the tarball digests were not computed", instruction: null };
       }
-      setArg(lines, CURSOR_SHA_ARGS.x64, digests.x64);
-      setArg(lines, CURSOR_SHA_ARGS.arm64, digests.arm64);
+      if (!setTarballPins(lines, tarball, pins) && tarball.buildArg !== undefined) {
+        return {
+          ok: false,
+          why: `this Dockerfile lacks ${tarball.buildArg} or a digest ARG to move with ${arg}`,
+          instruction,
+        };
+      }
     }
     return { ok: true, content: lines.join(newline), from };
   }
@@ -263,7 +355,7 @@ export function rewriteHarnessPin(
   let variable: string | null = null;
   for (const line of lines) {
     if (isComment(line)) continue;
-    const match = packageSpec(pkg).exec(line);
+    const match = packageSpec(install.package).exec(line);
     if (match === null) continue;
     variable = match[1] === undefined ? null : variableOf(match[1]);
     break;
@@ -273,7 +365,10 @@ export function rewriteHarnessPin(
   }
   for (let index = 0; index < lines.length; index += 1) {
     if (isComment(lines[index]!)) continue;
-    lines[index] = lines[index]!.replace(packageSpec(pkg), `${pkg}@${version}`);
+    lines[index] = lines[index]!.replace(
+      packageSpec(install.package),
+      `${install.package}@${version}`,
+    );
   }
   return { ok: true, content: lines.join(newline), from };
 }
@@ -295,7 +390,7 @@ export type Removal = { ok: true; content: string } | { ok: false; why: string }
  * here write it, goes whole. A Dockerfile from before the markers is read line
  * by line: an npm harness comes off the line that installs it. A line left installing
  * nothing goes, and so does the ARG only it used and the comment this file
- * wrote above it. Cursor's block goes whole: its ARGs and the RUN that fetches
+ * wrote above it. A tarball harness goes whole: its ARGs and the RUN that fetches
  * the tarball, through its continuations. The scaffold's own comments stay;
  * they describe the choice, not the line, and nothing here is the author of them.
  */
@@ -306,7 +401,7 @@ export function removeHarness(content: string, harness: HarnessName): Removal {
   if (before.kind === "absent") return { ok: false, why: "the Dockerfile does not install it" };
   const marked = removeProviderBlock(content, harness);
   if (marked !== null) return { ok: true, content: marked };
-  const { package: pkg } = HARNESSES[harness];
+  const install = HARNESSES[harness];
   const gone = new Set<number>();
   const drop = (index: number): void => {
     gone.add(index);
@@ -317,22 +412,26 @@ export function removeHarness(content: string, harness: HarnessName): Removal {
     }
   };
 
-  if (pkg === null) {
+  if (install.package === null) {
+    const { downloads, installer, shaArgs, buildArg } = install.tarball;
+    const own = [
+      install.arg,
+      shaArgs.x64,
+      shaArgs.arm64,
+      ...(buildArg === undefined ? [] : [buildArg]),
+    ];
+    const ownArg = new RegExp(`^ARG[ \\t]+(${own.join("|")})=`);
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index]!;
       if (isComment(line) || gone.has(index)) continue;
-      if (
-        /^ARG[ \t]+(CURSOR_AGENT_VERSION|CURSOR_AGENT_SHA256_X64|CURSOR_AGENT_SHA256_ARM64)=/.test(
-          line,
-        )
-      ) {
+      if (ownArg.test(line)) {
         drop(index);
         continue;
       }
       if (/^RUN\b/.test(line)) {
         const end = instructionEnd(lines, index);
         const whole = lines.slice(index, end + 1).join("\n");
-        if (whole.includes(CURSOR_DOWNLOADS) || whole.includes("cursor.com/install")) {
+        if (whole.includes(downloads) || whole.includes(installer)) {
           drop(index);
           for (let more = index + 1; more <= end; more += 1) gone.add(more);
           index = end;
@@ -353,15 +452,19 @@ export function removeHarness(content: string, harness: HarnessName): Removal {
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index]!;
       if (isComment(line)) continue;
-      const match = packageSpec(pkg).exec(line);
+      const match = packageSpec(install.package).exec(line);
       if (match === null) continue;
       if (match[1] !== undefined) variable = variableOf(match[1]) ?? variable;
       const without = line
-        .replace(packageSpec(pkg), "")
+        .replace(packageSpec(install.package), "")
         .replace(/[ \t]*(""|'')/g, "")
         .replace(/[ \t]{2,}/g, " ")
         .trimEnd();
-      if (/^RUN\s+(sudo\s+)?npm\s+(install|i)\s+(-g|--global)(\s+-[-\w]+)*\s*\\?$/.test(without)) {
+      if (
+        /^RUN\s+(sudo\s+)?npm\s+(install|i)\s+(-g|--global)(\s+-[-\w]+(=("[^"]*"|'[^']*'|[^\s"']*))?)*\s*\\?$/.test(
+          without,
+        )
+      ) {
         const end = instructionEnd(lines, index);
         const continued = lines
           .slice(index + 1, end + 1)
@@ -641,8 +744,8 @@ export const NPM_APPLY_PATHS: ApplyPaths = {
   installRoot: "/opt/phoebe-harness",
 };
 
-/** The paths the shipped image uses for Cursor. */
-export const CURSOR_APPLY_PATHS: ApplyPaths = { binDir: "/usr/local/bin", installRoot: "/opt" };
+/** The paths the shipped image uses for the harnesses installed from a tarball. */
+export const TARBALL_APPLY_PATHS: ApplyPaths = { binDir: "/usr/local/bin", installRoot: "/opt" };
 
 function refuseWrapped(names: string): readonly string[] {
   return [
@@ -656,7 +759,8 @@ function refuseWrapped(names: string): readonly string[] {
 }
 
 /**
- * The script that installs `$3` of npm package `$2` and points `$1` at it.
+ * The script that installs `$3` of npm package `$2`, its install script
+ * allowed, and points `$1` at it once the new command answers `--version`.
  * It refuses, before installing anything, when the command is a file the image
  * put there rather than a symlink.
  */
@@ -667,10 +771,12 @@ export function applyNpmScript(paths: ApplyPaths = NPM_APPLY_PATHS): string {
     `b=${shellQuote(paths.binDir)}; r=${shellQuote(paths.installRoot)}`,
     ...refuseWrapped('"$h"'),
     'd="$r/$h-$v"',
-    'if [ ! -e "$d/bin/$h" ]; then',
-    '  rm -rf "$d.tmp"',
-    '  npm install -g --prefix "$d.tmp" "$pkg@$v" >/tmp/phoebe-harness.log 2>&1 ' +
+    'if ! "$d/bin/$h" --version >/dev/null 2>&1; then',
+    '  rm -rf "$d.tmp" "$d"',
+    '  npm install -g --prefix "$d.tmp" "$pkg@$v" --allow-scripts="$pkg" >/tmp/phoebe-harness.log 2>&1 ' +
       "|| { tail -n 3 /tmp/phoebe-harness.log >&2; exit 1; }",
+    '  "$d.tmp/bin/$h" --version >/dev/null 2>&1 ' +
+      '|| { rm -rf "$d.tmp"; echo "$pkg@$v installed, but $h does not run" >&2; exit 1; }',
     '  mkdir -p "$r"; mv "$d.tmp" "$d"',
     "fi",
     'ln -sfn "$d/bin/$h" "$b/$h.new"',
@@ -684,7 +790,7 @@ export function applyNpmScript(paths: ApplyPaths = NPM_APPLY_PATHS): string {
  * (arm64), and points `agent` and `cursor-agent` at it. It refuses, before
  * downloading anything, when either command is a file the image put there.
  */
-export function applyCursorScript(paths: ApplyPaths = CURSOR_APPLY_PATHS): string {
+export function applyCursorScript(paths: ApplyPaths = TARBALL_APPLY_PATHS): string {
   return [
     "set -eu",
     'v="$1"',
@@ -713,6 +819,40 @@ export function applyCursorScript(paths: ApplyPaths = CURSOR_APPLY_PATHS): strin
 }
 
 /**
+ * The script that installs build `$2` of Antigravity `$1`, checked against `$3`
+ * (x64) or `$4` (arm64), and points `agy` at it. It refuses, before downloading
+ * anything, when `agy` is a file the image put there or no digest is pinned.
+ */
+export function applyAntigravityScript(paths: ApplyPaths = TARBALL_APPLY_PATHS): string {
+  return [
+    "set -eu",
+    'v="$1"; build="$2"',
+    `b=${shellQuote(paths.binDir)}; r=${shellQuote(paths.installRoot)}`,
+    ...refuseWrapped("agy"),
+    'case "$(dpkg --print-architecture 2>/dev/null || uname -m)" in',
+    '  amd64|x86_64) p=linux-x64/cli_linux_x64; s="$3" ;;',
+    '  arm64|aarch64) p=linux-arm/cli_linux_arm64; s="$4" ;;',
+    '  *) echo "Antigravity publishes no build for this architecture" >&2; exit 1 ;;',
+    "esac",
+    'if [ -z "$build" ] || [ -z "$s" ]; then',
+    '  echo "the Dockerfile pins no build number or digest for Antigravity" >&2; exit 1',
+    "fi",
+    'd="$r/antigravity-cli-$v-$build"',
+    'if [ ! -x "$d/antigravity" ]; then',
+    "  t=$(mktemp)",
+    `  curl -fsSL -o "$t" "https://${ANTIGRAVITY_DOWNLOADS}/$v-$build/$p.tar.gz"`,
+    '  echo "$s  $t" | sha256sum -c - >/dev/null',
+    '  rm -rf "$d.tmp"; mkdir -p "$d.tmp"',
+    '  tar -xzf "$t" -C "$d.tmp"',
+    '  chmod 0711 "$d.tmp/antigravity"; rm -f "$t"; mv "$d.tmp" "$d"',
+    "fi",
+    'ln -sfn "$d/antigravity" "$b/agy.new"',
+    'mv -Tf "$b/agy.new" "$b/agy"',
+    '"$b/agy" --version 2>/dev/null | head -n 1',
+  ].join("\n");
+}
+
+/**
  * The exec that puts `version` of one harness into the running container. As
  * root, because `/usr/local/bin` and `/opt` are root's in the image; the engine
  * child that runs the result is still the unprivileged user.
@@ -720,28 +860,38 @@ export function applyCursorScript(paths: ApplyPaths = CURSOR_APPLY_PATHS): strin
 export function applyArgv(
   harness: HarnessName,
   version: string,
-  digests: { x64: string; arm64: string } = { x64: "", arm64: "" },
+  pins: TarballPins = { x64: "", arm64: "" },
 ): readonly string[] {
-  const { package: pkg } = HARNESSES[harness];
+  const install = HARNESSES[harness];
   const exec = ["exec", "-T", "-u", "root", PHOEBE_SERVICE, "sh", "-c"];
-  return pkg === null
-    ? [...exec, applyCursorScript(), "sh", version, digests.x64, digests.arm64]
-    : [...exec, applyNpmScript(), "sh", HARNESS_COMMANDS[harness], pkg, version];
+  if (install.package !== null) {
+    return [...exec, applyNpmScript(), "sh", HARNESS_COMMANDS[harness], install.package, version];
+  }
+  const [script, ...args] = install.tarball.apply(version, pins);
+  return [...exec, script, "sh", ...args];
+}
+
+function tarballPinsOf(content: string, { shaArgs, buildArg }: TarballInstall): TarballPins {
+  const args = argsOf(content.split(/\r?\n/));
+  return {
+    x64: args.get(shaArgs.x64) ?? "",
+    arm64: args.get(shaArgs.arm64) ?? "",
+    ...(buildArg === undefined ? {} : { build: args.get(buildArg) ?? "" }),
+  };
 }
 
 /** The two digests a Dockerfile pins for Cursor, empty where it pins none. */
-export function cursorDigestsOf(content: string): { x64: string; arm64: string } {
-  const args = argsOf(content.split(/\r?\n/));
-  return {
-    x64: args.get(CURSOR_SHA_ARGS.x64) ?? "",
-    arm64: args.get(CURSOR_SHA_ARGS.arm64) ?? "",
-  };
+export function cursorDigestsOf(content: string): TarballPins {
+  return tarballPinsOf(content, CURSOR_TARBALL);
 }
 
 /** GET a URL as text. Throws on anything but a 2xx. */
 export type TextFetcher = (url: string) => Promise<string>;
-/** The sha256 of what a URL serves, as hex. */
-export type Digester = (url: string) => Promise<string>;
+/**
+ * The sha256 of what a URL serves, as hex. Throws when `sha512` is given and
+ * what arrived does not match it.
+ */
+export type Digester = (url: string, sha512?: string) => Promise<string>;
 
 export const defaultFetchText: TextFetcher = async (url) => {
   const response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
@@ -749,31 +899,89 @@ export const defaultFetchText: TextFetcher = async (url) => {
   return response.text();
 };
 
-export const defaultDigest: Digester = async (url) => {
+export const defaultDigest: Digester = async (url, sha512) => {
   const response = await fetch(url, { signal: AbortSignal.timeout(300_000) });
   if (!response.ok || response.body === null) throw new Error(`${url} answered ${response.status}`);
   const hash = createHash("sha256");
-  for await (const chunk of response.body) hash.update(chunk);
+  const vendorHash = createHash("sha512");
+  for await (const chunk of response.body) {
+    hash.update(chunk);
+    if (sha512 !== undefined) vendorHash.update(chunk);
+  }
+  if (sha512 !== undefined && vendorHash.digest("hex") !== sha512) {
+    throw new Error(`${url} does not match the SHA-512 its vendor publishes`);
+  }
   return hash.digest("hex");
 };
+
+type AntigravityRelease = {
+  readonly version: string;
+  readonly build: string;
+  readonly url: string;
+  readonly sha512: string;
+};
+
+async function antigravityRelease(
+  arch: "x64" | "arm64",
+  fetchText: TextFetcher,
+): Promise<AntigravityRelease> {
+  const manifest = `${ANTIGRAVITY_MANIFESTS}/linux_${arch === "x64" ? "amd64" : "arm64"}.json`;
+  const body = JSON.parse(await fetchText(manifest)) as Record<string, unknown>;
+  const { version, url, sha512 } = body;
+  if (
+    typeof version === "string" &&
+    EXACT_VERSION.test(version) &&
+    typeof url === "string" &&
+    typeof sha512 === "string" &&
+    /^[0-9a-f]{128}$/.test(sha512)
+  ) {
+    const build = /\/[^/]+-(\d+)\/linux-[^/]+\/[^/]+$/.exec(url)?.[1];
+    if (build !== undefined && url === antigravityTarball(version, build, arch)) {
+      return { version, build, url, sha512 };
+    }
+  }
+  throw new Error(`${manifest} names no tarball the Dockerfile can pin`);
+}
+
+async function antigravityPins(
+  version: string,
+  { fetchText, digest }: { fetchText: TextFetcher; digest: Digester },
+): Promise<TarballPins> {
+  const [x64, arm64] = await Promise.all([
+    antigravityRelease("x64", fetchText),
+    antigravityRelease("arm64", fetchText),
+  ]);
+  for (const release of [x64, arm64]) {
+    if (release.version !== version) {
+      throw new Error(
+        `Antigravity publishes a checksum for its newest version only, which is ${release.version}`,
+      );
+    }
+  }
+  if (x64.build !== arm64.build) {
+    throw new Error("Antigravity's two architectures are on different builds");
+  }
+  const [x64Digest, arm64Digest] = await Promise.all([
+    digest(x64.url, x64.sha512),
+    digest(arm64.url, arm64.sha512),
+  ]);
+  return { x64: x64Digest, arm64: arm64Digest, build: x64.build };
+}
 
 /** The newest published version of one harness, or null when it cannot be had. */
 export async function latestVersion(
   harness: HarnessName,
   fetchText: TextFetcher = defaultFetchText,
 ): Promise<string | null> {
-  const { package: pkg } = HARNESSES[harness];
+  const install = HARNESSES[harness];
   try {
-    if (pkg !== null) {
-      const body = JSON.parse(await fetchText(`https://registry.npmjs.org/${pkg}/latest`)) as {
-        version?: unknown;
-      };
-      return typeof body.version === "string" && SAFE_VERSION.test(body.version)
-        ? body.version
-        : null;
-    }
-    const script = await fetchText(CURSOR_INSTALLER);
-    return /downloads\.cursor\.com\/lab\/([0-9][0-9A-Za-z.-]*)\//.exec(script)?.[1] ?? null;
+    if (install.package === null) return await install.tarball.latest(fetchText);
+    const body = JSON.parse(
+      await fetchText(`https://registry.npmjs.org/${install.package}/latest`),
+    ) as { version?: unknown };
+    return typeof body.version === "string" && SAFE_VERSION.test(body.version)
+      ? body.version
+      : null;
   } catch {
     return null;
   }
@@ -822,6 +1030,25 @@ export function registryNpm(latest: string | null, fallback: NpmLike): NpmLike {
 /** Where Cursor serves one architecture's tarball of one version. */
 export function cursorTarball(version: string, arch: "x64" | "arm64"): string {
   return `https://${CURSOR_DOWNLOADS}/lab/${version}/linux/${arch}/agent-cli-package.tar.gz`;
+}
+
+async function latestCursor(fetchText: TextFetcher): Promise<string | null> {
+  const script = await fetchText(CURSOR_INSTALLER);
+  return /downloads\.cursor\.com\/lab\/([0-9][0-9A-Za-z.-]*)\//.exec(script)?.[1] ?? null;
+}
+
+async function cursorPins(version: string, { digest }: { digest: Digester }): Promise<TarballPins> {
+  const [x64, arm64] = await Promise.all([
+    digest(cursorTarball(version, "x64")),
+    digest(cursorTarball(version, "arm64")),
+  ]);
+  return { x64, arm64 };
+}
+
+/** Where Antigravity serves one architecture's tarball of one build. */
+export function antigravityTarball(version: string, build: string, arch: "x64" | "arm64"): string {
+  const file = arch === "x64" ? "linux-x64/cli_linux_x64" : "linux-arm/cli_linux_arm64";
+  return `https://${ANTIGRAVITY_DOWNLOADS}/${version}-${build}/${file}.tar.gz`;
 }
 
 export type HarnessDeps = {
@@ -1085,11 +1312,16 @@ export function createHarness(deps: HarnessDeps = {}) {
       }
       const deployment = resolveDeploymentCompose(deploymentDirOf(dir, exists).dir, exists);
       if ("kind" in deployment) return refused("this install has no container");
+      const install = HARNESSES[harness];
       let result;
       try {
         result = await runCompose({
           deployment,
-          args: applyArgv(harness, pin.version, cursorDigestsOf(content)),
+          args: applyArgv(
+            harness,
+            pin.version,
+            install.package === null ? tarballPinsOf(content, install.tarball) : undefined,
+          ),
           runner: runnerFor(dir),
         });
       } catch (error) {
@@ -1158,14 +1390,14 @@ export function createHarness(deps: HarnessDeps = {}) {
         return { kind: "unchanged", harness, version };
       }
 
-      let digests: { x64: string; arm64: string } | undefined;
-      if (harness === "cursor" && (before.kind === "absent" || needsCursorDigests(content))) {
+      const install = HARNESSES[harness];
+      let pins: TarballPins | undefined;
+      if (
+        install.package === null &&
+        (before.kind === "absent" || needsTarballPins(content, install.tarball))
+      ) {
         try {
-          const [x64, arm64] = await Promise.all([
-            digest(cursorTarball(version, "x64")),
-            digest(cursorTarball(version, "arm64")),
-          ]);
-          digests = { x64, arm64 };
+          pins = await install.tarball.pinsFor(version, { fetchText, digest });
         } catch (error) {
           return refused(
             `the tarballs for ${version} could not be fetched to pin their digests: ` +
@@ -1182,7 +1414,7 @@ export function createHarness(deps: HarnessDeps = {}) {
           shipped = undefined;
         }
       }
-      const rewritten = rewriteHarnessPin(content, harness, version, digests, shipped);
+      const rewritten = rewriteHarnessPin(content, harness, version, pins, shipped);
       if (!rewritten.ok) return refused(rewritten.why, rewritten.instruction);
       try {
         write(file, rewritten.content);

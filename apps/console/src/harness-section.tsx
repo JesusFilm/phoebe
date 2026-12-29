@@ -659,6 +659,7 @@ export function HarnessPanel({
       {latestAt === null ? (
         <p className="muted">
           Nothing has been looked up yet. Checking asks npm and Cursor which versions are newest.
+          For Antigravity it asks Google.
         </p>
       ) : (
         <p className="muted">Latest versions as of {new Date(latestAt).toLocaleTimeString()}.</p>
@@ -674,9 +675,10 @@ export function HarnessPanel({
           container has {row.running}. Apply it to the running container, or rebuild.
         </p>
       ))}
-      {updating === "cursor" ? (
+      {updating !== null && TARBALL_DOWNLOAD[updating] !== undefined ? (
         <p className="muted">
-          Fetching both architectures&apos; tarballs to pin their digests. That is about 165 MB.
+          Fetching both architectures&apos; tarballs to pin their digests. That is about{" "}
+          {TARBALL_DOWNLOAD[updating]}.
         </p>
       ) : null}
       {outcome === null ? null : (
@@ -705,6 +707,11 @@ export function HarnessPanel({
     </section>
   );
 }
+
+const TARBALL_DOWNLOAD: Partial<Record<HarnessName, string>> = {
+  cursor: "165 MB",
+  antigravity: "255 MB",
+};
 
 function HarnessItem({
   row,

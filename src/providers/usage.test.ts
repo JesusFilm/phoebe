@@ -539,6 +539,14 @@ describe("costBasisFor", () => {
     );
   });
 
+  test("OpenCode's cost is billed to the key it runs on", () => {
+    expect(costBasisFor("opencode", { MISTRAL_API_KEY: "k" })).toBe("api");
+  });
+
+  test("Antigravity signs in with a key only, so a cost it reports is billed spend", () => {
+    expect(costBasisFor("antigravity", { GEMINI_API_KEY: "k" })).toBe("api");
+  });
+
   test("a provider that reports no cost has no basis", () => {
     expect(costBasisFor("cursor", { CURSOR_API_KEY: "k" })).toBeNull();
     expect(costBasisFor("codex", { OPENAI_API_KEY: "k" })).toBeNull();

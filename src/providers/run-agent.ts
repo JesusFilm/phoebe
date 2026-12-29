@@ -19,6 +19,8 @@ export type RunAgentOptions = {
   prompt: string;
   cwd: string;
   env: Record<string, string>;
+  /** The env var the run's key is read from, for a message about signing in. */
+  keyVariable?: string;
   spawn?: SpawnAgent;
   log?: (line: string) => void;
   signal?: AbortSignal;
@@ -94,6 +96,17 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentRunResult> {
     }
   };
 
+  let unfinishedLine = "";
+  const flushUnfinishedLine = (): void => {
+    logLines(out, unfinishedLine);
+    unfinishedLine = "";
+  };
+  const logPartial = (text: string): void => {
+    const lines = `${unfinishedLine}${text}`.split("\n");
+    unfinishedLine = lines.pop() ?? "";
+    logLines(out, lines.join("\n"));
+  };
+
   let setupProblem: string | null = null;
   let run: AgentRun | undefined;
   const request: AgentRunRequest = {
@@ -101,6 +114,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentRunResult> {
     model: opts.model,
     cwd: opts.cwd,
     env: opts.env,
+    ...(opts.keyVariable !== undefined ? { keyVariable: opts.keyVariable } : {}),
     ...(capabilities.effortFlag && opts.effort !== undefined ? { effort: opts.effort } : {}),
     ...(opts.mcpServers !== undefined ? { mcpServers: opts.mcpServers } : {}),
     ...(opts.credentialProxy !== undefined ? { credentialProxy: opts.credentialProxy } : {}),
@@ -108,8 +122,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentRunResult> {
     ...(opts.spawn !== undefined ? { spawn: opts.spawn } : {}),
     ...(opts.meter !== undefined ? { meter: opts.meter } : {}),
     onEvent: (event) => {
-      if (event.type === "text") logLines(out, event.text);
+      if (event.type === "text" && event.partial) logPartial(event.text);
+      else flushUnfinishedLine();
+      if (event.type === "text" && !event.partial) logLines(out, event.text);
       else if (event.type === "tool_call") logLines(out, `${event.name}: ${event.args}`);
+      else if (event.type === "failed") logLines(err, event.message);
       else if (event.type === "mcp_status" && opts.mcpServers?.length && setupProblem === null) {
         setupProblem = mcpStartupProblem(opts.mcpServers, event.servers);
         if (setupProblem !== null) {
@@ -131,7 +148,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentRunResult> {
     run = provider.resumeRun({ ...request, sessionId: opts.resumeSessionId });
   }
   if (setupProblem !== null) run.stop();
-  const result = await run.done;
+  const result = await run.done.finally(flushUnfinishedLine);
   if (setupProblem !== null) throw new McpSetupError(setupProblem);
   return result;
 }

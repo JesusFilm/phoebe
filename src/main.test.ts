@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import {
@@ -85,6 +85,7 @@ import type {
   WorkUnitGitHubTarget,
 } from "./work-kinds/definition.ts";
 import { buildRegistry, type LoadedCustomKind } from "./work-kinds/registry.ts";
+import type { AcpScript } from "./providers/scripted-acp-agent.ts";
 import type { AgentChild, SpawnAgent } from "./providers/types.ts";
 import {
   abandonedRecord,
@@ -3556,6 +3557,46 @@ describe("the unit history", () => {
       costUsd: null,
       usageComplete: false,
       toolCalls: { read: 1 },
+    });
+  });
+
+  test("an OpenCode run records the prompt's usage and what the session cost", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoebe-opencode-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const model = "anthropic/claude-sonnet-5-6";
+    const options = [
+      { id: "model", category: "model", currentValue: model, options: [{ value: model }] },
+    ];
+    const script: AcpScript = {
+      log: join(dir, "received.jsonl"),
+      options,
+      updates: [
+        { sessionUpdate: "tool_call", toolCallId: "c", title: "bash" },
+        { sessionUpdate: "usage_update", cost: { amount: 0.5, currency: "USD" } },
+      ],
+      prompt: { stopReason: "end_turn", usage: { inputTokens: 92, outputTokens: 12 } },
+    };
+    const agentEnvs: Record<string, string>[] = [];
+    const { records } = await unitRecords({
+      agent: (_file, _args, { env }) => {
+        agentEnvs.push(env);
+        const agent = join(import.meta.dirname, "providers", "scripted-acp-agent.ts");
+        return spawn(process.execPath, [agent, JSON.stringify(script)], { stdio: "pipe" });
+      },
+      env: { PHOEBE_AGENT: "opencode", ANTHROPIC_API_KEY: "sk-one", CURSOR_API_KEY: "other" },
+    });
+
+    expect(agentEnvs[0]).toMatchObject({ ANTHROPIC_API_KEY: "sk-one" });
+    expect(agentEnvs[0]).not.toHaveProperty("CURSOR_API_KEY");
+    expect(records[0]).toMatchObject({ provider: "opencode", model });
+    expect(records[0]?.agentRuns[0]).toMatchObject({
+      exitCode: 0,
+      inputTokens: 92,
+      outputTokens: 12,
+      costUsd: 0.5,
+      costBasis: "api",
+      usageComplete: true,
+      toolCalls: { bash: 1 },
     });
   });
 
@@ -7260,6 +7301,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
     inputTokens?: number;
     exitCode?: number;
     beforeExit?: () => void | Promise<void>;
+    stream?: readonly unknown[];
   };
 
   type Spawn = {
@@ -7320,6 +7362,11 @@ describe("a pausable unit's question for a person (#1139)", () => {
       }
       void (async () => {
         await new Promise((resolve) => setTimeout(resolve, 1));
+        if (turn.stream !== undefined) {
+          for (const value of turn.stream) line(value);
+          events.emit("close", turn.exitCode ?? 0);
+          return;
+        }
         if (turn.sessionId !== null) {
           line({
             type: "system",
@@ -7384,6 +7431,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
     definition?: Partial<AnyWorkKindDefinition>;
     notices?: NoticeReceiver;
     unitTools?: Partial<UnitToolGitHub>;
+    spawnAgent?: SpawnAgent;
   }) {
     const dataBase = opts.dataBase ?? tenantRoot();
     const stateDir = derivePaths(minimalUser().repoSlug, dataBase).stateDir;
@@ -7445,7 +7493,7 @@ describe("a pausable unit's question for a person (#1139)", () => {
       notices: opts.notices,
       ...(opts.env !== undefined ? { env: opts.env } : {}),
       recordUnit: (record) => records.push(record),
-      spawnAgent: scriptedAgent(opts.turns, spawns),
+      spawnAgent: opts.spawnAgent ?? scriptedAgent(opts.turns, spawns),
       ...(opts.originHub !== undefined ? { originHub: opts.originHub } : {}),
       ...(opts.git !== undefined ? { git: () => opts.git! } : {}),
       ...(opts.deadlineTimers !== undefined ? { deadlineTimers: opts.deadlineTimers } : {}),
@@ -7758,6 +7806,52 @@ describe("a pausable unit's question for a person (#1139)", () => {
     expect(h.records[0]!.agentRuns[0]!.costUsd).toBeCloseTo(0.25);
     expect(h.records[0]!.agentRuns[0]!.inputTokens).toBe(50);
     expect(readPausedState(h.stateDir, "work", UNIT)).toBeNull();
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("a resumed pi run reads its session from the engine's folder and keeps its own usage whole (#1251)", async () => {
+    const usage = { input: 4, output: 7, cost: { total: 0.25 } };
+    const h = harness({
+      offered: false,
+      env: { ANTHROPIC_API_KEY: "k", ANTHROPIC_AUTH_TOKEN: "stray" },
+      turns: [
+        {
+          stream: [
+            { type: "session", id: "sess-1" },
+            {
+              type: "message_end",
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: "done" }],
+                usage,
+                stopReason: "stop",
+              },
+            },
+            { type: "agent_settled", aborted: false },
+          ],
+        },
+      ],
+    });
+    pausedOn(h.stateDir, {
+      provider: "pi",
+      model: "anthropic/claude-sonnet-5-6",
+      priorUsageTotals: { ...noUsage(), costUsd: 0.5, inputTokens: 300, usageComplete: true },
+    });
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the resumed segment to be recorded");
+
+    const { file, args, env } = h.spawns[0]!;
+    expect(file).toBe("pi");
+    expect(args[args.indexOf("--session") + 1]).toBe("sess-1");
+    expect(env["PI_CODING_AGENT_SESSION_DIR"]).toBe(join(h.stateDir, "work", "sessions", "pi"));
+    expect(env["ANTHROPIC_API_KEY"]).toBe("k");
+    expect(env["ANTHROPIC_AUTH_TOKEN"]).toBeUndefined();
+    expect(h.records[0]).toMatchObject({ outcome: "completed", provider: "pi" });
+    expect(h.records[0]!.agentRuns).toMatchObject([
+      { costUsd: 0.25, costBasis: "api", inputTokens: 4, outputTokens: 7, usageComplete: true },
+    ]);
 
     h.engine.drain.request();
     await loop;
@@ -8739,6 +8833,58 @@ describe("a pausable unit's question for a person (#1139)", () => {
     expect(cursor.spawns[0]!.tools).toEqual(["get_unit", "get_thread", "mark_blocked"]);
     cursor.engine.drain.request();
     await cursorLoop;
+  });
+
+  test("an Antigravity unit is offered the unit tools without ask_human", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoebe-antigravity-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const log = join(dir, "received.jsonl");
+    const model = "gemini-3.1-pro";
+    const script: AcpScript = {
+      log,
+      authMethods: ["gemini-api-key"],
+      options: [
+        { id: "model", category: "model", currentValue: model, options: [{ value: model }] },
+      ],
+      prompt: "hang",
+    };
+    const spawned: { file: string; stop: () => void }[] = [];
+    const h = harness({
+      turns: [],
+      env: { PHOEBE_AGENT: "antigravity", GEMINI_API_KEY: "a-key", HOME: tenantRoot() },
+      spawnAgent: (file) => {
+        const agent = join(import.meta.dirname, "providers", "scripted-acp-agent.ts");
+        const child = spawn(process.execPath, [agent, JSON.stringify(script)], { stdio: "pipe" });
+        spawned.push({ file, stop: () => void child.kill("SIGKILL") });
+        return child;
+      },
+    });
+    const loop = h.engine.loop();
+    const received = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
+    await waitUntil(() => received().includes('"session/prompt"'), "the session to be prompted");
+
+    const opened = received()
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { method?: string; params?: unknown })
+      .find(({ method }) => method === "session/new")!;
+    const [server] = (
+      opened.params as { mcpServers: { url: string; headers: { value: string }[] }[] }
+    ).mcpServers;
+    const token = server!.headers[0]!.value.replace("Bearer ", "");
+    const { result } = await rpc(server!.url, token, 1, "tools/list");
+    expect((result["tools"] as { name: string }[]).map(({ name }) => name)).toEqual([
+      "get_unit",
+      "get_thread",
+      "mark_blocked",
+    ]);
+    expect(spawned.map(({ file }) => file)).toEqual(["agy"]);
+
+    spawned[0]!.stop();
+    await waitUntil(() => h.records.length === 1, "the antigravity run to settle");
+    expect(h.records[0]).toMatchObject({ provider: "antigravity", model });
+    h.engine.drain.request();
+    await loop;
   });
 });
 

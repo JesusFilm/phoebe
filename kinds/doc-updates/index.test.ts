@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -34,6 +35,8 @@ const BRANCHES = "phoebe/doc-updates/";
 
 const saved: Record<string, string | undefined> = {};
 let root: string;
+let templateBase: string | null = null;
+let templateOriginUrl = "";
 
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "phoebe-doc-updates-"));
@@ -68,6 +71,15 @@ function git(cwd: string, args: string[], env: Record<string, string> = {}): str
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, ...env },
   }).trim();
+}
+
+function fastImport(cwd: string, stream: string): void {
+  execFileSync("git", ["fast-import", "--quiet"], {
+    cwd,
+    input: stream,
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+  });
 }
 
 type Files = Record<string, string | null>;
@@ -120,14 +132,46 @@ const baseConfig = resolveConfig({
   },
 });
 
+function ensureTemplate(): string {
+  if (templateBase !== null) return templateBase;
+  const dir = join(root, "template");
+  const tDev = join(dir, "dev");
+  const tOrigin = join(dir, "origin.git");
+  const tHub = join(dir, "hub");
+  templateOriginUrl = tOrigin.replaceAll("\\", "/");
+  mkdirSync(tDev, { recursive: true });
+  git(tDev, ["init", "--quiet", "-b", "main"]);
+  write(tDev, SEED);
+  symlinkSync("AGENTS.md", join(tDev, "CLAUDE.md"));
+  const seedDate = new Date(START.getTime() - 30 * DAY).toISOString();
+  git(tDev, ["add", "--all"]);
+  git(tDev, ["commit", "--quiet", "--allow-empty", "-m", "seed"], {
+    GIT_AUTHOR_DATE: seedDate,
+    GIT_COMMITTER_DATE: seedDate,
+  });
+  git(dir, ["clone", "--quiet", "--bare", tDev, tOrigin]);
+  git(dir, ["clone", "--quiet", templateOriginUrl, tHub]);
+  git(tDev, ["remote", "add", "origin", templateOriginUrl]);
+  templateBase = dir;
+  return dir;
+}
+
 function setup(block: Record<string, unknown> = {}) {
+  const tpl = ensureTemplate();
   const base = mkdtempSync(join(root, "fx-"));
+  cpSync(tpl, base, { recursive: true, verbatimSymlinks: true });
   const dev = join(base, "dev");
   const origin = join(base, "origin.git");
   const hub = join(base, "hub");
   const stateDir = join(base, "state");
-  mkdirSync(dev);
-  git(dev, ["init", "--quiet", "-b", "main"]);
+  const originUrl = origin.replaceAll("\\", "/");
+  for (const repo of [dev, hub]) {
+    const configPath = join(repo, ".git", "config");
+    writeFileSync(
+      configPath,
+      readFileSync(configPath, "utf8").replaceAll(templateOriginUrl, originUrl),
+    );
+  }
 
   const clock = { now: new Date(START) };
   const commitAll = (message: string, at = clock.now): string => {
@@ -139,12 +183,6 @@ function setup(block: Record<string, unknown> = {}) {
     });
     return git(dev, ["rev-parse", "HEAD"]);
   };
-  write(dev, SEED);
-  symlinkSync("AGENTS.md", join(dev, "CLAUDE.md"));
-  commitAll("seed", new Date(START.getTime() - 30 * DAY));
-  git(base, ["clone", "--quiet", "--bare", dev, origin]);
-  git(base, ["clone", "--quiet", origin, hub]);
-  git(dev, ["remote", "add", "origin", origin]);
 
   const pulls: FakePull[] = [];
   const pull = (n: number) => pulls.find((pr) => pr.number === n)!;
@@ -256,8 +294,6 @@ function setup(block: Record<string, unknown> = {}) {
       clock.now = new Date(clock.now.getTime() + ms);
     },
     land: (files: Files, title: string): string => {
-      git(dev, ["checkout", "--quiet", "main"]);
-      git(dev, ["pull", "--quiet", "--ff-only", "origin", "main"]);
       write(dev, files);
       const sha = commitAll(title);
       git(dev, ["push", "--quiet", "origin", "main"]);
@@ -797,12 +833,19 @@ describe("the saved position", () => {
   test("the first run reads a recent merge below many commits with old dates", async () => {
     const s = setup();
     const recent = s.land({ "src/a.ts": "a\n" }, "recent");
+    const authorEpoch = Math.floor(START.getTime() / 1000);
+    const oldEpoch = Math.floor((START.getTime() - 20 * DAY) / 1000);
+    let stream = "";
     for (let i = 0; i < 25; i++) {
-      git(s.dev, ["commit", "--quiet", "--allow-empty", "-m", `old date ${i}`], {
-        GIT_COMMITTER_DATE: new Date(START.getTime() - 20 * DAY).toISOString(),
-      });
+      const msg = `old date ${i}`;
+      stream +=
+        `commit refs/heads/main\n` +
+        `author Phoebe <phoebe@example.com> ${authorEpoch} +0000\n` +
+        `committer Phoebe <phoebe@example.com> ${oldEpoch} +0000\n` +
+        `data ${Buffer.byteLength(msg)}\n${msg}\n` +
+        (i === 0 ? `from ${recent}\n` : "");
     }
-    git(s.dev, ["push", "--quiet", "origin", "main"]);
+    fastImport(s.origin, stream);
     await s.cycle();
     expect(s.runs[0]!.merges).toHaveLength(26);
     expect(s.runs[0]!.merges[0]!.merge).toBe(recent);
@@ -862,8 +905,23 @@ describe("the saved position", () => {
 
   test("60 merges at 50 a run: the oldest 50, then the 51st on", async () => {
     const s = setup();
-    const merges: string[] = [];
-    for (let i = 1; i <= 60; i++) merges.push(s.land({ "src/n.ts": `${i}\n` }, `merge ${i}`));
+    const seed = git(s.origin, ["rev-parse", "main"]);
+    const epoch = Math.floor(START.getTime() / 1000);
+    let stream = "";
+    for (let i = 1; i <= 60; i++) {
+      const msg = `merge ${i}`;
+      const body = `${i}\n`;
+      stream +=
+        `commit refs/heads/main\n` +
+        `author Phoebe <phoebe@example.com> ${epoch} +0000\n` +
+        `committer Phoebe <phoebe@example.com> ${epoch} +0000\n` +
+        `data ${Buffer.byteLength(msg)}\n${msg}\n` +
+        (i === 1 ? `from ${seed}\n` : "") +
+        `M 100644 inline src/n.ts\n` +
+        `data ${Buffer.byteLength(body)}\n${body}\n`;
+    }
+    fastImport(s.origin, stream);
+    const merges = git(s.origin, ["rev-list", "--reverse", `${seed}..main`]).split("\n");
     await s.cycle();
     expect(s.runs[0]!.merges.map((m) => m.merge)).toEqual(merges.slice(0, 50));
     expect(s.logged).toContain("reading 50 merge(s); 10 left for the next run.");

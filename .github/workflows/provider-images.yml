@@ -6,7 +6,7 @@ name: provider-images
 # The template carries an install block per provider, and init keeps only the
 # ones a deployment picks. The dogfood image (dogfood-image.yml) installs
 # Claude Code alone, and src/container-image.test.ts reads the Dockerfiles as
-# text, so this job is the only build the Cursor and Codex blocks get. A pin
+# text, so this job is the only build the other blocks get. A pin
 # whose tarball moved, a digest that no longer matches, or a release that put
 # Codex's native binary somewhere else fails here instead of on a consumer's
 # first `phoebe start --build`.
@@ -22,6 +22,11 @@ on:
       - "src/provider-install.ts"
       - "src/cli.ts"
       - "bootstrap/cli.ts"
+      - ".github/workflows/provider-images.yml"
+  push:
+    branches: [main]
+    paths:
+      - "templates/container/Dockerfile"
       - ".github/workflows/provider-images.yml"
 
 # Least privilege: this job only reads the repo.
@@ -47,14 +52,20 @@ jobs:
             command: agent
           - provider: codex
             command: codex
+          - provider: pi
+            command: pi
+          - provider: opencode
+            command: opencode
+          - provider: antigravity
+            command: agy
     steps:
       - uses: actions/checkout@v7
 
-      - uses: voidzero-dev/setup-vp@v1
+      - uses: actions/setup-node@v6
         with:
-          cache: true
+          node-version-file: .node-version
 
-      - run: vp install --frozen-lockfile --ignore-scripts
+      - uses: docker/setup-buildx-action@v3
 
       # The scaffold a consumer gets from `phoebe init --providers <one>`, run
       # from this checkout so the template under review is the one built. The
@@ -64,7 +75,15 @@ jobs:
         run: node bootstrap/cli.ts init --providers "${{ matrix.provider }}" "$RUNNER_TEMP/scaffold" </dev/null
 
       - name: Build the scaffolded image
-        run: docker build --tag "phoebe-${{ matrix.provider }}:ci" "$RUNNER_TEMP/scaffold/container"
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/scaffold/container
+          load: true
+          tags: phoebe-${{ matrix.provider }}:ci
+          cache-from: |
+            type=gha,scope=provider-${{ matrix.provider }}
+            type=gha,scope=dogfood-image
+          cache-to: type=gha,scope=provider-${{ matrix.provider }},mode=max
 
       # As the image's own user, after the privilege drop, the way the engine
       # spawns it. `--entrypoint sh` skips `phoebe boot`, which wants a config.
@@ -76,7 +95,7 @@ jobs:
             echo "user: $(id -un) ($(id -u))"
             command -v "$1"
             "$1" --version
-            for other in claude agent codex; do
+            for other in claude agent codex pi opencode agy; do
               [ "$other" = "$1" ] && continue
               if command -v "$other" >/dev/null 2>&1; then
                 echo "$other is on PATH, but the scaffold installs $1 alone" >&2
