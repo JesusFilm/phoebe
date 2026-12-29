@@ -398,6 +398,9 @@ function GithubStep({
   );
 }
 
+const GROK_SIGN_IN_DOCS =
+  "https://github.com/JesusFilm/phoebe/blob/main/docs/configuration.md#grok";
+
 const PROVIDER_IN_A_SENTENCE: Record<HarnessName, string> = {
   claude: "Claude Code",
   cursor: "Cursor",
@@ -453,11 +456,18 @@ function ProviderStep({
       ) : (
         <p className="muted">
           The config runs {name}, which reads its key from <code>{providerKey}</code>.
-          {provider === "claude"
-            ? " A Claude subscription works too: Sign in to Claude, under AI harness below, takes a token instead of a key."
-            : provider === "grok"
-              ? " A Grok subscription works too, with no key: the Grok section of docs/configuration.md has the sign-in command."
-              : ""}
+          {provider === "claude" ? (
+            " A Claude subscription works too: Sign in to Claude, under AI harness below, takes a token instead of a key."
+          ) : provider === "grok" ? (
+            <>
+              {" "}
+              A Grok subscription works too, with no key:{" "}
+              <a href={GROK_SIGN_IN_DOCS} target="_blank" rel="noreferrer">
+                follow the Grok sign-in steps
+              </a>
+              .
+            </>
+          ) : null}
         </p>
       )}
       <form

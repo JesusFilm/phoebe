@@ -1040,10 +1040,11 @@ volume. Without that volume, recreating the container loses the sign-in.
    docker compose --env-file ../.env run --rm --entrypoint grok phoebe login --device-code
    ```
 
-4. Start the container with `phoebe start`.
+4. Go back to the deployment root with `cd ..`, then start the container with
+   `phoebe start`.
 
 If the container is already up and running units on another provider, sign in
-there instead of step 3's second command, then restart it:
+from `container/` instead of step 3's second command, then restart it:
 
 ```bash
 docker compose --env-file ../.env exec phoebe grok login --device-code

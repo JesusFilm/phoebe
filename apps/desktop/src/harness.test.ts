@@ -827,15 +827,12 @@ describe.runIf(process.platform === "linux")(
     });
 
     describe("Grok", () => {
-      const release = () => {
+      const release = (binary = "#!/bin/sh\necho 'grok 1.0.130 (abc)'\n") => {
         const box = applyBox();
         const top = path.dirname(box.bin);
         const dir = path.join(top, "package", "bin");
         mkdirSync(dir, { recursive: true });
-        writeFileSync(
-          path.join(dir, "grok.br"),
-          brotliCompressSync("#!/bin/sh\necho 'grok 1.0.130 (abc)'\n"),
-        );
+        writeFileSync(path.join(dir, "grok.br"), brotliCompressSync(binary));
         const tarball = path.join(top, "cursor.tar.gz");
         spawnSync("tar", ["-czf", tarball, "-C", top, "package"]);
         const sha = createHash("sha256").update(readFileSync(tarball)).digest("hex");
@@ -853,6 +850,16 @@ describe.runIf(process.platform === "linux")(
         const installed = path.join(box.root, "grok-cli-1.0.130");
         expect(readlinkSync(link)).toBe(path.join(installed, "grok"));
         expect(readdirSync(installed)).toEqual(["grok"]);
+        box.remove();
+      });
+
+      test("one that cannot run leaves the old grok and is fetched again on retry", () => {
+        const { box, sha, link, apply } = release("#!/bin/sh\nexit 1\n");
+        symlinkSync("/opt/grok-cli-1.0.121/grok", link);
+        expect(box.run(apply, ["1.0.130", sha, sha]).code).not.toBe(0);
+        expect(box.run(apply, ["1.0.130", sha, sha]).code).not.toBe(0);
+        expect(readlinkSync(link)).toBe("/opt/grok-cli-1.0.121/grok");
+        expect(box.called()).toEqual(["curl", "curl"]);
         box.remove();
       });
 

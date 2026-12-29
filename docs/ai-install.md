@@ -114,6 +114,10 @@ If you chose OpenCode, the `v0.7.1` pin above will not run it. No release up to
 `v0.19.1` has the `opencode` provider. Pin a later release, or until one is out,
 the full SHA of a commit on `main` that has it.
 
+The same goes for Grok. No release up to `v0.19.1` has the `grok` provider, so
+pin a later release, or until one is out, the full SHA of a commit on `main` that
+has it.
+
 ## 4. Build the image and one-shot the engine
 
 The scaffolded `.env` lives at the repo root while the compose files live in
