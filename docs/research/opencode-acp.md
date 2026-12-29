@@ -7,8 +7,9 @@ throwaway client script and a local HTTP MCP server. The protocol facts come fro
 [ACP schema](https://agentclientprotocol.com/protocol/schema) and
 [OpenCode's ACP page](https://opencode.ai/docs/acp/), both read the same day.
 
-Two limits on what this shows. No Anthropic key was available, so the two prompts ran on
-`opencode/big-pickle`, one of the free models OpenCode hosts. And nothing ran in Phoebe's
+Two limits on what this shows. The first two prompts ran on `opencode/big-pickle`, one of the
+free models OpenCode hosts, because no Anthropic key was available. A third prompt, recorded later
+the same day, ran on `anthropic/claude-sonnet-5-6` with a real key. And nothing ran in Phoebe's
 container: no unit, no unit tools, no real worktree.
 
 ## Short answers
@@ -24,8 +25,9 @@ container: no unit, no unit tools, no real worktree.
 3. **A key in the environment enables that vendor's models, with no sign-in call.** With no key,
    `session/new` offered 9 models, all under `opencode/`. With `ANTHROPIC_API_KEY` set to an
    invented value it offered 28, including `anthropic/claude-sonnet-5-6`, and
-   `session/set_config_option` accepted that model. No prompt was sent on the invented key, so a
-   real call to Anthropic is not shown here.
+   `session/set_config_option` accepted that model. No prompt was sent on the invented key. The
+   third run, with a real key in the environment and new, empty OpenCode folders, ended in
+   `end_turn` on that model.
 4. **With no OpenCode config, every session here started on a free hosted model until the client
    set one.** The model after `session/new` was `opencode/big-pickle` in all four sessions, with
    and without a key. OpenCode's page says a new session uses "the directory's default model", so
@@ -35,15 +37,19 @@ container: no unit, no unit tools, no real worktree.
    `anthropic/claude-sonnet-5-6`, the reply held an option with the id `effort` and the category
    `thought_level`, with the values `low`, `medium`, `high`, `xhigh`, `max` and `default`.
    `opencode/big-pickle` has no such option.
-6. **Usage comes twice.** The `session/prompt` result has `usage` with `inputTokens`,
-   `outputTokens`, `totalTokens`, `thoughtTokens` and `cachedReadTokens`. A `usage_update` before
-   it has `used`, `size` and `cost` as an amount and a currency.
+6. **Usage comes twice, and the token counts cover one model call.** The `session/prompt` result
+   has `usage` with `inputTokens`, `outputTokens`, `totalTokens`, `thoughtTokens`,
+   `cachedReadTokens` and, on the Anthropic model, `cachedWriteTokens`. In the third run those
+   counts are the last of the turn's three model calls, not their sum. A `usage_update` before it
+   has `used`, `size` and `cost` as an amount and a currency, and that cost is the sum for all
+   three calls.
 7. **Nothing asked for approval.** Two shell commands and a file write ran in the default `build`
    mode with no `session/request_permission`. The other mode, `plan`, "Disallows all edit tools".
 8. **A shell call is retitled.** A `tool_call` for a shell command is announced with the title
-   `bash`. Its later `tool_call_update` messages carry the command text as the title.
+   `bash`. Its later `tool_call_update` messages carry the command text as the title. A file write
+   is announced as `write` and ends with the file's name as its title.
 9. **It reads the home folder.** `available_commands_update` listed 16 commands, among them skills
-   from the home directory of the user it ran as.
+   from the home directory of the user it ran as. With an empty home folder it listed 3.
 10. **It exits when stdin closes**, with status 0, as its docs say.
 
 ## The first run
@@ -112,6 +118,43 @@ The refusal for a model that is not offered, from a session with no key:
 < {"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Invalid params: model not found: anthropic/claude-sonnet-5-6","data":{"providerId":"anthropic","modelId":"anthropic/claude-sonnet-5-6"}}}
 ```
 
+## The third run, on a real Anthropic key
+
+Started in an environment that held only `PATH`, a `HOME` with no OpenCode files in it,
+`OPENCODE_DISABLE_AUTOUPDATE`, four new XDG folders and `ANTHROPIC_API_KEY`. The client set the
+model to `anthropic/claude-sonnet-5-6` and the effort to `low`, then sent one prompt. The lines
+below start at the prompt.
+
+```text
+> {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"ses_<id>","prompt":[{"type":"text","text":"Call the phoebe ping tool once, then write the word it returns into a file named pong.txt in the current direc…"}]}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"phoebe_phoebe_ping","kind":"other","status":"pending","locations":[],"rawInput":{}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"in_progress","kind":"other","title":"phoebe_phoebe_ping","locations":[],"rawInput":{}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"pong-7391"}}],"rawOutput":{"output":"pong-7391","metadata":{"truncated":false}}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call","toolCallId":"call-2","title":"write","kind":"edit","status":"pending","locations":[],"rawInput":{}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-2","status":"in_progress","kind":"edit","title":"write","locations":[{"path":"/work/pong.txt"}],"rawInput":{"filePath":"/work/pong.txt","content":"pong-7391"}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-2","status":"completed","title":"pong.txt","content":[{"type":"content","content":{"type":"text","text":"Wrote file successfully."}}],"rawOutput":{"output":"Wrote file successfully.","metadata":{"diagnostics":{},"filepath":"/work/pong.txt","exists":false,"truncated":false}}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"agent_message_chunk","messageId":"msg_<id>","content":{"type":"text","text":"pong-7391"}}}}
+< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_<id>","update":{"sessionUpdate":"usage_update","used":10781,"size":1000000,"cost":{"amount":0.0304824,"currency":"USD"}}}}
+< {"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn","usage":{"inputTokens":2,"outputTokens":7,"totalTokens":10788,"cachedReadTokens":10668,"cachedWriteTokens":111},"_meta":{}}}
+```
+
+`opencode export <session id>`, run after the prompt with no key, prints OpenCode's own record of
+the session. It has three assistant messages, one for each model call:
+
+| Model call               | Input | Output | Cache read | Cache write | Cost in dollars |
+| ------------------------ | ----: | -----: | ---------: | ----------: | --------------: |
+| 1, ends in the ping call |     4 |     35 |          0 |       10621 |       0.0269105 |
+| 2, ends in the write     |     2 |     97 |      10621 |          47 |       0.0021536 |
+| 3, the reply             |     2 |      7 |      10668 |         111 |       0.0014183 |
+| Sum                      |     8 |    139 |      21289 |       10779 |       0.0304824 |
+
+The prompt result's `usage` is the third row. The cost in `usage_update` is the sum. `used` is
+10781, the third row's total of 10788 less its 7 output tokens. So at this version a client on ACP
+gets the turn's cost and not the turn's token counts. The session's totals are in the export, as
+`info.tokens` and `info.cost`, and in the `session` row of `opencode.db`.
+
+OpenCode's `inputTokens` leaves out cached tokens: 2, beside 10668 read from the cache.
+
 ## What the protocol says beyond the recording
 
 - `session/resume` is gated by `sessionCapabilities.resume` and does not replay the history.
@@ -124,6 +167,11 @@ The refusal for a model that is not offered, from a session with no key:
   `{ outcome: { outcome: "cancelled" } }`.
 - The option categories are `mode`, `model`, `model_config`, `speed`, `thought_level` and `other`.
   The schema says a category "MUST NOT be required for correctness".
+- Neither schema file in the ACP release `schema-v1.39.1` has a `usage` field on the
+  `session/prompt` result, so the protocol does not say what OpenCode's field covers. The unstable
+  file has a `Usage` type whose `inputTokens` counts cached tokens, and a `cumulativeUsage` field
+  on `usage_update` for the session's running token total. OpenCode sent no `cumulativeUsage`.
+- The schema calls the cost in `usage_update` the "Cumulative session cost".
 - OpenCode's page says a session runs one prompt at a time, that it uses "the provider credentials
   it already has", and that client-supplied MCP servers are added "for the life of the
   `opencode acp` process".
@@ -132,8 +180,10 @@ The refusal for a model that is not offered, from a session with no key:
 
 ## Unknowns
 
-- Whether a prompt on a real Anthropic key works from the environment variable alone. The model
-  list says the key was seen. No call was made with it.
+- Whether the cost in `usage_update` after `session/resume` counts the turns before it. The schema
+  says it is the session's cost. The one resumed run here cost nothing, so it does not show.
+- Whether a later OpenCode sends the turn's token counts. 1.19.6 was the newest version on npm on
+  the day.
 - Whether a session resumes when the working directory's path differs from the one it was made
   in. OpenCode's page says the client must pass the session's directory "or another directory of
   the same project". Both runs here used the same path.
