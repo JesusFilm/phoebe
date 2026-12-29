@@ -1389,6 +1389,7 @@ export const CONFIG_DEFAULTS = {
     claude: "claude-sonnet-5-6",
     cursor: "composer-2.5",
     codex: "gpt-5.4-mini",
+    pi: "anthropic/claude-sonnet-5-6",
     opencode: "anthropic/claude-sonnet-5-6",
     antigravity: "gemini-3.1-pro",
   } satisfies Record<ProviderName, string>,

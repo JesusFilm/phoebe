@@ -31,7 +31,7 @@ npx --yes phoebe-agent init --providers claude,cursor  # install both agent CLIs
 
 On a terminal `init` asks two questions: whether Phoebe's own crash reports go
 to the maintainers, and which agent CLIs the image installs (any of `claude`,
-`cursor`, `codex`, `opencode`, `antigravity`; `claude` if you just press Enter). `--providers` answers
+`cursor`, `codex`, `pi`, `opencode`, `antigravity`; `claude` if you just press Enter). `--providers` answers
 the second without a terminal, and with neither `init` installs `claude`.
 
 It writes these files. All of them are consumer-owned, so commit them:
@@ -698,7 +698,7 @@ A few properties the templates rely on. Keep them intact when you customise:
     agent child). Bind-mounted files must be readable by _other_, because a git
     checkout's default `0644` is; a `0600` config is not.
 - **The provider CLIs are pinned, not piped.** The scaffold has one install
-  block per provider you chose. Claude Code and Codex are npm packages pinned
+  block per provider you chose. Claude Code, Codex and Pi are npm packages pinned
   with an `ARG`. Cursor's agent comes from a pinned, `sha256`-verified
   tarball rather than the `curl https://cursor.com/install | bash` one-liner
   Cursor documents, symlinked to `/usr/local/bin/agent`. Everything lands in

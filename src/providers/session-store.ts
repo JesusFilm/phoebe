@@ -77,6 +77,14 @@ export const codexSessionStore: SessionStore = (dir, env) => {
   return { CODEX_HOME: dir };
 };
 
+/** The variable Pi reads its session folder from. */
+export const PI_SESSION_DIR_ENV = "PI_CODING_AGENT_SESSION_DIR";
+
+export const piSessionStore: SessionStore = (dir) => {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return { [PI_SESSION_DIR_ENV]: dir };
+};
+
 /**
  * OpenCode keeps every session in one SQLite file in its data folder. The
  * folder is found through `XDG_DATA_HOME`, which would also move the data of

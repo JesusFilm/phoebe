@@ -128,9 +128,9 @@ administration share the clone on git's own ref locking.
 ## The agent child and its locked-down environment
 
 The chosen provider runs as a **direct child process** of the engine, not a
-nested container. Providers live in `src/providers/`, and five are supported:
-`claude`, `cursor`, `codex`, `opencode`, and `antigravity`. One table, `src/contracts/agent-providers.ts`,
-lists them with their commands, labels and default key variables. The first three
+nested container. Providers live in `src/providers/`, and six are supported:
+`claude`, `cursor`, `codex`, `pi`, `opencode`, and `antigravity`. One table, `src/contracts/agent-providers.ts`,
+lists them with their commands, labels and default key variables. The first four
 each wrap their CLI's argv and stream-JSON output schema
 (`src/providers/providers.ts`). `opencode` and `antigravity` speak the Agent Client
 Protocol, JSON-RPC over stdin and stdout, through a driver any ACP agent can use
