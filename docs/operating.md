@@ -269,8 +269,9 @@ next page.
 The table shows each unit's age, pipeline, kind and number, outcome, model,
 duration, cost and tokens in/out. Cost reads `$0.42` for API spend,
 `$0.42 est.` for the list-price figure Claude reports under a subscription, and
-`—` when the provider reported none. A `+` after the tokens means a run ended
-before it reported its final usage, so the numbers are a lower bound. The footer
+`—` when the provider reported none. A `+` after the tokens means the numbers are
+a lower bound, because a run ended before it reported its final usage or its
+provider's figures do not cover the whole run. The footer
 totals everything that matched, with API spend and estimates kept apart, and
 says how far back each pipeline's history reaches. Older units have rotated
 out.

@@ -301,8 +301,9 @@ load, nothing is saved. The fleet stats page has no export.
 
 A row opens a drawer on the right. It shows the unit's outcome, age and cost,
 the provider and model, effort, duration and tokens, a link to its issue or PR
-on GitHub, and one row per agent run. A run that ended before it reported its
-usage is marked `partial`, and its numbers are a lower bound.
+on GitHub, and one row per agent run. A run is marked `partial` when it ended
+before it reported its usage, or when its provider's figures do not cover the whole
+run. Its numbers are then a lower bound.
 
 Cost reads three ways. API spend shows in dollars. Claude's estimate under a
 subscription shows in dollars followed by a muted "est.", because nobody was

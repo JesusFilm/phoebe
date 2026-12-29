@@ -117,6 +117,39 @@ export type SpawnAgent = (
   opts: { cwd: string; env: Record<string, string> },
 ) => AgentChild;
 
+/**
+ * What a provider's own record of a session says it used, over every prompt
+ * the session has had. `usageComplete` is false when the record leaves out
+ * model calls the session made.
+ */
+export type SessionUsage = Pick<
+  AgentRunUsage,
+  | "inputTokens"
+  | "outputTokens"
+  | "cacheReadTokens"
+  | "cacheWriteTokens"
+  | "reasoningTokens"
+  | "costUsd"
+  | "turns"
+  | "reportedModels"
+  | "usageComplete"
+>;
+
+/** What a provider needs to find a session in its own records. */
+export type SessionUsageRequest = {
+  readonly sessionId: string;
+  /** The run's environment, holding the variables {@link Provider.persistSessions} returned. */
+  readonly env: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
+  readonly spawn?: SpawnAgent;
+};
+
+/**
+ * Where a run's figures came from: the agent's output `stream`, or the
+ * provider's own record of the `session`.
+ */
+export type UsageSource = "stream" | "session";
+
 /** Everything one agent run needs, whatever transport drives it. */
 export type AgentRunRequest = {
   readonly prompt: string;
@@ -192,9 +225,16 @@ export type Provider = {
   /**
    * The part of a session's earlier totals that a resumed run's own figures
    * repeat. Absent when they repeat all of it, as a CLI that reports totals for
-   * the whole conversation does. An empty usage when they repeat none of it.
+   * the whole conversation does. {@link nothingRepeated} when they repeat none
+   * of it.
    */
-  readonly repeatedOnResume?: (prior: AgentRunUsage) => AgentRunUsage;
+  readonly repeatedOnResume?: (prior: AgentRunUsage, source: UsageSource) => AgentRunUsage;
+  /**
+   * Reads the usage of a session from the provider's own record of it, once the
+   * agent's process has exited. Rejects with the reason when it cannot. Present
+   * when that record covers more than the agent's stream does.
+   */
+  readonly readSessionUsage?: (request: SessionUsageRequest) => Promise<SessionUsage>;
   /** A fresh meter for one run. */
   meterUsage(): UsageMeter;
 };

@@ -157,6 +157,22 @@ and `info.cost`, and in the `session` row of `opencode.db`.
 
 OpenCode's `inputTokens` leaves out cached tokens: 2, beside 10668 read from the cache.
 
+## What `opencode export` leaves out
+
+Checked on 2026-12-29 with the `opencode-linux-x64` 1.19.6 binary, no key and an invented session
+loaded with `opencode import`:
+
+- **A long export is cut off on a pipe, with exit status 0.** A session with 400 assistant messages
+  exports as 16 MB of JSON. Read through a pipe, 131,404 and 168,853 characters arrived in two
+  runs, and neither parsed. With a file as stdout, all of it arrived in three runs out of three.
+  `src/cli/cmd/export.ts` writes the JSON to stdout, and `src/index.ts` then calls `process.exit()`.
+- **A subagent's usage is not in it.** In the source at tag `v1.19.6`, the `task` tool creates a
+  session whose `parentID` is the caller's, and each model call is added to the totals of its own
+  session. The cost in `usage_update` is summed from the parent's messages, so it leaves the
+  subagent out as well. No subagent was run here.
+- **The command loads the OpenCode config and plugins of the folder it runs in**, from the same
+  source (`src/cli/effect-cmd.ts`).
+
 ## What the protocol says beyond the recording
 
 - `session/resume` is gated by `sessionCapabilities.resume` and does not replay the history.

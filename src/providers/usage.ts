@@ -25,6 +25,16 @@ export function noUsage(): AgentRunUsage {
   };
 }
 
+/** What a resumed run repeats when its figures are its own: nothing, and that is certain. */
+export function nothingRepeated(): AgentRunUsage {
+  return { ...noUsage(), usageComplete: true };
+}
+
+/** Whether an ACP turn ended by itself, so every model call it made has finished. */
+export function turnEnded(stopReason: string | null): boolean {
+  return stopReason !== null && stopReason !== "cancelled";
+}
+
 /**
  * Count one tool call by name. The first {@link TOOL_CALL_NAMES_MAX} names
  * seen keep a key each, and every later name counts under `other`, so a run
@@ -68,7 +78,8 @@ export function asObject(value: unknown): Json | null {
     : null;
 }
 
-function numberOrNull(value: unknown): number | null {
+/** The value when it is a finite number, else null. */
+export function numberOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
@@ -438,6 +449,7 @@ export function meterPiUsage(): UsageMeter {
 type AcpTurnReport = {
   readonly result: Json | null;
   readonly sessionCostUsd: number | null;
+  readonly calledTools: boolean;
 };
 
 function meterAcpTurn(
@@ -478,9 +490,9 @@ function meterAcpTurn(
       return {
         ...noUsage(),
         stopReason,
-        usageComplete: stopReason !== null && stopReason !== "cancelled",
+        usageComplete: turnEnded(stopReason),
         toolCalls: { ...toolCalls },
-        ...figuresOf({ result, sessionCostUsd }),
+        ...figuresOf({ result, sessionCostUsd, calledTools: callIds.size > 0 }),
       };
     },
   };
@@ -494,7 +506,11 @@ function meterAcpTurn(
  * or model.
  *
  * A turn that was cancelled reports on nothing the agent finished, so its usage
- * is incomplete, as it is for a run that ended with no prompt result.
+ * is incomplete, as it is for a run that ended with no prompt result. So is the
+ * usage of a turn that called a tool, which takes more than one model call: the
+ * protocol does not say whether the counts cover them all, and OpenCode's cover
+ * only the last. `resultCoversTurn` is for an agent whose recorded runs show
+ * that they do.
  *
  * Tool calls count once per `toolCallId`, under the title the agent first
  * announced. OpenCode later retitles a shell call with its command.
@@ -502,8 +518,8 @@ function meterAcpTurn(
  * The driver feeds it only what arrives after the prompt, so a history the
  * agent replays when it reopens a session is not counted again.
  */
-export function meterAcpUsage(): UsageMeter {
-  return meterAcpTurn(({ result, sessionCostUsd }) => {
+export function meterAcpUsage({ resultCoversTurn = false } = {}): UsageMeter {
+  return meterAcpTurn(({ result, sessionCostUsd, calledTools }) => {
     const usage = asObject(result?.["usage"]);
     return {
       inputTokens: numberOrNull(usage?.["inputTokens"]),
@@ -512,6 +528,7 @@ export function meterAcpUsage(): UsageMeter {
       cacheWriteTokens: numberOrNull(usage?.["cachedWriteTokens"]),
       reasoningTokens: numberOrNull(usage?.["thoughtTokens"]),
       costUsd: sessionCostUsd,
+      ...(calledTools && !resultCoversTurn ? { usageComplete: false } : {}),
     };
   });
 }

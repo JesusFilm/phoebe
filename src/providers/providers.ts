@@ -12,8 +12,9 @@ import {
   meterCursorUsage,
   meterGrokUsage,
   meterPiUsage,
-  noUsage,
+  nothingRepeated,
 } from "./usage.ts";
+import { OPENCODE_ENV, readOpencodeSessionUsage } from "./opencode-export.ts";
 import {
   claudeSessionStore,
   codexSessionStore,
@@ -423,12 +424,12 @@ export const PROVIDERS: Record<ProviderName, Provider> = {
     driver: piDriver,
     meterUsage: meterPiUsage,
     persistSessions: piSessionStore,
-    repeatedOnResume: noUsage,
+    repeatedOnResume: nothingRepeated,
   }),
   opencode: acpProvider({
     name: "opencode",
     args: ["acp"],
-    env: { OPENCODE_DISABLE_AUTOUPDATE: "1" },
+    env: OPENCODE_ENV,
     capabilities: {
       mcpInjection: "acp",
       sessionResume: true,
@@ -437,6 +438,7 @@ export const PROVIDERS: Record<ProviderName, Provider> = {
     },
     meterUsage: meterAcpUsage,
     persistSessions: opencodeSessionStore,
+    readSessionUsage: readOpencodeSessionUsage,
   }),
   antigravity: acpProvider({
     name: "antigravity",
@@ -466,6 +468,6 @@ export const PROVIDERS: Record<ProviderName, Provider> = {
     },
     meterUsage: meterGrokUsage,
     persistSessions: grokSessionStore,
-    repeatedOnResume: noUsage,
+    repeatedOnResume: nothingRepeated,
   }),
 };
