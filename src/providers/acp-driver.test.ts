@@ -278,9 +278,22 @@ describe("a recorded OpenCode turn", () => {
       providerDurationMs: null,
       stopReason: "end_turn",
       reportedModels: [],
-      usageComplete: true,
+      usageComplete: false,
       toolCalls: { phoebe_phoebe_ping: 1, bash: 1 },
     });
+  });
+
+  test("the usage of a turn that called no tool is complete", async () => {
+    const agent = harness({ updates: [chunk("done"), cost(0.25)] });
+    await agent.run();
+    expect(agent.meter.read()).toMatchObject({ inputTokens: 92, usageComplete: true });
+  });
+
+  test("a provider can say that its prompt result covers a turn with tool calls", async () => {
+    const agent = harness();
+    const meter = meterAcpUsage({ resultCoversTurn: true });
+    await agent.run({ meter });
+    expect(meter.read()).toMatchObject({ toolCalls: { bash: 1 }, usageComplete: true });
   });
 
   test("messages with different ids are kept apart in the result", async () => {
@@ -599,7 +612,7 @@ describe("requests from the agent", () => {
 
 describe("how a turn ends", () => {
   test.each(["refusal", "max_tokens"])("%s is a failed run that names it", async (stopReason) => {
-    const agent = harness({ prompt: { stopReason } });
+    const agent = harness({ prompt: { stopReason }, updates: [chunk("no")] });
     const result = await agent.run();
     expect(result).toMatchObject({ exitCode: 1, sessionId: SESSION_ID });
     expect(result.resultText).toContain(stopReason);
@@ -805,7 +818,7 @@ describe("resuming", () => {
     await agent.run();
     const total = agent.meter.read();
     const prior = { ...total, inputTokens: 80, costUsd: 0.1 };
-    const alone = subtractPriorUsage(total, PROVIDERS.opencode.repeatedOnResume!(prior));
+    const alone = subtractPriorUsage(total, PROVIDERS.opencode.repeatedOnResume!(prior, "stream"));
     expect(alone.inputTokens).toBe(92);
     expect(alone.costUsd).toBeCloseTo(0.15);
   });
@@ -973,7 +986,9 @@ describe("a recorded Grok turn", () => {
     const { usage: prior } = await grokRun();
     const { agent, usage } = await grokRun({}, { resumeSessionId: SESSION_ID });
     expect(agent.methods().slice(0, 2)).toEqual(["initialize", "session/resume"]);
-    expect(subtractPriorUsage(usage, PROVIDERS.grok.repeatedOnResume!(prior))).toEqual(usage);
+    expect(subtractPriorUsage(usage, PROVIDERS.grok.repeatedOnResume!(prior, "stream"))).toEqual(
+      usage,
+    );
   });
 
   test("with no sign-in saved, the run fails before any prompt", async () => {

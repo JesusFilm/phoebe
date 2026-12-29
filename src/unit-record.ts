@@ -11,8 +11,10 @@ import {
   type UnitRecord,
 } from "./contracts/unit-record.ts";
 import { defaultGit, type GitRunner } from "./git-model.ts";
-import { subtractPriorUsage } from "./paused-unit.ts";
-import type { UsageMeter } from "./providers/types.ts";
+import { addPriorUsage, subtractPriorUsage } from "./paused-unit.ts";
+import { SESSION_USAGE_MAX_MS } from "./providers/agent-process.ts";
+import type { Provider, SessionUsage, UsageMeter } from "./providers/types.ts";
+import { turnEnded } from "./providers/usage.ts";
 import { unitTag, type CurrentUnit } from "./unit-event.ts";
 
 /** History filename inside a pipeline's own dir under `state/`. */
@@ -112,7 +114,56 @@ export type AgentRunTrack = {
    * takes them off.
    */
   priorUsage?: AgentRunUsage;
+  /** The part of {@link priorUsage} the run's figures repeat. All of it when absent. */
+  repeatedOnResume?: Provider["repeatedOnResume"];
+  /**
+   * What the provider's own record of the session says it used. `null` when the
+   * provider keeps one and it has not been read, absent when it keeps none.
+   */
+  sessionUsage?: SessionUsage | null;
+  /** When reading {@link sessionUsage} ended, whether or not it was read. */
+  usageReadAt?: Date;
 };
+
+function reportedUsage(track: AgentRunTrack): AgentRunUsage {
+  const streamed = track.meter.read();
+  const { sessionUsage } = track;
+  if (sessionUsage === undefined) return streamed;
+  if (sessionUsage === null) return { ...streamed, usageComplete: false };
+  return {
+    ...streamed,
+    ...sessionUsage,
+    usageComplete: sessionUsage.usageComplete && turnEnded(streamed.stopReason),
+  };
+}
+
+function ownUsage(track: AgentRunTrack): AgentRunUsage {
+  const reported = reportedUsage(track);
+  const { priorUsage, repeatedOnResume, sessionUsage } = track;
+  if (priorUsage === undefined) return reported;
+  const source = sessionUsage == null ? "stream" : "session";
+  return subtractPriorUsage(reported, repeatedOnResume?.(priorUsage, source) ?? priorUsage);
+}
+
+/**
+ * What a run's session has used so far, the runs before this one included: the
+ * totals a later run that resumes the session takes off.
+ */
+export function sessionTotals(track: AgentRunTrack): AgentRunUsage {
+  const own = ownUsage(track);
+  return track.priorUsage === undefined ? own : addPriorUsage(own, track.priorUsage);
+}
+
+/**
+ * How much of a run's wall clock went on reading its session's usage, counting
+ * the longest it can still take when it is under way at `now`. A unit's budget
+ * is for its work, so its deadline gives this back.
+ */
+export function usageReadingMs(track: AgentRunTrack, now: Date): number {
+  if (track.sessionUsage === undefined || track.endedAt === null) return 0;
+  const until = track.usageReadAt?.getTime() ?? now.getTime() + SESSION_USAGE_MAX_MS;
+  return Math.max(0, until - track.endedAt.getTime());
+}
 
 /**
  * The record of one agent run as of `now`. A run still going when the unit
@@ -120,9 +171,7 @@ export type AgentRunTrack = {
  * whatever its meter says, and its duration runs to `now`.
  */
 export function agentRunRecord(track: AgentRunTrack, now: Date): AgentRunRecord {
-  const metered = track.meter.read();
-  const usage =
-    track.priorUsage === undefined ? metered : subtractPriorUsage(metered, track.priorUsage);
+  const usage = ownUsage(track);
   const end = track.endedAt ?? now;
   return {
     ...(track.role !== undefined ? { role: track.role } : {}),

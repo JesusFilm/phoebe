@@ -13,7 +13,7 @@ import type {
   McpServer,
   Provider,
   ProviderCapabilities,
-  UsageMeter,
+  UsageSource,
 } from "./types.ts";
 import { PROVIDER_LOGIN_COMMANDS } from "./login-files.ts";
 import {
@@ -607,8 +607,12 @@ function runAcpTurn(
   });
 }
 
-function acpRepeatedOnResume(prior: AgentRunUsage): AgentRunUsage {
-  return { ...noUsage(), costUsd: prior.costUsd };
+function acpRepeatedOnResume(prior: AgentRunUsage, source: UsageSource): AgentRunUsage {
+  if (source === "stream") {
+    return { ...noUsage(), costUsd: prior.costUsd, usageComplete: prior.usageComplete };
+  }
+  const priorCoversSession = prior.turns !== null;
+  return { ...prior, usageComplete: prior.usageComplete && priorCoversSession };
 }
 
 type AcpCapabilities = ProviderCapabilities & { mcpInjection: "acp"; credentialProxy: false };
@@ -629,18 +633,22 @@ type AcpSessions =
  * Wraps an {@link AcpAgent} as a {@link Provider}: one process, one session and
  * one prompt a run, over ACP version 1. The agent gets no file system, terminal
  * or form from Phoebe, every approval it asks for is given, and a failed run
- * carries its reason as `resultText`. A resumed run's token counts are its own,
- * and its `usage_update` carries the session's cost so far, so the cost is all
- * that {@link Provider.repeatedOnResume} takes off, unless the provider gives
- * its own. An agent whose sessions cannot be kept declares `sessionResume: false`
- * and has no session store.
+ * carries its reason as `resultText`. In its stream, a resumed run's token counts
+ * are its own and its `usage_update` carries the session's cost so far, so the
+ * cost is all that {@link Provider.repeatedOnResume} takes off. Figures from
+ * {@link Provider.readSessionUsage} cover the session, so all of the earlier
+ * totals come off, and those count as incomplete unless they hold a number of
+ * turns, which the stream never gives. A provider can give its own rule. An
+ * agent whose sessions cannot be kept declares `sessionResume: false` and has no
+ * session store.
  */
 export function acpProvider(
-  opts: AcpAgent & AcpSessions & { meterUsage: () => UsageMeter },
+  opts: AcpAgent & AcpSessions & Pick<Provider, "meterUsage" | "readSessionUsage">,
 ): Provider {
   const {
     capabilities,
     meterUsage,
+    readSessionUsage,
     persistSessions,
     repeatedOnResume = acpRepeatedOnResume,
     ...agent
@@ -650,6 +658,7 @@ export function acpProvider(
     capabilities,
     meterUsage,
     startRun: (request) => runAcpTurn(agent, request, null),
+    ...(readSessionUsage === undefined ? {} : { readSessionUsage }),
     ...(persistSessions === undefined
       ? {}
       : {

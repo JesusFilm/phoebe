@@ -13,7 +13,7 @@ import type { ProviderName } from "./config-schema.ts";
 import type { AgentRunUsage } from "./contracts/unit-record.ts";
 import type { UnitRef } from "./contracts/status-snapshot.ts";
 import type { GitRunner } from "./git-model.ts";
-import { AGENT_STOP_MAX_MS } from "./providers/cli-runner.ts";
+import { AGENT_STOP_MAX_MS, SESSION_USAGE_MAX_MS } from "./providers/agent-process.ts";
 import { encodeUnitRef } from "./unit-scope.ts";
 import type { WorkUnitGitHubTarget, WorkUnitShape } from "./work-kinds/definition.ts";
 
@@ -31,10 +31,12 @@ export const PAUSE_CHECKPOINT_MS = 30_000;
 
 /**
  * How long a unit whose `ask_human` was accepted may run past its deadline:
- * long enough for the agent to end its turn, be stopped, and have its work
- * checkpointed, so the pause rather than the deadline settles the unit.
+ * long enough for the agent to end its turn, be stopped, have its session's
+ * usage read and its work checkpointed, so the pause rather than the deadline
+ * settles the unit.
  */
-export const PAUSE_OVERTIME_MS = ASK_HUMAN_STOP_GRACE_MS + AGENT_STOP_MAX_MS + PAUSE_CHECKPOINT_MS;
+export const PAUSE_OVERTIME_MS =
+  ASK_HUMAN_STOP_GRACE_MS + AGENT_STOP_MAX_MS + SESSION_USAGE_MAX_MS + PAUSE_CHECKPOINT_MS;
 
 const PAUSED_DIR = "paused";
 const SESSIONS_DIR = "sessions";
@@ -365,7 +367,8 @@ function minus(total: number | null, prior: number | null): number | null {
 
 /**
  * The usage of one resumed run alone. The CLI reports totals for the whole
- * conversation, so the totals it had reached when the unit paused come off.
+ * conversation, so the totals it had reached when the unit paused come off. When
+ * those were a lower bound, so was what came off, and the result is incomplete.
  */
 export function subtractPriorUsage(total: AgentRunUsage, prior: AgentRunUsage): AgentRunUsage {
   return {
@@ -377,6 +380,26 @@ export function subtractPriorUsage(total: AgentRunUsage, prior: AgentRunUsage): 
     reasoningTokens: minus(total.reasoningTokens, prior.reasoningTokens),
     costUsd: minus(total.costUsd, prior.costUsd),
     turns: minus(total.turns, prior.turns),
+    usageComplete: total.usageComplete && prior.usageComplete,
+  };
+}
+
+function plus(own: number | null, prior: number | null): number | null {
+  return own === null ? prior : own + (prior ?? 0);
+}
+
+/** The totals of a conversation once a resumed run has added its own usage to it. */
+export function addPriorUsage(own: AgentRunUsage, prior: AgentRunUsage): AgentRunUsage {
+  return {
+    ...own,
+    inputTokens: plus(own.inputTokens, prior.inputTokens),
+    outputTokens: plus(own.outputTokens, prior.outputTokens),
+    cacheReadTokens: plus(own.cacheReadTokens, prior.cacheReadTokens),
+    cacheWriteTokens: plus(own.cacheWriteTokens, prior.cacheWriteTokens),
+    reasoningTokens: plus(own.reasoningTokens, prior.reasoningTokens),
+    costUsd: plus(own.costUsd, prior.costUsd),
+    turns: plus(own.turns, prior.turns),
+    usageComplete: own.usageComplete && prior.usageComplete,
   };
 }
 

@@ -10,11 +10,17 @@ import {
 } from "./contracts/bench.ts";
 import type { GitRunner } from "./git-model.ts";
 import { PROVIDERS } from "./providers/providers.ts";
-import { runAgent } from "./providers/run-agent.ts";
+import { runTrackedAgent } from "./tracked-agent-run.ts";
 import type { SpawnAgent } from "./providers/types.ts";
 import { costBasisFor } from "./providers/usage.ts";
 import { RunTimeoutError, runWithDeadline } from "./run-timeout.ts";
-import { agentRunRecord, capDetail, promptShaOf, type AgentRunTrack } from "./unit-record.ts";
+import {
+  agentRunRecord,
+  capDetail,
+  promptShaOf,
+  usageReadingMs,
+  type AgentRunTrack,
+} from "./unit-record.ts";
 
 /** The files the judge reads, in its working directory. */
 export const JUDGE_ISSUE_FILE = "issue.md";
@@ -183,7 +189,7 @@ export async function judgeTrial(opts: {
   runTimeoutMs: number;
   signal: AbortSignal;
   git: GitRunner;
-  spawnAgent: SpawnAgent;
+  spawnAgent: SpawnAgent | undefined;
   now: () => Date;
   log: (line: string) => void;
   unit: string;
@@ -220,12 +226,11 @@ export async function judgeTrial(opts: {
     if (opts.signal.aborted) return settle(null, "interrupted before a verdict");
 
     const env = opts.agentEnv(dirs);
-    const meter = provider.meterUsage();
     const run: AgentRunTrack = {
       startedAt: now(),
       promptSha: JUDGE_PROMPT_SHA,
       costBasis: costBasisFor(provider.name, env),
-      meter,
+      meter: provider.meterUsage(),
       endedAt: null,
       exitCode: null,
     };
@@ -234,28 +239,25 @@ export async function judgeTrial(opts: {
     try {
       await runWithDeadline({
         ms: opts.runTimeoutMs,
+        overtimeMs: () => usageReadingMs(run, now()),
         work: async (deadline) => {
-          try {
-            const result = await runAgent({
-              provider,
-              model: judge.model,
-              prompt: judgePrompt(fixture),
-              cwd: inputs,
-              env,
-              keyVariable: config.providerEnv[provider.name],
-              signal: AbortSignal.any([deadline, opts.signal]),
-              tenant: config.repoSlug,
-              pipeline: "bench",
-              unit: `${opts.unit} judge`,
-              meter,
-              log: opts.log,
-              spawn: opts.spawnAgent,
-            });
-            run.exitCode = result.exitCode;
-            reply = result.resultText;
-          } finally {
-            run.endedAt = now();
-          }
+          const result = await runTrackedAgent({
+            track: run,
+            now,
+            provider,
+            model: judge.model,
+            prompt: judgePrompt(fixture),
+            cwd: inputs,
+            env,
+            keyVariable: config.providerEnv[provider.name],
+            signal: AbortSignal.any([deadline, opts.signal]),
+            tenant: config.repoSlug,
+            pipeline: "bench",
+            unit: `${opts.unit} judge`,
+            log: opts.log,
+            ...(opts.spawnAgent !== undefined ? { spawn: opts.spawnAgent } : {}),
+          });
+          reply = result.resultText;
         },
       });
     } catch (error) {

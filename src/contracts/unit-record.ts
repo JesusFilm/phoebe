@@ -62,8 +62,9 @@ export type AgentRunUsage = {
   /** Every model the provider says it used, subagents included. */
   reportedModels: string[];
   /**
-   * False when the run ended without its terminal usage line — killed by the run
-   * budget, or crashed — so the numbers are what survived, a lower bound.
+   * False when the numbers are a lower bound: the run ended without its terminal
+   * usage line, because the run budget killed it or it crashed, or the provider's
+   * figures are known not to cover the whole run.
    */
   usageComplete: boolean;
   /** Every tool the agent called, by name: at most 32 names, the rest under `other`. */

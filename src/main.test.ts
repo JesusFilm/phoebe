@@ -105,6 +105,7 @@ import {
   type PausedUnitState,
 } from "./paused-unit.ts";
 import { noUsage } from "./providers/usage.ts";
+import { SESSION_USAGE_MAX_MS } from "./providers/agent-process.ts";
 
 const PHOEBE_LOGIN = "phoebe-bot";
 
@@ -3560,7 +3561,7 @@ describe("the unit history", () => {
     });
   });
 
-  test("an OpenCode run records the prompt's usage and what the session cost", async () => {
+  test("an OpenCode run records the usage its session's export reports", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoebe-opencode-"));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const model = "anthropic/claude-sonnet-5-6";
@@ -3576,10 +3577,21 @@ describe("the unit history", () => {
       ],
       prompt: { stopReason: "end_turn", usage: { inputTokens: 92, outputTokens: 12 } },
     };
+    const exported = JSON.stringify({
+      info: {
+        cost: 0.75,
+        tokens: { input: 300, output: 40, reasoning: 5, cache: { read: 60, write: 7 } },
+      },
+      messages: [{ info: { role: "assistant", modelID: "claude-sonnet-5-6" }, parts: [] }],
+    });
     const agentEnvs: Record<string, string>[] = [];
     const { records } = await unitRecords({
-      agent: (_file, _args, { env }) => {
+      agent: (_file, args, { env }) => {
         agentEnvs.push(env);
+        if (args[0] === "export") {
+          const print = "process.stdout.write(process.argv[1])";
+          return spawn(process.execPath, ["-e", print, exported], { stdio: "pipe" });
+        }
         const agent = join(import.meta.dirname, "providers", "scripted-acp-agent.ts");
         return spawn(process.execPath, [agent, JSON.stringify(script)], { stdio: "pipe" });
       },
@@ -3588,12 +3600,15 @@ describe("the unit history", () => {
 
     expect(agentEnvs[0]).toMatchObject({ ANTHROPIC_API_KEY: "sk-one" });
     expect(agentEnvs[0]).not.toHaveProperty("CURSOR_API_KEY");
+    expect(agentEnvs).toHaveLength(2);
+    expect(agentEnvs[1]).not.toHaveProperty("ANTHROPIC_API_KEY");
     expect(records[0]).toMatchObject({ provider: "opencode", model });
     expect(records[0]?.agentRuns[0]).toMatchObject({
       exitCode: 0,
-      inputTokens: 92,
-      outputTokens: 12,
-      costUsd: 0.5,
+      inputTokens: 300,
+      outputTokens: 40,
+      costUsd: 0.75,
+      turns: 1,
       costBasis: "api",
       usageComplete: true,
       toolCalls: { bash: 1 },
@@ -7894,6 +7909,155 @@ describe("a pausable unit's question for a person (#1139)", () => {
     expect(h.records[0]).toMatchObject({ outcome: "completed", provider: "pi" });
     expect(h.records[0]!.agentRuns).toMatchObject([
       { costUsd: 0.25, costBasis: "api", inputTokens: 4, outputTokens: 7, usageComplete: true },
+    ]);
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  const OPENCODE_MODEL = "anthropic/claude-sonnet-5-6";
+
+  type OpencodeCommand = { send: (message: unknown) => void; close: (code: number) => void };
+
+  function opencodeAgent(opts: {
+    onPrompt: (reply: (result: unknown) => void, ask: () => void) => void;
+    onExport: (command: OpencodeCommand) => void;
+  }) {
+    const spawned: { args: readonly string[]; env: Record<string, string> }[] = [];
+    const spawnAgent: SpawnAgent = (_file, args, { env }) => {
+      spawned.push({ args, env });
+      const events = new EventEmitter();
+      const send = (message: unknown): void => {
+        events.emit("stdout", `${JSON.stringify(message)}\n`);
+      };
+      const close = (code: number): void => void events.emit("close", code);
+      let mcpUrl = "";
+      return {
+        stdout: { on: (_event, listener) => events.on("stdout", listener) },
+        stderr: { on: () => {} },
+        stdin: {
+          write: (data: string) => {
+            const { id, method, params } = JSON.parse(data) as {
+              id: number;
+              method: string;
+              params: { mcpServers?: { url: string }[] };
+            };
+            mcpUrl = params.mcpServers?.[0]?.url ?? mcpUrl;
+            const reply = (result: unknown): void => void setImmediate(() => send({ id, result }));
+            if (method === "session/prompt") {
+              const ask = (): void =>
+                void rpc(mcpUrl, env["PHOEBE_MCP_TOKEN"]!, 1, "tools/call", ASK);
+              return opts.onPrompt(reply, ask);
+            }
+            reply({
+              protocolVersion: 1,
+              sessionId: "sess-1",
+              agentCapabilities: {
+                mcpCapabilities: { http: true },
+                sessionCapabilities: { resume: {} },
+              },
+              configOptions: [
+                {
+                  id: "model",
+                  category: "model",
+                  currentValue: OPENCODE_MODEL,
+                  options: [{ value: OPENCODE_MODEL }],
+                },
+              ],
+            });
+          },
+          end: () => {
+            setImmediate(() => (args[0] === "export" ? opts.onExport({ send, close }) : close(0)));
+          },
+        },
+        on: (event: string, listener: (...a: unknown[]) => void) => events.on(event, listener),
+        kill: () => events.emit("close", null),
+      } as AgentChild;
+    };
+    return { spawned, spawnAgent };
+  }
+
+  test("a resumed OpenCode run that is stopped to ask again saves the export's totals, and records what it added to the earlier ones (#1270)", async () => {
+    const { spawned, spawnAgent } = opencodeAgent({
+      onPrompt: (_reply, ask) => ask(),
+      onExport: ({ send, close }) => {
+        send({
+          info: {
+            cost: 0.75,
+            tokens: { input: 350, output: 40, reasoning: 0, cache: { read: 60, write: 7 } },
+          },
+          messages: [1, 2, 3].map(() => ({ info: { role: "assistant", modelID: "m" }, parts: [] })),
+        });
+        close(0);
+      },
+    });
+    const h = harness({
+      offered: false,
+      turns: [],
+      env: { ANTHROPIC_API_KEY: "k" },
+      spawnAgent,
+    });
+    pausedOn(h.stateDir, {
+      provider: "opencode",
+      model: OPENCODE_MODEL,
+      priorUsageTotals: {
+        ...noUsage(),
+        inputTokens: 300,
+        costUsd: 0.5,
+        turns: 2,
+        usageComplete: true,
+      },
+    });
+    const loop = h.engine.loop();
+    await waitUntil(() => h.records.length === 1, "the second pause to be recorded");
+
+    const database = join(h.stateDir, "work", "sessions", "opencode", "opencode.db");
+    expect(spawned.map(({ args }) => args)).toEqual([["acp"], ["export", "sess-1"]]);
+    expect(spawned.map(({ env }) => env["OPENCODE_DB"])).toEqual([database, database]);
+    expect(h.records[0]).toMatchObject({ outcome: "paused", provider: "opencode" });
+    expect(h.records[0]!.agentRuns).toMatchObject([
+      { costUsd: 0.25, inputTokens: 50, turns: 1, usageComplete: false },
+    ]);
+    expect(readPausedState(h.stateDir, "work", UNIT)!.priorUsageTotals).toMatchObject({
+      costUsd: 0.75,
+      inputTokens: 350,
+      turns: 3,
+      usageComplete: false,
+    });
+
+    h.engine.drain.request();
+    await loop;
+  });
+
+  test("a budget that runs out while the export is read gives that time back, and a failed export leaves the unit completed (#1270)", async () => {
+    const armed: Array<{ fire: () => void; ms: number }> = [];
+    const exporting: OpencodeCommand[] = [];
+    const { spawnAgent } = opencodeAgent({
+      onPrompt: (reply) => reply({ stopReason: "end_turn", usage: { inputTokens: 5 } }),
+      onExport: (command) => void exporting.push(command),
+    });
+    const h = harness({
+      turns: [],
+      env: { ANTHROPIC_API_KEY: "k", PHOEBE_AGENT: "opencode", PHOEBE_MODEL: OPENCODE_MODEL },
+      spawnAgent,
+      deadlineTimers: {
+        setTimer: (fire, ms) => armed.push({ fire, ms }),
+        clearTimer: () => {},
+      },
+    });
+    const loop = h.engine.loop();
+    await waitUntil(() => exporting.length === 1, "the export to start");
+
+    armed[0]!.fire();
+    expect(armed.map(({ ms }) => ms).slice(1)).toEqual([SESSION_USAGE_MAX_MS]);
+    await settle();
+    expect(h.records).toEqual([]);
+    exporting[0]!.close(1);
+    await waitUntil(() => h.records.length === 1, "the unit to be recorded");
+
+    expect(h.records[0]).toMatchObject({ outcome: "completed", quarantined: false });
+    expect(h.records[0]!.agentRuns).toMatchObject([
+      { exitCode: 0, inputTokens: 5, usageComplete: false },
     ]);
 
     h.engine.drain.request();

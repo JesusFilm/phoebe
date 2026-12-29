@@ -161,7 +161,9 @@ describe("a run on the recorded stream", () => {
     expect(result).toEqual({ exitCode: 0, resultText: "pong-7391", sessionId: "<session-id>" });
     expect(usage).toMatchObject({ inputTokens: 4, outputTokens: 7, turns: 1, usageComplete: true });
     const prior = { ...usage, inputTokens: 300, turns: 9, costUsd: 0.5 };
-    expect(subtractPriorUsage(usage, PROVIDERS.pi.repeatedOnResume!(prior))).toEqual(usage);
+    expect(subtractPriorUsage(usage, PROVIDERS.pi.repeatedOnResume!(prior, "stream"))).toEqual(
+      usage,
+    );
   });
 
   test("cut off before agent_settled, it keeps what arrived as incomplete usage", async () => {
