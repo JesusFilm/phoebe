@@ -1050,6 +1050,28 @@ describe("providerKeyCheck", () => {
     expect(check.detail).toContain("providerEnv.pi names ANTHROPIC_API_KEY, which is unset");
   });
 
+  test("a grok pipeline with no key and no login file fails, naming both ways to sign in", () => {
+    const check = providerKeyCheck(
+      [{ provider: "grok", key: "XAI_API_KEY", kinds: ["default/issues"], state: "missing" }],
+      envLabel,
+    );
+    expect(check.state).toBe("fail");
+    expect(check.detail).toContain("providerEnv.grok names XAI_API_KEY, which is unset");
+    expect(check.detail).toContain("~/.grok/auth.json");
+    expect(check.detail).toContain("grok login --device-code");
+  });
+
+  test.each([
+    ["login-file", "grok: signs in from ~/.grok/auth.json"],
+    ["set", "grok: XAI_API_KEY set"],
+  ] as const)("a grok pipeline passes when its state is %s", (state, detail) => {
+    const check = providerKeyCheck(
+      [{ provider: "grok", key: "XAI_API_KEY", kinds: ["default/issues"], state }],
+      envLabel,
+    );
+    expect(check).toMatchObject({ state: "ok", detail });
+  });
+
   test("a set key passes and never prints the value", () => {
     const check = providerKeyCheck(
       [{ provider: "claude", key: "ANTHROPIC_API_KEY", kinds: ["default/issues"], state: "set" }],

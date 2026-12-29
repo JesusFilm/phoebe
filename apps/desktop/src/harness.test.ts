@@ -6,12 +6,14 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { brotliCompressSync } from "node:zlib";
 import {
   keepProviderBlocks,
   providerBlocksIn,
@@ -22,8 +24,10 @@ import { describe, expect, test } from "vite-plus/test";
 import type { CommandRunner } from "../../../src/deployment-compose.ts";
 import { providerBlock } from "../../../src/provider-install.ts";
 import {
+  HARNESSES,
   antigravityTarball,
   applyAntigravityScript,
+  applyGrokScript,
   applyCursorScript,
   applyNpmScript,
   createHarness,
@@ -84,6 +88,7 @@ describe("what a Dockerfile says about each harness", () => {
       pi: { kind: "absent" },
       opencode: { kind: "absent" },
       antigravity: { kind: "absent" },
+      grok: { kind: "absent" },
     });
   });
 
@@ -557,7 +562,7 @@ describe("what the container answered", () => {
   test("reads a version out of each CLI's own way of printing one", () => {
     expect(
       parseVersions(
-        "agent|2026.07.23-e383d2b\nclaude|2.1.269 (Claude Code)\ncodex|codex-cli 0.154.0\npi|1.12.0\nopencode|1.19.6\nagy|1.6.4\n",
+        "agent|2026.07.23-e383d2b\nclaude|2.1.269 (Claude Code)\ncodex|codex-cli 0.154.0\npi|1.12.0\nopencode|1.19.6\nagy|1.6.4\ngrok|grok 1.0.121 (29e2cd0dffd3)\n",
       ),
     ).toEqual({
       cursor: "2026.07.23-e383d2b",
@@ -566,6 +571,7 @@ describe("what the container answered", () => {
       pi: "1.12.0",
       opencode: "1.19.6",
       antigravity: "1.6.4",
+      grok: "1.0.121",
     });
   });
 
@@ -583,6 +589,7 @@ describe("what the container answered", () => {
       pi: null,
       opencode: null,
       antigravity: null,
+      grok: null,
     });
   });
 });
@@ -819,6 +826,55 @@ describe.runIf(process.platform === "linux")(
       });
     });
 
+    describe("Grok", () => {
+      const release = (binary = "#!/bin/sh\necho 'grok 1.0.130 (abc)'\n") => {
+        const box = applyBox();
+        const top = path.dirname(box.bin);
+        const dir = path.join(top, "package", "bin");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path.join(dir, "grok.br"), brotliCompressSync(binary));
+        const tarball = path.join(top, "cursor.tar.gz");
+        spawnSync("tar", ["-czf", tarball, "-C", top, "package"]);
+        const sha = createHash("sha256").update(readFileSync(tarball)).digest("hex");
+        const link = path.join(box.bin, "grok");
+        const apply = applyGrokScript({ binDir: box.bin, installRoot: box.root });
+        return { box, sha, link, apply };
+      };
+
+      test("a tarball that matches its digest is unpacked and linked as grok", () => {
+        const { box, sha, link, apply } = release();
+        expect(box.run(apply, ["1.0.130", sha, sha])).toMatchObject({
+          code: 0,
+          stdout: "grok 1.0.130 (abc)\n",
+        });
+        const installed = path.join(box.root, "grok-cli-1.0.130");
+        expect(readlinkSync(link)).toBe(path.join(installed, "grok"));
+        expect(readdirSync(installed)).toEqual(["grok"]);
+        box.remove();
+      });
+
+      test("one that cannot run leaves the old grok and is fetched again on retry", () => {
+        const { box, sha, link, apply } = release("#!/bin/sh\nexit 1\n");
+        symlinkSync("/opt/grok-cli-1.0.121/grok", link);
+        expect(box.run(apply, ["1.0.130", sha, sha]).code).not.toBe(0);
+        expect(box.run(apply, ["1.0.130", sha, sha]).code).not.toBe(0);
+        expect(readlinkSync(link)).toBe("/opt/grok-cli-1.0.121/grok");
+        expect(box.called()).toEqual(["curl", "curl"]);
+        box.remove();
+      });
+
+      test("one that does not match, or has no digest pinned, is not installed", () => {
+        const { box, link, apply } = release();
+        expect(box.run(apply, ["1.0.130", "", ""]).stderr).toContain("pins no digest for Grok");
+        expect(box.called()).toEqual([]);
+        const wrong = "0".repeat(64);
+        expect(box.run(apply, ["1.0.130", wrong, wrong]).code).not.toBe(0);
+        expect(existsSync(link)).toBe(false);
+        expect(existsSync(box.root)).toBe(false);
+        box.remove();
+      });
+    });
+
     test("symlinked or missing Cursor commands are both pointed at the new version", () => {
       const box = applyBox();
       mkdirSync(box.root);
@@ -850,6 +906,13 @@ function antigravityManifest(
       sha512: SHA512[arch],
     });
   };
+}
+
+function grokManifest(url: string): string {
+  if (url.endsWith("/@xai-official/grok/latest")) return '{"version":"1.0.130"}';
+  const sha512 = url.includes("arm64") ? SHA512.arm64 : SHA512.amd64;
+  const integrity = `sha512-${Buffer.from(sha512, "hex").toString("base64")}`;
+  return JSON.stringify({ version: "1.0.130", dist: { integrity } });
 }
 
 const TEMPLATE_WITHOUT_CURSOR = (() => {
@@ -924,6 +987,7 @@ describe("the check and the update", () => {
         if (url.includes("pi-coding-agent")) return Promise.resolve('{"version":"1.12.0"}');
         if (url.includes("opencode-ai")) return Promise.resolve('{"version":"1.20.0"}');
         if (url.includes("antigravity")) return Promise.resolve(manifests(url));
+        if (url.includes("@xai-official")) return Promise.resolve(grokManifest(url));
         return Promise.resolve("https://downloads.cursor.com/lab/2026.10.01-e373342/linux/x64/");
       },
       digest: (url, sha512) => {
@@ -975,6 +1039,7 @@ describe("the check and the update", () => {
         latest: null,
         behind: null,
       },
+      { harness: "grok", pin: { kind: "absent" }, running: null, latest: null, behind: null },
     ]);
   });
 
@@ -1055,7 +1120,7 @@ describe("the check and the update", () => {
     const looked = await harness.check({ dir: DIR, running: false, lookUp: true });
     const after = await harness.check({ dir: DIR, running: false, lookUp: false });
 
-    expect(fetched).toHaveLength(7);
+    expect(fetched).toHaveLength(8);
     expect(looked.latestAt).toBe("2026-10-01T12:00:00.000Z");
     expect(looked.launcher).toEqual({
       pin: { kind: "pinned", version: "0.13.2" },
@@ -1071,6 +1136,7 @@ describe("the check and the update", () => {
       ["1.12.0", null],
       ["1.20.0", null],
       ["1.6.9", null],
+      ["1.0.130", null],
     ]);
     expect(after.harnesses.map((row) => row.latest)).toEqual(
       looked.harnesses.map((row) => row.latest),
@@ -1390,6 +1456,73 @@ describe("the check and the update", () => {
         arg("SHA256_X64"),
         arg("SHA256_ARM64"),
       ]);
+    });
+  });
+
+  describe("Grok", () => {
+    const PINNED = keepProviderBlocks(SHIPPED, ["grok"]);
+    const from = /^ARG GROK_VERSION=(.+)$/m.exec(PINNED)![1]!;
+
+    test("shows the pinned version, and the newest by the launcher package, whose tag is current", async () => {
+      const { harness, fetched } = setup(PINNED);
+      const report = await harness.check({ dir: DIR, running: false, lookUp: true });
+      expect(report.harnesses.find((row) => row.harness === "grok")).toMatchObject({
+        pin: { kind: "pinned", version: from },
+        latest: "1.0.130",
+        behind: true,
+      });
+      expect(fetched.filter((url) => url.includes("xai-official"))).toEqual([
+        "https://registry.npmjs.org/@xai-official/grok/latest",
+      ]);
+    });
+
+    test("an update moves the version and both digests, each tarball checked against npm's SHA-512", async () => {
+      const { harness, files, digested, checkedAgainst } = setup(PINNED);
+      const outcome = await harness.update(DIR, { harness: "grok", version: "1.0.130" });
+
+      expect(outcome).toMatchObject({ kind: "moved", from, to: "1.0.130" });
+      expect(digested).toEqual([
+        "https://registry.npmjs.org/@xai-official/grok-linux-x64/-/grok-linux-x64-1.0.130.tgz",
+        "https://registry.npmjs.org/@xai-official/grok-linux-arm64/-/grok-linux-arm64-1.0.130.tgz",
+      ]);
+      expect(checkedAgainst).toEqual([SHA512.amd64, SHA512.arm64]);
+      const moved = files.get(DOCKERFILE)!;
+      expect(moved).toContain("ARG GROK_VERSION=1.0.130\n");
+      expect(moved).toContain("ARG GROK_SHA256_X64=x64-digest\n");
+      expect(moved).toContain("ARG GROK_SHA256_ARM64=arm-digest\n");
+    });
+
+    test("is added as the scaffold's whole block, and removed whole", async () => {
+      const { harness, files } = setup(WITH_CLAUDE);
+      const outcome = await harness.update(DIR, { harness: "grok", version: "1.0.130" });
+
+      expect(outcome).toMatchObject({ kind: "moved", from: null, to: "1.0.130" });
+      const added = files.get(DOCKERFILE)!;
+      expect(readHarnessPins(added).grok).toEqual({ kind: "pinned", version: "1.0.130" });
+      expect(added).toContain("-m 0700 /home/phoebe/.grok");
+      expect(harness.remove(DIR, "grok")).toMatchObject({ kind: "removed" });
+      expect(files.get(DOCKERFILE)).toBe(WITH_CLAUDE);
+    });
+
+    test("a version npm publishes no checksum for is refused", async () => {
+      const install = HARNESSES.grok;
+      if (install.package !== null) throw new Error("grok is not installed from a tarball");
+      const pins = install.tarball.pinsFor("1.0.130", {
+        fetchText: () => Promise.resolve('{"dist":{}}'),
+        digest: () => Promise.reject(new Error("downloaded")),
+      });
+      await expect(pins).rejects.toThrow(/publishes no SHA-512/);
+    });
+
+    test("applying hands the container the pinned version and digests", async () => {
+      const { harness, ran } = setup(PINNED, 10001, "phoebe", [], true, [], () =>
+        Promise.resolve({ code: 0, stdout: `grok ${from} (abc)\n`, stderr: "" }),
+      );
+      const sha = (arch: string) =>
+        new RegExp(`^ARG GROK_SHA256_${arch}=(.+)$`, "m").exec(PINNED)![1];
+
+      expect(await harness.apply(DIR, "grok")).toMatchObject({ kind: "applied", version: from });
+      expect(ran[0]!.slice(-3)).toEqual([from, sha("X64"), sha("ARM64")]);
     });
   });
 

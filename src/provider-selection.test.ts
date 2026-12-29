@@ -246,6 +246,22 @@ describe("antigravity", () => {
   });
 });
 
+describe("grok", () => {
+  test("is taken from defaultProvider, a kind's provider and PHOEBE_AGENT, on its default model", () => {
+    const picks = [
+      { config: selectionConfig({ defaultProvider: "grok" }), env: {} },
+      { config: selectionConfig({ workKinds: { issues: { provider: "grok" } } }), env: {} },
+      { config: selectionConfig({}), env: { PHOEBE_AGENT: "grok" } },
+    ];
+    for (const pick of picks) {
+      expect(selectProviderForKind({ kind: "issues", ...pick })).toMatchObject({
+        provider: "grok",
+        model: "grok-4.7",
+      });
+    }
+  });
+});
+
 describe("effort: null — explicit clear (#335)", () => {
   test("null clears a defaultEfforts value for that kind", () => {
     const config = selectionConfig({

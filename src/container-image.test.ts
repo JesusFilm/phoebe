@@ -48,6 +48,7 @@ const VERSION_ARG: Record<ProviderName, string> = {
   pi: "PI_CODING_AGENT_VERSION",
   opencode: "OPENCODE_VERSION",
   antigravity: "ANTIGRAVITY_VERSION",
+  grok: "GROK_VERSION",
 };
 
 describe.each(Object.entries(DOCKERFILES))("%s", (_label, relPath) => {
@@ -189,6 +190,45 @@ describe("templates/container/Dockerfile carries a pinned block per provider (#8
       });
       expect(built.status).toBe(1);
       expect(built.stderr).toContain("Antigravity publishes no build for riscv64");
+    });
+  });
+
+  describe("grok", () => {
+    const block = providerInstructions(template, "grok");
+    const run = block.slice(block.indexOf("RUN set -eux;"));
+
+    test("pins a checksum per architecture, and checks the tarball before unpacking it", () => {
+      for (const arch of ["X64", "ARM64"]) {
+        expect(block).toMatch(new RegExp(`^ARG GROK_SHA256_${arch}=[0-9a-f]{64}$`, "m"));
+        expect(run).toContain(`\${GROK_SHA256_${arch}}`);
+      }
+      expect(run.indexOf("sha256sum -c")).toBeGreaterThan(-1);
+      expect(run.indexOf("sha256sum -c")).toBeLessThan(run.indexOf("tar --strip"));
+    });
+
+    test("installs the platform package, not the launcher that can run a copy from GROK_HOME", () => {
+      expect(run).toContain("registry.npmjs.org/@xai-official/grok-linux-${grok_arch}/-/");
+      expect(run).not.toMatch(/npm (install|i)\b|@xai-official\/grok(?!-linux)/);
+    });
+
+    test("self-update is off, and the binary ships 0711 on PATH as `grok`", () => {
+      expect(block).toMatch(/^ENV GROK_DISABLE_AUTOUPDATER=1$/m);
+      expect(run).toContain("/opt/grok-cli/grok --version;");
+      expect(run).toContain("chmod 0711 /opt/grok-cli/grok;");
+      expect(run).toContain("ln -s /opt/grok-cli/grok /usr/local/bin/grok;");
+    });
+
+    test("the folder a volume holds the sign-in on is phoebe's alone", () => {
+      expect(run).toContain("install -d -o phoebe -g phoebe -m 0700 /home/phoebe/.grok");
+    });
+
+    test("another architecture fails the build with a message that names it", () => {
+      const built = spawnSync("sh", ["-c", run.slice("RUN ".length).replaceAll("\\\n", "")], {
+        encoding: "utf8",
+        env: { PATH: process.env["PATH"], TARGETARCH: "riscv64" },
+      });
+      expect(built.status).toBe(1);
+      expect(built.stderr).toContain("Grok publishes no build for riscv64");
     });
   });
 });

@@ -1893,7 +1893,11 @@ export function createEngine(options: EngineOptions): Engine {
       ...(opts.duty !== undefined ? { role: opts.duty.role } : {}),
       startedAt: clock.now(),
       promptSha: opts.promptSha,
-      costBasis: costBasisFor(provider.name, opts.agentEnv),
+      costBasis: costBasisFor(
+        provider.name,
+        opts.agentEnv,
+        loginFileProbe(opts.agentEnv["HOME"])(provider.name) === true,
+      ),
       meter,
       endedAt: null,
       exitCode: null,

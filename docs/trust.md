@@ -319,17 +319,19 @@ never gives the key itself.
 
 **Runs the proxy does not cover.** These runs still hold a real credential:
 
-- A Claude login hoisted as `~/.claude/.credentials.json`, and a Codex
-  ChatGPT login in `~/.codex/auth.json`. Both CLIs refresh these logins
+- A Claude login hoisted as `~/.claude/.credentials.json`, a Codex
+  ChatGPT login in `~/.codex/auth.json`, and a Grok login in
+  `~/.grok/auth.json`. The CLIs refresh these logins
   against hosts that no base URL covers, so the file stays in the agent's
-  `HOME`. Prefer `claude setup-token`
+  `HOME`, where the agent can read it, refresh token included. For Claude, prefer
+  `claude setup-token`
   ([`claude-subscription-auth.md`](claude-subscription-auth.md)), which the
   proxy does cover.
 - Cursor. Its CLI swaps its key for an access token, which would put a live
   credential back in the agent, so Cursor stays out of the proxy until that
   flow is checked against a real login.
-- Pi, OpenCode and Antigravity. None has a proxy route, so their agents hold the
-  real key in their environment.
+- Pi, OpenCode, Antigravity and Grok. None has a proxy route, so their agents hold
+  the real key in their environment.
 - A Claude key under a var name the proxy does not know how to present.
 - An engine with no bootstrapper behind it, such as `phoebe start` on a host,
   and any run whose mint the bootstrapper refused. The engine logs the

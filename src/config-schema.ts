@@ -1392,6 +1392,7 @@ export const CONFIG_DEFAULTS = {
     pi: "anthropic/claude-sonnet-5-6",
     opencode: "anthropic/claude-sonnet-5-6",
     antigravity: "gemini-3.1-pro",
+    grok: "grok-4.7",
   } satisfies Record<ProviderName, string>,
   defaultEfforts: {} satisfies Partial<Record<ProviderName, string>>,
   workKinds: {} satisfies WorkKindsField,

@@ -711,6 +711,7 @@ export function HarnessPanel({
 const TARBALL_DOWNLOAD: Partial<Record<HarnessName, string>> = {
   cursor: "165 MB",
   antigravity: "255 MB",
+  grok: "123 MB",
 };
 
 function HarnessItem({

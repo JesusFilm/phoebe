@@ -6,6 +6,7 @@ import { CONFIG_DEFAULTS } from "./config-schema.ts";
 import {
   assertProviderKeysPresent,
   cannotSeeLoginFiles,
+  describeMissingKey,
   loginFileProbe,
   providerKeyUses,
   type ProviderKeyConfig,
@@ -251,6 +252,43 @@ describe("loginFileProbe", () => {
     mkdirSync(join(home, ".codex"));
     writeFileSync(join(home, ".codex", "auth.json"), "{}");
     expect(probe("codex")).toBe(true);
+  });
+});
+
+describe("grok's two ways to sign in", () => {
+  const grok = { ...base, defaultProvider: "grok" as const };
+  const boot = (home: string, env: Record<string, string> = {}) =>
+    assertProviderKeysPresent({
+      repoSlug: "acme/widget",
+      pipeline: "default",
+      kinds: [{ kind: "issues", config: grok }],
+      env,
+      loginFile: loginFileProbe(home),
+    });
+  const signedOut = () => mkdtempSync(join(tmpdir(), "phoebe-provider-key-"));
+
+  test("the login file alone or the key alone boots", () => {
+    const home = signedOut();
+    mkdirSync(join(home, ".grok"));
+    writeFileSync(join(home, ".grok", "auth.json"), "{}");
+    expect(() => boot(home)).not.toThrow();
+    expect(() => boot(signedOut(), { XAI_API_KEY: "a-key" })).not.toThrow();
+  });
+
+  test("neither refuses the boot and names both", () => {
+    expect(() => boot(signedOut())).toThrow(
+      /providerEnv\.grok names XAI_API_KEY.*~\/\.grok\/auth\.json.*grok login --device-code/s,
+    );
+  });
+
+  test("a host that cannot see the file does not claim it is missing", () => {
+    const [use] = providerKeyUses({
+      kinds: [{ kind: "issues", config: grok }],
+      env: {},
+      loginFile: cannotSeeLoginFiles,
+    });
+    expect(use?.state).toBe("unverifiable");
+    expect(describeMissingKey(use!, "the .env")).not.toContain("there is no");
   });
 });
 

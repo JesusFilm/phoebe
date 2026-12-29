@@ -8,6 +8,7 @@ const PROVIDER_ENV = {
   pi: "ANTHROPIC_API_KEY",
   opencode: "ANTHROPIC_API_KEY",
   antigravity: "GEMINI_API_KEY",
+  grok: "XAI_API_KEY",
 } as const;
 
 describe("settingsChildEnv", () => {

@@ -9,6 +9,8 @@ export type AcpScript = {
   readonly protocolVersion?: number;
   /** The auth methods offered. When given, no session opens until `authenticate` names one. */
   readonly authMethods?: readonly string[];
+  /** A sign-in is already saved, so sessions open without `authenticate`. */
+  readonly signedIn?: boolean;
   /** The configOptions `session/new` and a reopened session answer with. */
   readonly options?: readonly unknown[];
   /** The configOptions `session/set_config_option` answers with. */
@@ -32,7 +34,7 @@ export const SESSION_ID = "ses_scripted";
 
 function main(script: AcpScript): void {
   const waiting = new Map<unknown, () => void>();
-  let signedIn = script.authMethods === undefined;
+  let signedIn = script.signedIn ?? script.authMethods === undefined;
   const send = (message: Record<string, unknown>): void => {
     process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
   };

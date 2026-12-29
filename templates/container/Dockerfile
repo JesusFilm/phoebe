@@ -112,8 +112,8 @@ COPY --from=renovate-build /usr/local/lib/node_modules/renovate /usr/local/lib/n
 RUN ln -s ../lib/node_modules/renovate/dist/renovate.js /usr/local/bin/renovate
 
 # Provider agent CLIs. The engine spawns the selected provider's CLI as a child
-# (`claude`, `agent` for cursor, `codex`, `pi`, `opencode`, or `agy` for
-# antigravity), so the one matching your `defaultProvider` / `PHOEBE_AGENT` must
+# (`claude`, `agent` for cursor, `codex`, `pi`, `opencode`, `agy` for
+# antigravity, or `grok`), so the one matching your `defaultProvider` / `PHOEBE_AGENT` must
 # be on PATH, or the run dies with
 # `spawn <cli> ENOENT`. `phoebe init` wrote a block below for each provider you
 # chose (`--providers`, or its question on a terminal) and none for the rest.
@@ -311,6 +311,62 @@ RUN set -eux; \
     chmod 0711 /opt/antigravity-cli/antigravity; \
     ln -s /opt/antigravity-cli/antigravity /usr/local/bin/agy
 # phoebe:end-provider antigravity
+
+# phoebe:provider grok
+# xAI's Grok CLI, which the "grok" provider spawns as `grok agent … stdio`.
+#
+# This installs the native binary from its platform package on npm, not the
+# launcher package, @xai-official/grok. The launcher can run a copy of the binary
+# from $GROK_HOME/bin, and a volume on ~/.grok would keep that copy at an old
+# version. The platform package holds the binary as one Brotli file, which the
+# image's own node unpacks.
+#
+# The digests are the `sha256sum` of each tarball, computed on 2026-12-29 from
+# tarballs that matched the SHA-512 npm publishes. To bump by hand: run
+# `npm view @xai-official/grok version` for the newest version, because the
+# platform packages' own `latest` tag points at an old one. Download both
+# tarballs, compare each with
+# `npm view @xai-official/grok-linux-x64@<version> dist.integrity` (and arm64),
+# and move all three ARGs together.
+#
+# The binary is the long-lived process holding the provider key, so it is made
+# execute-only for the same reason as Cursor's `node` (#61): a same-uid sibling
+# tenant cannot read its /proc/<pid>/environ. `--version` fails the build if the
+# binary does not run here.
+#
+# /home/phoebe/.grok holds the sign-in, `auth.json`. It is created here, owned by
+# phoebe, so that a named volume mounted there gets the right owner
+# (docs/configuration.md → "Grok").
+#
+# The ENV keeps Grok on this version when a person runs it in the container. The
+# engine sets the same variable on every agent run.
+ARG GROK_VERSION=1.0.121
+ARG GROK_SHA256_X64=f285176a2325e41c3c00a358cbd8611537858b64e9921e02331e8c22664c9c3e
+ARG GROK_SHA256_ARM64=86be3784791f67201caeabc228f888ac33679e901680d03f4500185199f08bf1
+ENV GROK_DISABLE_AUTOUPDATER=1
+# Set by BuildKit; the fallback keeps the classic builder working.
+ARG TARGETARCH
+RUN set -eux; \
+    grok_target="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$grok_target" in \
+      amd64) grok_arch=x64;   grok_sha="${GROK_SHA256_X64}" ;; \
+      arm64) grok_arch=arm64; grok_sha="${GROK_SHA256_ARM64}" ;; \
+      *) echo "Grok publishes no build for ${grok_target}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/grok.tgz \
+      "https://registry.npmjs.org/@xai-official/grok-linux-${grok_arch}/-/grok-linux-${grok_arch}-${GROK_VERSION}.tgz"; \
+    echo "${grok_sha}  /tmp/grok.tgz" | sha256sum -c -; \
+    mkdir -p /opt/grok-cli; \
+    tar --strip-components=2 -xzf /tmp/grok.tgz -C /opt/grok-cli package/bin/grok.br; \
+    node -e 'const fs = require("node:fs"); fs.writeFileSync(process.argv[2], require("node:zlib").brotliDecompressSync(fs.readFileSync(process.argv[1])))' \
+      /opt/grok-cli/grok.br /opt/grok-cli/grok; \
+    rm /tmp/grok.tgz /opt/grok-cli/grok.br; \
+    chmod 0711 /opt/grok-cli/grok; \
+    HOME=/tmp/grok-home /opt/grok-cli/grok --version; \
+    rm -rf /tmp/grok-home; \
+    ln -s /opt/grok-cli/grok /usr/local/bin/grok; \
+    install -d -o phoebe -g phoebe -m 0700 /home/phoebe/.grok
+# phoebe:end-provider grok
 
 # The system node — used by the supervisor (`phoebe boot`), every engine child,
 # the Codex launcher, and Pi — is made execute-only, like Cursor's

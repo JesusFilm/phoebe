@@ -192,16 +192,21 @@ export function meterClaudeUsage(): UsageMeter {
  * Claude's own precedence decides: a bearer token or an API key is billed per
  * token; a subscription token, or no credential at all (the on-disk login,
  * docs/claude-subscription-auth.md Approach B), is a plan. Pi, OpenCode and
- * Antigravity sign in with a key and nothing else. A provider that reports no
- * cost has no basis.
+ * Antigravity sign in with a key and nothing else. Grok uses its login file
+ * over a key, so its caller says whether the file is there. A provider that
+ * reports no cost has no basis.
  */
 export function costBasisFor(
   provider: ProviderName,
   agentEnv: Readonly<Record<string, string>>,
+  hasLoginFile = false,
 ): CostBasis | null {
   if (provider === "pi" || provider === "opencode" || provider === "antigravity") return "api";
-  if (provider !== "claude") return null;
   const set = (key: string): boolean => (agentEnv[key] ?? "") !== "";
+  if (provider === "grok") {
+    return set("XAI_API_KEY") && !hasLoginFile ? "api" : "subscription-estimate";
+  }
+  if (provider !== "claude") return null;
   if (set("ANTHROPIC_AUTH_TOKEN") || set("ANTHROPIC_API_KEY")) return "api";
   return "subscription-estimate";
 }
@@ -430,6 +435,57 @@ export function meterPiUsage(): UsageMeter {
   };
 }
 
+type AcpTurnReport = {
+  readonly result: Json | null;
+  readonly sessionCostUsd: number | null;
+};
+
+function meterAcpTurn(
+  figuresOf: (report: AcpTurnReport) => Partial<AgentRunUsage>,
+  mcpCaller?: string,
+): UsageMeter {
+  const toolCalls: Record<string, number> = {};
+  const callIds = new Set<string>();
+  let sessionCostUsd: number | null = null;
+  let result: Json | null = null;
+
+  return {
+    observe(line) {
+      const message = parseObject(line);
+      if (message === null) return;
+      const response = asObject(message["result"]);
+      if (response !== null && stringOrNull(response["stopReason"]) !== null) {
+        result = response;
+        return;
+      }
+      const update = asObject(asObject(message["params"])?.["update"]);
+      if (update === null) return;
+      if (update["sessionUpdate"] === "usage_update") {
+        const cost = asObject(update["cost"]);
+        if (cost?.["currency"] === "USD") {
+          sessionCostUsd = numberOrNull(cost["amount"]) ?? sessionCostUsd;
+        }
+        return;
+      }
+      const call = announcedToolCall(update, mcpCaller);
+      if (call === null || callIds.has(call.id)) return;
+      callIds.add(call.id);
+      countToolCall(toolCalls, call.name);
+    },
+
+    read() {
+      const stopReason = stringOrNull(result?.["stopReason"]);
+      return {
+        ...noUsage(),
+        stopReason,
+        usageComplete: stopReason !== null && stopReason !== "cancelled",
+        toolCalls: { ...toolCalls },
+        ...figuresOf({ result, sessionCostUsd }),
+      };
+    },
+  };
+}
+
 /**
  * The meter for an agent on the Agent Client Protocol. The token counts and
  * the stop reason come from the `session/prompt` result, the only response
@@ -447,56 +503,70 @@ export function meterPiUsage(): UsageMeter {
  * agent replays when it reopens a session is not counted again.
  */
 export function meterAcpUsage(): UsageMeter {
-  const toolCalls: Record<string, number> = {};
-  const callIds = new Set<string>();
-  let costUsd: number | null = null;
-  let result: Json | null = null;
-
-  return {
-    observe(line) {
-      const message = parseObject(line);
-      if (message === null) return;
-      const response = asObject(message["result"]);
-      if (response !== null && stringOrNull(response["stopReason"]) !== null) {
-        result = response;
-        return;
-      }
-      const update = asObject(asObject(message["params"])?.["update"]);
-      if (update === null) return;
-      if (update["sessionUpdate"] === "usage_update") {
-        const cost = asObject(update["cost"]);
-        if (cost?.["currency"] === "USD") costUsd = numberOrNull(cost["amount"]) ?? costUsd;
-        return;
-      }
-      const call = announcedToolCall(update);
-      if (call === null || callIds.has(call.id)) return;
-      callIds.add(call.id);
-      countToolCall(toolCalls, call.title);
-    },
-
-    read() {
-      const usage = asObject(result?.["usage"]);
-      const stopReason = stringOrNull(result?.["stopReason"]);
-      return {
-        ...noUsage(),
-        inputTokens: numberOrNull(usage?.["inputTokens"]),
-        outputTokens: numberOrNull(usage?.["outputTokens"]),
-        cacheReadTokens: numberOrNull(usage?.["cachedReadTokens"]),
-        cacheWriteTokens: numberOrNull(usage?.["cachedWriteTokens"]),
-        reasoningTokens: numberOrNull(usage?.["thoughtTokens"]),
-        costUsd,
-        stopReason,
-        usageComplete: stopReason !== null && stopReason !== "cancelled",
-        toolCalls: { ...toolCalls },
-      };
-    },
-  };
+  return meterAcpTurn(({ result, sessionCostUsd }) => {
+    const usage = asObject(result?.["usage"]);
+    return {
+      inputTokens: numberOrNull(usage?.["inputTokens"]),
+      outputTokens: numberOrNull(usage?.["outputTokens"]),
+      cacheReadTokens: numberOrNull(usage?.["cachedReadTokens"]),
+      cacheWriteTokens: numberOrNull(usage?.["cachedWriteTokens"]),
+      reasoningTokens: numberOrNull(usage?.["thoughtTokens"]),
+      costUsd: sessionCostUsd,
+    };
+  });
 }
 
-/** The tool call an ACP `tool_call` update announces, under the title it was first given. */
-export function announcedToolCall(update: Json): { id: string; title: string } | null {
+const GROK_TICKS_PER_USD = 10_000_000_000;
+
+/**
+ * Grok's meter, which differs from {@link meterAcpUsage} in where the figures
+ * are. The turn's usage is in the prompt result's `_meta.usage`. The token
+ * fields directly under `_meta` do not cover the whole turn, so they are not
+ * read. `inputTokens` counts cached tokens too; they are subtracted so it means
+ * uncached input here as it does for the other providers.
+ *
+ * Grok leaves `costUsdTicks` out when it does not know the whole cost, and sets
+ * `usageIsIncomplete` when it may have missed a model call. Every figure covers
+ * one prompt, so a resumed run repeats nothing of the earlier one.
+ */
+export function meterGrokUsage(): UsageMeter {
+  return meterAcpTurn(({ result }) => {
+    const usage = asObject(asObject(result?.["_meta"])?.["usage"]);
+    const input = numberOrNull(usage?.["inputTokens"]);
+    const cached = numberOrNull(usage?.["cachedReadTokens"]);
+    const ticks = numberOrNull(usage?.["costUsdTicks"]);
+    return {
+      inputTokens: input === null ? null : Math.max(input - (cached ?? 0), 0),
+      outputTokens: numberOrNull(usage?.["outputTokens"]),
+      cacheReadTokens: cached,
+      cacheWriteTokens: numberOrNull(usage?.["cacheCreationTokens"]),
+      reasoningTokens: numberOrNull(usage?.["reasoningTokens"]),
+      costUsd: ticks === null ? null : ticks / GROK_TICKS_PER_USD,
+      ...(usage?.["usageIsIncomplete"] === true ? { usageComplete: false } : {}),
+    };
+  }, GROK_MCP_CALLER);
+}
+
+/**
+ * The title Grok gives every MCP tool call. The tool it calls is named in the
+ * call's `rawInput.tool_name`.
+ */
+export const GROK_MCP_CALLER = "use_tool";
+
+/**
+ * The tool call an ACP `tool_call` update announces, under the title it was
+ * first given. `mcpCaller` is the title of the one tool an agent calls every MCP
+ * tool through, and such a call goes under the name of the tool it calls.
+ */
+export function announcedToolCall(
+  update: Json,
+  mcpCaller?: string,
+): { id: string; name: string } | null {
   if (update["sessionUpdate"] !== "tool_call") return null;
   const id = stringOrNull(update["toolCallId"]);
   const title = stringOrNull(update["title"]);
-  return id === null || title === null ? null : { id, title };
+  if (id === null || title === null) return null;
+  const called =
+    title === mcpCaller ? stringOrNull(asObject(update["rawInput"])?.["tool_name"]) : null;
+  return { id, name: called ?? title };
 }

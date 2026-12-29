@@ -5,16 +5,19 @@ import { cliProvider, type CliCommandRequest, type CliDriver } from "./cli-runne
 import { claudeCredentialProxy, codexCredentialProxy } from "./credential-proxy.ts";
 import { injectClaudeMcp, injectCodexMcp, injectCursorMcp, injectPiMcp } from "./mcp-injection.ts";
 import {
+  GROK_MCP_CALLER,
   meterAcpUsage,
   meterClaudeUsage,
   meterCodexUsage,
   meterCursorUsage,
+  meterGrokUsage,
   meterPiUsage,
   noUsage,
 } from "./usage.ts";
 import {
   claudeSessionStore,
   codexSessionStore,
+  grokSessionStore,
   opencodeSessionStore,
   piSessionStore,
 } from "./session-store.ts";
@@ -368,6 +371,9 @@ export const CLI_DRIVERS = {
   pi: piDriver,
 } satisfies Partial<Record<ProviderName, CliDriver>>;
 
+const GROK_RULES =
+  "Before you do anything else, read AGENTS.md at the root of the repository if it exists, and follow it.";
+
 export const PROVIDERS: Record<ProviderName, Provider> = {
   cursor: cliProvider({
     name: "cursor",
@@ -445,5 +451,21 @@ export const PROVIDERS: Record<ProviderName, Provider> = {
       effortFlag: true,
     },
     meterUsage: meterAcpUsage,
+  }),
+  grok: acpProvider({
+    name: "grok",
+    args: ["agent", "--always-approve", "--no-leader", "stdio"],
+    env: { GROK_DISABLE_AUTOUPDATER: "1" },
+    sessionMeta: { rules: GROK_RULES },
+    mcpCaller: GROK_MCP_CALLER,
+    capabilities: {
+      mcpInjection: "acp",
+      sessionResume: true,
+      credentialProxy: false,
+      effortFlag: true,
+    },
+    meterUsage: meterGrokUsage,
+    persistSessions: grokSessionStore,
+    repeatedOnResume: noUsage,
   }),
 };

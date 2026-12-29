@@ -1360,8 +1360,8 @@ export function providerKeyCheck(scan: ProviderKeyScan | null, envLabel: string)
       state: "fail",
       detail:
         `${missing.map((use) => describeMissingKey(use, envLabel)).join("; ")}. ` +
-        `Its agent will fail on "Not logged in", and the pipeline refuses to boot until the ` +
-        `key is set.`,
+        `Its agent will fail on "Not logged in", and the pipeline refuses to boot until it ` +
+        `can sign in.`,
     };
   }
   const unverifiable = scan.filter((use) => use.state === "unverifiable");

@@ -58,6 +58,8 @@ jobs:
             command: opencode
           - provider: antigravity
             command: agy
+          - provider: grok
+            command: grok
     steps:
       - uses: actions/checkout@v7
 
@@ -95,7 +97,7 @@ jobs:
             echo "user: $(id -un) ($(id -u))"
             command -v "$1"
             "$1" --version
-            for other in claude agent codex pi opencode agy; do
+            for other in claude agent codex pi opencode agy grok; do
               [ "$other" = "$1" ] && continue
               if command -v "$other" >/dev/null 2>&1; then
                 echo "$other is on PATH, but the scaffold installs $1 alone" >&2

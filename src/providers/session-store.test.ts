@@ -1,7 +1,9 @@
 import {
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   renameSync,
   rmSync,
@@ -18,6 +20,7 @@ import {
   claudeSessionProject,
   claudeSessionStore,
   codexSessionStore,
+  grokSessionStore,
   opencodeSessionStore,
 } from "./session-store.ts";
 
@@ -133,5 +136,31 @@ describe("opencodeSessionStore", () => {
     const { OPENCODE_DB: _db, ...rest } = { ...base, ...added };
     expect(rest).toEqual(envFor("claude"));
     expect(rest).not.toHaveProperty("XDG_DATA_HOME");
+  });
+});
+
+describe("grokSessionStore", () => {
+  test("keeps sessions in the engine's folder and names the one login file under HOME", () => {
+    const root = scratch();
+    const home = join(root, "home");
+    const dir = join(root, "sessions", "grok");
+    const login = join(home, ".grok", "auth.json");
+    mkdirSync(join(home, ".grok"), { recursive: true });
+    writeFileSync(login, "{}");
+
+    expect(grokSessionStore(dir, { HOME: home })).toEqual({
+      GROK_HOME: dir,
+      GROK_AUTH_PATH: login,
+    });
+    expect(readdirSync(dir)).toEqual([]);
+    expect(lstatSync(login).isFile()).toBe(true);
+  });
+
+  test("names the path before anyone has signed in, so a later sign-in is found", () => {
+    const root = scratch();
+    const home = join(root, "home");
+    expect(grokSessionStore(join(root, "sessions"), { HOME: home })["GROK_AUTH_PATH"]).toBe(
+      join(home, ".grok", "auth.json"),
+    );
   });
 });

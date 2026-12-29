@@ -15,6 +15,7 @@ import type {
   ProviderCapabilities,
   UsageMeter,
 } from "./types.ts";
+import { PROVIDER_LOGIN_COMMANDS } from "./login-files.ts";
 import {
   announcedToolCall,
   asObject,
@@ -47,6 +48,10 @@ export type AcpAgent = {
    * its turn normally. A turn whose last message starts this way is a failed run.
    */
   readonly errorPrefix?: string;
+  /** Sent as `_meta` on `session/new`. A reopened session is not sent it again. */
+  readonly sessionMeta?: Readonly<Json>;
+  /** The title of the one tool the agent calls every MCP tool through, if it has one. */
+  readonly mcpCaller?: string;
 };
 
 type TurnOutcome = Pick<AgentRunResult, "exitCode" | "resultText">;
@@ -356,7 +361,11 @@ class AcpTurn {
 
   #explain(error: unknown): string {
     if (error instanceof AcpError && error.code === AUTH_REQUIRED) {
-      return `${this.#provider.label} could not sign in (${error.message}). ${this.#keySource()}`;
+      const login = PROVIDER_LOGIN_COMMANDS[this.#provider.name];
+      return (
+        `${this.#provider.label} could not sign in (${error.message}). ${this.#keySource()}` +
+        (login === undefined ? "" : ` To sign in without a key, run \`${login}\` in the container.`)
+      );
     }
     return errorText(error);
   }
@@ -419,7 +428,11 @@ class AcpTurn {
   async #openSession(capabilities: Json, resumeSessionId: string | null): Promise<Json> {
     const params = { cwd: this.#request.cwd, mcpServers: this.#servers };
     if (resumeSessionId === null) {
-      const opened = await this.#connection.request("session/new", params);
+      const { sessionMeta } = this.#agent;
+      const opened = await this.#connection.request("session/new", {
+        ...params,
+        ...(sessionMeta === undefined ? {} : { _meta: sessionMeta }),
+      });
       const sessionId = stringOrNull(opened["sessionId"]);
       if (sessionId === null)
         throw new Error(`${this.#provider.label} opened a session with no id.`);
@@ -512,7 +525,7 @@ class AcpTurn {
 
   #onUpdate({ sessionId, update }: Update): void {
     if (!this.#prompting || sessionId !== this.sessionId) return;
-    const call = announcedToolCall(update);
+    const call = announcedToolCall(update, this.#agent.mcpCaller);
     if (call !== null) {
       if (this.#toolCallIds.has(call.id)) return;
       this.#toolCallIds.add(call.id);
@@ -520,7 +533,7 @@ class AcpTurn {
       this.#flushText();
       this.#request.onEvent?.({
         type: "tool_call",
-        name: this.#redact(call.title),
+        name: this.#redact(call.name),
         args: this.#redact(args),
       });
       return;
@@ -604,10 +617,12 @@ type AcpSessions =
   | {
       capabilities: AcpCapabilities & { sessionResume: true };
       persistSessions: SessionStore;
+      repeatedOnResume?: Provider["repeatedOnResume"];
     }
   | {
       capabilities: AcpCapabilities & { sessionResume: false };
       persistSessions?: never;
+      repeatedOnResume?: never;
     };
 
 /**
@@ -616,13 +631,20 @@ type AcpSessions =
  * or form from Phoebe, every approval it asks for is given, and a failed run
  * carries its reason as `resultText`. A resumed run's token counts are its own,
  * and its `usage_update` carries the session's cost so far, so the cost is all
- * that {@link Provider.repeatedOnResume} takes off. An agent whose sessions
- * cannot be kept declares `sessionResume: false` and has no session store.
+ * that {@link Provider.repeatedOnResume} takes off, unless the provider gives
+ * its own. An agent whose sessions cannot be kept declares `sessionResume: false`
+ * and has no session store.
  */
 export function acpProvider(
   opts: AcpAgent & AcpSessions & { meterUsage: () => UsageMeter },
 ): Provider {
-  const { capabilities, meterUsage, persistSessions, ...agent } = opts;
+  const {
+    capabilities,
+    meterUsage,
+    persistSessions,
+    repeatedOnResume = acpRepeatedOnResume,
+    ...agent
+  } = opts;
   return {
     name: agent.name,
     capabilities,
@@ -632,7 +654,7 @@ export function acpProvider(
       ? {}
       : {
           persistSessions,
-          repeatedOnResume: acpRepeatedOnResume,
+          repeatedOnResume,
           resumeRun: (request: AgentResumeRequest) => runAcpTurn(agent, request, request.sessionId),
         }),
   };

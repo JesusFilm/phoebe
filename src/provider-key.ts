@@ -1,6 +1,4 @@
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { providerKeySource } from "./agent-env.ts";
 import type { PhoebeConfig, ProviderName } from "./config-schema.ts";
 import {
@@ -9,17 +7,12 @@ import {
   stepUpsOf,
   type KindDefinitionDefaults,
 } from "./provider-selection.ts";
+import {
+  loginFilePath,
+  PROVIDER_LOGIN_COMMANDS,
+  PROVIDER_LOGIN_FILES,
+} from "./providers/login-files.ts";
 import { PROVIDERS } from "./providers/providers.ts";
-
-/**
- * The login file each provider CLI reads when it holds no key, relative to
- * `HOME`. Only the ones this repo documents: a provider absent here signs in
- * with its key or not at all, as far as these checks are concerned.
- */
-export const PROVIDER_LOGIN_FILES: Partial<Record<ProviderName, string>> = {
-  claude: join(".claude", ".credentials.json"),
-  codex: join(".codex", "auth.json"),
-};
 
 /**
  * Whether a provider's login file is there: true or false when it was looked
@@ -28,16 +21,11 @@ export const PROVIDER_LOGIN_FILES: Partial<Record<ProviderName, string>> = {
  */
 export type LoginFileProbe = (provider: ProviderName) => boolean | null;
 
-/**
- * Look for each provider's login file under `home`, the agent child's `HOME`.
- * An unset `HOME` falls back to the user's home directory, which is where the
- * provider CLI would look in that case too.
- */
+/** Look for each provider's login file under `home`, the agent child's `HOME`. */
 export function loginFileProbe(home: string | undefined): LoginFileProbe {
-  const dir = home !== undefined && home.length > 0 ? home : homedir();
   return (provider) => {
-    const file = PROVIDER_LOGIN_FILES[provider];
-    return file !== undefined && existsSync(join(dir, file));
+    const file = loginFilePath(provider, home);
+    return file !== null && existsSync(file);
   };
 }
 
@@ -186,11 +174,20 @@ export function credentialPosture(use: ProviderKeyUse): CredentialPosture | null
     : "direct-env";
 }
 
-/** One line naming a provider whose key is missing, shared by boot and doctor. */
+/**
+ * One line naming a provider whose key is missing, shared by boot and doctor.
+ * When nothing signs the agent in and its login file can be created in the
+ * container, the line says how.
+ */
 export function describeMissingKey(use: ProviderKeyUse, envLabel: string): string {
-  return (
+  const unset =
     `providerEnv.${use.provider} names ${use.key}, which is unset in ${envLabel} ` +
-    `(used by ${use.kinds.join(", ")})`
+    `(used by ${use.kinds.join(", ")})`;
+  const login = PROVIDER_LOGIN_COMMANDS[use.provider];
+  if (use.state !== "missing" || login === undefined) return unset;
+  return (
+    `${unset}, and there is no ${loginFileLabel(use.provider)}. ` +
+    `Set the key, or run \`${login}\` in the container to create that file (steps in docs/configuration.md)`
   );
 }
 

@@ -270,7 +270,7 @@ it.
 | `pauseAnswerAuthors`  | `[]`    | GitHub handles whose reply answers a question, on top of the repository's owners, members and collaborators.                                                               |
 
 An agent run of a pausable kind gets the `ask_human` tool on its MCP server
-when its provider can resume a session (`claude`, `codex`, `pi` and `opencode`; not
+when its provider can resume a session (`claude`, `codex`, `pi`, `opencode` and `grok`; not
 `cursor` or `antigravity`).
 The `issues`, `research`, `reviews`, `dependencies` and `plan` kinds are pausable.
 Any other kind pauses only when its definition or its config block sets
@@ -304,7 +304,9 @@ ones every other run uses; only the pipeline's transcript folder under
 `CODEX_HOME` on the data volume, with `~/.codex/auth.json` linked in. OpenCode
 keeps its sessions in one file, `state/<pipeline>/sessions/opencode/opencode.db`.
 Phoebe names that file in `OPENCODE_DB` and leaves `XDG_DATA_HOME` alone, so
-the package manager's store stays where it is.
+the package manager's store stays where it is. Grok runs with `GROK_HOME` set to
+`state/<pipeline>/sessions/grok`, and with `GROK_AUTH_PATH` naming the one
+`~/.grok/auth.json` that every run shares.
 
 Once an answer is recorded on the paused state, the next pass resumes the
 unit before it takes new work. The worktree comes back from the ref, the
@@ -883,13 +885,13 @@ See [`work-kinds.md`](work-kinds.md).
 
 ## Providers & models
 
-| Field             | Default                                                                                                                                                                                     | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `defaultProvider` | `"claude"`                                                                                                                                                                                  | Which agent CLI to drive: `claude`, `cursor`, `codex`, `pi`, `opencode`, or `antigravity`. The image has to install it; see [Adding a provider after init](#adding-a-provider-after-init).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `defaultModels`   | `{ claude: "claude-sonnet-5-6", cursor: "composer-2.5", codex: "gpt-5.4-mini", pi: "anthropic/claude-sonnet-5-6", opencode: "anthropic/claude-sonnet-5-6", antigravity: "gemini-3.1-pro" }` | Per-provider model. Merged key-by-key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `defaultEfforts`  | `{}`                                                                                                                                                                                        | Per-provider reasoning effort, merged key-by-key. `claude` takes it as `--effort`, one of `low`, `medium`, `high`, `xhigh`, `max`. `pi` takes it as `--thinking`, with the same levels plus `off` and `minimal`. `opencode` and `antigravity` take the levels their model offers, and a level the model does not list fails the run. A model with no effort setting runs without one, and the log says so. `cursor` and `codex` ignore it. A provider left unset gets **no** effort level, so its CLI default stands.                                                                                                                                                                                                                                       |
-| `providerEnv`     | `{ claude: "ANTHROPIC_API_KEY", cursor: "CURSOR_API_KEY", codex: "CODEX_API_KEY", pi: "ANTHROPIC_API_KEY", opencode: "ANTHROPIC_API_KEY", antigravity: "GEMINI_API_KEY" }`                  | Env var holding each provider's API key. This is the only key the agent child inherits for the active provider. If a pipeline's provider has no value in its var, the pipeline does not boot and `phoebe doctor` fails its `provider-key` check. Codex reads its key only from `CODEX_API_KEY`, so a Codex agent gets the key under that name too, whichever var `providerEnv.codex` names. Antigravity reads only `GEMINI_API_KEY`, and its agent gets the key under that name in the same way. Earlier versions defaulted `providerEnv.codex` to `OPENAI_KEY`. While `CODEX_API_KEY` is unset, a set `OPENAI_KEY` still counts, and doctor's `provider-key` check asks you to rename it. For Pi on another vendor's model, see [Running Pi](#running-pi). |
-| `workKinds`       | `{}`                                                                                                                                                                                        | **Deprecated alias** for [`pipelines.work.kinds`](#pipelines); still honoured. Per-work-kind overrides, e.g. `{ reviews: { provider: "claude", model: "claude-haiku-4-5", effort: "low" } }`. Keys are the work kinds — a built-in name is a tuning block, any other name declares a tenant-authored kind, described below.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Field             | Default                                                                                                                                                                                                       | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `defaultProvider` | `"claude"`                                                                                                                                                                                                    | Which agent CLI to drive: `claude`, `cursor`, `codex`, `pi`, `opencode`, `antigravity`, or `grok`. The image has to install it; see [Adding a provider after init](#adding-a-provider-after-init).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `defaultModels`   | `{ claude: "claude-sonnet-5-6", cursor: "composer-2.5", codex: "gpt-5.4-mini", pi: "anthropic/claude-sonnet-5-6", opencode: "anthropic/claude-sonnet-5-6", antigravity: "gemini-3.1-pro", grok: "grok-4.7" }` | Per-provider model. Merged key-by-key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `defaultEfforts`  | `{}`                                                                                                                                                                                                          | Per-provider reasoning effort, merged key-by-key. `claude` takes it as `--effort`, one of `low`, `medium`, `high`, `xhigh`, `max`. `pi` takes it as `--thinking`, with the same levels plus `off` and `minimal`. `opencode`, `antigravity` and `grok` take the levels their model offers, and a level the model does not list fails the run. A model with no effort setting runs without one, and the log says so. `cursor` and `codex` ignore it. A provider left unset gets **no** effort level, so its CLI default stands.                                                                                                                                                                                                                                                                                                                         |
+| `providerEnv`     | `{ claude: "ANTHROPIC_API_KEY", cursor: "CURSOR_API_KEY", codex: "CODEX_API_KEY", pi: "ANTHROPIC_API_KEY", opencode: "ANTHROPIC_API_KEY", antigravity: "GEMINI_API_KEY", grok: "XAI_API_KEY" }`               | Env var holding each provider's API key. This is the only key the agent child inherits for the active provider. If a pipeline's provider has no value in its var, the pipeline does not boot and `phoebe doctor` fails its `provider-key` check. Codex reads its key only from `CODEX_API_KEY`, so a Codex agent gets the key under that name too, whichever var `providerEnv.codex` names. Antigravity reads only `GEMINI_API_KEY`, and Grok only `XAI_API_KEY`, and their agents get the key under those names in the same way. Grok can also sign in [from a file](#grok), with no key. Earlier versions defaulted `providerEnv.codex` to `OPENAI_KEY`. While `CODEX_API_KEY` is unset, a set `OPENAI_KEY` still counts, and doctor's `provider-key` check asks you to rename it. For Pi on another vendor's model, see [Running Pi](#running-pi). |
+| `workKinds`       | `{}`                                                                                                                                                                                                          | **Deprecated alias** for [`pipelines.work.kinds`](#pipelines); still honoured. Per-work-kind overrides, e.g. `{ reviews: { provider: "claude", model: "claude-haiku-4-5", effort: "low" } }`. Keys are the work kinds — a built-in name is a tuning block, any other name declares a tenant-authored kind, described below.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 `PHOEBE_DEFAULT_PROVIDER` (permanent alias `PHOEBE_AGENT`), `PHOEBE_MODEL`, and
 `PHOEBE_EFFORT` set the same three leaves for one run, without editing the
@@ -999,10 +1001,106 @@ Google publishes a checksum for. To move the pin by hand:
 3. Set `ANTIGRAVITY_VERSION`, `ANTIGRAVITY_BUILD`, `ANTIGRAVITY_SHA256_X64` and
    `ANTIGRAVITY_SHA256_ARM64`, and rebuild with `phoebe start --build`.
 
+### Grok
+
+`grok` runs `grok agent stdio`, xAI's Grok CLI, and talks to it over the
+[Agent Client Protocol](https://agentclientprotocol.com). The default model is
+`grok-4.7`. It runs on a Grok subscription. A person signs in once, and later
+runs use that sign-in with no browser.
+
+```ts
+defaultProvider: "grok",
+defaultEfforts: { grok: "high" },
+```
+
+Grok keeps the sign-in in one login file, `/home/phoebe/.grok/auth.json`. Keep it on a named
+volume. Without that volume, recreating the container loses the sign-in.
+
+1. Install Grok in the image, with `phoebe init --providers grok` or
+   [its block](#adding-a-provider-after-init). The block creates
+   `/home/phoebe/.grok` with the right owner, so do this before you create the
+   volume.
+2. Add the volume to `container/compose.yml`:
+
+   ```yaml
+   services:
+     phoebe:
+       volumes:
+         - phoebe-grok:/home/phoebe/.grok
+
+   volumes:
+     phoebe-grok:
+   ```
+
+3. From `container/`, build the image, then sign in. Grok prints a link and a
+   code to approve in a browser on any machine:
+
+   ```bash
+   docker compose --env-file ../.env build
+   docker compose --env-file ../.env run --rm --entrypoint grok phoebe login --device-code
+   ```
+
+4. Go back to the deployment root with `cd ..`, then start the container with
+   `phoebe start`.
+
+If the container is already up and running units on another provider, sign in
+from `container/` instead of step 3's second command, then restart it:
+
+```bash
+docker compose --env-file ../.env exec phoebe grok login --device-code
+docker compose --env-file ../.env restart phoebe
+```
+
+Do not use `exec` for the first sign-in when every pipeline runs on Grok. No
+pipeline boots without a sign-in, so the container keeps restarting, and each
+restart ends the login command.
+
+Before you run Grok, know that:
+
+- It has not yet run a full unit in a container. A maintainer will tick the first
+  box on [#1250](https://github.com/JesusFilm/phoebe/issues/1250) after that run.
+- The agent can read the login file, refresh token included. The
+  [credential proxy](trust.md#credential-proxy) does not cover it.
+- Nobody has tested `XAI_API_KEY` with a real key. Phoebe passes it to the
+  agent when it is set, and Grok's docs say the login file wins over it. A
+  `container/compose.yml` scaffolded before Phoebe had this provider does not
+  pass the variable into the container, so add it to `environment:` there.
+- Grok loads a repository's own config, hooks, plugins and MCP servers only when
+  the folder is trusted, and Phoebe does not trust it. That also stops Grok from
+  loading `AGENTS.md` by itself, so Phoebe tells it at the start of each session
+  to read the `AGENTS.md` at the repository root and follow it.
+- Every run shares the one login file. Grok replaces the refresh token each time
+  it refreshes, so do not give a second machine a copy of the file. If runs start
+  to fail with "Authentication required", sign in again.
+- All the tenants in one container share that sign-in too.
+
+`XAI_API_KEY` is a provider key, so Phoebe keeps it from custom kinds and from
+the repository's install and prompt commands. That holds even when
+`providerEnv.grok` names another variable, because Grok reads no other name. If a
+kind or a command needs an xAI key of its own, give that key another name.
+
+In a unit's record, the cost is what Grok reports for the run. It is marked
+`subscription-estimate`, or `api` when the run has a key and no login file. When
+Grok does not know the whole cost it reports none, and the record holds `null`.
+
+The Dockerfile block pins a version and a SHA-256 for each architecture, and
+nothing updates the CLI at run time. The companion moves all three together. To
+move the pin by hand:
+
+1. Read the newest version with `npm view @xai-official/grok version`. The
+   platform packages have a `latest` tag of their own, which points at an old
+   version.
+2. Download both tarballs, `@xai-official/grok-linux-x64` and
+   `@xai-official/grok-linux-arm64`. Compare each with the SHA-512 that
+   `npm view <package>@<version> dist.integrity` prints, then take its
+   `sha256sum`.
+3. Set `GROK_VERSION`, `GROK_SHA256_X64` and `GROK_SHA256_ARM64`, and rebuild with
+   `phoebe start --build`.
+
 ### Adding a provider after init
 
 The engine spawns the provider's CLI by name (`claude`, `agent` for Cursor,
-`codex`, `pi`, `opencode`, `agy` for Antigravity), so a provider runs only if `container/Dockerfile` installs it.
+`codex`, `pi`, `opencode`, `agy` for Antigravity, `grok`), so a provider runs only if `container/Dockerfile` installs it.
 `phoebe init` writes an install block for each provider you chose
 (`--providers`, or its question on a terminal) and none for the others.
 
@@ -1010,10 +1108,10 @@ To add one later:
 
 1. Copy its block into `container/Dockerfile`. The shipped template
    (`templates/container/Dockerfile` in the `phoebe-agent` package) carries
-   all six, each between a `# phoebe:provider <name>` line and a
+   all seven, each between a `# phoebe:provider <name>` line and a
    `# phoebe:end-provider <name>` line. Put it beside the blocks you have,
    before `USER phoebe`: the install runs as root. Each block pins its
-   version, and Cursor's and Antigravity's also pin a sha256 per architecture. Another way to get
+   version, and Cursor's, Antigravity's and Grok's also pin a sha256 per architecture. Another way to get
    the block is to scaffold into a scratch directory with
    `npx phoebe-agent init --providers <name> /tmp/scratch` and copy it from there.
    The companion's AI harness section does the copy for you when you press
@@ -2035,9 +2133,9 @@ bootstrapper-only setting never reaches an engine child.
 | `PHOEBE_DRAFT_PRS`                        | `draftPrs`                       | engine       | `skip-non-phoebe` \| `skip-all` \| `include`.                                                                                                                |
 | `PHOEBE_FEATURE_BRANCH_CATCH_UP`          | `featureBranchCatchUp`           | engine       | `true` \| `false`.                                                                                                                                           |
 | `PHOEBE_CLEAR_ERRORS_ON_START`            | `clearErrorsOnStart`             | engine       | `true` \| `false`.                                                                                                                                           |
-| `PHOEBE_DEFAULT_PROVIDER`                 | `defaultProvider`                | engine       | `claude` \| `cursor` \| `codex` \| `pi` \| `opencode` \| `antigravity`. Per kind: `PHOEBE_<KIND>_PROVIDER`.                                                  |
+| `PHOEBE_DEFAULT_PROVIDER`                 | `defaultProvider`                | engine       | `claude` \| `cursor` \| `codex` \| `pi` \| `opencode` \| `antigravity` \| `grok`. Per kind: `PHOEBE_<KIND>_PROVIDER`.                                        |
 | `PHOEBE_MODEL`                            | `model`                          | engine       | For the active provider. Per kind: `PHOEBE_<KIND>_MODEL`.                                                                                                    |
-| `PHOEBE_EFFORT`                           | `effort`                         | engine       | For the active provider; `claude`, `pi`, `opencode` and `antigravity` honour it. Per kind: `PHOEBE_<KIND>_EFFORT`.                                           |
+| `PHOEBE_EFFORT`                           | `effort`                         | engine       | For the active provider; `claude`, `pi`, `opencode`, `antigravity` and `grok` honour it. Per kind: `PHOEBE_<KIND>_EFFORT`.                                   |
 | `PHOEBE_RUN_TIMEOUT_MS`                   | `runTimeoutMs`                   | engine       | Default 2700000 (45 min). Per kind: `PHOEBE_<KIND>_RUN_TIMEOUT_MS`.                                                                                          |
 | `PHOEBE_MAX_UNPRODUCTIVE_RUNS`            | `maxUnproductiveRuns`            | engine       | Default 3. Consecutive unproductive, failed or timed-out runs before a unit is quarantined.                                                                  |
 | `PHOEBE_RISK_LOW_MAX_LINES`               | `risk.lowMaxLines`               | engine       | Default 200. Read only when the tenant has a [`risk`](#risk-rules-risk) block.                                                                               |
@@ -2046,7 +2144,7 @@ bootstrapper-only setting never reaches an engine child.
 | `PHOEBE_BENCH_SUITE`                      | `kinds.bench.suite`              | engine       | The [`bench`](work-kinds.md#bench-measure-a-prs-prompt-and-model-against-the-default-branch-opt-in) kind's suite file, relative to the deployment directory. |
 | `PHOEBE_BENCH_MAX_FIXTURES`               | `kinds.bench.maxFixtures`        | engine       | Default 10. The newest fixtures, by PR number.                                                                                                               |
 | `PHOEBE_BENCH_REPEAT`                     | `kinds.bench.repeat`             | engine       | Default 1.                                                                                                                                                   |
-| `PHOEBE_BENCH_JUDGE_PROVIDER`             | `kinds.bench.judge.provider`     | engine       | `claude` \| `cursor` \| `codex` \| `pi` \| `opencode` \| `antigravity`. The judge is on once its provider and model are both set.                            |
+| `PHOEBE_BENCH_JUDGE_PROVIDER`             | `kinds.bench.judge.provider`     | engine       | `claude` \| `cursor` \| `codex` \| `pi` \| `opencode` \| `antigravity` \| `grok`. The judge is on once its provider and model are both set.                  |
 | `PHOEBE_BENCH_JUDGE_MODEL`                | `kinds.bench.judge.model`        | engine       |                                                                                                                                                              |
 | `PHOEBE_BENCH_BENCH_NEW_DEFAULT`          | `kinds.bench.benchNewDefault`    | engine       | Default `false`. `true` runs a [default-model bench](work-kinds.md#default-model-bench) when a release changes the engine's default model.                   |
 | `PHOEBE_DEPLOYMENT_SLOT_CAP`              | `deployment.slotCap`             | bootstrapper | Default `max(concurrency)` across live pipelines. See [Concurrency](#concurrency-the-pipelines-knob-and-the-fleets-cap).                                     |

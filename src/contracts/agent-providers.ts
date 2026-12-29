@@ -54,6 +54,13 @@ export const AGENT_PROVIDERS = [
     telemetryVendor: "gcp.gemini",
     keyVariable: "GEMINI_API_KEY",
   },
+  {
+    name: "grok",
+    command: "grok",
+    label: "Grok",
+    telemetryVendor: "x_ai",
+    keyVariable: "XAI_API_KEY",
+  },
 ] as const;
 
 export type AgentProvider = (typeof AGENT_PROVIDERS)[number];

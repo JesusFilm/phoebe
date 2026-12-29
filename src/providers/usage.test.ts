@@ -547,6 +547,13 @@ describe("costBasisFor", () => {
     expect(costBasisFor("antigravity", { GEMINI_API_KEY: "k" })).toBe("api");
   });
 
+  test("Grok uses its login file over a key, so only a key with no file is billed spend", () => {
+    const key = { XAI_API_KEY: "k" };
+    expect(costBasisFor("grok", {}, true)).toBe("subscription-estimate");
+    expect(costBasisFor("grok", key, true)).toBe("subscription-estimate");
+    expect(costBasisFor("grok", key, false)).toBe("api");
+  });
+
   test("a provider that reports no cost has no basis", () => {
     expect(costBasisFor("cursor", { CURSOR_API_KEY: "k" })).toBeNull();
     expect(costBasisFor("codex", { OPENAI_API_KEY: "k" })).toBeNull();

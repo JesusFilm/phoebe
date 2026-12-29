@@ -196,6 +196,7 @@ function deployment(opts: { suite?: string | null } = {}) {
           pi: opts.builtIn,
           opencode: "vendor/model",
           antigravity: "gemini",
+          grok: "grok",
         },
       },
     );
