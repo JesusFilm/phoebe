@@ -54,7 +54,7 @@ jobs:
       # The same build context compose uses (`build.context: .` in
       # .phoebe/container/compose.yml).
       - name: Build the dogfood image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .phoebe/container
           load: true
