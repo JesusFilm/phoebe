@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { startLocalProcess } from "./local-backend.ts";
 import { PromptShellTimeoutError, runPromptShell } from "./prompt-shell.ts";
 
 const ENV: NodeJS.ProcessEnv = { PATH: process.env["PATH"] };
@@ -62,6 +63,7 @@ describe("runPromptShell", () => {
     process.env["PHOEBE_PROMPT_SHELL_LEAK"] = "leaked";
     try {
       const out = await runPromptShell({
+        start: startLocalProcess,
         command: 'printf "%s|%s|%s\\n" "$GREETING" "$PHOEBE_PROMPT_SHELL_LEAK" "$(pwd)"',
         cwd: dir,
         env: { ...ENV, GREETING: "hello" },
@@ -75,7 +77,13 @@ describe("runPromptShell", () => {
 
   test("rejects naming the exit code when the command fails", async () => {
     await expect(
-      runPromptShell({ command: "exit 3", cwd: dir, env: ENV, timeoutMs: 10_000 }),
+      runPromptShell({
+        start: startLocalProcess,
+        command: "exit 3",
+        cwd: dir,
+        env: ENV,
+        timeoutMs: 10_000,
+      }),
     ).rejects.toThrow("Prompt command failed with exit 3: exit 3");
   });
 
@@ -84,6 +92,7 @@ describe("runPromptShell", () => {
     controller.abort();
     await expect(
       runPromptShell({
+        start: startLocalProcess,
         command: "touch ran",
         cwd: dir,
         env: ENV,
@@ -97,6 +106,7 @@ describe("runPromptShell", () => {
   test("an interrupt terminates the command and everything it started", async () => {
     const controller = new AbortController();
     const running = runPromptShell({
+      start: startLocalProcess,
       command: longCommand({ ignoreTerm: false }),
       cwd: dir,
       env: ENV,
@@ -114,6 +124,7 @@ describe("runPromptShell", () => {
 
   test("the timeout terminates the command and rejects", async () => {
     const running = runPromptShell({
+      start: startLocalProcess,
       command: longCommand({ ignoreTerm: false }),
       cwd: dir,
       env: ENV,
@@ -130,6 +141,7 @@ describe("runPromptShell", () => {
     async (cause) => {
       const controller = new AbortController();
       const running = runPromptShell({
+        start: startLocalProcess,
         command: longCommand({ ignoreTerm: true }),
         cwd: dir,
         env: ENV,

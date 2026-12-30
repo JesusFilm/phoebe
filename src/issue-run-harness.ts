@@ -20,8 +20,11 @@ import {
   type PhoebeUserConfig,
   type WorkKindOverride,
 } from "./config-schema.ts";
+import { AGENT_PROVIDERS } from "./contracts/agent-providers.ts";
+import type { ExecutionBackend, UnitCommand, UnitPlace, UnitProcess } from "./execution-backend.ts";
 import type { PrGradeFacts } from "./github-client.ts";
 import { stubGitHub, type GitHubStubOverrides } from "./github-stub.ts";
+import { createLocalBackend } from "./local-backend.ts";
 import { createEngine } from "./main.ts";
 import type { UnitToolGitHub } from "./mcp/unit-github.ts";
 import type { Issue } from "./orchestrator.ts";
@@ -171,6 +174,40 @@ function scripted(turns: readonly Turn[], runs: Run[]): SpawnAgent {
   };
 }
 
+/** One execution the engine opened, and what it started there. */
+export type OpenedUnit = { place: UnitPlace; commands: UnitCommand[]; closed: boolean };
+
+const agentFiles = new Set<string>(
+  Object.values(AGENT_PROVIDERS).map((provider) => provider.command),
+);
+
+function withScriptedAgents(agent: SpawnAgent, units: OpenedUnit[]): ExecutionBackend {
+  const local = createLocalBackend();
+  return {
+    openUnit: async (place) => {
+      const execution = await local.openUnit(place);
+      const unit: OpenedUnit = { place, commands: [], closed: false };
+      units.push(unit);
+      return {
+        start: (command) => {
+          if (unit.closed || !agentFiles.has(command.file)) {
+            const child = execution.start(command);
+            unit.commands.push(command);
+            return child;
+          }
+          unit.commands.push(command);
+          const env = command.env as Record<string, string>;
+          return agent(command.file, command.args, { cwd: command.cwd, env }) as UnitProcess;
+        },
+        close: () => {
+          unit.closed = true;
+          return execution.close();
+        },
+      };
+    },
+  };
+}
+
 let template = "";
 
 beforeAll(() => {
@@ -234,6 +271,7 @@ export async function work(
 ) {
   if (opts.builtIn !== undefined) writeFileSync(join(w.root, "pr.md"), "FIX PR #{{PR_NUMBER}}");
   const runs: Run[] = [];
+  const units: OpenedUnit[] = [];
   const records: UnitRecordInput[] = [];
   const writes: string[] = [];
   const lines: string[] = [];
@@ -380,7 +418,7 @@ export async function work(
           },
         }
       : {}),
-    spawnAgent: scripted(turns, runs),
+    executionBackend: withScriptedAgents(scripted(turns, runs), units),
     emitUnitEvent: () => {},
     recordUnit: (record) => void records.push(record),
     run: { runOnce: false, dryRun: false, pollIntervalMs: 1 },
@@ -394,7 +432,7 @@ export async function work(
     Object.assign(console, original);
   }
   if (records[0] === undefined) throw new Error(`no unit was recorded:\n${lines.join("\n")}`);
-  return { runs, record: records[0], writes, log: lines.join("\n") };
+  return { runs, units, record: records[0], writes, log: lines.join("\n") };
 }
 
 /** `name` as origin's issue branch has it, or `null`. */

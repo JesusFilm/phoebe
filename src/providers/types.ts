@@ -110,11 +110,16 @@ export type AgentChild = {
   kill?(signal?: NodeJS.Signals): boolean;
 };
 
-/** Launches the agent's process. Injected by tests; defaults to `node:child_process`. */
+/**
+ * Launches the agent's process. The engine starts it through the unit's
+ * execution; without one it is a child process of the caller. `stdout: "file"`
+ * hands the output over in one piece at the end, for a command that exits
+ * without waiting for its output to be read.
+ */
 export type SpawnAgent = (
   file: string,
   args: readonly string[],
-  opts: { cwd: string; env: Record<string, string> },
+  opts: { cwd: string; env: Record<string, string>; stdout?: "file" },
 ) => AgentChild;
 
 /**

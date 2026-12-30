@@ -1,10 +1,6 @@
 import { tmpdir } from "node:os";
 import { stripVTControlCharacters } from "node:util";
-import {
-  SESSION_USAGE_TIMEOUT_MS,
-  spawnWithStdoutInFile,
-  superviseAgent,
-} from "./agent-process.ts";
+import { SESSION_USAGE_TIMEOUT_MS, superviseAgent } from "./agent-process.ts";
 import type { SessionUsage, SessionUsageRequest } from "./types.ts";
 import { asObject, numberOrNull, parseObject, stringOrNull, type Json } from "./usage.ts";
 
@@ -99,13 +95,14 @@ export async function readOpencodeSessionUsage(
   const command = superviseAgent(
     {
       cwd: tmpdir(),
-      spawn: request.spawn ?? spawnWithStdoutInFile,
+      ...(request.spawn !== undefined ? { spawn: request.spawn } : {}),
       ...(request.signal !== undefined ? { signal: request.signal } : {}),
     },
     {
       file: "opencode",
       args: ["export", request.sessionId],
       env: sessionLookupEnv(request.env),
+      stdout: "file",
       onStart: (child) => child.end(),
       onLine: (line) => lines.push(line),
       onStderr: (text) => {
