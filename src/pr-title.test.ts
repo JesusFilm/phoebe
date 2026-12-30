@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
+import { startLocalProcess } from "./local-backend.ts";
 import {
   ANGULAR_TYPES,
   cachedTitleConvention,
@@ -606,23 +607,25 @@ describe("commitlintTitle", () => {
     return dir;
   }
 
-  test("runs the checkout's commitlint over the title on stdin", () => {
+  test("runs the checkout's commitlint over the title on stdin", async () => {
     const dir = withCommitlint(
       'read title\ncase "$title" in Phoebe:*) echo "✖ type may not be empty"; exit 1;; esac',
     );
     const rule = conventional();
-    expect(commitlintTitle(rule, dir, "fix: x", {})).toEqual({ ok: true });
-    expect(commitlintTitle(rule, dir, "Phoebe: x", {})).toEqual({
+    expect(await commitlintTitle(startLocalProcess, rule, dir, "fix: x", {})).toEqual({ ok: true });
+    expect(await commitlintTitle(startLocalProcess, rule, dir, "Phoebe: x", {})).toEqual({
       ok: false,
       output: "✖ type may not be empty",
     });
   });
 
-  test("cannot run without a commitlint rule or an installed commitlint", () => {
+  test("cannot run without a commitlint rule or an installed commitlint", async () => {
     const dir = withCommitlint("exit 1");
-    expect(commitlintTitle(FREE_TITLES, dir, "x", {})).toBe(null);
-    expect(commitlintTitle(conventional({ commitlint: false }), dir, "x", {})).toBe(null);
-    expect(commitlintTitle(conventional(), scratch(), "x", {})).toBe(null);
+    expect(await commitlintTitle(startLocalProcess, FREE_TITLES, dir, "x", {})).toBe(null);
+    expect(
+      await commitlintTitle(startLocalProcess, conventional({ commitlint: false }), dir, "x", {}),
+    ).toBe(null);
+    expect(await commitlintTitle(startLocalProcess, conventional(), scratch(), "x", {})).toBe(null);
   });
 });
 

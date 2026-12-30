@@ -1,4 +1,5 @@
 import { DEFAULT_PIPELINE_NAME } from "../config-schema.ts";
+import type { OpenExecution } from "../execution-backend.ts";
 import { unitTag } from "../unit-event.ts";
 import type {
   AgentEvent,
@@ -22,6 +23,8 @@ export type RunAgentOptions = {
   /** The env var the run's key is read from, for a message about signing in. */
   keyVariable?: string;
   spawn?: SpawnAgent;
+  /** Where the run's config files go. Defaults to this machine. */
+  execution?: OpenExecution;
   log?: (line: string) => void;
   signal?: AbortSignal;
   deployment?: string;
@@ -128,6 +131,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentRunResult> {
     ...(opts.credentialProxy !== undefined ? { credentialProxy: opts.credentialProxy } : {}),
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     ...(opts.spawn !== undefined ? { spawn: opts.spawn } : {}),
+    ...(opts.execution !== undefined ? { execution: opts.execution } : {}),
     ...(opts.meter !== undefined ? { meter: opts.meter } : {}),
     onEvent: (event) => {
       if (event.type === "text" && event.partial) logPartial(event.text);

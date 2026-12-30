@@ -1,13 +1,13 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { ProviderName } from "../config-schema.ts";
+import type { OpenExecution } from "../execution-backend.ts";
+import { localExecution } from "../local-backend.ts";
 import { superviseAgent } from "./agent-process.ts";
 import type {
   AgentEvent,
   AgentResumeRequest,
   AgentRun,
   AgentRunRequest,
+  AgentRunResult,
   CredentialProxyWiring,
   McpServer,
   Provider,
@@ -35,6 +35,8 @@ export type CliCommandRequest = Pick<AgentRunRequest, "prompt" | "model" | "effo
 /** Where a driver may write a run's MCP config: a private temp dir removed when the run ends. */
 export type McpStage = {
   readonly dir: string;
+  /** What the driver writes and links through. */
+  readonly execution: OpenExecution;
   /** The run's env, for reading the bearer token a server names. */
   readonly env: Readonly<Record<string, string>>;
   readonly cwd: string;
@@ -49,6 +51,11 @@ export type McpInjection = {
   readonly warnings?: readonly string[];
 };
 
+type InjectMcp = (
+  servers: readonly McpServer[],
+  stage: McpStage,
+) => McpInjection | Promise<McpInjection>;
+
 /** How one agent CLI is invoked and how its JSONL stdout reads. */
 export type CliDriver = {
   readonly buildCommand: (request: CliCommandRequest) => AgentCommand;
@@ -57,7 +64,7 @@ export type CliDriver = {
   ) => AgentCommand;
   readonly parseStreamLine: (line: string) => AgentEvent[];
   /** Present when the CLI can take per-run MCP servers. */
-  readonly injectMcp?: (servers: readonly McpServer[], stage: McpStage) => McpInjection;
+  readonly injectMcp?: InjectMcp;
   /**
    * Stage a run that has no MCP servers too, for a CLI whose config folder
    * would otherwise be one that other runs share.
@@ -65,71 +72,92 @@ export type CliDriver = {
   readonly alwaysStaged?: boolean;
 };
 
-type StagedRun = {
-  readonly request: CliCommandRequest;
-  readonly env: Record<string, string>;
-  readonly cleanup: () => void;
-};
+type BuildCommand = (request: CliCommandRequest) => AgentCommand;
 
-function withProxy(
-  staged: StagedRun,
+type Launch = { readonly mcpArgs: readonly string[]; readonly env: Record<string, string> };
+
+function injectorFor(
+  name: ProviderName,
   request: AgentRunRequest,
-  proxy: CredentialProxyWiring | undefined,
-): StagedRun {
-  if (request.credentialProxy === undefined || proxy === undefined) return staged;
-  const proxied = proxy.launch(request.credentialProxy);
-  return {
-    request: { ...staged.request, proxyArgs: proxied.args },
-    env: { ...staged.env, ...proxied.env },
-    cleanup: staged.cleanup,
-  };
-}
-
-function stageRun(name: ProviderName, request: AgentRunRequest, driver: CliDriver): StagedRun {
-  const base = {
-    prompt: request.prompt,
-    model: request.model,
-    cwd: request.cwd,
-    ...(request.effort !== undefined ? { effort: request.effort } : {}),
-  };
-  const servers = request.mcpServers ?? [];
-  if (servers.length === 0 && driver.alwaysStaged !== true) {
-    return { request: { ...base, mcpArgs: [] }, env: request.env, cleanup: () => {} };
-  }
+  driver: CliDriver,
+): InjectMcp | null {
+  if (!request.mcpServers?.length && driver.alwaysStaged !== true) return null;
   if (driver.injectMcp === undefined) {
     throw new Error(`The "${name}" CLI driver cannot inject MCP servers.`);
   }
-  const dir = mkdtempSync(join(tmpdir(), `phoebe-mcp-${name}-`));
-  const cleanup = (): void => rmSync(dir, { recursive: true, force: true });
-  try {
-    const injection = driver.injectMcp(servers, { dir, env: request.env, cwd: request.cwd });
-    for (const warning of injection.warnings ?? []) request.onStderr?.(`${warning}\n`);
-    return {
-      request: { ...base, mcpArgs: injection.args },
-      env: { ...request.env, ...injection.env },
-      cleanup,
-    };
-  } catch (error) {
-    cleanup();
-    throw error;
-  }
+  return driver.injectMcp;
 }
 
-function buildStaged(
+function runInOwnFolder(
+  name: ProviderName,
+  request: AgentRunRequest,
+  injectMcp: InjectMcp,
+  begin: (launch: Launch) => AgentRun,
+): AgentRun {
+  const execution = request.execution ?? localExecution();
+  let run: AgentRun | null = null;
+  let stopAsked = false;
+
+  const runIn = async (dir: string): Promise<AgentRunResult> => {
+    const { cwd, env } = request;
+    const injection = await injectMcp(request.mcpServers ?? [], {
+      dir,
+      execution,
+      env,
+      cwd,
+    });
+    for (const warning of injection.warnings ?? []) request.onStderr?.(`${warning}\n`);
+    if (stopAsked || request.signal?.aborted) {
+      return { exitCode: 1, resultText: "", sessionId: null };
+    }
+    run = begin({ mcpArgs: injection.args, env: { ...env, ...injection.env } });
+    return await run.done;
+  };
+
+  const work = async (): Promise<AgentRunResult> => {
+    const dir = await execution.openFolder({ temporary: `phoebe-mcp-${name}-` });
+    try {
+      return await runIn(dir);
+    } finally {
+      await execution.files.remove(dir).catch((error: unknown) => {
+        request.onStderr?.(`Could not remove ${dir}: ${String(error)}\n`);
+      });
+    }
+  };
+
+  return {
+    done: work(),
+    stop: () => {
+      stopAsked = true;
+      run?.stop();
+    },
+  };
+}
+
+function launchCli(
   name: ProviderName,
   request: AgentRunRequest,
   driver: CliDriver,
   proxy: CredentialProxyWiring | undefined,
-  build: (request: CliCommandRequest) => AgentCommand,
-): { command: AgentCommand; staged: StagedRun } {
-  const staged = stageRun(name, request, driver);
-  try {
-    const routed = withProxy(staged, request, proxy);
-    return { command: build(routed.request), staged: routed };
-  } catch (error) {
-    staged.cleanup();
-    throw error;
-  }
+  build: BuildCommand,
+): AgentRun {
+  const begin = ({ mcpArgs, env }: Launch): AgentRun => {
+    const proxied =
+      request.credentialProxy === undefined ? undefined : proxy?.launch(request.credentialProxy);
+    const command = build({
+      prompt: request.prompt,
+      model: request.model,
+      cwd: request.cwd,
+      ...(request.effort !== undefined ? { effort: request.effort } : {}),
+      mcpArgs,
+      ...(proxied !== undefined ? { proxyArgs: proxied.args } : {}),
+    });
+    return runCliCommand(name, command, { ...env, ...proxied?.env }, request, driver);
+  };
+  const injectMcp = injectorFor(name, request, driver);
+  return injectMcp === null
+    ? begin({ mcpArgs: [], env: request.env })
+    : runInOwnFolder(name, request, injectMcp, begin);
 }
 
 /** Wraps a {@link CliDriver} as a {@link Provider} that runs the CLI as a subprocess. */
@@ -174,23 +202,12 @@ export function cliProvider(opts: {
     ...(credentialProxy !== undefined ? { credentialProxy } : {}),
     ...(persistSessions !== undefined ? { persistSessions } : {}),
     ...(repeatedOnResume !== undefined ? { repeatedOnResume } : {}),
-    startRun: (request) =>
-      runCliCommand(
-        name,
-        buildStaged(name, request, driver, credentialProxy, driver.buildCommand),
-        request,
-        driver,
-      ),
+    startRun: (request) => launchCli(name, request, driver, credentialProxy, driver.buildCommand),
     ...(resume !== undefined
       ? {
           resumeRun: (request: AgentResumeRequest) =>
-            runCliCommand(
-              name,
-              buildStaged(name, request, driver, credentialProxy, (staged) =>
-                resume({ ...staged, sessionId: request.sessionId }),
-              ),
-              request,
-              driver,
+            launchCli(name, request, driver, credentialProxy, (built) =>
+              resume({ ...built, sessionId: request.sessionId }),
             ),
         }
       : {}),
@@ -199,23 +216,21 @@ export function cliProvider(opts: {
 
 function runCliCommand(
   name: ProviderName,
-  { command, staged }: { command: AgentCommand; staged: StagedRun },
+  command: AgentCommand,
+  env: Record<string, string>,
   request: AgentRunRequest,
   driver: CliDriver,
 ): AgentRun {
   const [file, ...args] = command.argv;
-  if (!file) {
-    staged.cleanup();
-    throw new Error(`Provider "${name}" built an empty command.`);
-  }
+  if (!file) throw new Error(`Provider "${name}" built an empty command.`);
   let resultText = "";
   let failed = false;
   let sessionId: string | null = null;
   return superviseAgent(request, {
     file,
     args,
-    env: staged.env,
-    cleanup: staged.cleanup,
+    env,
+    cleanup: () => {},
     onStart: (agent) => {
       if (command.stdin !== undefined) agent.write(command.stdin);
       agent.end();

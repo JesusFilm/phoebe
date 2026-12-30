@@ -1,6 +1,7 @@
 import type { ProviderName } from "../config-schema.ts";
 import type { AgentRunUsage } from "../contracts/unit-record.ts";
 import type { ProxyAuthHeader, ProxyRoute } from "../credential-proxy-client.ts";
+import type { OpenExecution } from "../execution-backend.ts";
 import type { SessionStore } from "./session-store.ts";
 
 /**
@@ -180,6 +181,8 @@ export type AgentRunRequest = {
   /** Aborting it stops the run the way {@link AgentRun.stop} does. */
   readonly signal?: AbortSignal;
   readonly spawn?: SpawnAgent;
+  /** Where the run's config files go. Defaults to this machine. */
+  readonly execution?: OpenExecution;
   /** Fed every raw line of the agent's output as it arrives. */
   readonly meter?: UsageMeter;
   readonly onEvent?: (event: AgentEvent) => void;

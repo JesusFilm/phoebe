@@ -1,6 +1,7 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import type { StartProcess } from "./execution-backend.ts";
+import { runToEnd, type CommandEnd } from "./run-to-end.ts";
 
 /** The types `@commitlint/config-conventional` allows. */
 export const CONVENTIONAL_TYPES: readonly string[] = [
@@ -622,33 +623,38 @@ export function titlePromptArgs(convention: TitleConvention): Record<string, str
   };
 }
 
+/** How long the repository's own commitlint gets to check one title. */
+export const COMMITLINT_TIMEOUT_MS = 60_000;
+
 /** What the repository's own commitlint said about a title. */
 export type CommitlintVerdict = { ok: true } | { ok: false; output: string };
 
 /**
- * Lint `title` with the commitlint installed in the checkout at `dir`, or
- * `null` when it cannot run there: no commitlint rule, or no
- * `node_modules/.bin/commitlint` because the install has not run.
+ * Lint `title` with the commitlint installed in the checkout at `dir`, started
+ * through `start`. `null` when it cannot run there: no commitlint rule, or no
+ * `node_modules/.bin/commitlint` because the install has not run. `null` too
+ * when it takes longer than {@link COMMITLINT_TIMEOUT_MS}.
  */
-export function commitlintTitle(
+export async function commitlintTitle(
+  start: StartProcess,
   convention: TitleConvention,
   dir: string,
   title: string,
   env: NodeJS.ProcessEnv,
-): CommitlintVerdict | null {
+): Promise<CommitlintVerdict | null> {
   if (convention.style === "free" || !convention.commitlint) return null;
-  const bin = join(dir, "node_modules", ".bin", "commitlint");
-  if (!existsSync(bin)) return null;
-  const result = spawnSync(bin, [], {
-    cwd: dir,
-    env,
-    input: `${title}\n`,
-    encoding: "utf8",
-    timeout: 60_000,
-  });
-  if (result.error !== undefined) return null;
-  if (result.status === 0) return { ok: true };
-  return { ok: false, output: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim() };
+  let end: CommandEnd;
+  try {
+    end = await runToEnd(
+      start,
+      { file: join(dir, "node_modules", ".bin", "commitlint"), args: [], cwd: dir, env },
+      { input: `${title}\n`, timeoutMs: COMMITLINT_TIMEOUT_MS },
+    );
+  } catch {
+    return null;
+  }
+  if (end.code === 0) return { ok: true };
+  return { ok: false, output: `${end.stdout}${end.stderr}`.trim() };
 }
 
 /**

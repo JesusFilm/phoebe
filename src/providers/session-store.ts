@@ -1,17 +1,21 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readlinkSync, symlinkSync, unlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import type { OpenExecution } from "../execution-backend.ts";
 import { loginFilePath } from "./login-files.ts";
+import { linkFolder, linkMissingFile } from "./run-links.ts";
 
 /**
  * Point a provider CLI's session state at `dir`, a fixed path on the data
  * volume, so a paused unit's session survives a container recreate. `env` is
- * the environment the run already has; the store returns what to add to it.
+ * the environment the run already has; the store returns what to add to it. The
+ * folder is opened through `execution`, and so are the processes that link the
+ * CLI's own folders to it, since those links lead outside the unit's folders.
  */
 export type SessionStore = (
   dir: string,
   env: Readonly<Record<string, string | undefined>>,
-) => Record<string, string>;
+  execution: OpenExecution,
+) => Promise<Record<string, string>>;
 
 /** The project name Claude Code files one session dir's transcripts under, whatever the run's cwd. */
 export function claudeSessionProject(dir: string): string {
@@ -22,58 +26,43 @@ function nonEmpty(value: string | undefined): string | undefined {
   return value === undefined || value === "" ? undefined : value;
 }
 
-function linkTarget(link: string): string | null {
-  try {
-    return lstatSync(link).isSymbolicLink() ? readlinkSync(link) : link;
-  } catch {
-    return null;
-  }
-}
-
-function pointLinkAt(link: string, target: string): void {
-  const current = linkTarget(link);
-  if (current === target) return;
-  if (current === link) {
-    throw new Error(`Cannot keep the agent's sessions on the data volume: ${link} is not a link.`);
-  }
-  if (current !== null) unlinkSync(link);
-  mkdirSync(dirname(link), { recursive: true });
-  try {
-    symlinkSync(target, link);
-  } catch (error) {
-    if (linkTarget(link) !== target) throw error;
-  }
-}
-
 /**
  * Claude Code keeps its own config dir, so the login it refreshes and the
  * tenant's settings stay where every other run reads them. Only this session
  * dir's transcript folder is linked onto the data volume.
  */
-export const claudeSessionStore: SessionStore = (dir, env) => {
+export const claudeSessionStore: SessionStore = async (dir, env, execution) => {
   const project = claudeSessionProject(dir);
-  const transcripts = join(dir, "projects", project);
-  mkdirSync(transcripts, { recursive: true, mode: 0o700 });
+  await execution.openFolder({ dir });
   const home = nonEmpty(env["HOME"]);
   const configDir =
     nonEmpty(env["CLAUDE_CONFIG_DIR"]) ?? (home !== undefined ? join(home, ".claude") : undefined);
   const named: Record<string, string> = { CLAUDE_CODE_PROJECT_DIR_NAME: project };
   if (configDir === undefined) return { ...named, CLAUDE_CONFIG_DIR: dir };
-  pointLinkAt(join(configDir, "projects", project), transcripts);
+  try {
+    await linkFolder(
+      { start: execution.start, cwd: dir, env },
+      join(dir, "projects", project),
+      join(configDir, "projects", project),
+    );
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Cannot keep the agent's sessions on the data volume: ${reason}`, {
+      cause: error,
+    });
+  }
   return named;
 };
 
-export const codexSessionStore: SessionStore = (dir, env) => {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+export const codexSessionStore: SessionStore = async (dir, env, execution) => {
+  await execution.openFolder({ dir });
   const home = nonEmpty(env["HOME"]);
   if (home !== undefined) {
-    const source = join(home, ".codex", "auth.json");
-    const login = join(dir, "auth.json");
-    if (existsSync(source) && linkTarget(login) === null) {
-      try {
-        symlinkSync(source, login);
-      } catch {}
-    }
+    await linkMissingFile(
+      { start: execution.start, cwd: dir, env },
+      join(home, ".codex", "auth.json"),
+      join(dir, "auth.json"),
+    );
   }
   return { CODEX_HOME: dir };
 };
@@ -81,8 +70,8 @@ export const codexSessionStore: SessionStore = (dir, env) => {
 /** The variable Pi reads its session folder from. */
 export const PI_SESSION_DIR_ENV = "PI_CODING_AGENT_SESSION_DIR";
 
-export const piSessionStore: SessionStore = (dir) => {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+export const piSessionStore: SessionStore = async (dir, _env, execution) => {
+  await execution.openFolder({ dir });
   return { [PI_SESSION_DIR_ENV]: dir };
 };
 
@@ -92,8 +81,8 @@ export const piSessionStore: SessionStore = (dir) => {
  * every tool the agent runs, the package manager's store included, so only the
  * file is named: `OPENCODE_DB` is read by OpenCode alone.
  */
-export const opencodeSessionStore: SessionStore = (dir) => {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+export const opencodeSessionStore: SessionStore = async (dir, _env, execution) => {
+  await execution.openFolder({ dir });
   return { OPENCODE_DB: join(dir, "opencode.db") };
 };
 
@@ -103,8 +92,8 @@ export const opencodeSessionStore: SessionStore = (dir) => {
  * read and write the one file under `HOME`: `GROK_AUTH_PATH` names it, and it is
  * neither copied nor linked.
  */
-export const grokSessionStore: SessionStore = (dir, env) => {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+export const grokSessionStore: SessionStore = async (dir, env, execution) => {
+  await execution.openFolder({ dir });
   const loginFile = loginFilePath("grok", env["HOME"]);
   return { GROK_HOME: dir, ...(loginFile === null ? {} : { GROK_AUTH_PATH: loginFile }) };
 };

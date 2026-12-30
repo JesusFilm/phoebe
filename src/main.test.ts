@@ -463,8 +463,8 @@ function backendRunningGitWith(git: GitRunner): ExecutionBackend {
     openUnit: async (place) => {
       const execution = await local.openUnit(place);
       return {
+        ...execution,
         start: (command) => (command.file === "git" ? startGit(command) : execution.start(command)),
-        close: () => execution.close(),
       };
     },
   };
@@ -2945,14 +2945,18 @@ describe("what an agent's own lines carry", () => {
   test("a signal the kind hands `agent.run` stops the child before the run deadline does", async () => {
     const killed: string[] = [];
     const chatty = chattyAgent();
-    const spawnAgent: SpawnAgent = (file, args, spawnOpts) => ({
-      ...chatty(file, args, spawnOpts),
-      kill: (signal) => {
-        killed.push(signal ?? "");
-        return true;
-      },
-    });
-    await agentLines(undefined, { spawnAgent, runOpts: { signal: AbortSignal.abort() } });
+    const stopping = new AbortController();
+    const spawnAgent: SpawnAgent = (file, args, spawnOpts) => {
+      queueMicrotask(() => stopping.abort());
+      return {
+        ...chatty(file, args, spawnOpts),
+        kill: (signal) => {
+          killed.push(signal ?? "");
+          return true;
+        },
+      };
+    };
+    await agentLines(undefined, { spawnAgent, runOpts: { signal: stopping.signal } });
     expect(killed).toEqual(["SIGTERM"]);
   });
 
@@ -3482,7 +3486,7 @@ describe("the unit history", () => {
   test("a unit its budget kills keeps the usage that survived, marked incomplete", async () => {
     const { records, error } = await unitRecords({
       agent: scriptedAgent([toolLine], null),
-      env: { ANTHROPIC_API_KEY: "sk-test", PHOEBE_RUN_TIMEOUT_MS: "20" },
+      env: { ANTHROPIC_API_KEY: "sk-test", PHOEBE_RUN_TIMEOUT_MS: "300" },
       github: {
         prTimeoutInputs: () => ({ comments: [], extraActivityAt: null, baseline: "sha:abc" }),
         postUnitComment: () => {},
@@ -3553,7 +3557,7 @@ describe("the unit history", () => {
   });
 
   const killedBy = (agent: string) => ({
-    env: { PHOEBE_AGENT: agent, PHOEBE_RUN_TIMEOUT_MS: "20" },
+    env: { PHOEBE_AGENT: agent, PHOEBE_RUN_TIMEOUT_MS: "300" },
     github: {
       prTimeoutInputs: () => ({ comments: [], extraActivityAt: null, baseline: "sha:abc" }),
       postUnitComment: () => undefined,

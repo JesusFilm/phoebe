@@ -182,6 +182,7 @@ function withScriptedAgents(agent: SpawnAgent, units: OpenedUnit[]): ExecutionBa
       const unit: OpenedUnit = { place, commands: [], closed: false };
       units.push(unit);
       return {
+        ...execution,
         start: (command) => {
           if (unit.closed || !agentFiles.has(command.file)) {
             const child = execution.start(command);

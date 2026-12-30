@@ -6,11 +6,13 @@ import { join } from "node:path";
 import {
   STOP_GRACE_MS,
   type ExecutionBackend,
+  type OpenExecution,
   type StartProcess,
   type UnitCommand,
   type UnitOutput,
   type UnitProcess,
 } from "./execution-backend.ts";
+import { createLocalFiles } from "./local-files.ts";
 
 const KILLED_EXIT_MAX_MS = 1_000;
 
@@ -134,6 +136,11 @@ function startProcess(command: UnitCommand): LocalProcess {
 /** Starts a command as a child process of the engine. */
 export const startLocalProcess: StartProcess = startProcess;
 
+/** An execution on this machine that belongs to no unit, for a caller that was given none. */
+export function localExecution(): OpenExecution {
+  return { start: startLocalProcess, ...createLocalFiles(() => {}) };
+}
+
 /**
  * The backend that runs unit work in the engine's own container, as child
  * processes of the engine. Each process leads a process group, and stopping it
@@ -145,18 +152,20 @@ export function createLocalBackend(): ExecutionBackend {
     openUnit: ({ unit }) => {
       const started: LocalProcess[] = [];
       let closing: Promise<void> | null = null;
+      const assertOpen = (refused: string): void => {
+        if (closing !== null) throw new Error(`${unit.kind} ${unit.id} is over; not ${refused}.`);
+      };
       const endAll = async (): Promise<void> => {
         await Promise.all(started.map((child) => child.endOnceGraceIsOver()));
       };
       return Promise.resolve({
         start: (command) => {
-          if (closing !== null) {
-            throw new Error(`${unit.kind} ${unit.id} is over; not starting ${command.file}.`);
-          }
+          assertOpen(`starting ${command.file}`);
           const child = startProcess(command);
           started.push(child);
           return child;
         },
+        ...createLocalFiles(assertOpen),
         close: () => (closing ??= endAll()),
       });
     },
