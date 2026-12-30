@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -52,19 +51,25 @@ import type {
 } from "./contracts/bench.ts";
 import type { BenchReport, BenchUnstableFixture } from "./contracts/bench-report.ts";
 import { UNIT_RECORD_VERSION, type UnitRecordOutcome } from "./contracts/unit-record.ts";
+import {
+  inShell,
+  type ExecutionBackend,
+  type StartProcess,
+  type UnitPlace,
+} from "./execution-backend.ts";
 import { defaultGit, type GitRunner } from "./git-model.ts";
 import { carryGuidance } from "./guidance.ts";
 import { pipelineOwnedKinds, selectPipeline } from "./pipeline.ts";
 import { outputLines } from "./prefixed-output.ts";
 import { withGitHubPromptArgs, type PromptGitHub } from "./prompt-github.ts";
 import { buildDefaultPromptArgs, loadPromptTemplate, renderPrompt } from "./prompt.ts";
-import { startLocalProcess } from "./local-backend.ts";
+import { createLocalBackend } from "./local-backend.ts";
 import { runPromptShell } from "./prompt-shell.ts";
 import { discoverTitleConvention, worktreeFiles } from "./pr-title.ts";
 import { selectProviderForKind } from "./provider-selection.ts";
+import { spawnThrough } from "./providers/agent-process.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 import { runTrackedAgent } from "./tracked-agent-run.ts";
-import type { SpawnAgent } from "./providers/types.ts";
 import { costBasisFor } from "./providers/usage.ts";
 import { resolveRunTimeoutMsForKind, RunTimeoutError, runWithDeadline } from "./run-timeout.ts";
 import { kindEnvNames, settingAt } from "./settings-catalogue.ts";
@@ -226,25 +231,21 @@ export function parseSuite(text: string, repoSlug: string): BenchSuite {
   return s as BenchSuite;
 }
 
-/** What one gate is handed: its command, its tree, its env and the interrupt. */
-export type RunGate = (opts: {
+function runGate(opts: {
+  start: StartProcess;
   command: string;
   cwd: string;
   env: NodeJS.ProcessEnv;
   signal: AbortSignal;
   echo: (line: string) => void;
-}) => Promise<BenchGateResult>;
-
-/** Run a gate in a shell, streaming its lines, and say how it exited. Never rejects. */
-export const defaultRunGate: RunGate = (opts) =>
-  new Promise((resolve) => {
+}): Promise<BenchGateResult> {
+  return new Promise((resolve) => {
     const started = Date.now();
-    const child = spawn(opts.command, {
-      shell: true,
+    const child = opts.start({
+      ...inShell(opts.command),
       cwd: opts.cwd,
       env: opts.env,
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: true,
+      stdin: "none",
     });
     let settled = false;
     const finish = (exitCode: number | null): void => {
@@ -255,11 +256,7 @@ export const defaultRunGate: RunGate = (opts) =>
       resolve({ command: opts.command, exitCode, durationMs: Date.now() - started });
     };
     const kill = (): void => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
-      }
+      child.kill("SIGKILL");
       finish(null);
     };
     const timer = setTimeout(kill, GATE_TIMEOUT_MS);
@@ -269,16 +266,29 @@ export const defaultRunGate: RunGate = (opts) =>
     const take = (chunk: Buffer | string): void => {
       for (const line of outputLines(chunk.toString())) opts.echo(line);
     };
-    child.stdout?.on("data", take);
-    child.stderr?.on("data", take);
+    child.stdout.on("data", take);
+    child.stderr.on("data", take);
     child.on("error", () => finish(127));
     child.on("close", (code) => finish(code));
   });
+}
+
+/** Refuse a bench whose trials would run a tenant's code outside the container it asked for. */
+export function assertBenchable(
+  config: Pick<PhoebeConfig, "container" | "repoSlug">,
+  configPath = "its config",
+): void {
+  if (config.container === undefined) return;
+  throw new Error(
+    `${config.repoSlug} sets \`container\`, and the bench runs its trials in the shared ` +
+      `container. Remove \`container\` from ${configPath} to bench this tenant.`,
+  );
+}
 
 export type BenchRunDeps = {
   git?: GitRunner;
-  spawnAgent?: SpawnAgent;
-  runGate?: RunGate;
+  /** Where trials, baselines and judges run (ADR 0009). The local backend by default. */
+  executionBackend?: ExecutionBackend;
   now?: () => Date;
   log?: (line: string) => void;
   /** The file the trial's `gh` runs; the shim beside this module by default. */
@@ -286,9 +296,7 @@ export type BenchRunDeps = {
   engineCommit?: string | null;
 };
 
-type ResolvedBenchDeps = Required<Omit<BenchRunDeps, "engineCommit" | "spawnAgent">> & {
-  spawnAgent: SpawnAgent | undefined;
-};
+type ResolvedBenchDeps = Required<Omit<BenchRunDeps, "engineCommit">>;
 
 type RunPlan = {
   runId: string;
@@ -467,6 +475,13 @@ function sandboxDirs(root: string): TrialDirs {
   };
 }
 
+function treePlace(fixture: BenchFixture): UnitPlace {
+  return {
+    unit: { kind: "issues", id: `issue:${fixture.issue.number}` },
+    workspace: "worktree",
+  };
+}
+
 function prepareTrial(opts: {
   plan: TrialPlan;
   fixture: BenchFixture;
@@ -541,7 +556,7 @@ export async function runBaseline(opts: {
   guidanceSha?: string;
   signal: AbortSignal;
   git: GitRunner;
-  runGate: RunGate;
+  executionBackend: ExecutionBackend;
   ghShimPath: string;
   log: (line: string) => void;
 }): Promise<BenchGates> {
@@ -551,6 +566,7 @@ export async function runBaseline(opts: {
   const dirs = sandboxDirs(opts.dir);
   const gates: BenchGates = { install: null, check: null, test: null };
   rmSync(dirs.root, { recursive: true, force: true });
+  const execution = await opts.executionBackend.openUnit(treePlace(fixture));
   try {
     try {
       ensureInHub(git, config, fixture, fixture.pr.headSha);
@@ -578,7 +594,8 @@ export async function runBaseline(opts: {
       if (opts.signal.aborted) break;
       if (command.trim() === "") continue;
       echo(`$ ${command}`);
-      const result = await opts.runGate({
+      const result = await runGate({
+        start: execution.start,
         command,
         cwd: dirs.repo,
         env,
@@ -593,6 +610,7 @@ export async function runBaseline(opts: {
     }
     return gates;
   } finally {
+    await execution.close();
     rmSync(dirs.root, { recursive: true, force: true });
   }
 }
@@ -708,6 +726,7 @@ async function runTrial(opts: {
     if (signal.aborted) throw new TrialInterrupted();
   };
 
+  const execution = await deps.executionBackend.openUnit(treePlace(fixture));
   try {
     echo(`starting at ${fixture.baseSha.slice(0, 7)} (PR #${fixture.pr.number}).`);
     try {
@@ -732,7 +751,8 @@ async function runTrial(opts: {
       const gate = async (command: string): Promise<BenchGateResult | null> => {
         if (command.trim() === "") return null;
         echo(`$ ${command}`);
-        const result = await deps.runGate({
+        const result = await runGate({
+          start: execution.start,
           command,
           cwd: trialDirs.repo,
           env: gateEnv,
@@ -770,7 +790,7 @@ async function runTrial(opts: {
           ),
           (command) =>
             runPromptShell({
-              start: startLocalProcess,
+              start: execution.start,
               command,
               cwd: trialDirs.repo,
               env: trialPromptShellEnv(plan.env, config, trialDirs),
@@ -814,7 +834,8 @@ async function runTrial(opts: {
                 pipeline: BENCH_PIPELINE,
                 unit: `issues issue:${issue}`,
                 log: deps.log,
-                ...(deps.spawnAgent !== undefined ? { spawn: deps.spawnAgent } : {}),
+                spawn: spawnThrough(execution.start),
+                execution,
               }),
           });
         } catch (error) {
@@ -881,6 +902,7 @@ async function runTrial(opts: {
     echo(`failed: ${detail}`);
     if (dirs !== null && wouldHave.length === 0) wouldHave = readWouldHave(dirs.gh);
   } finally {
+    await execution.close();
     rmSync(join(plan.runDir, WORK_DIR, trialId), { recursive: true, force: true });
   }
 
@@ -907,7 +929,7 @@ async function runTrial(opts: {
       runTimeoutMs: plan.runTimeoutMs,
       signal,
       git,
-      spawnAgent: deps.spawnAgent,
+      executionBackend: deps.executionBackend,
       now,
       log: deps.log,
       unit: `issues issue:${issue}`,
@@ -1173,7 +1195,7 @@ async function runBaselines(opts: {
           ...(opts.guidanceSha !== undefined ? { guidanceSha: opts.guidanceSha } : {}),
           signal,
           git: deps.git,
-          runGate: deps.runGate,
+          executionBackend: deps.executionBackend,
           ghShimPath: deps.ghShimPath,
           log: deps.log,
         });
@@ -1232,7 +1254,8 @@ export type BenchRunResult = {
  *
  * Throws, before any trial, on what would make every trial meaningless: a
  * contender whose prompt file is missing, or a contender or judge whose
- * provider has no key.
+ * provider has no key. Throws too for a tenant with a container of its own,
+ * which the trials would not run in.
  */
 export async function runBench(opts: {
   config: PhoebeConfig;
@@ -1250,13 +1273,13 @@ export async function runBench(opts: {
   deps?: BenchRunDeps;
 }): Promise<BenchRunResult> {
   const { env, suite } = opts;
+  assertBenchable(opts.config);
   const config = issuesPipelineConfig(opts.config);
   const signal = opts.signal ?? new AbortController().signal;
   const concurrency = Math.max(1, Math.floor(opts.concurrency ?? 1));
   const deps: ResolvedBenchDeps = {
     git: opts.deps?.git ?? defaultGit,
-    spawnAgent: opts.deps?.spawnAgent,
-    runGate: opts.deps?.runGate ?? defaultRunGate,
+    executionBackend: opts.deps?.executionBackend ?? createLocalBackend(),
     now: opts.deps?.now ?? (() => new Date()),
     log: opts.deps?.log ?? ((line) => process.stderr.write(`${line}\n`)),
     ghShimPath: opts.deps?.ghShimPath ?? DEFAULT_GH_SHIM_PATH,

@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -23,6 +23,7 @@ import {
   expect,
   onTestFinished,
   test,
+  vi,
 } from "vite-plus/test";
 import {
   assertContenderKeys,
@@ -46,8 +47,9 @@ import { readBenchReport, renderBenchReport } from "./bench-report.ts";
 import { NOTICE_DEFAULTS, resolveConfig, type PhoebeConfig, type StepUp } from "./config-schema.ts";
 import type { BenchConfig, BenchRunConfig, BenchSuite, BenchTrial } from "./contracts/bench.ts";
 import type { BenchReport } from "./contracts/bench-report.ts";
+import type { UnitCommand } from "./execution-backend.ts";
 import type { AcpScript } from "./providers/scripted-acp-agent.ts";
-import type { SpawnAgent } from "./providers/types.ts";
+import { rewritingBackend, type RewrittenUnit } from "./rewriting-backend.ts";
 
 const IDENTITY = [
   "-c",
@@ -121,6 +123,21 @@ console.log(JSON.stringify({
 }));
 `;
 
+type Rewrite = (command: UnitCommand) => UnitCommand;
+
+const agentsOnly =
+  (rewrite: Rewrite): Rewrite =>
+  (command) =>
+    command.file === "/bin/sh" ? command : rewrite(command);
+
+const isRunning = (pidFile: string): boolean => {
+  try {
+    return process.kill(Number(readFileSync(pidFile, "utf8")), 0);
+  } catch {
+    return false;
+  }
+};
+
 const TEST_COMMAND = "grep -q merged fixed.txt || exit 3";
 
 describe("runBench", () => {
@@ -166,22 +183,22 @@ describe("runBench", () => {
   function fakeAgent(
     modes: Record<number, string>,
     onSpawn: (issue: number) => void = () => {},
-  ): SpawnAgent {
-    return (_file, _args, opts) => {
-      const issue = Number(/issue-(\d+)-/.exec(opts.cwd)?.[1]);
-      const trialId = /(issue-[^/]+)[/\\]repo/.exec(opts.cwd)?.[1];
+  ): Rewrite {
+    return (command) => {
+      const issue = Number(/issue-(\d+)-/.exec(command.cwd)?.[1]);
+      const trialId = /(issue-[^/]+)[/\\]repo/.exec(command.cwd)?.[1];
       onSpawn(issue);
-      return spawn(
-        process.execPath,
-        [
+      return {
+        ...command,
+        file: process.execPath,
+        args: [
           agentScript,
           join(reportsDir, trialId === undefined ? `${issue}.json` : `${trialId}.prompt.json`),
           modes[issue] ?? "none",
           String(issue),
           futureSha,
         ],
-        { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] },
-      );
+      };
     };
   }
 
@@ -305,27 +322,28 @@ describe("runBench", () => {
       guidance?: BenchGuidance;
       onTrialSpawn?: (contender: string, repo: string) => void;
       onTrial?: (trial: BenchTrial) => void;
-      spawnAgent?: SpawnAgent;
+      agent?: Rewrite;
+      units?: RewrittenUnit[];
     } = {},
   ) {
     const agent = fakeAgent(modes, extra.onSpawn);
     const judgeRuns: number[] = [];
-    const spawnAgent: SpawnAgent = (file, args, opts) => {
-      const judged = /(issue-(\d+)-[^/\\]+)-judge[/\\]inputs$/.exec(opts.cwd);
-      const contender = /issue-\d+-([^/\\]+)-\d+[/\\]repo$/.exec(opts.cwd)?.[1];
-      if (contender !== undefined) extra.onTrialSpawn?.(contender, opts.cwd);
-      if (judged === null) return agent(file, args, opts);
+    const agentOrJudge: Rewrite = (command) => {
+      const judged = /(issue-(\d+)-[^/\\]+)-judge[/\\]inputs$/.exec(command.cwd);
+      const contender = /issue-\d+-([^/\\]+)-\d+[/\\]repo$/.exec(command.cwd)?.[1];
+      if (contender !== undefined) extra.onTrialSpawn?.(contender, command.cwd);
+      if (judged === null) return agent(command);
       const issue = Number(judged[2]);
       judgeRuns.push(issue);
-      return spawn(
-        process.execPath,
-        [
+      return {
+        ...command,
+        file: process.execPath,
+        args: [
           judgeScript,
           join(reportsDir, `${judged[1]}.judge.json`),
           extra.judgeModes?.[issue] ?? "equivalent",
         ],
-        { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] },
-      );
+      };
     };
     const lines: string[] = [];
     const result = await runBench({
@@ -346,7 +364,7 @@ describe("runBench", () => {
       ...(extra.onTrial !== undefined ? { onTrial: extra.onTrial } : {}),
       deploymentDir,
       deps: {
-        spawnAgent: extra.spawnAgent ?? spawnAgent,
+        executionBackend: rewritingBackend(agentsOnly(extra.agent ?? agentOrJudge), extra.units),
         log: (line) => lines.push(line),
         engineCommit: "e".repeat(40),
       },
@@ -593,7 +611,11 @@ describe("runBench", () => {
       suite: { ...suite(7), fixtures: [{ ...fixture(9), baseSha: "0".repeat(40) }, fixture(7)] },
       suitePath: "bench/suite.json",
       runtimeRoot,
-      deps: { spawnAgent: fakeAgent({ 7: "commit" }), log: () => {}, engineCommit: null },
+      deps: {
+        executionBackend: rewritingBackend(agentsOnly(fakeAgent({ 7: "commit" }))),
+        log: () => {},
+        engineCommit: null,
+      },
     });
     expect(result.trials.map((trial) => [trial.fixture.issue, trial.outcome])).toEqual([
       [9, "failed"],
@@ -660,6 +682,80 @@ describe("runBench", () => {
       clearInterval(watch);
     }
   }, 30_000);
+
+  test("runs each baseline, trial and judge in an execution of its own, then closes it (#1306)", async () => {
+    const units: RewrittenUnit[] = [];
+    await run(
+      [7],
+      { 7: "commit" },
+      {
+        units,
+        benchConfig: {
+          contenders: [{ name: "tenant" }],
+          judge: { provider: "claude", model: "judge-model" },
+        },
+      },
+    );
+    const unit = { kind: "issues", id: "issue:7" };
+    expect(units.map(({ place }) => place)).toEqual([
+      { unit, workspace: "worktree" },
+      { unit, workspace: "worktree" },
+      { unit, workspace: "scratch" },
+    ]);
+    const started = units.map(({ asked }) =>
+      asked.map(({ file, args }) => (file === "/bin/sh" ? args[1] : file)),
+    );
+    const { installCommand, checkCommand, testCommand } = config;
+    expect(started).toEqual([
+      [installCommand, checkCommand, testCommand],
+      [installCommand, "gh issue view 7 --json title", "claude", checkCommand, testCommand],
+      ["claude"],
+    ]);
+    expect(units.map(({ closed }) => closed)).toEqual([true, true, true]);
+  });
+
+  test("ends what a gate left running once its baseline or trial is over (#1306)", async () => {
+    const pids = join(root, "pids");
+    mkdirSync(pids);
+    config = {
+      ...config,
+      installCommand: `sleep 60 >/dev/null 2>&1 & echo $! > ${pids}/$$`,
+    };
+    const { trials } = await run([8], { 8: "none" });
+    expect(trials[0]!.gates.install).toMatchObject({ exitCode: 0 });
+    const left = readdirSync(pids);
+    expect(left).toHaveLength(2);
+    await vi.waitFor(() => {
+      expect(left.filter((name) => isRunning(join(pids, name)))).toEqual([]);
+    });
+  });
+
+  test("an interrupt during a gate kills all of it and drops the trial (#1306)", async () => {
+    const pid = join(root, "gate-pid");
+    config = {
+      ...config,
+      checkCommand: `grep -q merged fixed.txt || { sleep 60 & echo $! > ${pid}; wait; }`,
+    };
+    const controller = new AbortController();
+    const watch = setInterval(() => {
+      if (existsSync(pid)) controller.abort();
+    }, 20);
+    onTestFinished(() => clearInterval(watch));
+    const { trials, report } = await run([7], { 7: "commit" }, { signal: controller.signal });
+    expect(trials).toEqual([]);
+    expect(report).toMatchObject({ interrupted: true, planned: 1, recorded: 0 });
+    await vi.waitFor(() => expect(isRunning(pid)).toBe(false));
+  }, 20_000);
+
+  test("refuses a tenant with a container of its own, and says why (#1306)", async () => {
+    config = { ...config, container: { dockerfile: "Dockerfile" } };
+    const units: RewrittenUnit[] = [];
+    await expect(run([7], {}, { units })).rejects.toThrow(
+      /acme\/widget sets `container`, and the bench runs its trials in the shared container/,
+    );
+    expect(units).toEqual([]);
+    expect(existsSync(benchRoot(config))).toBe(false);
+  });
 
   test("two contenders over one suite give one row each, the tenant filling what each left unset", async () => {
     config = { ...config, model: "tenant-model", effort: "medium" };
@@ -887,9 +983,13 @@ describe("runBench", () => {
       {},
       {
         benchConfig: { contenders: [{ name: "oc", ...contender }], judge: contender },
-        spawnAgent: (_file, args, { cwd, env }) => {
-          const node = (nodeArgs: string[]) =>
-            spawn(process.execPath, nodeArgs, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+        agent: (command) => {
+          const { args, cwd, env } = command;
+          const node = (nodeArgs: string[]): UnitCommand => ({
+            ...command,
+            file: process.execPath,
+            args: nodeArgs,
+          });
           if (args[0] === "export") {
             exportHomes.push(env["HOME"]);
             return node(["-e", "process.stdout.write(process.argv[1])", exported]);

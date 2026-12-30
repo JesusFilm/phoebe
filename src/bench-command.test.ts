@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +21,29 @@ import { asBranchRef, asPrNumber, asSha } from "./branded.ts";
 import type { BenchSuite } from "./contracts/bench.ts";
 import type { BenchReport } from "./contracts/bench-report.ts";
 import type { CommandRunner } from "./deployment-compose.ts";
+import { inShell, type UnitCommand } from "./execution-backend.ts";
 import { stubGitHub } from "./github-stub.ts";
+import { rewritingBackend } from "./rewriting-backend.ts";
+
+const gateOf = ({ args }: UnitCommand): string | null =>
+  args[1]?.startsWith("pnpm ") ? args[1] : null;
+
+function scriptedBench(opts: {
+  onGate?: (gate: string, command: UnitCommand) => void;
+  exitCodeOf?: (gate: string) => number;
+  onAgent?: (command: UnitCommand) => void;
+}) {
+  return rewritingBackend((command) => {
+    const gate = gateOf(command);
+    if (gate !== null) {
+      opts.onGate?.(gate, command);
+      return { ...command, ...inShell(`exit ${opts.exitCodeOf?.(gate) ?? 0}`) };
+    }
+    if (command.file === "/bin/sh") return command;
+    opts.onAgent?.(command);
+    return { ...command, ...inShell("cat >/dev/null") };
+  });
+}
 
 describe("parseBenchArgs", () => {
   test("--issues names the fixtures", () => {
@@ -355,10 +377,7 @@ describe("the container arm", () => {
         prepareClone: (config) => prepared.push(config.paths.repoDir),
         git: hubGit(gitCalls),
         run: {
-          runGate: (opts) => {
-            gates.push(opts.command);
-            return Promise.resolve({ command: opts.command, exitCode: 0, durationMs: 1 });
-          },
+          executionBackend: scriptedBench({ onGate: (gate) => gates.push(gate) }),
         },
         now: () => new Date("2026-11-25T00:00:00Z"),
       },
@@ -419,21 +438,30 @@ describe("the container arm", () => {
   test("runs each fixture's baseline before pinning it, and skips one that fails", async () => {
     const stderr: string[] = [];
     const gates: Array<{ command: string; cwd: string }> = [];
+    const hubGitMakingTrees = (args: string[], opts?: { cwd?: string }): string => {
+      if (args[0] === "init") mkdirSync(args.at(-1)!, { recursive: true });
+      return hubGit([])(args, opts);
+    };
     const select = async (failTest: boolean): Promise<BenchSuite> =>
       runBenchSelectInContainer(parseBenchArgs(["select", "--issues", "12"]), {
         cwd: root,
-        env: { PHOEBE_DATA_DIR: dataBase, GH_TOKEN: "not-a-real-token" },
+        env: {
+          PHOEBE_DATA_DIR: dataBase,
+          PATH: process.env["PATH"],
+          GH_TOKEN: "not-a-real-token",
+        },
         io: { stdout: () => {}, stderr: (line) => stderr.push(line) },
         github: () => selectGitHub(),
         prepareClone: () => {},
-        git: hubGit([]),
+        git: hubGitMakingTrees,
         run: {
-          runGate: (opts) => {
-            gates.push({ command: opts.command, cwd: opts.cwd });
-            expect(opts.env["GH_TOKEN"]).toBeUndefined();
-            const exitCode = failTest && opts.command === "pnpm test" ? 1 : 0;
-            return Promise.resolve({ command: opts.command, exitCode, durationMs: 1 });
-          },
+          executionBackend: scriptedBench({
+            onGate: (command, { cwd, env }) => {
+              gates.push({ command, cwd });
+              expect(env["GH_TOKEN"]).toBeUndefined();
+            },
+            exitCodeOf: (gate) => (failTest && gate === "pnpm test" ? 1 : 0),
+          }),
         },
         now: () => new Date("2026-11-25T00:00:00Z"),
       });
@@ -522,16 +550,7 @@ describe("the container arm of run", () => {
       prepareClone: (config) => prepared.push(config.paths.repoDir),
       signal: new AbortController().signal,
       run: {
-        spawnAgent: (_file, _args, opts) =>
-          spawn("sh", ["-c", "cat >/dev/null"], {
-            cwd: opts.cwd,
-            env: opts.env,
-            stdio: ["pipe", "pipe", "pipe"],
-          }),
-        runGate: (opts) => {
-          gates.push(opts.command);
-          return Promise.resolve({ command: opts.command, exitCode: 0, durationMs: 1 });
-        },
+        executionBackend: scriptedBench({ onGate: (gate) => gates.push(gate) }),
         engineCommit: null,
       },
     });
@@ -586,16 +605,10 @@ describe("the container arm of run", () => {
         prepareClone: () => {},
         signal: new AbortController().signal,
         run: {
-          spawnAgent: (_file, _args, opts) => {
-            spawned.push(opts.cwd);
-            return spawn("true", [], { stdio: ["pipe", "pipe", "pipe"] });
-          },
-          runGate: (opts) =>
-            Promise.resolve({
-              command: opts.command,
-              exitCode: opts.command === "pnpm test" ? 1 : 0,
-              durationMs: 1,
-            }),
+          executionBackend: scriptedBench({
+            onAgent: ({ cwd }) => spawned.push(cwd),
+            exitCodeOf: (gate) => (gate === "pnpm test" ? 1 : 0),
+          }),
           engineCommit: null,
         },
       });
@@ -632,11 +645,7 @@ describe("the container arm of run", () => {
         prepareClone: () => {},
         signal: controller.signal,
         run: {
-          spawnAgent: (_file, _args, opts) => {
-            spawned.push(opts.cwd);
-            return spawn("true", [], { stdio: ["pipe", "pipe", "pipe"] });
-          },
-          runGate: (opts) => Promise.resolve({ command: opts.command, exitCode: 0, durationMs: 1 }),
+          executionBackend: scriptedBench({ onAgent: ({ cwd }) => spawned.push(cwd) }),
           engineCommit: null,
         },
       });

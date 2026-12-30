@@ -8,10 +8,11 @@ import {
   type BenchJudgement,
   type BenchVerdict,
 } from "./contracts/bench.ts";
+import type { ExecutionBackend, UnitExecution } from "./execution-backend.ts";
 import type { GitRunner } from "./git-model.ts";
+import { spawnThrough } from "./providers/agent-process.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 import { runTrackedAgent } from "./tracked-agent-run.ts";
-import type { SpawnAgent } from "./providers/types.ts";
 import { costBasisFor } from "./providers/usage.ts";
 import { RunTimeoutError, runWithDeadline } from "./run-timeout.ts";
 import {
@@ -189,7 +190,7 @@ export async function judgeTrial(opts: {
   runTimeoutMs: number;
   signal: AbortSignal;
   git: GitRunner;
-  spawnAgent: SpawnAgent | undefined;
+  executionBackend: ExecutionBackend;
   now: () => Date;
   log: (line: string) => void;
   unit: string;
@@ -198,6 +199,7 @@ export async function judgeTrial(opts: {
   const provider = PROVIDERS[judge.provider as ProviderName];
   const base = { provider: judge.provider, model: judge.model };
   let track: AgentRunTrack | null = null;
+  let opened: UnitExecution | null = null;
   const settle = (
     answer: { verdict: BenchVerdict; rationale: string | null } | null,
     error: string | null,
@@ -225,6 +227,11 @@ export async function judgeTrial(opts: {
     writeFileSync(join(inputs, JUDGE_TRIAL_FILE), opts.patch);
     if (opts.signal.aborted) return settle(null, "interrupted before a verdict");
 
+    const execution = await opts.executionBackend.openUnit({
+      unit: { kind: "issues", id: `issue:${fixture.issue.number}` },
+      workspace: "scratch",
+    });
+    opened = execution;
     const env = opts.agentEnv(dirs);
     const run: AgentRunTrack = {
       startedAt: now(),
@@ -255,7 +262,8 @@ export async function judgeTrial(opts: {
             pipeline: "bench",
             unit: `${opts.unit} judge`,
             log: opts.log,
-            ...(opts.spawnAgent !== undefined ? { spawn: opts.spawnAgent } : {}),
+            spawn: spawnThrough(execution.start),
+            execution,
           });
           reply = result.resultText;
         },
@@ -277,6 +285,7 @@ export async function judgeTrial(opts: {
   } catch (error) {
     return settle(null, `the judge failed: ${errorText(error)}`);
   } finally {
+    await opened?.close();
     rmSync(opts.dir, { recursive: true, force: true });
   }
 }
