@@ -99,4 +99,32 @@ describe("runCommandPrefixed", () => {
       }),
     ).rejects.toThrow(/timed out/);
   });
+
+  test("what a command that outlives its budget started is killed with it", async () => {
+    const lines: string[] = [];
+    await expect(
+      runCommandPrefixed({
+        start: startLocalProcess,
+        command: "sleep 30 & echo $!; wait",
+        cwd: process.cwd(),
+        env: process.env,
+        timeoutMs: 500,
+        echo: (line) => lines.push(line),
+      }),
+    ).rejects.toThrow(/timed out/);
+    const started = Number(lines[0]);
+    expect(started).toBeGreaterThan(0);
+    await expect
+      .poll(
+        () => {
+          try {
+            return process.kill(started, 0);
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 5_000 },
+      )
+      .toBe(false);
+  });
 });

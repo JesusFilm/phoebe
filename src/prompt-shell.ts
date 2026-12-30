@@ -43,7 +43,7 @@ export function runPromptShell(opts: {
       env: opts.env,
       stdin: "none",
       stderr: "engine",
-      killTree: true,
+      sigterm: "tree",
     });
     const chunks: Buffer[] = [];
     let settled = false;

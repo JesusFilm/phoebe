@@ -15,7 +15,10 @@ function tempDir(): string {
 const closed = (child: UnitProcess): Promise<number | null> =>
   new Promise((resolve) => child.on("close", resolve));
 
-describeExecutionBackend("local", () => ({ backend: createLocalBackend(), cwd: tempDir() }));
+describeExecutionBackend("local", { childInOwnSession: "escapes" }, () => ({
+  backend: createLocalBackend(),
+  cwd: tempDir(),
+}));
 
 describe("closing a unit on the local backend", () => {
   test("lets an agent that is being stopped finish saving its session", async () => {
@@ -38,9 +41,10 @@ describe("closing a unit on the local backend", () => {
       }),
     );
     await up;
+    const exit = closed(child);
     child.kill("SIGTERM");
     await execution.close();
-    expect(await closed(child)).toBe(0);
+    expect(await exit).toBe(0);
     expect(output).toBe("up\nsaved\n");
   });
 });
