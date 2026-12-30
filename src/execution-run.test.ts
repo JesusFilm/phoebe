@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import { inShell } from "./execution-backend.ts";
@@ -49,5 +49,31 @@ describe("a unit's execution (#1299)", () => {
     expect(log).toContain("broken");
     expect(runs).toEqual([]);
     expect(units.map(({ closed }) => closed)).toEqual([true]);
+  });
+
+  test("ends what the install left running once the unit is over, and not before", async () => {
+    const w = world();
+    const pidFile = join(w.root, "pid");
+    const isRunning = (): boolean => {
+      try {
+        return process.kill(Number(readFileSync(pidFile, "utf8")), 0);
+      } catch {
+        return false;
+      }
+    };
+    const duringTheRun: boolean[] = [];
+    const { record } = await work(
+      w,
+      [
+        (run) => {
+          duringTheRun.push(isRunning());
+          return commit(run);
+        },
+      ],
+      { config: { installCommand: `sleep 60 >/dev/null 2>&1 & echo $! > ${pidFile}` } },
+    );
+    expect(record.outcome).toBe("completed");
+    expect(duringTheRun).toEqual([true]);
+    await expect.poll(isRunning, { timeout: 5_000 }).toBe(false);
   });
 });
