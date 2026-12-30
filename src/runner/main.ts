@@ -1,0 +1,30 @@
+import { DEFAULT_RUNNER_PORT, parseRunnerKey } from "./protocol.ts";
+import { startRunner } from "./serve.ts";
+
+const log = (line: string): void => console.log(`[phoebe-runner] ${line}`);
+
+process.on("uncaughtException", (error: NodeJS.ErrnoException) => {
+  log(`Stopped by an unexpected error (${error.code ?? error.name}).`);
+  process.exit(1);
+});
+
+function setting<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    log((error as Error).message);
+    process.exit(1);
+  }
+}
+
+const key = setting(() => parseRunnerKey(process.env["PHOEBE_RUNNER_KEY"] ?? ""));
+const port = setting(() => {
+  const value = Number(process.env["PHOEBE_RUNNER_PORT"] ?? DEFAULT_RUNNER_PORT);
+  if (Number.isInteger(value) && value >= 0 && value <= 65_535) return value;
+  throw new Error("PHOEBE_RUNNER_PORT must be a port number.");
+});
+
+const runner = await startRunner({ key, port, log });
+const stop = (): void => void runner.close().then(() => process.exit(0));
+process.once("SIGTERM", stop);
+process.once("SIGINT", stop);

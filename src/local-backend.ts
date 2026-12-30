@@ -98,8 +98,8 @@ function processOf(child: ChildProcess, command: UnitCommand, stdout?: UnitOutpu
   };
 }
 
-function startWithStdoutInFile(command: UnitCommand): LocalProcess {
-  const dir = mkdtempSync(join(tmpdir(), "phoebe-stdout-"));
+function startWithStdoutInFile(command: UnitCommand, stdoutDir: string): LocalProcess {
+  const dir = mkdtempSync(join(stdoutDir, "phoebe-stdout-"));
   const path = join(dir, "stdout");
   const removeDir = (): void => rmSync(dir, { recursive: true, force: true });
   const spawnInto = (fd: number): ChildProcess => {
@@ -127,14 +127,14 @@ function startWithStdoutInFile(command: UnitCommand): LocalProcess {
   }
 }
 
-function startProcess(command: UnitCommand): LocalProcess {
+function startProcess(command: UnitCommand, stdoutDir = tmpdir()): LocalProcess {
   return command.stdout === "file"
-    ? startWithStdoutInFile(command)
+    ? startWithStdoutInFile(command, stdoutDir)
     : processOf(spawnChild(command, "pipe"), command);
 }
 
 /** Starts a command as a child process of the engine. */
-export const startLocalProcess: StartProcess = startProcess;
+export const startLocalProcess: StartProcess = (command) => startProcess(command);
 
 /** An execution on this machine that belongs to no unit, for a caller that was given none. */
 export function localExecution(): OpenExecution {
@@ -145,9 +145,10 @@ export function localExecution(): OpenExecution {
  * The backend that runs unit work in the engine's own container, as child
  * processes of the engine. Each process leads a process group, and stopping it
  * or closing its unit kills that group. A child that starts a session of its
- * own has left the group and keeps running.
+ * own has left the group and keeps running. `stdoutDir` is where output that a
+ * command asked to have collected in a file goes, instead of the temporary folder.
  */
-export function createLocalBackend(): ExecutionBackend {
+export function createLocalBackend(opts: { stdoutDir?: string } = {}): ExecutionBackend {
   return {
     openUnit: ({ unit }) => {
       const started: LocalProcess[] = [];
@@ -161,7 +162,7 @@ export function createLocalBackend(): ExecutionBackend {
       return Promise.resolve({
         start: (command) => {
           assertOpen(`starting ${command.file}`);
-          const child = startProcess(command);
+          const child = startProcess(command, opts.stdoutDir);
           started.push(child);
           return child;
         },

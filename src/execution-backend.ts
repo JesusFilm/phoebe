@@ -44,7 +44,7 @@ export type UnitOutput = {
 
 /** What a process reports. */
 export type UnitProcessEvents = {
-  /** The process could not be started. */
+  /** The process could not be started, or the connection to where it runs was lost. */
   error: (error: Error) => void;
   /** The process has ended; its output may still be arriving. */
   exit: (code: number | null, signal: NodeJS.Signals | null) => void;

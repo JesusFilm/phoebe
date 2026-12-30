@@ -336,6 +336,14 @@ export const DEPLOYMENT_FACTS: readonly { name: string; why: string }[] = [
     name: "PHOEBE_REMOTE_PORT",
     why: "The loopback port the host overlay publishes; `phoebe start` exports it from `remote.port`, which is its one home.",
   },
+  {
+    name: "PHOEBE_RUNNER_KEY",
+    why: "The key a tenant's runner shares with that tenant's engine: a credential, read by the runner alone.",
+  },
+  {
+    name: "PHOEBE_RUNNER_PORT",
+    why: "Where a tenant's runner listens; set for the runner's process.",
+  },
 ];
 
 const BY_PATH = new Map(SETTINGS.map((entry) => [entry.path, entry]));
