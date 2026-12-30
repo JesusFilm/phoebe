@@ -4,7 +4,7 @@
 
 You are planning **exactly** issue **#{{ISSUE_NUMBER}}**. The orchestrator selected it before this run started.
 
-!`gh issue view {{ISSUE_NUMBER}} --json number,title,body,labels,comments --jq '{number, title, body, labels: [.labels[].name], comments: [.comments[].body]}'`
+{{ISSUE_JSON}}
 
 ## Its sub-issues so far, open and closed
 

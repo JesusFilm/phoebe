@@ -4,11 +4,11 @@
 
 You are working **exactly** issue **#{{ISSUE_NUMBER}}** — the orchestrator selected it before this run started. Do not pick a different issue.
 
-!`gh issue view {{ISSUE_NUMBER}} --json number,title,body,labels,comments --jq '{number, title, body, labels: [.labels[].name], comments: [.comments[].body]}'`
+{{ISSUE_JSON}}
 
 ## Recent Phoebe PRs (last 10 merged)
 
-!`gh pr list --state merged --search "head:{{BRANCH_PREFIX}}" --limit 10 --json number,title --jq '.[] | "#\(.number) \(.title)"'`
+{{RECENT_PHOEBE_PRS}}
 
 # Task
 

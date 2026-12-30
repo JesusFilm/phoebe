@@ -12,7 +12,7 @@ const noObjections: Turn = async (run) => {
 describe("a unit's execution (#1299)", () => {
   test("starts the install, each prompt shell block and every agent run, then closes", async () => {
     const w = world();
-    writeFileSync(join(w.root, "issue.md"), "IMPLEMENT !`gh issue view 7` ON !`echo main`");
+    writeFileSync(join(w.root, "issue.md"), "IMPLEMENT !`echo the issue` ON !`echo main`");
     writeFileSync(join(w.root, "review.md"), "REVIEW !`echo the diff`");
     const { units, runs, record } = await work(w, [commit, noObjections], {
       config: { installCommand: "echo installing" },
@@ -27,7 +27,7 @@ describe("a unit's execution (#1299)", () => {
     expect(unit!.closed).toBe(true);
     expect(unit!.commands.map(({ file, args }) => ({ file, args }))).toEqual([
       inShell("echo installing"),
-      inShell("gh issue view 7"),
+      inShell("echo the issue"),
       inShell("echo main"),
       { file: runs[0]!.file, args: runs[0]!.args },
       inShell("echo the diff"),
@@ -35,7 +35,7 @@ describe("a unit's execution (#1299)", () => {
     ]);
     expect(new Set(unit!.commands.map(({ cwd }) => cwd))).toEqual(new Set([runs[0]!.cwd]));
     expect(runs.map(({ prompt }) => prompt)).toEqual([
-      "IMPLEMENT ISSUE TEXT: export b as well ON main",
+      "IMPLEMENT the issue ON main",
       "REVIEW the diff",
     ]);
   });

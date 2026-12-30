@@ -254,7 +254,7 @@ describe("runBench", () => {
     mkdirSync(join(deploymentDir, "bench"), { recursive: true });
     writeFileSync(
       join(deploymentDir, "bench", "candidate.md"),
-      "Candidate prompt for #{{ISSUE_NUMBER}}.\n",
+      "Candidate prompt for #{{ISSUE_NUMBER}}.\n{{ISSUE_JSON}}\nRecent: [{{RECENT_PHOEBE_PRS}}]\n",
     );
     config = resolveConfig(
       {
@@ -701,7 +701,10 @@ describe("runBench", () => {
     expect(trials.find((t) => t.contender === "candidate")!.agentRuns[0]!.promptSha).toBe(
       candidate!.contender.promptSha,
     );
-    expect(seen(7, "issue-7-candidate-0").prompt).toContain("Candidate prompt for #7.");
+    const candidatePrompt = seen(7, "issue-7-candidate-0").prompt;
+    expect(candidatePrompt).toContain("Candidate prompt for #7.");
+    expect(candidatePrompt).toContain('{"number":7,"title":"Issue 7",');
+    expect(candidatePrompt).toContain("Recent: []");
     expect(seen(7, "issue-7-current-0").prompt).toContain("Work issue #7.");
 
     for (const row of report.contenders) {

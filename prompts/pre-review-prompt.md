@@ -4,7 +4,7 @@
 
 Another agent has worked issue **#{{ISSUE_NUMBER}}** and committed the result on this branch. Its pull request against `{{PR_BASE}}` has not opened yet, and a person will be asked to review it.
 
-!`gh issue view {{ISSUE_NUMBER}} --json number,title,body,labels,comments --jq '{number, title, body, labels: [.labels[].name], comments: [.comments[].body]}'`
+{{ISSUE_JSON}}
 
 ## The files changed
 

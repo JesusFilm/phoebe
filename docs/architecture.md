@@ -152,17 +152,19 @@ overrides still run `gh` can hand `GH_TOKEN` back with `legacyAgentGitHubToken`
 ([`configuration.md`](configuration.md#agent-github-access-legacyagentgithubtoken)).
 
 Prompts are rendered from templates (`src/prompt.ts`): `{{KEY}}` placeholders
-are substituted from config-derived args plus per-callsite args, and `` !`cmd` ``
-shell blocks that appear in the _raw_ template are executed in the worktree and
+are substituted from config-derived args, per-callsite args, and the
+[GitHub variables](configuration.md#prompt-variables-that-read-github) the engine reads
+(`src/prompt-github.ts`), and `` !`cmd` `` shell blocks that appear in the _raw_ template are executed in the worktree and
 spliced in. Shell blocks arriving via substituted values are treated as data,
-never executed. A marker pass runs before substitution to guarantee it.
+never executed. A marker pass runs before substitution to guarantee it, and the
+marker is stripped from every value so that none can forge it.
 
 The toolchain spawns get the inverse treatment (`src/shell-env.ts`): they
 inherit the parent env whole — registry tokens, proxies, `NODE_OPTIONS` —
 minus the engine's own credentials. `installCommand` runs in a worktree that
 may sit at a PR branch head, so it never sees `GH_TOKEN`, `GH_APP_*`, or a
-provider key; the `` !`cmd` `` expansions keep `GH_TOKEN` for their `gh` calls
-but drop the rest.
+provider key; the `` !`cmd` `` expansions keep `GH_TOKEN`, for prompts of a
+tenant's own that call `gh`, but drop the rest.
 
 ## Engine updates and crash-loop fallback
 

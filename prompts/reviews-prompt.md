@@ -4,7 +4,7 @@
 
 Phoebe's host detected **new unresolved review-thread feedback** on **PR #{{PR_NUMBER}}** (`{{PR_BRANCH}}`). Your job is to triage every unresolved thread, address the ones that need code changes, and report how the run ended.
 
-!`gh pr view {{PR_NUMBER}} --json number,title,body,headRefName,baseRefName`
+{{PR_JSON}}
 
 # Task
 
