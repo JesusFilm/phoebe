@@ -7,6 +7,9 @@ export type UnitPlace = {
   readonly workspace: WorkspaceMode;
 };
 
+/** The longest a process that was asked to stop gets before it is killed. */
+export const STOP_GRACE_MS = 5_000;
+
 /** One process to start. Nothing but `env` reaches its environment. */
 export type UnitCommand = {
   readonly file: string;
@@ -23,8 +26,13 @@ export type UnitCommand = {
   readonly stdout?: "pipe" | "file";
   /** `engine` sends it to the engine's own stderr, past the caller. Defaults to `pipe`. */
   readonly stderr?: "pipe" | "engine";
-  /** Whether {@link UnitProcess.kill} reaches what the process started too. */
-  readonly killTree?: boolean;
+  /**
+   * Who a SIGTERM from {@link UnitProcess.kill} reaches. `process` leaves what
+   * the process started to it, and once it has ended, the rest is killed.
+   * `tree` signals everything, and what outlives the process keeps running
+   * until a SIGKILL or the end of the unit. Defaults to `process`.
+   */
+  readonly sigterm?: "process" | "tree";
 };
 
 /** One output stream of a process. */
@@ -54,8 +62,12 @@ export type UnitProcess = {
   readonly stdout: UnitOutput;
   readonly stderr: UnitOutput;
   on<E extends keyof UnitProcessEvents>(event: E, listener: UnitProcessEvents[E]): unknown;
-  /** Send `signal`, SIGTERM unless given. Safe to call after the process has ended. */
-  kill(signal?: NodeJS.Signals): boolean;
+  /**
+   * Stop the process and everything it started. SIGTERM, the default, asks it
+   * to end, see {@link UnitCommand.sigterm}. SIGKILL ends all of it at once.
+   * After the process has ended, either one ends what it left running.
+   */
+  kill(signal?: "SIGTERM" | "SIGKILL"): boolean;
 };
 
 /** Starts one process. */
@@ -65,7 +77,11 @@ export type StartProcess = (command: UnitCommand) => UnitProcess;
 export type UnitExecution = {
   /** Throws once the execution is closed. */
   readonly start: StartProcess;
-  /** Refuse every later start. Safe to call more than once. */
+  /**
+   * Refuse every later start and end whatever is still running. A process that
+   * was already asked to stop first gets up to {@link STOP_GRACE_MS} to finish.
+   * Safe to call more than once.
+   */
   close(): Promise<void>;
 };
 

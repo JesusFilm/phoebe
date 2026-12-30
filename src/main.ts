@@ -347,6 +347,7 @@ function runShellCommand(
   providerKeys: readonly string[],
   declaredKeys: readonly string[],
   echo: (line: string) => void,
+  signal: AbortSignal,
 ): Promise<void> {
   return runCommandPrefixed({
     start,
@@ -355,6 +356,7 @@ function runShellCommand(
     env: buildInstallCommandEnv(parentEnv, providerKeys, declaredKeys),
     timeoutMs: SHELL_COMMAND_TIMEOUT_MS,
     echo,
+    signal,
   });
 }
 
@@ -2490,6 +2492,7 @@ export function createEngine(options: EngineOptions): Engine {
         providerKeyNames(config.providerEnv),
         childHiddenEnv,
         scope.echo,
+        opts.signal,
       );
       if (opts.primeBlockerMerges !== undefined) {
         await attemptBlockerFirstMerges(scope, git, opts.primeBlockerMerges, opts.baseBranch);
@@ -2673,6 +2676,7 @@ export function createEngine(options: EngineOptions): Engine {
         providerKeyNames(config.providerEnv),
         childHiddenEnv,
         scope.echo,
+        opts.signal,
       );
 
       const implementer = await runAgentInWorktree({

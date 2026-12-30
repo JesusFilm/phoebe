@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import { checkoutGit } from "./checkout-git.ts";
 import { inShell, type ExecutionBackend, type UnitCommand } from "./execution-backend.ts";
 
@@ -6,6 +6,12 @@ import { inShell, type ExecutionBackend, type UnitCommand } from "./execution-ba
 export type BackendUnderTest = {
   readonly backend: ExecutionBackend;
   readonly cwd: string;
+};
+
+/** Where backends differ by decision. */
+export type BackendTraits = {
+  /** What stopping a process does to a child of it that started its own session. */
+  readonly childInOwnSession: "escapes" | "ends";
 };
 
 type Ended = {
@@ -18,9 +24,31 @@ type Ended = {
 const PLACE = { unit: { kind: "issues", id: "issue:7" }, workspace: "scratch" } as const;
 const PATH = "/usr/local/bin:/usr/bin:/bin";
 const LONGER_THAN_THE_TEST = "sleep 60";
+const LEAVES_A_CHILD = `${LONGER_THAN_THE_TEST} >/dev/null 2>&1 & echo $!`;
+const LEAVES_A_CHILD_IN_ITS_OWN_SESSION = `
+  const { spawn } = require("node:child_process");
+  const child = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+  console.log(child.pid);
+  setInterval(() => {}, 1000);
+`;
+
+function isRunning(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+}
+
+const expectGone = (pid: number): Promise<void> =>
+  expect.poll(() => isRunning(pid), { timeout: 5_000 }).toBe(false);
 
 /** The behavior every {@link ExecutionBackend} has, run against the one `setup` makes. */
-export function describeExecutionBackend(name: string, setup: () => BackendUnderTest): void {
+export function describeExecutionBackend(
+  name: string,
+  traits: BackendTraits,
+  setup: () => BackendUnderTest,
+): void {
   const open = async () => {
     const { backend, cwd } = setup();
     const execution = await backend.openUnit(PLACE);
@@ -42,7 +70,16 @@ export function describeExecutionBackend(name: string, setup: () => BackendUnder
         );
       });
       const said = new Promise<void>((resolve) => child.stdout.on("data", () => resolve()));
-      return { child, ended, said };
+      const saidPid = async (): Promise<number> => {
+        await said;
+        const pid = Number.parseInt(Buffer.concat(stdout).toString("utf8"), 10);
+        onTestFinished(() => {
+          if (isRunning(pid)) process.kill(pid, "SIGKILL");
+        });
+        expect(isRunning(pid)).toBe(true);
+        return pid;
+      };
+      return { child, ended, said, saidPid };
     };
     return { execution, start, cwd };
   };
@@ -115,7 +152,7 @@ export function describeExecutionBackend(name: string, setup: () => BackendUnder
 
       test("exit is reported while something else still holds the output open", async () => {
         const { start } = await open();
-        const { child } = start(`${LONGER_THAN_THE_TEST} & exit 5`, { killTree: true });
+        const { child } = start(`${LONGER_THAN_THE_TEST} & exit 5`);
         const code = await new Promise((resolve) => child.on("exit", resolve));
         child.kill("SIGKILL");
         expect(code).toBe(5);
@@ -179,14 +216,64 @@ export function describeExecutionBackend(name: string, setup: () => BackendUnder
         expect(await ended).toMatchObject({ code: null, signal: "SIGKILL" });
       });
 
-      test("killTree reaches what the process started", async () => {
+      test("SIGKILL reaches what the process started", async () => {
         const { start } = await open();
-        const { child, ended, said } = start(`${LONGER_THAN_THE_TEST} & echo up; wait`, {
-          killTree: true,
-        });
-        await said;
+        const { child, ended, saidPid } = start(`${LEAVES_A_CHILD}; wait`);
+        const left = await saidPid();
         child.kill("SIGKILL");
-        expect(await ended).toMatchObject({ signal: "SIGKILL", stdout: "up\n" });
+        expect(await ended).toMatchObject({ signal: "SIGKILL" });
+        await expectGone(left);
+      });
+
+      test("SIGTERM leaves what the process started to it, and the rest is killed when it ends", async () => {
+        const { start } = await open();
+        const { child, ended, saidPid } = start(
+          `trap 'kill -0 $! && echo still there; exit 7' TERM; ${LEAVES_A_CHILD}; while :; do sleep 0.05; done`,
+        );
+        const left = await saidPid();
+        child.kill("SIGTERM");
+        expect(await ended).toMatchObject({ code: 7, stdout: `${left}\nstill there\n` });
+        await expectGone(left);
+      });
+
+      test("SIGTERM to the tree reaches what the process started", async () => {
+        const { start } = await open();
+        const { child, ended, said } = start(
+          "trap : TERM; (trap 'echo child told; exit 0' TERM; echo up; while :; do sleep 0.05; done) & wait; wait",
+          { sigterm: "tree" },
+        );
+        await said;
+        child.kill("SIGTERM");
+        expect(await ended).toMatchObject({ code: 0, stdout: "up\nchild told\n" });
+      });
+
+      test.each(["SIGTERM", "SIGKILL"] as const)(
+        "%s after the process has ended ends what it left running",
+        async (signal) => {
+          const { start } = await open();
+          const { child, ended, saidPid } = start(`${LEAVES_A_CHILD}; read line`);
+          const left = await saidPid();
+          child.stdin.end();
+          await ended;
+          expect(isRunning(left)).toBe(true);
+          child.kill(signal);
+          await expectGone(left);
+        },
+      );
+
+      test(`a child that started its own session ${traits.childInOwnSession}`, async () => {
+        const { execution, start } = await open();
+        const { child, ended, saidPid } = start("", {
+          file: process.execPath,
+          args: ["-e", LEAVES_A_CHILD_IN_ITS_OWN_SESSION],
+        });
+        const left = await saidPid();
+        child.kill("SIGKILL");
+        await ended;
+        await execution.close();
+        if (traits.childInOwnSession === "ends") return await expectGone(left);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(isRunning(left)).toBe(true);
       });
 
       test("cancelling a process that has ended does nothing", async () => {
@@ -265,6 +352,26 @@ export function describeExecutionBackend(name: string, setup: () => BackendUnder
         await execution.close();
         await execution.close();
         expect(() => start("exit 0")).toThrow("issues issue:7 is over");
+      });
+
+      test("ends a process that is still running, and what it started", async () => {
+        const { execution, start } = await open();
+        const { ended, saidPid } = start(`${LEAVES_A_CHILD}; wait`);
+        const left = await saidPid();
+        await execution.close();
+        expect(await ended).toMatchObject({ code: null, signal: "SIGKILL" });
+        await expectGone(left);
+      });
+
+      test("ends what a finished process left running", async () => {
+        const { execution, start } = await open();
+        const { child, ended, saidPid } = start(`${LEAVES_A_CHILD}; read line`);
+        const left = await saidPid();
+        child.stdin.end();
+        await ended;
+        expect(isRunning(left)).toBe(true);
+        await execution.close();
+        await expectGone(left);
       });
 
       test("closing one unit leaves another open", async () => {

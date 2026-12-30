@@ -3,13 +3,16 @@ import { EventEmitter } from "node:events";
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type {
-  ExecutionBackend,
-  StartProcess,
-  UnitCommand,
-  UnitOutput,
-  UnitProcess,
+import {
+  STOP_GRACE_MS,
+  type ExecutionBackend,
+  type StartProcess,
+  type UnitCommand,
+  type UnitOutput,
+  type UnitProcess,
 } from "./execution-backend.ts";
+
+const KILLED_EXIT_MAX_MS = 1_000;
 
 const NO_INPUT: UnitProcess["stdin"] = { write: () => {}, end: () => {}, on: () => {} };
 const NO_OUTPUT: UnitOutput = { on: () => {}, destroy: () => {} };
@@ -18,7 +21,7 @@ function spawnChild(command: UnitCommand, stdout: "pipe" | number): ChildProcess
   return spawn(command.file, command.args, {
     cwd: command.cwd,
     env: command.env,
-    detached: command.killTree === true,
+    detached: true,
     stdio: [
       command.stdin === "none" ? "ignore" : "pipe",
       stdout,
@@ -27,27 +30,73 @@ function spawnChild(command: UnitCommand, stdout: "pipe" | number): ChildProcess
   });
 }
 
-function killTree(child: ChildProcess, signal: NodeJS.Signals): boolean {
-  if (child.pid === undefined) return child.kill(signal);
+type LocalProcess = UnitProcess & { endOnceGraceIsOver(): Promise<void> };
+
+function isPidTaken(pid: number): boolean {
   try {
-    return process.kill(-child.pid, signal);
-  } catch {
-    return child.kill(signal);
+    return process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
   }
 }
 
-function processOf(child: ChildProcess, command: UnitCommand, stdout?: UnitOutput): UnitProcess {
+function signalGroup(leader: number, signal: NodeJS.Signals): boolean {
+  try {
+    return process.kill(-leader, signal);
+  } catch {
+    return false;
+  }
+}
+
+function settledWithin(promise: Promise<void>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    void promise.then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+function processOf(child: ChildProcess, command: UnitCommand, stdout?: UnitOutput): LocalProcess {
+  const { pid } = child;
+  const sigtermToTree = command.sigterm === "tree";
+  let ended = pid === undefined;
+  let stopping = false;
+
+  const signalTree = (signal: NodeJS.Signals): boolean => {
+    if (pid === undefined) return false;
+    const pidWasReused = ended && isPidTaken(pid);
+    return !pidWasReused && signalGroup(pid, signal);
+  };
+  const exit = new Promise<void>((resolve) => {
+    if (ended) resolve();
+    child.on("exit", () => {
+      ended = true;
+      if (stopping && !sigtermToTree) signalTree("SIGKILL");
+      resolve();
+    });
+  });
+
   return {
     stdin: child.stdin ?? NO_INPUT,
     stdout: stdout ?? child.stdout ?? NO_OUTPUT,
     stderr: child.stderr ?? NO_OUTPUT,
     on: (event, listener) => child.on(event, listener),
-    kill: (signal = "SIGTERM") =>
-      command.killTree === true ? killTree(child, signal) : child.kill(signal),
+    kill: (signal = "SIGTERM") => {
+      stopping = true;
+      if (signal === "SIGKILL" || sigtermToTree) return signalTree(signal);
+      return ended ? signalTree("SIGKILL") : child.kill(signal);
+    },
+    endOnceGraceIsOver: async () => {
+      if (stopping) await settledWithin(exit, STOP_GRACE_MS);
+      signalTree("SIGKILL");
+      await settledWithin(exit, KILLED_EXIT_MAX_MS);
+    },
   };
 }
 
-function startWithStdoutInFile(command: UnitCommand): UnitProcess {
+function startWithStdoutInFile(command: UnitCommand): LocalProcess {
   const dir = mkdtempSync(join(tmpdir(), "phoebe-stdout-"));
   const path = join(dir, "stdout");
   const removeDir = (): void => rmSync(dir, { recursive: true, force: true });
@@ -76,32 +125,39 @@ function startWithStdoutInFile(command: UnitCommand): UnitProcess {
   }
 }
 
-/** Starts a command as a child process of the engine. */
-export const startLocalProcess: StartProcess = (command) =>
-  command.stdout === "file"
+function startProcess(command: UnitCommand): LocalProcess {
+  return command.stdout === "file"
     ? startWithStdoutInFile(command)
     : processOf(spawnChild(command, "pipe"), command);
+}
+
+/** Starts a command as a child process of the engine. */
+export const startLocalProcess: StartProcess = startProcess;
 
 /**
  * The backend that runs unit work in the engine's own container, as child
- * processes of the engine. Closing a unit leaves its running processes alone,
- * so an agent that is being stopped keeps its grace to save its session.
+ * processes of the engine. Each process leads a process group, and stopping it
+ * or closing its unit kills that group. A child that starts a session of its
+ * own has left the group and keeps running.
  */
 export function createLocalBackend(): ExecutionBackend {
   return {
     openUnit: ({ unit }) => {
-      let closed = false;
+      const started: LocalProcess[] = [];
+      let closing: Promise<void> | null = null;
+      const endAll = async (): Promise<void> => {
+        await Promise.all(started.map((child) => child.endOnceGraceIsOver()));
+      };
       return Promise.resolve({
         start: (command) => {
-          if (closed) {
+          if (closing !== null) {
             throw new Error(`${unit.kind} ${unit.id} is over; not starting ${command.file}.`);
           }
-          return startLocalProcess(command);
+          const child = startProcess(command);
+          started.push(child);
+          return child;
         },
-        close: () => {
-          closed = true;
-          return Promise.resolve();
-        },
+        close: () => (closing ??= endAll()),
       });
     },
   };

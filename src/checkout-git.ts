@@ -31,7 +31,7 @@ export function checkoutGit(opts: {
         cwd: opts.dir,
         env: { ...opts.env(), ...env },
         stdin: "none",
-        killTree: true,
+        sigterm: "tree",
       });
       const stdout: Buffer[] = [];
       const stderr: Buffer[] = [];

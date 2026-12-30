@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vite-plus/test";
 import { asBranchRef } from "./branded.ts";
@@ -11,6 +11,14 @@ import { defineWorkKind } from "./work-kinds/definition.ts";
 const commit: Turn = (run) => run.commit({ "b.ts": "export const b = 1;\n" }, "work");
 const noObjections: Turn = async (run) => {
   await run.call("report_objections", { objections: [] });
+};
+
+const isRunning = (pidFile: string): boolean => {
+  try {
+    return process.kill(Number(readFileSync(pidFile, "utf8")), 0);
+  } catch {
+    return false;
+  }
 };
 
 describe("a unit's execution (#1299)", () => {
@@ -54,6 +62,42 @@ describe("a unit's execution (#1299)", () => {
     expect(log).toContain("broken");
     expect(runs).toEqual([]);
     expect(units.map(({ closed }) => closed)).toEqual([true]);
+  });
+
+  test("ends what the install left running once the unit is over, and not before", async () => {
+    const w = world();
+    const pidFile = join(w.root, "pid");
+    const duringTheRun: boolean[] = [];
+    const { record } = await work(
+      w,
+      [
+        (run) => {
+          duringTheRun.push(isRunning(pidFile));
+          return commit(run);
+        },
+      ],
+      { config: { installCommand: `sleep 60 >/dev/null 2>&1 & echo $! > ${pidFile}` } },
+    );
+    expect(record.outcome).toBe("completed");
+    expect(duringTheRun).toEqual([true]);
+    await expect.poll(() => isRunning(pidFile), { timeout: 5_000 }).toBe(false);
+  });
+
+  test("a deadline that passes during the install ends the install", async () => {
+    const w = world();
+    const pidFile = join(w.root, "pid");
+    const timers: Array<() => void> = [];
+    const working = work(w, [], {
+      config: { installCommand: `echo $$ > ${pidFile}; sleep 60; true` },
+      onTimer: (fire) => void timers.push(fire),
+    });
+    await expect.poll(() => isRunning(pidFile), { timeout: 5_000 }).toBe(true);
+    timers[0]!();
+    const { units, runs, record } = await working;
+    expect(record).toMatchObject({ outcome: "timed-out" });
+    await expect.poll(() => isRunning(pidFile), { timeout: 5_000 }).toBe(false);
+    await expect.poll(() => units[0]!.closed).toBe(true);
+    expect(runs).toEqual([]);
   });
 
   test("a run stopped by its deadline still has its commits pushed", async () => {
