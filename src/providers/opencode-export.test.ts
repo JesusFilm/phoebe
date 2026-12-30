@@ -1,14 +1,8 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
-import {
-  AGENT_KILL_GRACE_MS,
-  SESSION_USAGE_TIMEOUT_MS,
-  spawnWithStdoutInFile,
-} from "./agent-process.ts";
+import { AGENT_KILL_GRACE_MS, SESSION_USAGE_TIMEOUT_MS } from "./agent-process.ts";
 import { parseOpencodeExport, readOpencodeSessionUsage } from "./opencode-export.ts";
 import type { AgentChild, SpawnAgent } from "./types.ts";
 
@@ -42,11 +36,11 @@ const USAGE = {
 };
 
 function command(opts: { stdout?: string; stderr?: string; code?: number; hangs?: boolean }) {
-  const spawned: { file: string; args: readonly string[]; cwd: string; env: object }[] = [];
+  const spawned: ({ file: string; args: readonly string[] } & Parameters<SpawnAgent>[2])[] = [];
   const signals: string[] = [];
   let stdinClosed = false;
-  const spawn: SpawnAgent = (file, args, { cwd, env }) => {
-    spawned.push({ file, args, cwd, env });
+  const spawn: SpawnAgent = (file, args, place) => {
+    spawned.push({ file, args, ...place });
     const events = new EventEmitter();
     const stdout = new PassThrough();
     const stderr = new PassThrough();
@@ -106,7 +100,7 @@ describe("parseOpencodeExport", () => {
 });
 
 describe("readOpencodeSessionUsage", () => {
-  test("runs the export outside the worktree with stdin closed, what finds the session and no key", async () => {
+  test("runs the export outside the worktree with stdin closed, stdout in a file, what finds the session and no key", async () => {
     const exporter = command({ stdout: JSON.stringify(EXPORT) });
     const usage = await readOpencodeSessionUsage({
       sessionId: "ses_1",
@@ -126,6 +120,7 @@ describe("readOpencodeSessionUsage", () => {
         file: "opencode",
         args: ["export", "ses_1"],
         cwd: tmpdir(),
+        stdout: "file",
         env: {
           PATH: "/bin",
           HOME: "/home/phoebe",
@@ -189,31 +184,5 @@ describe("readOpencodeSessionUsage", () => {
     });
     budget.abort();
     await expect(reading).rejects.toThrow("was stopped");
-  });
-});
-
-describe("spawnWithStdoutInFile", () => {
-  const closed = (child: AgentChild): Promise<number | null> =>
-    new Promise((resolve) => child.on("close", resolve));
-
-  test("delivers all of a long output from a command that exits without waiting for it", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "phoebe-stdout-test-"));
-    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-    vi.stubEnv("TMPDIR", dir);
-    onTestFinished(() => void vi.unstubAllEnvs());
-    const script = `process.stdout.write("é".repeat(2_000_000)); process.exit(3);`;
-    const child = spawnWithStdoutInFile(process.execPath, ["-e", script], { cwd: dir, env: {} });
-    let text = "";
-    child.stdout.on("data", (chunk) => (text += chunk.toString()));
-    child.stdin.end();
-    expect(await closed(child)).toBe(3);
-    expect(text.length).toBe(2_000_000);
-    expect(readdirSync(dir)).toEqual([]);
-  });
-
-  test("a command that is not there is reported as an error", async () => {
-    const child = spawnWithStdoutInFile("phoebe-no-such-command", [], { cwd: tmpdir(), env: {} });
-    const error = await new Promise<Error>((resolve) => child.on("error", resolve));
-    expect(error.message).toContain("ENOENT");
   });
 });

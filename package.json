@@ -22,6 +22,7 @@
     "templates",
     "!**/*.test.ts",
     "!src/test-setup.ts",
+    "!src/execution-backend-suite.ts",
     "!src/github-stub.ts",
     "!src/issue-run-harness.ts",
     "!src/providers/scripted-acp-agent.ts"

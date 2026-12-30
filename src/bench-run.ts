@@ -57,6 +57,7 @@ import { carryGuidance } from "./guidance.ts";
 import { pipelineOwnedKinds, selectPipeline } from "./pipeline.ts";
 import { outputLines } from "./prefixed-output.ts";
 import { buildDefaultPromptArgs, loadPromptTemplate, renderPrompt } from "./prompt.ts";
+import { startLocalProcess } from "./local-backend.ts";
 import { runPromptShell } from "./prompt-shell.ts";
 import { discoverTitleConvention, worktreeFiles } from "./pr-title.ts";
 import { selectProviderForKind } from "./provider-selection.ts";
@@ -747,6 +748,7 @@ async function runTrial(opts: {
           },
           (command) =>
             runPromptShell({
+              start: startLocalProcess,
               command,
               cwd: trialDirs.repo,
               env: trialPromptShellEnv(plan.env, config, trialDirs),

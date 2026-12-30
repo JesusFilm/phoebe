@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
+import { startLocalProcess } from "./local-backend.ts";
 import { outputLines, prefixedWriter, runCommandPrefixed } from "./prefixed-output.ts";
 
 describe("outputLines", () => {
@@ -36,6 +37,7 @@ describe("runCommandPrefixed", () => {
     let error: Error | null = null;
     try {
       await runCommandPrefixed({
+        start: startLocalProcess,
         command,
         cwd: process.cwd(),
         env: process.env,
@@ -88,6 +90,7 @@ describe("runCommandPrefixed", () => {
     const lines: string[] = [];
     await expect(
       runCommandPrefixed({
+        start: startLocalProcess,
         command: "sleep 30",
         cwd: process.cwd(),
         env: process.env,

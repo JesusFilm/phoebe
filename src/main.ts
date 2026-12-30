@@ -238,6 +238,9 @@ import {
   type PromptShell,
 } from "./prompt.ts";
 import { runPromptShell } from "./prompt-shell.ts";
+import type { ExecutionBackend, StartProcess, UnitExecution } from "./execution-backend.ts";
+import { createLocalBackend } from "./local-backend.ts";
+import { spawnThrough } from "./providers/agent-process.ts";
 import {
   addressedByPhoebeComment,
   buildDescribedPrBody,
@@ -342,6 +345,7 @@ function runGitInWorktree(
 }
 
 function runShellCommand(
+  start: StartProcess,
   command: string,
   cwd: string,
   parentEnv: NodeJS.ProcessEnv,
@@ -350,6 +354,7 @@ function runShellCommand(
   echo: (line: string) => void,
 ): Promise<void> {
   return runCommandPrefixed({
+    start,
     command,
     cwd,
     env: buildInstallCommandEnv(parentEnv, providerKeys, declaredKeys),
@@ -359,6 +364,7 @@ function runShellCommand(
 }
 
 function promptShell(
+  start: StartProcess,
   cwd: string,
   parentEnv: NodeJS.ProcessEnv,
   providerKeys: readonly string[],
@@ -366,6 +372,7 @@ function promptShell(
 ): PromptShell {
   return (command, signal) =>
     runPromptShell({
+      start,
       command,
       cwd,
       env: buildPromptShellEnv(parentEnv, providerKeys, declaredKeys),
@@ -536,10 +543,15 @@ export type EngineOptions = {
    */
   pausedVerbs?: PausedVerbServer | null;
   /**
-   * How an agent child is spawned. Defaults to the real `child_process.spawn`
-   * (src/providers/run-agent.ts). A cycle test hands in a fake so what the
-   * engine puts on an agent's lines — its tenant, its pipeline, its unit — is
-   * assertable without an agent CLI on the box.
+   * Where this tenant's unit work runs (ADR 0009). The engine opens one
+   * execution per work unit. Defaults to the engine's own container.
+   */
+  executionBackend?: ExecutionBackend;
+  /**
+   * How an agent child is spawned. Defaults to the unit's execution. A cycle
+   * test hands in a fake so what the engine puts on an agent's lines — its
+   * tenant, its pipeline, its unit — is assertable without an agent CLI on the
+   * box.
    */
   spawnAgent?: SpawnAgent;
   /**
@@ -601,6 +613,7 @@ export function createEngine(options: EngineOptions): Engine {
   const registry = options.registry ?? buildRegistry(config);
   const git = options.git ?? defaultGit;
   const clock = options.clock ?? defaultClock;
+  const backend = options.executionBackend ?? createLocalBackend();
   const github = options.github ?? createGitHubClient({ config, env, tag: log.tag });
 
   const startupGhToken: string | undefined = env["GH_TOKEN"];
@@ -1844,6 +1857,7 @@ export function createEngine(options: EngineOptions): Engine {
   async function runAgentPass(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
+    execution: UnitExecution;
     worktreeDir: string;
     provider: Provider;
     model: string;
@@ -1945,7 +1959,7 @@ export function createEngine(options: EngineOptions): Engine {
         pipeline,
         unit,
         ...(opts.resumeSessionId !== undefined ? { resumeSessionId: opts.resumeSessionId } : {}),
-        ...(options.spawnAgent !== undefined ? { spawn: options.spawnAgent } : {}),
+        spawn: options.spawnAgent ?? spawnThrough(opts.execution.start),
       });
       if (result.exitCode !== 0) log.say(`Agent exited with code ${result.exitCode}.`);
       return { result, track };
@@ -1963,6 +1977,7 @@ export function createEngine(options: EngineOptions): Engine {
   async function runAgentInWorktree(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
+    execution: UnitExecution;
     worktreeDir: string;
     promptFile: string;
     promptArgs: Record<string, string>;
@@ -1981,7 +1996,13 @@ export function createEngine(options: EngineOptions): Engine {
           ...buildDefaultPromptArgs(config, titleConvention()),
           ...opts.promptArgs,
         },
-        promptShell(worktreeDir, env, providerKeyNames(config.providerEnv), childHiddenEnv),
+        promptShell(
+          opts.execution.start,
+          worktreeDir,
+          env,
+          providerKeyNames(config.providerEnv),
+          childHiddenEnv,
+        ),
         signal,
       );
     const resume = scope.resume !== null && !scope.resumeTaken ? scope.resume : null;
@@ -2013,6 +2034,7 @@ export function createEngine(options: EngineOptions): Engine {
       runAgentPass({
         picked: opts.picked,
         scope,
+        execution: opts.execution,
         worktreeDir,
         provider,
         model,
@@ -2130,6 +2152,7 @@ export function createEngine(options: EngineOptions): Engine {
   async function runPreReviewer(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
+    execution: UnitExecution;
     worktreeDir: string;
     issueNumber: number;
     baseBranch: string;
@@ -2142,6 +2165,7 @@ export function createEngine(options: EngineOptions): Engine {
     await runAgentPass({
       picked,
       scope,
+      execution: opts.execution,
       worktreeDir,
       provider: PROVIDERS[selection.provider],
       model: selection.model,
@@ -2153,7 +2177,13 @@ export function createEngine(options: EngineOptions): Engine {
           ISSUE_NUMBER: String(issueNumber),
           PR_BASE: opts.baseBranch,
         },
-        promptShell(worktreeDir, env, providerKeyNames(config.providerEnv), childHiddenEnv),
+        promptShell(
+          opts.execution.start,
+          worktreeDir,
+          env,
+          providerKeyNames(config.providerEnv),
+          childHiddenEnv,
+        ),
         signal,
       ),
       promptSha: promptShaOf(template),
@@ -2176,6 +2206,7 @@ export function createEngine(options: EngineOptions): Engine {
   async function runObjectionFix(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
+    execution: UnitExecution;
     worktreeDir: string;
     issueNumber: number;
     implementer: ImplementerRun;
@@ -2194,6 +2225,7 @@ export function createEngine(options: EngineOptions): Engine {
       runAgentPass({
         picked: opts.picked,
         scope,
+        execution: opts.execution,
         worktreeDir: opts.worktreeDir,
         provider,
         model: implementer.model,
@@ -2240,6 +2272,7 @@ export function createEngine(options: EngineOptions): Engine {
   async function preReviewIssue(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
+    execution: UnitExecution;
     worktreeDir: string;
     issueNumber: number;
     baseBranch: string;
@@ -2421,6 +2454,7 @@ export function createEngine(options: EngineOptions): Engine {
   async function runAgentWorkflow(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
+    execution: UnitExecution;
     pr: { prNumber: PrNumber; headRefName: BranchRef };
     promptFile: string;
     promptArgs: Record<string, string>;
@@ -2443,6 +2477,7 @@ export function createEngine(options: EngineOptions): Engine {
     const worktreeDir = prepareWorktree({ branch, scope });
     try {
       await runShellCommand(
+        opts.execution.start,
         config.installCommand,
         worktreeDir,
         env,
@@ -2458,6 +2493,7 @@ export function createEngine(options: EngineOptions): Engine {
       await runAgentInWorktree({
         picked: opts.picked,
         scope,
+        execution: opts.execution,
         worktreeDir,
         promptFile: opts.promptFile,
         promptArgs: opts.promptArgs,
@@ -2578,6 +2614,7 @@ export function createEngine(options: EngineOptions): Engine {
   async function runOneIssue(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
+    execution: UnitExecution;
     issueNumber: number;
     issueTitle: string;
     worktreeBase: string;
@@ -2617,6 +2654,7 @@ export function createEngine(options: EngineOptions): Engine {
     const worktreeDir = prepareWorktree({ branch: agentBranch, baseRef: startRef, scope });
     try {
       await runShellCommand(
+        opts.execution.start,
         config.installCommand,
         worktreeDir,
         env,
@@ -2628,6 +2666,7 @@ export function createEngine(options: EngineOptions): Engine {
       const implementer = await runAgentInWorktree({
         picked: opts.picked,
         scope,
+        execution: opts.execution,
         worktreeDir,
         promptFile,
         promptArgs: { ISSUE_NUMBER: String(issueNumber), PR_BASE: intendedPrBase },
@@ -2639,6 +2678,7 @@ export function createEngine(options: EngineOptions): Engine {
       const preReview = await preReviewIssue({
         picked: opts.picked,
         scope,
+        execution: opts.execution,
         worktreeDir,
         issueNumber,
         baseBranch: intendedPrBase,
@@ -2819,6 +2859,7 @@ export function createEngine(options: EngineOptions): Engine {
   function createAgentHelpers(
     picked: PickedWorkUnit,
     scope: UnitScope,
+    execution: UnitExecution,
     workspaceDir: () => string,
     signal: AbortSignal,
   ): AgentHelpers {
@@ -2828,6 +2869,7 @@ export function createEngine(options: EngineOptions): Engine {
         await runAgentInWorktree({
           picked,
           scope,
+          execution,
           worktreeDir: opts.worktreeDir ?? workspaceDir(),
           promptFile: opts.promptFile ?? defaultPromptFile,
           promptArgs: opts.promptArgs ?? {},
@@ -2842,6 +2884,7 @@ export function createEngine(options: EngineOptions): Engine {
         runAgentWorkflow({
           picked,
           scope,
+          execution,
           pr: opts.pr,
           promptFile: opts.promptFile ?? defaultPromptFile,
           promptArgs: opts.promptArgs,
@@ -2857,6 +2900,7 @@ export function createEngine(options: EngineOptions): Engine {
         runOneIssue({
           picked,
           scope,
+          execution,
           issueNumber: opts.issueNumber,
           issueTitle: opts.issueTitle,
           worktreeBase: opts.worktreeBase,
@@ -2969,6 +3013,10 @@ export function createEngine(options: EngineOptions): Engine {
     ctx: WorkKindCtx,
     scope: UnitScope,
   ): Promise<void | WorkKindRunResult> {
+    const execution = await backend.openUnit({
+      unit: scope.ref,
+      workspace: picked.definition.workspace,
+    });
     const workspace = lazyWorkspace(picked, scope);
     try {
       return await runWithDeadline({
@@ -3003,13 +3051,17 @@ export function createEngine(options: EngineOptions): Engine {
             log: unitLog(picked),
             workspace: workspace.handle,
             signal,
-            agent: createAgentHelpers(picked, scope, workspace.dir, signal),
+            agent: createAgentHelpers(picked, scope, execution, workspace.dir, signal),
           };
           return picked.definition.run(picked.unit, runCtx);
         },
       });
     } finally {
-      workspace.remove();
+      try {
+        await execution.close();
+      } finally {
+        workspace.remove();
+      }
     }
   }
 

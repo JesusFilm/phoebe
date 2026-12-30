@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { inShell, type StartProcess } from "./execution-backend.ts";
 
 /**
  * The lines worth printing from a chunk of captured child output.
@@ -38,6 +38,7 @@ export function prefixedWriter(
  * still fail its unit.
  */
 export function runCommandPrefixed(opts: {
+  start: StartProcess;
   command: string;
   cwd: string;
   env: NodeJS.ProcessEnv;
@@ -45,11 +46,11 @@ export function runCommandPrefixed(opts: {
   echo: (line: string) => void;
 }): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const child = spawn(opts.command, {
-      shell: true,
+    const child = opts.start({
+      ...inShell(opts.command),
       cwd: opts.cwd,
       env: opts.env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdin: "none",
     });
 
     const buffers = { stdout: "", stderr: "" };
@@ -74,8 +75,8 @@ export function runCommandPrefixed(opts: {
       settled = true;
       clearTimeout(timer);
       flush();
-      child.stdout?.destroy();
-      child.stderr?.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
       outcome();
     };
 
@@ -87,8 +88,8 @@ export function runCommandPrefixed(opts: {
     }, opts.timeoutMs);
     timer.unref?.();
 
-    child.stdout?.on("data", (chunk: Buffer) => take("stdout", chunk));
-    child.stderr?.on("data", (chunk: Buffer) => take("stderr", chunk));
+    child.stdout.on("data", (chunk) => take("stdout", chunk));
+    child.stderr.on("data", (chunk) => take("stderr", chunk));
     child.on("error", (error) => finish(() => reject(error)));
 
     const settleWithCode = (code: number | null): void =>

@@ -1,9 +1,6 @@
-import { spawn as nodeSpawn } from "node:child_process";
-import { EventEmitter } from "node:events";
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import type { StartProcess } from "../execution-backend.ts";
+import { startLocalProcess } from "../local-backend.ts";
 import type { AgentChild, AgentRun, AgentRunRequest, AgentRunResult, SpawnAgent } from "./types.ts";
 
 /** Grace between SIGTERM and SIGKILL when a run is stopped or aborted (#72). */
@@ -22,41 +19,12 @@ export const SESSION_USAGE_TIMEOUT_MS = 10_000;
 /** The longest reading a session's usage takes to settle, its command's stop included. */
 export const SESSION_USAGE_MAX_MS = SESSION_USAGE_TIMEOUT_MS + AGENT_STOP_MAX_MS;
 
-const defaultSpawn: SpawnAgent = (file, args, opts) =>
-  nodeSpawn(file, args, { ...opts, stdio: ["pipe", "pipe", "pipe"] });
+/** Starts an agent's process through `start`. */
+export function spawnThrough(start: StartProcess): SpawnAgent {
+  return (file, args, opts) => start({ file, args, ...opts });
+}
 
-/**
- * Spawns a command with a file as its stdout, and hands over what the file
- * holds once the command has exited. For a command that exits without waiting
- * for its output to be read, which on a pipe loses all but the first part.
- */
-export const spawnWithStdoutInFile: SpawnAgent = (file, args, opts) => {
-  const dir = mkdtempSync(join(tmpdir(), "phoebe-stdout-"));
-  const path = join(dir, "stdout");
-  const removeDir = (): void => rmSync(dir, { recursive: true, force: true });
-  const spawnInto = (fd: number) => {
-    try {
-      return nodeSpawn(file, args, { ...opts, stdio: ["pipe", fd, "pipe"] });
-    } finally {
-      closeSync(fd);
-    }
-  };
-  try {
-    const child = spawnInto(openSync(path, "w", 0o600));
-    const { stdin, stderr } = child;
-    if (stdin === null || stderr === null) throw new Error(`${file} started without its pipes.`);
-    const stdout = new EventEmitter();
-    child.on("error", removeDir);
-    child.on("close", () => {
-      if (existsSync(path)) stdout.emit("data", readFileSync(path));
-      removeDir();
-    });
-    return Object.assign(child, { stdin, stdout, stderr });
-  } catch (error) {
-    removeDir();
-    throw error;
-  }
-};
+const defaultSpawn = spawnThrough(startLocalProcess);
 
 /** An agent's child process, as the driver talking to it sees it. */
 export type AgentProcess = {
@@ -72,6 +40,8 @@ export type AgentProcessDriver = {
   readonly file: string;
   readonly args: readonly string[];
   readonly env: Record<string, string>;
+  /** How the child's output is collected. See {@link SpawnAgent}. */
+  readonly stdout?: "file";
   /** The child is up. Called once, with the first writes to make. */
   readonly onStart: (process: AgentProcess) => void;
   readonly onLine: (line: string) => void;
@@ -108,7 +78,11 @@ export function superviseAgent(
 
     let child: AgentChild;
     try {
-      child = spawn(driver.file, driver.args, { cwd: request.cwd, env: driver.env });
+      child = spawn(driver.file, driver.args, {
+        cwd: request.cwd,
+        env: driver.env,
+        ...(driver.stdout !== undefined ? { stdout: driver.stdout } : {}),
+      });
     } catch (error) {
       release();
       reject(error);
