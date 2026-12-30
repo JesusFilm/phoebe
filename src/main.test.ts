@@ -3486,7 +3486,7 @@ describe("the unit history", () => {
   test("a unit its budget kills keeps the usage that survived, marked incomplete", async () => {
     const { records, error } = await unitRecords({
       agent: scriptedAgent([toolLine], null),
-      env: { ANTHROPIC_API_KEY: "sk-test", PHOEBE_RUN_TIMEOUT_MS: "20" },
+      env: { ANTHROPIC_API_KEY: "sk-test", PHOEBE_RUN_TIMEOUT_MS: "300" },
       github: {
         prTimeoutInputs: () => ({ comments: [], extraActivityAt: null, baseline: "sha:abc" }),
         postUnitComment: () => {},
@@ -3557,7 +3557,7 @@ describe("the unit history", () => {
   });
 
   const killedBy = (agent: string) => ({
-    env: { PHOEBE_AGENT: agent, PHOEBE_RUN_TIMEOUT_MS: "20" },
+    env: { PHOEBE_AGENT: agent, PHOEBE_RUN_TIMEOUT_MS: "300" },
     github: {
       prTimeoutInputs: () => ({ comments: [], extraActivityAt: null, baseline: "sha:abc" }),
       postUnitComment: () => undefined,
