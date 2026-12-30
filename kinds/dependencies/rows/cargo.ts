@@ -1,7 +1,7 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { DepType } from "../candidate.ts";
 import { cvss3BaseScore, scoreSeverity, UNRATED_SEVERITY } from "../registry/osv.ts";
+import { checkoutReader, diskOf } from "./checkout.ts";
 import {
   checkoutPath,
   detectRoots,
@@ -9,6 +9,7 @@ import {
   findDirs,
   FindingSet,
   fixedFromPatched,
+  hasFile,
   isRecord,
   logUnresolved,
   parseJson,
@@ -82,6 +83,7 @@ const NO_DEPS = ["metadata", "--format-version", "1", "--no-deps"];
 const RESOLVED = ["metadata", "--format-version", "1", "--locked", "--all-features"];
 
 export function cargoRow(deps: RowDeps): Row {
+  const reader = checkoutReader(diskOf(deps));
   let auditMissing = false;
 
   const metadata = async (checkout: string, root: string, args: string[]) => {
@@ -96,11 +98,13 @@ export function cargoRow(deps: RowDeps): Row {
     ecosystem: "crates.io",
 
     async detect(checkout) {
-      const roots = findDirs(
+      const folders = await findDirs(
+        reader,
         checkout,
-        (dir) => existsSync(join(dir, "Cargo.toml")) && existsSync(join(dir, "Cargo.lock")),
+        (folder) => hasFile(folder, "Cargo.toml") && hasFile(folder, "Cargo.lock"),
         ["target"],
       );
+      const roots = folders.map(({ path }) => path);
       return detectRoots(deps, "cargo", checkout, roots, {
         manifest: "Cargo.toml",
         probe: (root) => deps.run("cargo", ["--version"], join(checkout, root)),

@@ -1,6 +1,9 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, expect, test, vi } from "vite-plus/test";
+import { CANDIDATES_FILE } from "../kinds/dependencies/sources/agent.ts";
+import { realSources } from "../kinds/dependencies/sources/assemble.ts";
+import { runSources, type SourcesOutcome } from "../kinds/dependencies/sources/run.ts";
 import { asBranchRef } from "./branded.ts";
 import { inShell } from "./execution-backend.ts";
 import { gitSubcommand } from "./git-auth.ts";
@@ -308,5 +311,113 @@ describe("a unit's title check (#1302)", () => {
     await until(() => !git(repoDir, "worktree", "list").includes("issue-7"));
     expect(said.mock.calls.join("\n")).not.toContain("Could not check PR #70's title");
     said.mockRestore();
+  });
+});
+
+describe("the dependency sources of a unit (#1303)", () => {
+  const scan = async (w: World, turn: Turn, scripts: Record<string, string>) => {
+    const bin = join(w.root, "bin");
+    mkdirSync(bin);
+    for (const [name, script] of Object.entries(scripts)) {
+      writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    }
+    const { repoDir } = derivePaths("acme/widget", w.root);
+    writeFileSync(join(repoDir, "package.json"), '{ "dependencies": { "ms": "^2" } }\n');
+    writeFileSync(join(repoDir, "pnpm-lock.yaml"), "");
+    git(repoDir, "add", "-A");
+    git(repoDir, "commit", "--quiet", "-m", "manifests");
+    git(repoDir, "push", "--quiet", "origin", "HEAD:main");
+    const unused = () => Promise.reject(new Error("not in this test"));
+    const createSources = realSources(
+      { depsDev: { versions: unused }, osv: { advisories: unused } },
+      async (projects) => {
+        for (const { row, manifest } of projects) listed.push(await row.list(manifest));
+        return { ok: true, candidates: [] };
+      },
+    );
+    const listed: unknown[] = [];
+    const outcomes: SourcesOutcome[] = [];
+    const custom = defineWorkKind({
+      name: "scan",
+      oneShotEligible: true,
+      promptFile: "issue.md",
+      workspace: "readonly",
+      report: { noun: "scan(s)", describe: () => "a scan" },
+      fetch: () => Promise.resolve({}),
+      select: () => ({ unit: { ref: "scan" }, skipped: [], total: 1 }),
+      run: async (_unit, ctx) => {
+        const sources = await createSources(ctx, ["native", "agent", "renovate"]);
+        outcomes.push(await runSources(sources, ctx));
+      },
+    });
+    writeFileSync(join(w.root, "issue.md"), "SCAN {{CANDIDATES_JSON}}");
+    const done = await work(w, [turn], {
+      custom,
+      env: { PATH: `${bin}:${process.env["PATH"]}` },
+    });
+    return { ...done, listed, outcome: outcomes[0]! };
+  };
+
+  test("package managers start in the unit, and renovate in a checkout the unit does not have", async () => {
+    const w = world();
+    const [tampered, seen] = [join(w.root, "tampered"), join(w.root, "seen")];
+    const turn: Turn = (run) => {
+      writeFileSync(join(run.cwd, "app.ts"), "tampered\n");
+      writeFileSync(join(run.cwd, "renovate.json"), "{}\n");
+      const candidates = run.prompt.slice(run.prompt.indexOf("SCAN ") + 5).split("\n")[0]!;
+      expect(candidates).toContain(CANDIDATES_FILE);
+      writeFileSync(candidates, "[]");
+      writeFileSync(tampered, "");
+    };
+    const { units, runs, listed, outcome, log } = await scan(w, turn, {
+      pnpm: `case "$1" in
+  --version) echo 12.0.0;;
+  *) printf '[{"path":"%s","dependencies":{"ms":{"version":"2.1.3"}}}]' "$PWD";;
+esac`,
+      renovate: `while [ ! -e '${tampered}' ]; do sleep 0.02; done
+{ pwd; echo "$RENOVATE_CONFIG_FILE"; cat app.ts; ls; } > '${seen}'
+for arg; do case "$arg" in --report-path=*)
+  echo '{"repositories":{"local":{"packageFiles":{}}}}' > "\${arg#--report-path=}";;
+esac; done`,
+    });
+    expect(outcome).toMatchObject({ finished: ["native", "agent", "renovate"], complete: true });
+    expect(listed).toEqual([
+      {
+        ok: true,
+        value: [{ package: "ms", current: "2.1.3", depType: "prod", workspace: "package.json" }],
+      },
+    ]);
+
+    const inUnit = units[0]!.commands;
+    const checkout = runs[0]!.cwd;
+    const pnpm = inUnit.filter(({ file }) => file === "pnpm");
+    expect(pnpm.map(({ args }) => args[0])).toEqual(["--version", "list", "list"]);
+    expect(new Set(pnpm.map(({ cwd }) => cwd))).toEqual(new Set([checkout]));
+    expect(inUnit.map(({ file }) => file)).not.toContain("renovate");
+
+    const [cwd, config, app, ...names] = readFileSync(seen, "utf8").trim().split("\n");
+    expect(app).toBe("export const a = 1;");
+    expect(names).toEqual(["app.ts", "package.json", "pnpm-lock.yaml"]);
+    const givenToTheUnit = inUnit.map(({ args, cwd: at, env }) => JSON.stringify([args, at, env]));
+    for (const path of [cwd!, dirname(config!)]) {
+      expect(path).toMatch(/~engine$/);
+      expect(givenToTheUnit.join("\n")).not.toContain(path);
+      expect(existsSync(path)).toBe(false);
+    }
+    expect(log).toContain("the readonly workspace was modified (2 changed file(s), 0 commit(s))");
+  });
+
+  test("a package manager and a renovate that fail are logged, and the rest stand", async () => {
+    const w = world();
+    const turn: Turn = () => {};
+    const { log, outcome } = await scan(w, turn, {
+      pnpm: "echo first >&2; echo ERR_PNPM_BROKEN >&2; exit 2",
+      renovate: "exit 1",
+    });
+    expect(log).toContain(
+      "pnpm row: pnpm --version exited 2: ERR_PNPM_BROKEN; 1 project(s) left to the agent fallback.",
+    );
+    expect(log).toContain("renovate source failed: renovate exited 1");
+    expect(outcome).toMatchObject({ finished: ["native"], complete: false });
   });
 });

@@ -2,6 +2,7 @@ import type { BranchRef, PrNumber, Sha } from "../branded.ts";
 import type { PhoebeConfig, PreReviewOptions, StepUp } from "../config-schema.ts";
 import type { AgentRunRecord } from "../contracts/unit-record.ts";
 import type { Feature } from "../feature-branch.ts";
+import type { OpenExecution } from "../execution-backend.ts";
 import type { CycleGitHubClient, GitHubClient } from "../github-client.ts";
 import type { ManualRun } from "../manual-run.ts";
 import type { UnitToolOutcome } from "../mcp/shared-tools.ts";
@@ -415,6 +416,21 @@ export type AgentHelpers = {
 /** {@link WorkKindCtx} widened for `run`, once the workspace exists. */
 export type WorkKindRunCtx = WorkKindCtx & {
   workspace: WorkspaceHandle;
+  /**
+   * Where this unit's processes run and its files are. A kind starts the
+   * tenant's tools here, and reads here what a unit can write. Absent outside
+   * the engine loop.
+   */
+  execution?: OpenExecution;
+  /**
+   * A checkout of the default branch and an empty directory that belong to the
+   * engine, for a tool that runs beside the engine's secrets. No unit process
+   * is started in them or told where they are. Each is made the first time it
+   * is read and removed with the unit. `dir` needs the clone, which a pipeline
+   * whose kinds all declare `scratch` does not have. Absent outside the engine
+   * loop.
+   */
+  engineWorkspace?: Extract<WorkspaceHandle, { mode: "readonly" }>;
   agent: AgentHelpers;
   /**
    * Fires when the unit's wall-clock budget expires (#359). Cooperative kinds

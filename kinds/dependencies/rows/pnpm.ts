@@ -78,9 +78,9 @@ export function pnpmRow(deps: RowDeps): Row {
         versions.set(manifestIn(rel), byName);
       }
       return listDeclared(
+        deps,
         manifest,
         (workspace, name) => versions.get(workspace.path)?.get(name),
-        deps.log,
         "pnpm",
       );
     },

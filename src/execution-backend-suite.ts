@@ -311,10 +311,16 @@ export function describeExecutionBackend(
         expect(await files.read(join(folder, "out.bin"))).toEqual(Buffer.from([0, 255]));
       });
 
-      test("a folder's names are listed, sorted", async () => {
+      test("what is in a folder is listed by name, and a link is told apart from what it leads to", async () => {
         const { files, folder, sh } = await openWithFolder();
-        await sh("mkdir unit/b; touch unit/c unit/.a unit/b/inner");
-        expect(await files.list(folder)).toEqual([".a", "b", "c"]);
+        await sh("mkdir unit/b; touch unit/c unit/.a unit/b/inner; ln -s b unit/d; ln -s c unit/e");
+        expect(await files.list(folder)).toEqual([
+          { name: ".a", kind: "file" },
+          { name: "b", kind: "folder" },
+          { name: "c", kind: "file" },
+          { name: "d", kind: "other" },
+          { name: "e", kind: "other" },
+        ]);
       });
 
       test("a file and a whole folder are removed", async () => {

@@ -1,8 +1,7 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { compareCandidates, type Advisory, type Candidate, type UpdateType } from "../candidate.ts";
 import type { OsvClient, OsvQuery } from "../registry/osv.ts";
 import { compareVersions } from "../registry/versions.ts";
+import { checkoutReader, diskOf, type CheckoutReader } from "./checkout.ts";
 import { isRecord } from "./common.ts";
 import { parseJsonLines } from "./npm-family.ts";
 import type { CandidateRow, Manifest, RowDeps, RowResult } from "./row.ts";
@@ -172,35 +171,24 @@ function updateType(current: Tag, target: Tag): UpdateType {
   return current.parts.length >= 2 && target.parts[1] !== current.parts[1] ? "minor" : "patch";
 }
 
-function workflowFiles(checkout: string): string[] {
-  try {
-    return readdirSync(join(checkout, WORKFLOWS_DIR), { withFileTypes: true })
-      .filter((entry) => entry.isFile() && /\.ya?ml$/.test(entry.name))
-      .map((entry) => `${WORKFLOWS_DIR}/${entry.name}`)
-      .sort();
-  } catch {
-    return [];
-  }
+async function workflowFiles(reader: CheckoutReader, checkout: string): Promise<string[]> {
+  return (await reader.list(checkout, WORKFLOWS_DIR))
+    .filter(({ name, kind }) => kind === "file" && /\.ya?ml$/.test(name))
+    .map(({ name }) => `${WORKFLOWS_DIR}/${name}`);
 }
 
 type Proposal = { candidate: Candidate; commit: string | undefined };
 
 export function actionsRow(deps: ActionsRowDeps): CandidateRow {
   const name = ACTIONS_MANAGER;
+  const reader = checkoutReader(diskOf(deps));
 
   async function candidates(manifest: Manifest): Promise<RowResult<Candidate[]>> {
     const pinned: { workspace: string; pin: Pin }[] = [];
     const seen = new Set<string>();
     for (const workspace of manifest.workspaces) {
-      let text: string;
-      try {
-        text = readFileSync(join(manifest.checkout, workspace), "utf8");
-      } catch (error) {
-        return {
-          ok: false,
-          problem: `could not read ${workspace}: ${error instanceof Error ? error.message : String(error)}`,
-        };
-      }
+      const text = await reader.read(manifest.checkout, workspace);
+      if (text === null) return { ok: false, problem: `could not read ${workspace}` };
       for (const pin of parseWorkflow(text)) {
         const key = JSON.stringify([workspace, pin.package.toLowerCase(), pin.ref]);
         if (seen.has(key)) continue;
@@ -308,7 +296,7 @@ export function actionsRow(deps: ActionsRowDeps): CandidateRow {
     manager: ACTIONS_MANAGER,
 
     async detect(checkout) {
-      const workspaces = workflowFiles(checkout);
+      const workspaces = await workflowFiles(reader, checkout);
       if (workspaces.length === 0) return [];
       const version = await deps.run("gh", ["--version"], checkout);
       if (!version.ok) {

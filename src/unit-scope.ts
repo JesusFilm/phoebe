@@ -41,6 +41,15 @@ export function unitDir(base: string, unit: UnitRef): string {
 }
 
 /**
+ * The engine's own directory beside a unit's {@link unitDir}, for what no unit
+ * process is given. No ref encodes to it, because {@link encodeUnitRef} never
+ * writes a `~`.
+ */
+export function engineOwned(unitDir: string): string {
+  return `${unitDir}~engine`;
+}
+
+/**
  * Who a worktree lease belongs to: `<pipeline>#<kind>:<encoded ref>`.
  *
  * The `#` is the seam the boot-time lease break reads across — it takes the

@@ -1,9 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import type { DepType } from "../candidate.ts";
 import { UNRATED_SEVERITY } from "../registry/osv.ts";
 import { compareVersions } from "../registry/versions.ts";
+import { diskOf } from "./checkout.ts";
 import { dirOf, FindingSet, isRecord, parseJson, str, type Json } from "./common.ts";
 import type {
   AuditFinding,
@@ -299,17 +298,18 @@ export function pipAuditor(
   cwd: string,
   pins: readonly { name: string; version: string }[],
 ) => Promise<RowResult<AuditFinding[]>> {
+  const disk = diskOf(deps);
   let missingLogged = false;
   return async (cwd, pins) => {
     const lines = [...new Set(pins.map((p) => `${normalName(p.name)}==${p.version}`))].sort();
-    const dir = mkdtempSync(join(tmpdir(), "phoebe-pip-audit-"));
+    const dir = await disk.openFolder({ temporary: "phoebe-pip-audit-" });
     const file = join(dir, "requirements.txt");
     let output: ToolOutput;
     try {
-      writeFileSync(file, lines.map((line) => `${line}\n`).join(""));
+      await disk.files.write(file, lines.map((line) => `${line}\n`).join(""));
       output = await deps.run("pip-audit", [...PIP_AUDIT_ARGS, file], cwd);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      await disk.files.remove(dir);
     }
     if (!output.ok && output.missing) {
       if (!missingLogged) deps.log(`${rowName} row: pip-audit is not installed; OSV alone.`);
