@@ -140,6 +140,13 @@ with it first.
 Provider and model are chosen per run from `config.defaultProvider` /
 `config.defaultModels`, overridable with `PHOEBE_AGENT` / `PHOEBE_MODEL`.
 
+Every process a unit starts leads its own process group (`src/local-backend.ts`).
+When a run times out or pauses, the agent gets SIGTERM and five seconds to save its
+session. The whole group gets SIGKILL once the agent exits or the five seconds are
+up. When the unit ends, Phoebe kills whatever its install, prompt blocks and agents
+left running. A process that starts its own session, for example with `setsid`, has
+left the group and keeps running.
+
 The child sees a **deliberately narrow env allowlist** (`src/agent-env.ts`):
 `PATH`, `HOME`, the git identity vars, `CI=true`, and **only the active
 provider's API key**. The other providers' keys are never passed, so a
