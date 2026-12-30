@@ -11,6 +11,7 @@ import sentryKind, { createSentryKind, SENTRY_PROMPT_FILE, type SentryUnit } fro
 import { resolveSentryOptions } from "./options.ts";
 import { parseMarker, renderMarker } from "./watermark.ts";
 import { FREE_TITLES } from "../../src/pr-title.ts";
+import { stubExecution } from "../../src/execution-stub.ts";
 
 function config(overrides: Partial<PhoebeUserConfig> = {}) {
   return resolveConfig({
@@ -323,6 +324,7 @@ describe("run", () => {
     const ctx: WorkKindRunCtx = {
       ...base,
       log: (line) => logged.push(line),
+      execution: stubExecution(),
       workspace: { mode: "readonly", dir: scratch, scratch },
       signal: new AbortController().signal,
       agent: {

@@ -67,6 +67,7 @@ export function conflictsKind(config: PhoebeConfig): AnyWorkKindDefinition {
     oneShotEligible: false,
     promptFile: config.promptFiles.conflict,
     workspace: "worktree",
+    usesExecutionBackend: true,
     unitKey: "pr",
     report: {
       noun,

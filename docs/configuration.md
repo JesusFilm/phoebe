@@ -629,14 +629,19 @@ Phoebe refuses the block in these cases, and each message says what to change:
 - A provider that the tenant's kinds run on has no key or token. A login file does not
   count, because it does not work in the tenant's container. The message names the
   variable to set.
+- A scheduled custom or catalog kind does not set
+  [`usesExecutionBackend`](work-kinds.md#commands-and-files-ctxexecution) on its
+  definition, or sets `legacyAgentGitHubToken` there. The five built-in kinds are fine.
 - The engine does not support the setting. Move `engine` to a version that does.
 
 `phoebe boot` leaves such a tenant stopped and logs the reason. The other tenants keep
-running. The missing key is the exception, because the engine finds it when it starts. It
-exits with the message, as it does for any tenant without a provider key.
+running. The missing key and the refused kind are the exceptions, because the engine
+finds them when it starts. It exits with the message, as it does for any tenant without a
+provider key. `phoebe doctor` reports both.
 
 The setting does not isolate a custom kind. A custom kind's own code runs in the engine
-process, beside the engine's secrets, whether or not the tenant sets `container`.
+process, beside the engine's secrets, whether or not the tenant sets `container` and
+whatever the kind declares.
 
 ## Pipelines
 

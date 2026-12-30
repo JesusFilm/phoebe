@@ -52,6 +52,7 @@ export function checksKind(config: PhoebeConfig): AnyWorkKindDefinition {
     oneShotEligible: false,
     promptFile: config.promptFiles.checks,
     workspace: "worktree",
+    usesExecutionBackend: true,
     unitKey: "pr",
     report: {
       noun,

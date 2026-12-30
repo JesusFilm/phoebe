@@ -8,6 +8,7 @@ import { createWorkKindRegistry } from "../../src/work-kinds/load-custom.ts";
 import { renderMarker } from "../dependencies/fingerprint.ts";
 import dependenciesKind, { DEPENDENCIES_PROMPT_FILE } from "./index.ts";
 import { FREE_TITLES } from "../../src/pr-title.ts";
+import { stubExecution } from "../../src/execution-stub.ts";
 
 function userConfig(kindBlock: Record<string, unknown>): PhoebeUserConfig {
   return {
@@ -74,6 +75,7 @@ function ctxFor(
       commitsBehind: () => 0,
       titleConvention: () => FREE_TITLES,
     },
+    execution: stubExecution(),
     workspace: { mode: "worktree", dir: "/tmp/w", scratch: "/tmp/s" },
     signal: new AbortController().signal,
     agent: {

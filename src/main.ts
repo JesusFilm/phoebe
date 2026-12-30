@@ -322,6 +322,8 @@ import {
   missingDeclaredEnv,
   type DeclaringKind,
 } from "./work-kinds/declared-env.ts";
+import { assertKindsFitContainer } from "./work-kinds/container-kinds.ts";
+import { kindExecution } from "./work-kinds/kind-execution.ts";
 import { buildRegistry, type WorkKindRegistry } from "./work-kinds/registry.ts";
 import {
   NONE_WORKABLE,
@@ -676,6 +678,7 @@ export function createEngine(options: EngineOptions): Engine {
     leaseReason: string;
     echo: (line: string) => void;
     hub: OriginHub;
+    folders: Set<string>;
     agentRuns: (AgentRunTrack | AgentRunRecord)[];
     head: { branch: string | null; sha: string | null } | null;
     toolOutcome: UnitToolOutcome;
@@ -711,6 +714,7 @@ export function createEngine(options: EngineOptions): Engine {
       leaseReason: formatLeaseReason({ owner, pid: process.pid }),
       echo,
       hub: unitHub,
+      folders: new Set(),
       agentRuns: [],
       head: null,
       toolOutcome: emptyUnitToolOutcome(),
@@ -1673,6 +1677,7 @@ export function createEngine(options: EngineOptions): Engine {
       return;
     }
     scope.hub.removeWorktree(worktreeDir);
+    scope.folders.delete(worktreeDir);
   }
 
   function addUnitWorktree(opts: {
@@ -1689,6 +1694,7 @@ export function createEngine(options: EngineOptions): Engine {
       scope.hub.addWorktreeForExisting({ worktreeDir, branch: opts.branch });
     }
     scope.hub.lockWorktree(worktreeDir, scope.leaseReason);
+    scope.folders.add(worktreeDir);
     return worktreeDir;
   }
 
@@ -2481,7 +2487,7 @@ export function createEngine(options: EngineOptions): Engine {
     promptArgs: Record<string, string>;
     primeBlockerMerges?: readonly PrNumber[];
     baseBranch?: string;
-    beforeAgent?: (worktreeDir: string) => void;
+    beforeAgent?: (worktreeDir: string) => void | Promise<void>;
     onResult: (outcome: AgentWorkflowOutcome) => void | Promise<void>;
     signal: AbortSignal;
   }): Promise<void> {
@@ -2511,7 +2517,7 @@ export function createEngine(options: EngineOptions): Engine {
       if (opts.primeBlockerMerges !== undefined) {
         await attemptBlockerFirstMerges(scope, git, opts.primeBlockerMerges, opts.baseBranch);
       }
-      opts.beforeAgent?.(worktreeDir);
+      await opts.beforeAgent?.(worktreeDir);
 
       await runAgentInWorktree({
         picked: opts.picked,
@@ -2948,6 +2954,7 @@ export function createEngine(options: EngineOptions): Engine {
     releaseWorktree(worktreeDir, scope);
     scope.hub.addWorktreeDetached({ worktreeDir, ref: `origin/${config.defaultBranch}` });
     scope.hub.lockWorktree(worktreeDir, scope.leaseReason);
+    scope.folders.add(worktreeDir);
     return worktreeDir;
   }
 
@@ -2986,7 +2993,10 @@ export function createEngine(options: EngineOptions): Engine {
     const baseRef = `origin/${config.defaultBranch}`;
     let scratch: string | null = null;
     const materializeScratch = (): string => {
-      scratch ??= prepareScratchDir(scope.ref);
+      if (scratch === null) {
+        scratch = prepareScratchDir(scope.ref);
+        scope.folders.add(scratch);
+      }
       return scratch;
     };
 
@@ -3101,6 +3111,14 @@ export function createEngine(options: EngineOptions): Engine {
             log: unitLog(picked),
             workspace: workspace.handle,
             signal,
+            execution: kindExecution({
+              execution,
+              folders: () => scope.folders,
+              workspaceDir: workspace.dir,
+              env: () =>
+                buildInstallCommandEnv(env, providerKeyNames(config.providerEnv), childHiddenEnv),
+              signal,
+            }),
             agent: createAgentHelpers(picked, scope, execution, workspace.dir, signal),
           };
           const run = workspace
@@ -4705,6 +4723,15 @@ export async function runEngine(
       definition: registeredKind(registry, kind).definition,
     })),
     env: process.env,
+  });
+  assertKindsFitContainer({
+    repoSlug: config.repoSlug,
+    pipeline: pipelineName,
+    kinds: workOrder.map((kind) => ({
+      name: kind,
+      definition: registeredKind(registry, kind).definition,
+      config,
+    })),
   });
   if (!dryRun) {
     assertProviderKeysPresent({
