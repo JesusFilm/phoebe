@@ -36,16 +36,22 @@ async function isLink(path: string): Promise<boolean> {
   );
 }
 
-async function followLinksEvenIfMissing(path: string): Promise<string> {
+const MAX_LINK_HOPS = 40;
+
+function tooManyLinks(path: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(`ELOOP: too many symbolic links, ${path}`), { code: "ELOOP" });
+}
+
+async function followLinksEvenIfMissing(path: string, hops = 0): Promise<string> {
   try {
     return await realpath(path);
   } catch (error) {
     if (!hasCode(error, "ENOENT")) throw error;
   }
-  const parent = await followLinksEvenIfMissing(dirname(path));
-  if (await isLink(path))
-    return await followLinksEvenIfMissing(resolve(parent, await readlink(path)));
-  return join(parent, basename(path));
+  const parent = await followLinksEvenIfMissing(dirname(path), hops);
+  if (!(await isLink(path))) return join(parent, basename(path));
+  if (hops === MAX_LINK_HOPS) throw tooManyLinks(path);
+  return await followLinksEvenIfMissing(resolve(parent, await readlink(path)), hops + 1);
 }
 
 async function withFile<T>(
@@ -71,6 +77,7 @@ export function createLocalFiles(
   assertOpen: (refused: string) => void,
 ): Pick<UnitExecution, "files" | "openFolder"> {
   const folders = new Map<string, string>();
+  const openedLinks = new Map<string, string>();
 
   const inside = (path: string, real: string): string => {
     for (const folder of folders.values()) {
@@ -94,6 +101,9 @@ export function createLocalFiles(
       if (!folders.has(dir)) {
         await mkdir(dir, { recursive: true, mode: 0o700 });
         folders.set(dir, await realpath(dir));
+        if (await isLink(dir)) {
+          openedLinks.set(dir, join(await realpath(dirname(dir)), basename(dir)));
+        }
       }
       return folder.dir;
     },
@@ -122,6 +132,7 @@ export function createLocalFiles(
       remove: async (path) => {
         const named = resolve(path);
         const real =
+          openedLinks.get(named) ??
           folders.get(named) ??
           inside(path, join(await followLinksEvenIfMissing(dirname(named)), basename(named)));
         await rm(real, { recursive: true, force: true });

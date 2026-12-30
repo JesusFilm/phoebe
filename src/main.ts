@@ -1360,6 +1360,7 @@ export function createEngine(options: EngineOptions): Engine {
       github.retitlePr(opts.prNumber, next);
       scope.echo(`Retitled PR #${opts.prNumber} from "${current}" to "${next}".`);
     } catch (error) {
+      if (opts.check.signal.aborted) throw error;
       scope.echo(
         `Could not check PR #${opts.prNumber}'s title — ` +
           `${error instanceof Error ? error.message : String(error)}`,

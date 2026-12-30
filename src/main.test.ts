@@ -2945,14 +2945,18 @@ describe("what an agent's own lines carry", () => {
   test("a signal the kind hands `agent.run` stops the child before the run deadline does", async () => {
     const killed: string[] = [];
     const chatty = chattyAgent();
-    const spawnAgent: SpawnAgent = (file, args, spawnOpts) => ({
-      ...chatty(file, args, spawnOpts),
-      kill: (signal) => {
-        killed.push(signal ?? "");
-        return true;
-      },
-    });
-    await agentLines(undefined, { spawnAgent, runOpts: { signal: AbortSignal.abort() } });
+    const stopping = new AbortController();
+    const spawnAgent: SpawnAgent = (file, args, spawnOpts) => {
+      queueMicrotask(() => stopping.abort());
+      return {
+        ...chatty(file, args, spawnOpts),
+        kill: (signal) => {
+          killed.push(signal ?? "");
+          return true;
+        },
+      };
+    };
+    await agentLines(undefined, { spawnAgent, runOpts: { signal: stopping.signal } });
     expect(killed).toEqual(["SIGTERM"]);
   });
 

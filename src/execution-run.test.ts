@@ -252,14 +252,14 @@ describe("a unit's title check (#1302)", () => {
     expect(titles).toEqual(["chore: export b"]);
   });
 
-  const heldCommitlint = (w: World) => {
+  const heldCommitlint = (w: World, turn: Turn = describing("feat: export b")) => {
     const [started, go] = [join(w.root, "started"), join(w.root, "go")];
     const installCommand = withCommitlint(
       w,
       `touch '${started}'; while [ ! -e '${go}' ]; do sleep 0.02; done`,
     );
     const timers: Array<{ fire: () => void; ms: number }> = [];
-    const running = work(w, [describing("feat: export b")], {
+    const running = work(w, [turn], {
       config: { installCommand },
       onTimer: (fire, ms) => void timers.push({ fire, ms }),
     });
@@ -292,5 +292,21 @@ describe("a unit's title check (#1302)", () => {
     await until(() => !git(repoDir, "worktree", "list").includes("issue-7"));
     expect(git(w.origin, "branch", "--list")).toBe("* main");
     expect(writes).not.toContain("open");
+  });
+
+  test("a unit that is over while an open PR's title is checked stops there", async () => {
+    const w = world();
+    w.pr.body = "Already open.";
+    const { started, go, timers, running } = heldCommitlint(w, commit);
+    await until(() => existsSync(started));
+    timers[0]!.fire();
+    timers.at(-1)!.fire();
+    expect((await running).record).toMatchObject({ outcome: "timed-out" });
+    const said = vi.spyOn(console, "log");
+    const { repoDir } = derivePaths("acme/widget", w.root);
+    writeFileSync(go, "");
+    await until(() => !git(repoDir, "worktree", "list").includes("issue-7"));
+    expect(said.mock.calls.join("\n")).not.toContain("Could not check PR #70's title");
+    said.mockRestore();
   });
 });

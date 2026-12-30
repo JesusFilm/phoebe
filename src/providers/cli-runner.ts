@@ -107,8 +107,10 @@ function runInOwnFolder(
       cwd,
     });
     for (const warning of injection.warnings ?? []) request.onStderr?.(`${warning}\n`);
+    if (stopAsked || request.signal?.aborted) {
+      return { exitCode: 1, resultText: "", sessionId: null };
+    }
     run = begin({ mcpArgs: injection.args, env: { ...env, ...injection.env } });
-    if (stopAsked) run.stop();
     return await run.done;
   };
 

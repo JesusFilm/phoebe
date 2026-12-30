@@ -413,6 +413,26 @@ export function describeExecutionBackend(
         await refused(files.read(join(folder, "f")));
       });
 
+      test.each([
+        ["a link to itself", "ln -s loop unit/loop"],
+        ["a link back to itself by way of nothing", "ln -s missing/../loop unit/loop"],
+      ])("a cycle settles with ELOOP: %s", async (_what, makeLink) => {
+        const { files, folder, sh } = await openWithFolder();
+        await sh(makeLink);
+        const looped = { code: "ELOOP" };
+        await expect(files.read(join(folder, "loop"))).rejects.toMatchObject(looped);
+        await expect(files.write(join(folder, "loop"), "x")).rejects.toMatchObject(looped);
+        await expect(files.list(join(folder, "loop"))).rejects.toMatchObject(looped);
+      });
+
+      test("removing an opened folder that is a link takes only the link", async () => {
+        const { execution, files, cwd, sh } = await openWithFolder();
+        await sh("mkdir target; echo kept > target/f; ln -s target alias");
+        await execution.openFolder({ dir: join(cwd, "alias") });
+        await files.remove(join(cwd, "alias"));
+        expect(await sh("ls; cat target/f")).toBe("target\nunit\nkept\n");
+      });
+
       test("a link that stays inside is followed", async () => {
         const { files, folder, sh } = await openWithFolder();
         await sh("mkdir unit/a; echo one > unit/a/f; ln -s a unit/b; ln -s b/f unit/c");

@@ -5,6 +5,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -849,6 +850,55 @@ describe("per-run MCP injection", () => {
       rmSync(repo, { recursive: true, force: true });
     }
   });
+
+  test.each([".cursor", "missing/../.cursor"])(
+    "cursor runs in a repository whose .cursor links to %s",
+    async (target) => {
+      const repo = mkdtempSync(join(tmpdir(), "phoebe-repo-"));
+      try {
+        symlinkSync(target, join(repo, ".cursor"));
+        const { spawn, spawned } = spawnCapturing([], () => null);
+        const stderr: string[] = [];
+        await runAgent({
+          ...base,
+          cwd: repo,
+          env,
+          provider: PROVIDERS.cursor,
+          mcpServers: phoebe,
+          spawn,
+          log: (line) => stderr.push(line),
+        });
+        expect(spawned).toHaveLength(1);
+        expect(stderr.join("\n")).not.toMatch(/own \.cursor\/mcp\.json/);
+      } finally {
+        rmSync(repo, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test.each(["stop", "abort"])(
+    "a run cancelled by %s while it is being staged spawns nothing",
+    async (how) => {
+      const controller = new AbortController();
+      const spawned: string[] = [];
+      const run = PROVIDERS.claude.startRun({
+        prompt: "p",
+        model: "m",
+        cwd: "/w",
+        env,
+        mcpServers: phoebe,
+        signal: controller.signal,
+        spawn: (file) => {
+          spawned.push(file);
+          return makeFakeChild().child;
+        },
+      });
+      if (how === "stop") run.stop();
+      else controller.abort();
+      expect(await run.done).toEqual({ exitCode: 1, resultText: "", sessionId: null });
+      expect(spawned).toEqual([]);
+    },
+  );
 
   test("a server naming a token the run's env lacks spawns nothing", async () => {
     const spawned: string[] = [];

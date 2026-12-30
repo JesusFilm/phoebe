@@ -122,6 +122,7 @@ async function hasOwnCursorServers(stage: McpStage): Promise<boolean> {
     return names.includes("mcp.json");
   } catch (error) {
     if (error instanceof OutsideUnitError) return true;
+    if ((error as NodeJS.ErrnoException).code === "ELOOP") return false;
     throw error;
   }
 }
