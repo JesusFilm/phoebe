@@ -407,9 +407,9 @@ _Avoid_: stale docs (**Stale** is on-disk state no pipeline owns), outdated docs
 ### Running
 
 **Origin hub**:
-The container's private clone of the target repository. It owns all local git state; each
-work unit runs in its own worktree off it and pushes straight to origin. The host checkout
-is never touched.
+The engine's private clone of the target repository, kept apart from the host checkout, which
+is never touched. Each work unit runs in its own worktree off it on the local execution
+backend, and in a unit clone in a tenant's own container.
 _Avoid_: mirror, cache, local repo
 
 **Execution gate**:
@@ -429,6 +429,11 @@ _Avoid_: sandbox, executor, environment
 **Runner**:
 The Phoebe process in a tenant's own container that carries out unit work for the engine.
 _Avoid_: agent, worker, daemon
+
+**Unit clone**:
+A work unit's own copy of the target repository in a tenant's own container, separate from
+the origin hub.
+_Avoid_: worktree (that is the local execution backend's), checkout, workspace
 
 **Provider**:
 A coding agent Phoebe can run a unit on, named in config and driven through its CLI or over
