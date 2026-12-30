@@ -132,7 +132,7 @@ import {
   type UnitTarget,
 } from "./github-client.ts";
 import { buildAgentEnv, providerKeyNames } from "./agent-env.ts";
-import { buildInstallCommandEnv, buildPromptShellEnv } from "./shell-env.ts";
+import { buildCheckoutGitEnv, buildInstallCommandEnv, buildPromptShellEnv } from "./shell-env.ts";
 import { installDrainSignal, type DrainSignal } from "./drain.ts";
 import {
   BrokerDisconnectedError,
@@ -192,7 +192,14 @@ import {
   isInsideContainer,
 } from "./execution-gate.ts";
 import { defaultGit, type GitRunner } from "./git-model.ts";
-import { withGitHubAuth } from "./git-auth.ts";
+import {
+  appendTrailerToCommits,
+  checkoutGit,
+  commitCount,
+  dirtyFileCount,
+  readCheckoutHead,
+  type CheckoutGit,
+} from "./checkout-git.ts";
 import {
   branchHeadOnOrigin,
   breakOwnLeases,
@@ -326,24 +333,11 @@ import {
 
 type CredentialArm = "pat" | "app";
 
-const CHILD_PROCESS_TIMEOUT_MS = 120_000;
+const MERGE_TIMEOUT_MS = 120_000;
 const SHELL_COMMAND_TIMEOUT_MS = 600_000;
 const MERGED_TITLE_SAMPLE = 20;
 
 type CleanMergeOutcome = "pushed" | "conflicted" | "failed";
-
-function runGitInWorktree(
-  git: GitRunner,
-  worktreeDir: string,
-  args: string[],
-  opts?: { stdio?: "inherit" | "ignore" | "pipe"; echo?: (line: string) => void },
-): string {
-  return git(["-C", worktreeDir, ...args], {
-    timeout: CHILD_PROCESS_TIMEOUT_MS,
-    ...(opts?.stdio ? { stdio: opts.stdio } : {}),
-    ...(opts?.echo ? { echo: opts.echo } : {}),
-  });
-}
 
 function runShellCommand(
   start: StartProcess,
@@ -353,6 +347,7 @@ function runShellCommand(
   providerKeys: readonly string[],
   declaredKeys: readonly string[],
   echo: (line: string) => void,
+  signal: AbortSignal,
 ): Promise<void> {
   return runCommandPrefixed({
     start,
@@ -361,6 +356,7 @@ function runShellCommand(
     env: buildInstallCommandEnv(parentEnv, providerKeys, declaredKeys),
     timeoutMs: SHELL_COMMAND_TIMEOUT_MS,
     echo,
+    signal,
   });
 }
 
@@ -656,12 +652,12 @@ export function createEngine(options: EngineOptions): Engine {
       warn: (line) => log.warn(line),
       token: gitHubToken,
     });
-  const worktreeGit = withGitHubAuth(defaultGit, gitHubToken);
-  const gitInWorktree = (
-    worktreeDir: string,
-    args: string[],
-    opts?: { stdio?: "inherit" | "ignore" | "pipe"; echo?: (line: string) => void },
-  ): string => runGitInWorktree(worktreeGit, worktreeDir, args, opts);
+  const gitIn = (execution: UnitExecution, dir: string): CheckoutGit =>
+    checkoutGit({
+      start: execution.start,
+      dir,
+      env: () => buildCheckoutGitEnv(env, providerKeyNames(config.providerEnv), childHiddenEnv),
+    });
 
   const riskGrader = createRiskGrader({ config, env, github });
 
@@ -1627,22 +1623,17 @@ export function createEngine(options: EngineOptions): Engine {
     });
   }
 
-  function stampIssueAuthorCredit(opts: {
+  async function stampIssueAuthorCredit(opts: {
     issueNumber: number;
-    worktreeDir: string;
+    git: CheckoutGit;
     baseRef: string;
-    scope: UnitScope;
-  }): void {
+  }): Promise<void> {
     const trailer = issueCoAuthorTrailer(opts.issueNumber);
     if (trailer === null) {
       log.say(`No co-author credit for #${opts.issueNumber} (no creditable author).`);
       return;
     }
-    const outcome = opts.scope.hub.appendTrailerToCommits({
-      worktreeDir: opts.worktreeDir,
-      baseRef: opts.baseRef,
-      trailer,
-    });
+    const outcome = await appendTrailerToCommits(opts.git, { baseRef: opts.baseRef, trailer });
     const detail = {
       rewritten: `added "${trailer}"`,
       nothing: "no commits to credit",
@@ -1672,7 +1663,7 @@ export function createEngine(options: EngineOptions): Engine {
     scope.hub.removeWorktree(worktreeDir);
   }
 
-  function prepareWorktree(opts: {
+  function addUnitWorktree(opts: {
     branch: BranchRef;
     baseRef?: string;
     scope: UnitScope;
@@ -1686,8 +1677,19 @@ export function createEngine(options: EngineOptions): Engine {
       scope.hub.addWorktreeForExisting({ worktreeDir, branch: opts.branch });
     }
     scope.hub.lockWorktree(worktreeDir, scope.leaseReason);
+    return worktreeDir;
+  }
+
+  async function prepareWorktree(opts: {
+    branch: BranchRef;
+    baseRef?: string;
+    scope: UnitScope;
+    execution: UnitExecution;
+  }): Promise<string> {
+    const { scope } = opts;
+    const worktreeDir = addUnitWorktree(opts);
     try {
-      restorePausedWork(scope, worktreeDir, opts.branch);
+      await restorePausedWork(scope, gitIn(opts.execution, worktreeDir), opts.branch);
     } catch (error) {
       scope.restoreFailed = true;
       releaseWorktree(worktreeDir, scope);
@@ -1696,10 +1698,19 @@ export function createEngine(options: EngineOptions): Engine {
     return worktreeDir;
   }
 
-  function restorePausedWork(scope: UnitScope, worktreeDir: string, branch: string): void {
+  function checkpointToRestore(scope: UnitScope, branch: string): PausedCheckpoint | null {
     const checkpoint = scope.resume?.checkpoint ?? null;
-    if (checkpoint === null || scope.restored || checkpoint.branch !== branch) return;
-    restoreCheckpoint(git, worktreeDir, checkpoint);
+    return scope.restored || checkpoint?.branch !== branch ? null : checkpoint;
+  }
+
+  async function restorePausedWork(
+    scope: UnitScope,
+    git: CheckoutGit,
+    branch: string,
+  ): Promise<void> {
+    const checkpoint = checkpointToRestore(scope, branch);
+    if (checkpoint === null) return;
+    await restoreCheckpoint(git, checkpoint);
     scope.restored = true;
     scope.echo(
       `Restored the paused work on ${branch} from ${checkpoint.ref} (${checkpoint.sha.slice(0, 12)}` +
@@ -1726,7 +1737,7 @@ export function createEngine(options: EngineOptions): Engine {
     scope: UnitScope,
     runTools: readonly UnitToolDefinition[],
     askHumanOff: string | null,
-    worktreeDir: string,
+    git: CheckoutGit,
     onRunEnding: () => void,
     duty: PreReviewDuty | null,
   ): Promise<McpSession> {
@@ -1750,9 +1761,9 @@ export function createEngine(options: EngineOptions): Engine {
     const allowance: AskHumanAllowance = {
       asked: scope.resume?.questionCount ?? 0,
       max: config.maxQuestionsPerUnit,
-      unsavable: () => {
-        if (!isGitWorktree(git, worktreeDir)) return null;
-        const paths = submoduleWork(git, worktreeDir);
+      unsavable: async () => {
+        if (!(await isGitWorktree(git))) return null;
+        const paths = await submoduleWork(git);
         return paths.length > 0 ? submoduleWorkMessage(paths) : null;
       },
     };
@@ -1883,7 +1894,7 @@ export function createEngine(options: EngineOptions): Engine {
             scope,
             opts.mcpTools,
             opts.askHumanOff,
-            opts.worktreeDir,
+            gitIn(opts.execution, opts.worktreeDir),
             () => {
               void clock.sleep(ASK_HUMAN_STOP_GRACE_MS).then(() => stopper.abort());
             },
@@ -1987,6 +1998,7 @@ export function createEngine(options: EngineOptions): Engine {
     baseBranch?: string;
   }): Promise<ImplementerRun> {
     const { scope, worktreeDir } = opts;
+    const git = gitIn(opts.execution, worktreeDir);
     const { model, effort, stepUp, ...selected } = scope.settings();
     const provider = PROVIDERS[selected.provider];
     const template = loadPromptTemplate(opts.promptFile);
@@ -2103,14 +2115,14 @@ export function createEngine(options: EngineOptions): Engine {
             prompt: await renderOriginalPrompt(),
             question,
             answer,
-            diffSummary: isGitWorktree(git, worktreeDir)
-              ? worktreeDiffSummary(git, worktreeDir)
+            diffSummary: (await isGitWorktree(git))
+              ? await worktreeDiffSummary(git)
               : "(this unit's workspace is not a git worktree)",
             driftNote,
           }),
         }));
     }
-    scope.head = readTreeHead(worktreeDir);
+    scope.head = await readCheckoutHead(git);
 
     const asked = scope.toolOutcome.paused;
     if (asked === null) {
@@ -2127,9 +2139,9 @@ export function createEngine(options: EngineOptions): Engine {
     }
     const baseBranch = opts.baseBranch ?? resume?.baseBranch ?? config.defaultBranch;
     let checkpoint: PausedCheckpoint | null = null;
-    if (isGitWorktree(git, worktreeDir)) {
+    if (await isGitWorktree(git)) {
       try {
-        checkpoint = checkpointWorktree(git, worktreeDir, checkpointRefFor(pipeline, scope.ref));
+        checkpoint = await checkpointWorktree(git, checkpointRefFor(pipeline, scope.ref));
       } catch (error) {
         scope.checkpointFailed = true;
         throw error;
@@ -2287,14 +2299,15 @@ export function createEngine(options: EngineOptions): Engine {
     signal: AbortSignal;
   }): Promise<PreReviewReport | null> {
     const { picked, scope, worktreeDir } = opts;
-    const commitsMade = (): number => scope.hub.commitCount(worktreeDir, `${opts.startSha}..HEAD`);
+    const git = gitIn(opts.execution, worktreeDir);
+    const commitsMade = (): Promise<number> => commitCount(git, `${opts.startSha}..HEAD`);
     const selection = selectPreReviewer({
       kind: picked.kind,
       env,
       config,
       definitionDefaults: picked.definition,
     });
-    if (selection === null || opts.signal.aborted || commitsMade() === 0) return null;
+    if (selection === null || opts.signal.aborted || (await commitsMade()) === 0) return null;
     if (scope.budgetSpent) {
       scope.echo("Not pre-reviewing: the unit's budget is spent.");
       return null;
@@ -2319,7 +2332,7 @@ export function createEngine(options: EngineOptions): Engine {
     try {
       let committed: WorktreeSnapshot;
       try {
-        committed = snapshotWorktree(git, worktreeDir);
+        committed = await snapshotWorktree(git, worktreeDir);
       } catch (error) {
         scope.echo(`Not pre-reviewing: could not record the worktree — ${errorText(error)}.`);
         return reported(null);
@@ -2336,7 +2349,7 @@ export function createEngine(options: EngineOptions): Engine {
           },
         }),
       );
-      const putBack = restoreWorktree(git, worktreeDir, committed);
+      const putBack = await restoreWorktree(git, worktreeDir, committed);
       if (putBack === "restored") {
         scope.echo("The pre-review changed the worktree or its branch; put both back.");
       } else if (putBack === "partial") {
@@ -2360,8 +2373,8 @@ export function createEngine(options: EngineOptions): Engine {
           },
         }),
       );
-      if (signal.aborted || commitsMade() === 0) {
-        restoreWorktree(git, worktreeDir, committed);
+      if (signal.aborted || (await commitsMade()) === 0) {
+        await restoreWorktree(git, worktreeDir, committed);
         scope.toolOutcome.prDescription = prDescription;
         scope.echo("Dropped what the run that answers the pre-review left.");
         answers = null;
@@ -2369,7 +2382,7 @@ export function createEngine(options: EngineOptions): Engine {
       return reported(answered(raised, answers));
     } finally {
       scope.preReviewBudget = null;
-      scope.head = readTreeHead(worktreeDir);
+      scope.head = await readCheckoutHead(git);
     }
   }
 
@@ -2381,79 +2394,67 @@ export function createEngine(options: EngineOptions): Engine {
     return config.legacyAgentGitHubToken || picked.definition.legacyAgentGitHubToken === true;
   }
 
-  function readTreeHead(dir: string): { branch: string | null; sha: string | null } {
-    const read = (args: string[]): string | null => {
-      try {
-        const out = git(args, { cwd: dir, stdio: "pipe" }).trim();
-        return out === "" ? null : out;
-      } catch {
-        return null;
-      }
-    };
-    const sha = read(["rev-parse", "HEAD"]);
-    const branch = sha === null ? null : read(["rev-parse", "--abbrev-ref", "HEAD"]);
-    return { sha, branch: branch === "HEAD" ? null : branch };
-  }
-
-  function tryCleanMerge(
+  async function tryCleanMerge(
     scope: UnitScope,
+    execution: UnitExecution,
     branch: BranchRef,
     mergedBlockerPrNumbers: readonly PrNumber[] = [],
     baseBranch: string = config.defaultBranch,
-  ): CleanMergeOutcome {
+  ): Promise<CleanMergeOutcome> {
     let worktreeDir: string;
     try {
-      worktreeDir = prepareWorktree({ branch, scope });
+      worktreeDir = await prepareWorktree({ branch, scope, execution });
     } catch {
       return "failed";
     }
+    const git = gitIn(execution, worktreeDir);
 
     try {
-      runMergeOrder(scope, worktreeDir, mergedBlockerPrNumbers, baseBranch);
+      await runMergeOrder(scope, git, mergedBlockerPrNumbers, baseBranch);
       scope.hub.pushBranch(worktreeDir, branch);
       scope.risk?.regrade({ branch });
       releaseWorktree(worktreeDir, scope);
       return "pushed";
     } catch {
       try {
-        const unmerged = gitInWorktree(worktreeDir, ["diff", "--name-only", "--diff-filter=U"], {
-          stdio: "pipe",
+        const unmerged = await git(["diff", "--name-only", "--diff-filter=U"], {
+          timeoutMs: MERGE_TIMEOUT_MS,
         });
         if (unmerged.trim()) {
-          gitInWorktree(worktreeDir, ["merge", "--abort"], { stdio: "ignore" });
+          await git(["merge", "--abort"], { timeoutMs: MERGE_TIMEOUT_MS });
           releaseWorktree(worktreeDir, scope);
           return "conflicted";
         }
       } catch {}
       try {
-        gitInWorktree(worktreeDir, ["merge", "--abort"], { stdio: "ignore" });
+        await git(["merge", "--abort"], { timeoutMs: MERGE_TIMEOUT_MS });
       } catch {}
       releaseWorktree(worktreeDir, scope);
       return "failed";
     }
   }
 
-  function attemptBlockerFirstMerges(
+  async function attemptBlockerFirstMerges(
     scope: UnitScope,
-    worktreeDir: string,
+    git: CheckoutGit,
     mergedBlockerPrNumbers: readonly PrNumber[],
     baseBranch: string = config.defaultBranch,
-  ): void {
+  ): Promise<void> {
     try {
-      runMergeOrder(scope, worktreeDir, mergedBlockerPrNumbers, baseBranch);
+      await runMergeOrder(scope, git, mergedBlockerPrNumbers, baseBranch);
     } catch {}
   }
 
-  function runMergeOrder(
+  async function runMergeOrder(
     scope: UnitScope,
-    worktreeDir: string,
+    git: CheckoutGit,
     mergedBlockerPrNumbers: readonly PrNumber[],
     baseBranch: string,
-  ): void {
+  ): Promise<void> {
     const plan = mergeOrderPlan(mergedBlockerPrNumbers, baseBranch);
-    gitInWorktree(worktreeDir, plan.fetchArgs, { echo: scope.echo });
+    scope.hub.fetchForMerge(plan.fetchArgs);
     for (const target of plan.mergeTargets) {
-      gitInWorktree(worktreeDir, ["merge", target], { stdio: "pipe" });
+      await git(["merge", target], { timeoutMs: MERGE_TIMEOUT_MS });
     }
   }
 
@@ -2480,7 +2481,8 @@ export function createEngine(options: EngineOptions): Engine {
       return;
     }
 
-    const worktreeDir = prepareWorktree({ branch, scope });
+    const worktreeDir = await prepareWorktree({ branch, scope, execution: opts.execution });
+    const git = gitIn(opts.execution, worktreeDir);
     try {
       await runShellCommand(
         opts.execution.start,
@@ -2490,9 +2492,10 @@ export function createEngine(options: EngineOptions): Engine {
         providerKeyNames(config.providerEnv),
         childHiddenEnv,
         scope.echo,
+        opts.signal,
       );
       if (opts.primeBlockerMerges !== undefined) {
-        attemptBlockerFirstMerges(scope, worktreeDir, opts.primeBlockerMerges, opts.baseBranch);
+        await attemptBlockerFirstMerges(scope, git, opts.primeBlockerMerges, opts.baseBranch);
       }
       opts.beforeAgent?.(worktreeDir);
 
@@ -2515,7 +2518,7 @@ export function createEngine(options: EngineOptions): Engine {
         );
         return;
       }
-      const localCommitCount = scope.hub.commitCount(worktreeDir, `origin/${branch}..HEAD`);
+      const localCommitCount = await commitCount(git, `origin/${branch}..HEAD`);
       if (
         localCommitCount === 0 &&
         originShaAfter !== originShaBefore &&
@@ -2657,7 +2660,13 @@ export function createEngine(options: EngineOptions): Engine {
           `not resetting to ${worktreeBase}.`,
       );
     }
-    const worktreeDir = prepareWorktree({ branch: agentBranch, baseRef: startRef, scope });
+    const worktreeDir = await prepareWorktree({
+      branch: agentBranch,
+      baseRef: startRef,
+      scope,
+      execution: opts.execution,
+    });
+    const git = gitIn(opts.execution, worktreeDir);
     try {
       await runShellCommand(
         opts.execution.start,
@@ -2667,6 +2676,7 @@ export function createEngine(options: EngineOptions): Engine {
         providerKeyNames(config.providerEnv),
         childHiddenEnv,
         scope.echo,
+        opts.signal,
       );
 
       const implementer = await runAgentInWorktree({
@@ -2695,7 +2705,7 @@ export function createEngine(options: EngineOptions): Engine {
       scope.preReview = preReview;
 
       const newCommitsSince = preReview === null ? startRef : startSha;
-      const newCommitCount = scope.hub.commitCount(worktreeDir, `${newCommitsSince}..HEAD`);
+      const newCommitCount = await commitCount(git, `${newCommitsSince}..HEAD`);
       const convention = titleConvention();
       const dependencyGroup =
         opts.prBodyTrailer === undefined ? null : dependencyGroupOf(opts.prBodyTrailer);
@@ -2761,7 +2771,7 @@ export function createEngine(options: EngineOptions): Engine {
 
       if (newCommitCount > 0) {
         if (config.creditIssueAuthor) {
-          stampIssueAuthorCredit({ issueNumber, worktreeDir, baseRef: newCommitsSince, scope });
+          await stampIssueAuthorCredit({ issueNumber, git, baseRef: newCommitsSince });
         }
         scope.hub.pushBranchWithLease(worktreeDir, agentBranch);
         const existingPr = github.findIssuePr(issueNumber);
@@ -2924,7 +2934,7 @@ export function createEngine(options: EngineOptions): Engine {
           signal,
         }),
       cleanMerge: (branch, blockerPrNumbers = [], baseBranch) =>
-        tryCleanMerge(scope, branch, blockerPrNumbers, baseBranch),
+        tryCleanMerge(scope, execution, branch, blockerPrNumbers, baseBranch),
       regradePr: (prNumber) => scope.risk?.regrade(prNumber),
     };
   }
@@ -2940,11 +2950,11 @@ export function createEngine(options: EngineOptions): Engine {
     return worktreeDir;
   }
 
-  function warnIfReadonlyTreeTouched(scope: UnitScope, dir: string): void {
+  async function warnIfReadonlyTreeTouched(scope: UnitScope, git: CheckoutGit): Promise<void> {
     const unit = `${scope.ref.kind} ${scope.ref.id}`;
     try {
-      const changed = scope.hub.dirtyFileCount(dir);
-      const commits = scope.hub.commitCount(dir, `origin/${config.defaultBranch}..HEAD`);
+      const changed = await dirtyFileCount(git);
+      const commits = await commitCount(git, `origin/${config.defaultBranch}..HEAD`);
       if (changed === 0 && commits === 0) return;
       log.warn(
         `${unit}: the readonly workspace was modified ` +
@@ -2962,12 +2972,17 @@ export function createEngine(options: EngineOptions): Engine {
   function lazyWorkspace(
     picked: PickedWorkUnit,
     scope: UnitScope,
+    execution: UnitExecution,
   ): {
     handle: WorkspaceHandle;
     dir: () => string;
+    restorePaused: () => Promise<void>;
+    inspect: () => Promise<void>;
     remove: () => void;
   } {
     const mode = picked.definition.workspace;
+    const branch = asBranchRef(`${config.branchPrefix}workspace`);
+    const baseRef = `origin/${config.defaultBranch}`;
     let scratch: string | null = null;
     const materializeScratch = (): string => {
       scratch ??= prepareScratchDir(scope.ref);
@@ -2982,11 +2997,7 @@ export function createEngine(options: EngineOptions): Engine {
         dir =
           mode === "readonly"
             ? prepareReadonlyWorktree(scope)
-            : prepareWorktree({
-                branch: asBranchRef(`${config.branchPrefix}workspace`),
-                baseRef: `origin/${config.defaultBranch}`,
-                scope,
-              });
+            : addUnitWorktree({ branch, baseRef, scope });
       }
       return dir;
     };
@@ -3001,10 +3012,18 @@ export function createEngine(options: EngineOptions): Engine {
         },
       },
       dir: materialize,
+      restorePaused: async () => {
+        if (mode !== "worktree" || checkpointToRestore(scope, branch) === null) return;
+        scope.hub.fetch();
+        dir = await prepareWorktree({ branch, baseRef, scope, execution });
+      },
+      inspect: async () => {
+        if (mode !== "readonly" || dir === null) return;
+        await warnIfReadonlyTreeTouched(scope, gitIn(execution, dir));
+      },
       remove: () => {
         if (scratch !== null) rmSync(scratch, { recursive: true, force: true });
         if (dir === null) return;
-        if (mode === "readonly") warnIfReadonlyTreeTouched(scope, dir);
         releaseWorktree(dir, scope);
       },
     };
@@ -3012,6 +3031,21 @@ export function createEngine(options: EngineOptions): Engine {
 
   function unitLog(picked: PickedWorkUnit): (message: string) => void {
     return (message) => console.log(`${log.tag}[${picked.kind} ${picked.unit.ref}] ${message}`);
+  }
+
+  async function closeOnceWorkSettles(
+    execution: UnitExecution,
+    running: Promise<unknown>,
+    stoppedByDeadline: boolean,
+  ): Promise<void> {
+    const closed = running.then(
+      () => execution.close(),
+      () => execution.close(),
+    );
+    if (!stoppedByDeadline) return await closed;
+    closed.catch((error: unknown) => {
+      log.warn(`Could not close a stopped unit's execution — ${errorText(error)}`);
+    });
   }
 
   async function runPickedUnit(
@@ -3023,7 +3057,9 @@ export function createEngine(options: EngineOptions): Engine {
       unit: scope.ref,
       workspace: picked.definition.workspace,
     });
-    const workspace = lazyWorkspace(picked, scope);
+    const workspace = lazyWorkspace(picked, scope, execution);
+    let running: Promise<unknown> = Promise.resolve();
+    let stoppedByDeadline = false;
     try {
       return await runWithDeadline({
         ms: runTimeoutMsFor(picked.kind),
@@ -3059,12 +3095,20 @@ export function createEngine(options: EngineOptions): Engine {
             signal,
             agent: createAgentHelpers(picked, scope, execution, workspace.dir, signal),
           };
-          return picked.definition.run(picked.unit, runCtx);
+          const run = workspace
+            .restorePaused()
+            .then(() => picked.definition.run(picked.unit, runCtx));
+          running = run;
+          return run;
         },
       });
+    } catch (error) {
+      stoppedByDeadline = error instanceof RunTimeoutError;
+      throw error;
     } finally {
+      await workspace.inspect();
       try {
-        await execution.close();
+        await closeOnceWorkSettles(execution, running, stoppedByDeadline);
       } finally {
         workspace.remove();
       }

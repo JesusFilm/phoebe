@@ -152,7 +152,7 @@ export function conflictsKind(config: PhoebeConfig): AnyWorkKindDefinition {
         );
       }
 
-      const cleanResult = ctx.agent.cleanMerge(pr.headRefName, merged, base);
+      const cleanResult = await ctx.agent.cleanMerge(pr.headRefName, merged, base);
       if (cleanResult === "pushed") {
         ctx.log(`Clean merge for PR #${pr.prNumber} — pushed.`);
         if (merged.length > 0) {

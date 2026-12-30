@@ -82,7 +82,7 @@ export type AskHumanAllowance = {
   readonly asked: number;
   readonly max: number;
   /** Why a pause would lose work in the run's workspace now, or `null` when it can save it all. */
-  readonly unsavable?: () => string | null;
+  readonly unsavable?: () => Promise<string | null>;
 };
 
 const NO_ARGS = { type: "object", properties: {}, additionalProperties: false } as const;
@@ -303,7 +303,8 @@ async function recordPause(
     outcome.blocked = { reason, ...(commentUrl !== undefined ? { commentUrl } : {}) };
     return `This unit has already asked ${allowance.max} question${allowance.max === 1 ? "" : "s"}, the most it may. The engine parks it as blocked once this run ends. End your turn now.`;
   }
-  const unsavable = allowance.unsavable?.() ?? null;
+  const unsavable = (await allowance.unsavable?.()) ?? null;
+  ctx.signal.throwIfAborted();
   if (unsavable !== null) {
     throw new UnitToolRefusal(
       `${unsavable}. Finish without asking, or undo that work and ask again.`,

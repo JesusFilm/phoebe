@@ -1,4 +1,5 @@
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
+import { checkoutGit } from "./checkout-git.ts";
 import { inShell, type ExecutionBackend, type UnitCommand } from "./execution-backend.ts";
 
 /** A backend to test, and a directory its processes can run in. */
@@ -280,6 +281,67 @@ export function describeExecutionBackend(
         const { child, ended } = start("exit 0");
         expect(await ended).toMatchObject({ code: 0 });
         expect(() => child.kill("SIGKILL")).not.toThrow();
+      });
+    });
+
+    describe("git in a checkout", () => {
+      const openCheckout = async () => {
+        const { execution, start, cwd } = await open();
+        const git = checkoutGit({
+          start: execution.start,
+          dir: cwd,
+          env: () => ({ PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1" }),
+        });
+        await git(["init", "--quiet", "--initial-branch=work"]);
+        await git(["config", "user.name", "t"]);
+        await git(["config", "user.email", "t@e"]);
+        await start("printf 'one\\n' > a.txt").ended;
+        await git(["add", "-A"]);
+        await git(["commit", "--quiet", "-m", "base"]);
+        return { execution, start, git };
+      };
+
+      test("sees what the unit's processes wrote there, and they see what it did", async () => {
+        const { start, git } = await openCheckout();
+        await start("printf 'two\\n' > a.txt; printf 'x' > 'b c.txt'").ended;
+        expect(await git(["status", "--porcelain", "-z"])).toBe(" M a.txt\0?? b c.txt\0");
+        await git(["reset", "--hard", "--quiet", "HEAD"]);
+        expect((await start("cat a.txt").ended).stdout).toBe("one\n");
+      });
+
+      test("a command that fails rejects with git's exit code and what it said", async () => {
+        const { git } = await openCheckout();
+        await expect(git(["rev-parse", "--verify", "no-such-branch"])).rejects.toThrow(
+          /^Command failed: git rev-parse --verify no-such-branch \(exit 128\)\nfatal: /,
+        );
+        expect(await git(["log", "--format=%s"])).toBe("base\n");
+      });
+
+      test("a merge that conflicts rejects and leaves its conflict in the checkout", async () => {
+        const { start, git } = await openCheckout();
+        await git(["checkout", "--quiet", "-b", "side"]);
+        await start("printf 'side\\n' > a.txt").ended;
+        await git(["commit", "--quiet", "-am", "side"]);
+        await git(["checkout", "--quiet", "work"]);
+        await start("printf 'work\\n' > a.txt").ended;
+        await git(["commit", "--quiet", "-am", "work"]);
+        await expect(git(["merge", "side"])).rejects.toThrow("(exit 1)");
+        expect(await git(["diff", "--name-only", "--diff-filter=U"])).toBe("a.txt\n");
+        await git(["merge", "--abort"]);
+        expect(await git(["status", "--porcelain"])).toBe("");
+      });
+
+      test("variables given for one command reach that command only", async () => {
+        const { git } = await openCheckout();
+        const ident = ["var", "GIT_AUTHOR_IDENT"];
+        expect(await git(ident, { env: { GIT_AUTHOR_NAME: "once" } })).toMatch(/^once /);
+        expect(await git(ident)).toMatch(/^t /);
+      });
+
+      test("is refused once the unit is closed", async () => {
+        const { execution, git } = await openCheckout();
+        await execution.close();
+        await expect(git(["status"])).rejects.toThrow("issues issue:7 is over");
       });
     });
 

@@ -2,11 +2,9 @@ import {
   addWorktreeDetached,
   addWorktreeForExistingBranch,
   addWorktreeForNewBranch,
-  appendTrailerToCommits,
   BranchNotOnOriginError,
   commitCount,
   defaultGit,
-  dirtyFileCount,
   ensureClone,
   fetchOrigin,
   listWorktrees,
@@ -20,7 +18,6 @@ import {
   worktreeDirForBranch,
   worktreeLease,
   type GitRunner,
-  type TrailerRewriteOutcome,
 } from "./git-model.ts";
 import { type BranchRef, type Sha } from "./branded.ts";
 import { withGitHubAuth } from "./git-auth.ts";
@@ -29,8 +26,12 @@ import { leasePipeline, type WorktreeEntry } from "./worktree-lease.ts";
 import type { RepoFiles } from "./pr-title.ts";
 import type { TouchedFile } from "./risk-grade.ts";
 
+const MERGE_FETCH_TIMEOUT_MS = 120_000;
+
 export type OriginHub = {
   fetch(): void;
+  /** Land the refs a unit is about to merge, the `fetchArgs` of its merge order (src/merge-order.ts). */
+  fetchForMerge(fetchArgs: readonly string[]): void;
   branchHead(branch: BranchRef): Sha;
   commitsBehind(branch: BranchRef, upstream: string): number;
   /** The files of `ref` (`origin/main`, a sha) in the clone, read through git with no checkout. */
@@ -67,15 +68,8 @@ export type OriginHub = {
   withOutput(echo: (line: string) => void): OriginHub;
   /** Every registered worktree with its lock reason — what the boot-time break walks. */
   listWorktrees(): WorktreeEntry[];
-  commitCount(worktreeDir: string, range: string): number;
-  dirtyFileCount(worktreeDir: string): number;
   pushBranch(worktreeDir: string, branch: BranchRef): void;
   pushBranchWithLease(worktreeDir: string, branch: BranchRef): void;
-  appendTrailerToCommits(opts: {
-    worktreeDir: string;
-    baseRef: string;
-    trailer: string;
-  }): TrailerRewriteOutcome;
 };
 
 export type OriginHubOptions = {
@@ -111,6 +105,9 @@ export function createOriginHub(
   return {
     fetch() {
       fetchOrigin(repo, git, undefined, opts.warn);
+    },
+    fetchForMerge(fetchArgs) {
+      git([...fetchArgs], { cwd: repo, stdio: "inherit", timeout: MERGE_FETCH_TIMEOUT_MS });
     },
     branchHead(branch) {
       return originBranchSha(repo, branch, git);
@@ -165,20 +162,11 @@ export function createOriginHub(
     listWorktrees() {
       return listWorktrees(repo, git);
     },
-    commitCount(worktreeDir, range) {
-      return commitCount(worktreeDir, range, git);
-    },
-    dirtyFileCount(worktreeDir) {
-      return dirtyFileCount(worktreeDir, git);
-    },
     pushBranch(worktreeDir, branch) {
       pushBranch(worktreeDir, branch, git);
     },
     pushBranchWithLease(worktreeDir, branch) {
       pushBranchWithLease(worktreeDir, branch, git);
-    },
-    appendTrailerToCommits(opts) {
-      return appendTrailerToCommits(opts, git);
     },
     withOutput(echo) {
       return createOriginHub(config, inContainer, withOutputPrefix(rawGit, echo), opts);

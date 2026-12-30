@@ -73,7 +73,7 @@ export type UnitProcess = {
 /** Starts one process. */
 export type StartProcess = (command: UnitCommand) => UnitProcess;
 
-/** Where one work unit's processes run, open for as long as the unit is. */
+/** Where one work unit's processes run, open until all the unit's work has settled. */
 export type UnitExecution = {
   /** Throws once the execution is closed. */
   readonly start: StartProcess;

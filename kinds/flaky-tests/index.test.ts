@@ -262,7 +262,7 @@ function world(options: Record<string, unknown> = {}) {
       recordRun: () => {},
       prWorkflow: async () => {},
       issueWorkflow: async () => {},
-      cleanMerge: () => "failed",
+      cleanMerge: () => Promise.resolve("failed"),
       regradePr: () => {},
     },
   });

@@ -32,6 +32,8 @@ import {
   type PausedQuestion,
   type PausedUnitState,
 } from "./paused-unit.ts";
+import { checkoutGit, type CheckoutGit } from "./checkout-git.ts";
+import { startLocalProcess } from "./local-backend.ts";
 
 const IDENTITY = [
   "-c",
@@ -68,6 +70,9 @@ function repoWithWorktree(): { repo: string; worktree: string } {
   git(["worktree", "add", "--quiet", "-b", "phoebe/issue-7", worktree, "main"], { cwd: repo });
   return { repo, worktree };
 }
+
+const checkout = (dir: string): CheckoutGit =>
+  checkoutGit({ start: startLocalProcess, dir, env: () => process.env });
 
 function state(overrides: Partial<PausedUnitState> = {}): PausedUnitState {
   return {
@@ -126,7 +131,7 @@ describe("the checkpoint ref", () => {
     expect(() => git(["check-ref-format", ref])).not.toThrow();
   });
 
-  test("holds dirty and untracked files without moving the branch, and restores them as uncommitted", () => {
+  test("holds dirty and untracked files without moving the branch, and restores them as uncommitted", async () => {
     const { repo, worktree } = repoWithWorktree();
     writeFileSync(join(worktree, "a.txt"), "two\n");
     git(["commit", "--quiet", "-am", "agent commit"], { cwd: worktree });
@@ -137,7 +142,7 @@ describe("the checkpoint ref", () => {
     writeFileSync(join(worktree, "node_modules", "dep.js"), "ignored\n");
     const ref = checkpointRefFor("work", { kind: "issues", id: "issue:7" });
 
-    const checkpoint = checkpointWorktree(git, worktree, ref);
+    const checkpoint = await checkpointWorktree(checkout(worktree), ref);
 
     expect(checkpoint).toMatchObject({ ref, head, wip: true, branch: "phoebe/issue-7" });
     expect(git(["rev-parse", "HEAD"], { cwd: worktree }).trim()).toBe(head);
@@ -147,7 +152,7 @@ describe("the checkpoint ref", () => {
 
     git(["worktree", "remove", "--force", worktree], { cwd: repo });
     git(["worktree", "add", "--quiet", "-B", "phoebe/issue-7", worktree, "main"], { cwd: repo });
-    restoreCheckpoint(git, worktree, checkpoint);
+    await restoreCheckpoint(checkout(worktree), checkpoint);
 
     expect(git(["rev-parse", "HEAD"], { cwd: worktree }).trim()).toBe(head);
     expect(readFileSync(join(worktree, "a.txt"), "utf8")).toBe("three\n");
@@ -155,12 +160,12 @@ describe("the checkpoint ref", () => {
     expect(git(["status", "--porcelain"], { cwd: worktree })).toBe(" M a.txt\n?? new.txt\n");
   });
 
-  test("a clean tree is checkpointed as its HEAD, with no WIP commit", () => {
+  test("a clean tree is checkpointed as its HEAD, with no WIP commit", async () => {
     const { repo, worktree } = repoWithWorktree();
     const head = git(["rev-parse", "HEAD"], { cwd: worktree }).trim();
     const ref = checkpointRefFor("work", { kind: "issues", id: "issue:7" });
 
-    const checkpoint = checkpointWorktree(git, worktree, ref);
+    const checkpoint = await checkpointWorktree(checkout(worktree), ref);
 
     expect(checkpoint).toMatchObject({ sha: head, head, wip: false });
     deleteCheckpointRef(git, repo, ref);
@@ -168,7 +173,7 @@ describe("the checkpoint ref", () => {
     expect(() => deleteCheckpointRef(git, repo, ref)).not.toThrow();
   });
 
-  test("refuses to checkpoint a worktree whose submodule holds work the removed worktree would take with it", () => {
+  test("refuses to checkpoint a worktree whose submodule holds work the removed worktree would take with it", async () => {
     const root = tempDir();
     const lib = join(root, "lib-src");
     mkdirSync(lib);
@@ -183,43 +188,43 @@ describe("the checkpoint ref", () => {
     git(["merge", "--quiet", "main"], { cwd: worktree });
     git([...fileProtocol, "submodule", "update", "--quiet", "--init"], { cwd: worktree });
     writeFileSync(join(worktree, "a.txt"), "parent\n");
-    expect(submoduleWork(git, worktree)).toEqual([]);
+    expect(await submoduleWork(checkout(worktree))).toEqual([]);
 
     const sub = join(worktree, "vendor lib");
     writeFileSync(join(sub, "x.txt"), "edited\n");
-    expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
+    expect(await submoduleWork(checkout(worktree))).toEqual(["vendor lib"]);
     git(["commit", "--quiet", "-am", "agent commit in the submodule"], { cwd: sub });
-    expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
+    expect(await submoduleWork(checkout(worktree))).toEqual(["vendor lib"]);
     git(["add", "vendor lib"], { cwd: worktree });
-    expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
+    expect(await submoduleWork(checkout(worktree))).toEqual(["vendor lib"]);
     git(["commit", "--quiet", "-m", "point at the agent's submodule commit"], { cwd: worktree });
-    expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
+    expect(await submoduleWork(checkout(worktree))).toEqual(["vendor lib"]);
 
     git(["checkout", "--quiet", "--detach", "origin/main"], { cwd: sub });
-    expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
+    expect(await submoduleWork(checkout(worktree))).toEqual(["vendor lib"]);
     git(["reset", "--quiet", "--hard", "HEAD~1"], { cwd: worktree });
-    expect(submoduleWork(git, worktree)).toEqual([]);
+    expect(await submoduleWork(checkout(worktree))).toEqual([]);
 
     writeFileSync(join(sub, "y.txt"), "untracked\n");
-    expect(submoduleWork(git, worktree)).toEqual(["vendor lib"]);
+    expect(await submoduleWork(checkout(worktree))).toEqual(["vendor lib"]);
 
     const ref = checkpointRefFor("work", { kind: "issues", id: "issue:7" });
-    expect(() => checkpointWorktree(git, worktree, ref)).toThrow(
+    await expect(checkpointWorktree(checkout(worktree), ref)).rejects.toThrow(
       /cannot save work inside submodules \(vendor lib\)/,
     );
     expect(() => git(["rev-parse", "--verify", "--quiet", ref], { cwd: repo })).toThrow();
   });
 
-  test("a continuation run's summary lists the uncommitted files and the recent commits", () => {
+  test("a continuation run's summary lists the uncommitted files and the recent commits", async () => {
     const { worktree } = repoWithWorktree();
     writeFileSync(join(worktree, "new.txt"), "x\n");
 
-    const summary = worktreeDiffSummary(git, worktree);
+    const summary = await worktreeDiffSummary(checkout(worktree));
 
     expect(summary).toContain("?? new.txt");
     expect(summary).toContain("base");
-    expect(isGitWorktree(git, worktree)).toBe(true);
-    expect(isGitWorktree(git, tempDir())).toBe(false);
+    expect(await isGitWorktree(checkout(worktree))).toBe(true);
+    expect(await isGitWorktree(checkout(tempDir()))).toBe(false);
   });
 });
 

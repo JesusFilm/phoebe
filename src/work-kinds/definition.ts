@@ -402,7 +402,7 @@ export type AgentHelpers = {
     branch: BranchRef,
     blockerPrNumbers?: readonly PrNumber[],
     baseBranch?: string,
-  ): "pushed" | "conflicted" | "failed";
+  ): Promise<"pushed" | "conflicted" | "failed">;
   /**
    * Put a pull request's risk grade to its new diff, for a kind that pushed to
    * it without one of the helpers here (#1184). The helpers do this

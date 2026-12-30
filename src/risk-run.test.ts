@@ -483,9 +483,9 @@ describe("a pull request a catalog kind opens with a body of its own", () => {
 
 describe("a merge the engine pushes itself", () => {
   const catchUp = (branch: string) =>
-    kindRunning((ctx) => {
+    kindRunning(async (ctx) => {
       pushFrom(ctx, branch, "src/scheduler/a.ts");
-      expect(ctx.agent.cleanMerge(asBranchRef(branch), [])).toBe("pushed");
+      expect(await ctx.agent.cleanMerge(asBranchRef(branch), [])).toBe("pushed");
     });
 
   test("regrades the branch's pull request", async () => {

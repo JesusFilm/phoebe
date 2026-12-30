@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import type { ProviderName } from "./config-schema.ts";
 import type { AgentRunUsage } from "./contracts/unit-record.ts";
 import type { UnitRef } from "./contracts/status-snapshot.ts";
+import type { CheckoutGit } from "./checkout-git.ts";
 import type { GitRunner } from "./git-model.ts";
 import { AGENT_STOP_MAX_MS, SESSION_USAGE_MAX_MS } from "./providers/agent-process.ts";
 import { encodeUnitRef } from "./unit-scope.ts";
@@ -403,42 +404,35 @@ export function addPriorUsage(own: AgentRunUsage, prior: AgentRunUsage): AgentRu
   };
 }
 
-function inWorktree(git: GitRunner, worktreeDir: string, args: string[]): string {
-  return git(["-C", worktreeDir, ...args], { stdio: "pipe" });
-}
-
-/** Whether `dir` is inside a git work tree. */
-export function isGitWorktree(git: GitRunner, dir: string): boolean {
+/** Whether the directory `git` runs in is inside a git work tree. */
+export async function isGitWorktree(git: CheckoutGit): Promise<boolean> {
   try {
-    return inWorktree(git, dir, ["rev-parse", "--is-inside-work-tree"]).trim() === "true";
+    return (await git(["rev-parse", "--is-inside-work-tree"])).trim() === "true";
   } catch {
     return false;
   }
 }
 
-function onARemote(git: GitRunner, dir: string, sha: string): boolean {
+async function onARemote(git: CheckoutGit, submodule: string, sha: string): Promise<boolean> {
   try {
     const refs = ["for-each-ref", "--count=1", "--contains", sha, "refs/remotes"];
-    return inWorktree(git, dir, refs).trim() !== "";
+    return (await git(["-C", submodule, ...refs])).trim() !== "";
   } catch {
     return false;
   }
 }
 
 /**
- * The submodules in `worktreeDir` that hold work a checkpoint cannot save: a
+ * The submodules in the worktree that hold work a checkpoint cannot save: a
  * changed or untracked file, or a commit, checked out or recorded in the
  * parent's index, that no remote-tracking ref of the submodule contains. That
  * work lives only in the worktree, which a pause removes.
  */
-export function submoduleWork(git: GitRunner, worktreeDir: string): string[] {
+export async function submoduleWork(git: CheckoutGit): Promise<string[]> {
   const unsaved = new Set<string>();
-  const records = inWorktree(git, worktreeDir, [
-    "status",
-    "--porcelain=v2",
-    "--ignore-submodules=none",
-    "-z",
-  ]).split("\0");
+  const records = (await git(["status", "--porcelain=v2", "--ignore-submodules=none", "-z"])).split(
+    "\0",
+  );
   for (let i = 0; i < records.length; i++) {
     const fields = records[i]!.split(" ");
     const kind = fields[0];
@@ -449,20 +443,20 @@ export function submoduleWork(git: GitRunner, worktreeDir: string): string[] {
     if (sub.startsWith("S") && (sub[2] === "M" || sub[3] === "U")) unsaved.add(path);
   }
   const initialized = new Set<string>();
-  const checkedOut = inWorktree(git, worktreeDir, ["submodule", "status", "--recursive"]);
+  const checkedOut = await git(["submodule", "status", "--recursive"]);
   for (const line of checkedOut.split("\n")) {
     const match = /^[ +U]([0-9a-f]+) (.*?)(?: \(.*\))?$/.exec(line);
     if (match === null) continue;
     const [, sha, path] = match;
     initialized.add(path!);
-    if (!onARemote(git, join(worktreeDir, path!), sha!)) unsaved.add(path!);
+    if (!(await onARemote(git, path!, sha!))) unsaved.add(path!);
   }
-  const staged = inWorktree(git, worktreeDir, ["ls-files", "--stage", "-z"]).split("\0");
+  const staged = (await git(["ls-files", "--stage", "-z"])).split("\0");
   for (const entry of staged) {
     const match = /^160000 ([0-9a-f]+) \d\t(.*)$/s.exec(entry);
     if (match === null) continue;
     const [, sha, path] = match;
-    if (initialized.has(path!) && !onARemote(git, join(worktreeDir, path!), sha!)) {
+    if (initialized.has(path!) && !(await onARemote(git, path!, sha!))) {
       unsaved.add(path!);
     }
   }
@@ -483,22 +477,18 @@ export function submoduleWorkMessage(paths: readonly string[]): string {
  * WIP commit. Ignored files stay out, as they would from any commit. Throws
  * rather than checkpoint a worktree whose submodules hold work.
  */
-export function checkpointWorktree(
-  git: GitRunner,
-  worktreeDir: string,
-  ref: string,
-): PausedCheckpoint {
-  const unsaved = submoduleWork(git, worktreeDir);
+export async function checkpointWorktree(git: CheckoutGit, ref: string): Promise<PausedCheckpoint> {
+  const unsaved = await submoduleWork(git);
   if (unsaved.length > 0) {
     throw new Error(`Cannot pause: ${submoduleWorkMessage(unsaved)}.`);
   }
-  const head = inWorktree(git, worktreeDir, ["rev-parse", "HEAD"]).trim();
-  const branchName = inWorktree(git, worktreeDir, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
-  inWorktree(git, worktreeDir, ["add", "-A"]);
-  const wip = inWorktree(git, worktreeDir, ["status", "--porcelain"]).trim() !== "";
+  const head = (await git(["rev-parse", "HEAD"])).trim();
+  const branchName = (await git(["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+  await git(["add", "-A"]);
+  const wip = (await git(["status", "--porcelain"])).trim() !== "";
   let sha = head;
   if (wip) {
-    inWorktree(git, worktreeDir, [
+    await git([
       "-c",
       "user.name=Phoebe",
       "-c",
@@ -511,10 +501,10 @@ export function checkpointWorktree(
       "-m",
       "Phoebe paused-unit checkpoint",
     ]);
-    sha = inWorktree(git, worktreeDir, ["rev-parse", "HEAD"]).trim();
-    inWorktree(git, worktreeDir, ["reset", "--soft", head]);
+    sha = (await git(["rev-parse", "HEAD"])).trim();
+    await git(["reset", "--soft", head]);
   }
-  inWorktree(git, worktreeDir, ["update-ref", ref, sha]);
+  await git(["update-ref", ref, sha]);
   return { ref, sha, head, wip, branch: branchName === "HEAD" ? null : branchName };
 }
 
@@ -522,14 +512,13 @@ export function checkpointWorktree(
  * Put a fresh worktree back where a checkpoint left it: the branch on the
  * commit it was on, and the uncommitted files back as uncommitted changes.
  */
-export function restoreCheckpoint(
-  git: GitRunner,
-  worktreeDir: string,
+export async function restoreCheckpoint(
+  git: CheckoutGit,
   checkpoint: PausedCheckpoint,
-): void {
-  inWorktree(git, worktreeDir, ["reset", "--hard", "--quiet", checkpoint.sha]);
+): Promise<void> {
+  await git(["reset", "--hard", "--quiet", checkpoint.sha]);
   if (checkpoint.wip) {
-    inWorktree(git, worktreeDir, ["reset", "--mixed", "--quiet", checkpoint.head]);
+    await git(["reset", "--mixed", "--quiet", checkpoint.head]);
   }
 }
 
@@ -544,11 +533,11 @@ export function deleteCheckpointRef(git: GitRunner, repoDir: string, ref: string
  * What a continuation run is told about the work already in its worktree:
  * the uncommitted files and the size of the change, cut to fit a prompt.
  */
-export function worktreeDiffSummary(git: GitRunner, worktreeDir: string): string {
+export async function worktreeDiffSummary(git: CheckoutGit): Promise<string> {
   try {
-    const status = inWorktree(git, worktreeDir, ["status", "--short"]).trim();
-    const stat = inWorktree(git, worktreeDir, ["diff", "HEAD", "--stat"]).trim();
-    const log = inWorktree(git, worktreeDir, ["log", "--oneline", "-10"]).trim();
+    const status = (await git(["status", "--short"])).trim();
+    const stat = (await git(["diff", "HEAD", "--stat"])).trim();
+    const log = (await git(["log", "--oneline", "-10"])).trim();
     const summary = [
       "Uncommitted files (`git status --short`):",
       status || "(none)",

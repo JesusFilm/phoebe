@@ -53,6 +53,8 @@ import {
 import { BLOCKED_MARKER, buildBlockedComment } from "./blocked.ts";
 import type { UnitToolGitHub } from "./mcp/unit-github.ts";
 import type { UnitToolDefinition, UnitToolPause } from "./mcp/unit-tool.ts";
+import type { ExecutionBackend, UnitCommand, UnitProcess } from "./execution-backend.ts";
+import { createLocalBackend } from "./local-backend.ts";
 import { createEngine, type EngineRunOptions } from "./main.ts";
 import type { DrainSignal } from "./drain.ts";
 import { GitHubRateLimitError } from "./gh-error.ts";
@@ -434,6 +436,40 @@ function stubGit(
   return { git, calls };
 }
 
+function backendRunningGitWith(git: GitRunner): ExecutionBackend {
+  const local = createLocalBackend();
+  const startGit = ({ args, cwd }: UnitCommand): UnitProcess => {
+    const events = new EventEmitter();
+    const stderr = new EventEmitter();
+    queueMicrotask(() => {
+      let code = 0;
+      try {
+        events.emit("data", git([...args], { cwd, stdio: "pipe" }));
+      } catch (error) {
+        stderr.emit("data", String(error));
+        code = 1;
+      }
+      events.emit("close", code, null);
+    });
+    return {
+      stdin: { write: () => {}, end: () => {}, on: () => {} },
+      stdout: { on: (event, listener) => events.on(event, listener), destroy: () => {} },
+      stderr: { on: (event, listener) => stderr.on(event, listener), destroy: () => {} },
+      on: (event, listener) => events.on(event, listener),
+      kill: () => true,
+    };
+  };
+  return {
+    openUnit: async (place) => {
+      const execution = await local.openUnit(place);
+      return {
+        start: (command) => (command.file === "git" ? startGit(command) : execution.start(command)),
+        close: () => execution.close(),
+      };
+    },
+  };
+}
+
 async function runCycle(opts: {
   github: GitHubStubOverrides;
   config?: Partial<PhoebeUserConfig>;
@@ -498,6 +534,7 @@ async function runCycle(opts: {
     ...(opts.inContainer !== undefined ? { inContainer: opts.inContainer } : {}),
     github: stubGitHub(opts.github),
     git,
+    executionBackend: backendRunningGitWith(git),
     clock: { sleep: () => Promise.resolve(), now: () => new Date("2026-08-19T00:00:00Z") },
     drain: {
       requested: false,
@@ -4196,6 +4233,7 @@ function concurrentEngine(opts: {
     },
     onSnapshot: (next) => opts.reportClient?.snapshot(next),
   };
+  const git = opts.git ? opts.git(stubGit({}).git) : stubGit({}).git;
   const engine = createEngine({
     config,
     deployment: DEPLOYMENT,
@@ -4210,7 +4248,8 @@ function concurrentEngine(opts: {
       newestUnitMarkerAuthor: () => PHOEBE_LOGIN,
       ...opts.github,
     }),
-    git: opts.git ? opts.git(stubGit({}).git) : stubGit({}).git,
+    git,
+    executionBackend: backendRunningGitWith(git),
     clock: {
       sleep: () => Promise.resolve(),
       now: opts.now ?? (() => new Date("2026-08-19T00:00:00Z")),

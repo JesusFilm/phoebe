@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { buildInstallCommandEnv, buildPromptShellEnv } from "./shell-env.ts";
+import { buildCheckoutGitEnv, buildInstallCommandEnv, buildPromptShellEnv } from "./shell-env.ts";
 
 const PROVIDER_KEYS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"];
 
@@ -56,6 +56,24 @@ describe("buildInstallCommandEnv", () => {
     const parent = { GH_TOKEN: "minted", PATH: "/usr/bin" };
     buildInstallCommandEnv(parent, PROVIDER_KEYS);
     expect(parent.GH_TOKEN).toBe("minted");
+  });
+});
+
+describe("buildCheckoutGitEnv", () => {
+  test("keeps the token git's credential helper reads and drops every other credential", () => {
+    const parent = {
+      PATH: "/usr/bin",
+      GH_TOKEN: "minted",
+      GH_APP_ID: "1",
+      GH_APP_PRIVATE_KEY: "pem",
+      ANTHROPIC_API_KEY: "key",
+      SENTRY_TOKEN: "declared",
+    };
+    expect(buildCheckoutGitEnv(parent, PROVIDER_KEYS, ["SENTRY_TOKEN"])).toEqual({
+      PATH: "/usr/bin",
+      GH_TOKEN: "minted",
+    });
+    expect(parent.GH_APP_PRIVATE_KEY).toBe("pem");
   });
 });
 

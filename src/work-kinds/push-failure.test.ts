@@ -72,7 +72,7 @@ function pushFailingCtx(kind: string): { ctx: WorkKindRunCtx; comments: string[]
         });
       },
       issueWorkflow: () => Promise.resolve(),
-      cleanMerge: () => "conflicted",
+      cleanMerge: () => Promise.resolve("conflicted"),
       regradePr: () => {},
     },
   } as unknown as WorkKindRunCtx;

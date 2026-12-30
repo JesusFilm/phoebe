@@ -42,6 +42,26 @@ export function buildInstallCommandEnv(
 }
 
 /**
+ * Env for the git the engine runs in a unit's checkout, whose hooks and filters
+ * a unit can write. Keeps GH_TOKEN, because the credential helper `phoebe boot`
+ * sets up reads it when a merge or a checkout has to download an LFS object or
+ * a submodule. Drops the GH_APP_* credentials, every provider API key and every
+ * declared key.
+ */
+export function buildCheckoutGitEnv(
+  parentEnv: NodeJS.ProcessEnv,
+  providerKeys: readonly string[],
+  declaredKeys: readonly string[] = [],
+): NodeJS.ProcessEnv {
+  return without({ ...parentEnv }, [
+    "GH_APP_ID",
+    "GH_APP_PRIVATE_KEY",
+    ...providerKeys,
+    ...declaredKeys,
+  ]);
+}
+
+/**
  * Env for prompt `!`...`` expansions: keeps GH_TOKEN, because a tenant's own
  * prompt may call `gh` (the shipped ones do not), but drops the GH_APP_*
  * credentials, every provider API key, and every declared key, none of which an
