@@ -68,7 +68,7 @@ pipeline a person runs before Phoebe — that sense is spelled out in full)
 The long-running process behind one pipeline: it selects work units up to that pipeline's
 concurrency and works them. Shipped as `src/`, checked out fresh at the git ref the
 deployment names, and shared by every pipeline of the deployment.
-_Avoid_: daemon, worker, runner
+_Avoid_: daemon, worker, runner (that is the process in a tenant's own container)
 
 **Bootstrapper**:
 The container's main process. It materializes the engine at the named ref, parents it,
@@ -416,6 +416,19 @@ _Avoid_: mirror, cache, local repo
 The rule that only selection and dry runs happen on the host — a real work unit runs solely
 inside the container.
 _Avoid_: guard, host check
+
+**Unit work**:
+Every process that runs the tenant's tools, or that runs in a directory a work unit can
+write.
+_Avoid_: job, task, sandboxed work
+
+**Execution backend**:
+The place a tenant's unit work runs. The local one is the engine's own container.
+_Avoid_: sandbox, executor, environment
+
+**Runner**:
+The Phoebe process in a tenant's own container that carries out unit work for the engine.
+_Avoid_: agent, worker, daemon
 
 **Provider**:
 A coding agent Phoebe can run a unit on, named in config and driven through its CLI or over
