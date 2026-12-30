@@ -4424,6 +4424,27 @@ describe("wakes (#1133)", () => {
   });
 });
 
+describe("a tenant with a container of its own (#1307)", () => {
+  test("starts no unit, and says so once", async () => {
+    const gated = gatedKind({ refs: [1] });
+    const engine = concurrentEngine({
+      kinds: [gated],
+      concurrency: 2,
+      config: { container: { dockerfile: "Dockerfile" } },
+    });
+    const loop = engine.loop();
+    await settle();
+    gated.offer(2);
+    await settle();
+    expect(gated.started).toEqual([]);
+    const said = engine.lines.filter((line) => line.includes("this tenant starts no units"));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain("Remove `container` from phoebe.config.ts");
+    engine.drain.request();
+    await loop;
+  });
+});
+
 describe("the spend hold (#990)", () => {
   test("a held pipeline admits no unit, lets the running one finish, and resumes on release", async () => {
     const gated = gatedKind({ refs: [1] });

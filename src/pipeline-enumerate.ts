@@ -5,7 +5,6 @@ import {
   noticeEnvKeys,
   resolveConfig,
   type PhoebeConfig,
-  type ResolvedNotice,
   type ResolvedPipeline,
 } from "./config-schema.ts";
 import { followConfigPointer } from "./config-pointer.ts";
@@ -86,7 +85,16 @@ export type PipelineEnumeration = {
 };
 
 /** What the subcommand prints for `--probe`: capability, not a tenant's pipelines. */
-export type PipelineProbe = { version: number; supported: true };
+export type PipelineProbe = {
+  version: number;
+  supported: true;
+  /**
+   * This engine reads a tenant's `container` block and never runs that tenant's
+   * units in the shared container. The supervisor starts no opted-in tenant on
+   * an engine that does not say so.
+   */
+  container: true;
+};
 
 const CLONE_WORKSPACE_MODES: ReadonlySet<WorkspaceMode> = new Set(["worktree", "readonly"]);
 
@@ -112,18 +120,26 @@ function canonicalJson(value: unknown): string {
  * deprecated top-level `promptFiles`): a change there is not attributable to
  * one pipeline, and the supervisor fans those out to every pipeline of the tenant.
  *
- * The `notice` block is the exception. The supervisor skips that fan-out for a
- * tenant whose same edit also moved a pipeline or a hot knob, and an engine reads
- * the block once, at start, so it would keep sending the old events.
+ * The `notice` and `container` blocks are the exceptions. The supervisor skips
+ * that fan-out for a tenant whose same edit also moved a pipeline or a hot knob,
+ * and an engine reads both blocks once, at start. It would keep sending the old
+ * events, or keep running units in the shared container.
  */
 export function pipelineFingerprint(
   name: string,
   pipeline: ResolvedPipeline,
-  notice?: ResolvedNotice,
+  tenant: Pick<PhoebeConfig, "notice" | "container"> = {},
 ): string {
   const cold = { ...pipeline, spend: undefined };
   return createHash("sha256")
-    .update(canonicalJson({ name, pipeline: cold, notice }))
+    .update(
+      canonicalJson({
+        name,
+        pipeline: cold,
+        notice: tenant.notice,
+        container: tenant.container,
+      }),
+    )
     .digest("hex")
     .slice(0, 16);
 }
@@ -245,7 +261,7 @@ export async function enumeratePipelines(
       ...(wakeEvents !== null ? { wakeEvents } : {}),
       ...(pipeline.spend !== undefined ? { spend: pipeline.spend } : {}),
       ...(config.spend !== undefined ? { tenantSpend: config.spend } : {}),
-      fingerprint: pipelineFingerprint(name, pipeline, config.notice),
+      fingerprint: pipelineFingerprint(name, pipeline, config),
     };
   });
 }
@@ -295,7 +311,7 @@ const PIPELINES_HELP_TEXT = `phoebe pipelines — print this tenant's pipelines 
 
 Usage:
   phoebe pipelines [--config <path>]   One JSON object: { version, pipelines[] }
-  phoebe pipelines --probe             Report that this engine supports enumeration
+  phoebe pipelines --probe             Report what this engine supports
 
 Each pipeline carries its name, the hot knobs (disabled, priority, and its own and its
 tenant's spend limits), its concurrency,
@@ -324,7 +340,11 @@ export async function runPipelinesCli(argv: readonly string[]): Promise<void> {
     return;
   }
   if (parsed.probe) {
-    const probe: PipelineProbe = { version: PIPELINE_ENUMERATION_VERSION, supported: true };
+    const probe: PipelineProbe = {
+      version: PIPELINE_ENUMERATION_VERSION,
+      supported: true,
+      container: true,
+    };
     process.stdout.write(`${JSON.stringify(probe)}\n`);
     return;
   }

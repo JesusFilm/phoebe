@@ -334,3 +334,36 @@ describe("assertProviderKeysPresent", () => {
     ).not.toThrow();
   });
 });
+
+describe("a tenant with a container of its own (#1307)", () => {
+  const container = { dockerfile: "Dockerfile" };
+  const boot = (config: ProviderKeyConfig, env: Record<string, string>) =>
+    assertProviderKeysPresent({
+      repoSlug: "acme/widget",
+      pipeline: "default",
+      kinds: [{ kind: "issues", config }],
+      env,
+      loginFile: () => true,
+    });
+
+  test("a login file does not stand in for the key, and the refusal names the variable", () => {
+    expect(() => boot(base, {})).not.toThrow();
+    expect(() => boot({ ...base, container }, {})).toThrow(
+      /providerEnv\.claude names ANTHROPIC_API_KEY.*login file does not work.*set the key/s,
+    );
+  });
+
+  test("the refusal does not suggest a login command", () => {
+    const grok = { ...base, defaultProvider: "grok" as const, container };
+    expect(() => boot(grok, {})).toThrow(/XAI_API_KEY/);
+    expect(() => boot(grok, {})).not.toThrow(/grok login/);
+  });
+
+  test("a key or a token boots", () => {
+    expect(() => boot({ ...base, container }, { ANTHROPIC_API_KEY: "a-key" })).not.toThrow();
+    const token = { ...base.providerEnv, claude: "CLAUDE_CODE_OAUTH_TOKEN" };
+    expect(() =>
+      boot({ ...base, providerEnv: token, container }, { CLAUDE_CODE_OAUTH_TOKEN: "a-token" }),
+    ).not.toThrow();
+  });
+});

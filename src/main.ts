@@ -207,6 +207,7 @@ import { prefixedWriter, runCommandPrefixed } from "./prefixed-output.ts";
 import { withCloneLock } from "./clone-lock.ts";
 import { READONLY_WORKTREES_SEGMENT } from "./paths.ts";
 import { sweepScope, type SweepScope } from "./sweep-scope.ts";
+import { CONTAINER_NOT_READY } from "./tenant-container.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 import { resolveIssueCoAuthorTrailer } from "./co-author.ts";
 import { McpSetupError } from "./providers/run-agent.ts";
@@ -4215,6 +4216,8 @@ export function createEngine(options: EngineOptions): Engine {
 
   let lastSpendHoldLine: string | null = null;
 
+  let containerHoldSaid = false;
+
   function logIdleCycle(cycle: GatheredCycle, skipped: readonly WorkUnitSkip[]): void {
     const lines: string[] = [];
     let explained = false;
@@ -4373,6 +4376,14 @@ export function createEngine(options: EngineOptions): Engine {
       }
 
       const paused = syncPausedUnits();
+
+      if (config.container !== undefined) {
+        if (!containerHoldSaid) log.warn(CONTAINER_NOT_READY);
+        containerHoldSaid = true;
+        if (runOnce || dryRun) break;
+        await waitForNextPass();
+        continue;
+      }
 
       const held = spendHold?.current() ?? null;
       if (held !== null) {

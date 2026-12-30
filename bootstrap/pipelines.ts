@@ -122,6 +122,12 @@ export type EnumerateTarget = {
 export type PipelineEnumerator = {
   /** Whether this checkout supports enumeration. Probed once, then remembered. */
   supported: () => boolean;
+  /**
+   * Whether this checkout reads a tenant's `container` block. False for an
+   * engine that predates it, which would ignore the block and run the tenant's
+   * units in the shared container. Answered by the same probe.
+   */
+  supportsContainer: () => boolean;
   /** This tenant's pipelines, re-read only when its fingerprint moved. */
   pipelinesFor: (target: EnumerateTarget) => readonly Pipeline[];
 };
@@ -258,19 +264,21 @@ export function createPipelineEnumerator(opts: {
 }): PipelineEnumerator {
   const run = opts.run ?? engineCommandFor(opts.entry);
   const cache = new Map<string, { fingerprint: string; pipelines: readonly Pipeline[] }>();
-  let probed: boolean | null = null;
+  let probed: { enumerates: boolean; container: boolean } | null = null;
 
-  const supported = (): boolean => {
+  const probe = (): { enumerates: boolean; container: boolean } => {
     if (probed !== null) return probed;
     const result = run(["pipelines", "--probe"], {});
     const payload = lastJsonLine(result.stdout);
-    probed =
-      result.status === 0 &&
-      payload !== null &&
-      typeof payload === "object" &&
-      (payload as Record<string, unknown>)["supported"] === true;
+    const declared =
+      result.status === 0 && payload !== null && typeof payload === "object"
+        ? (payload as Record<string, unknown>)
+        : {};
+    const enumerates = declared["supported"] === true;
+    probed = { enumerates, container: enumerates && declared["container"] === true };
     return probed;
   };
+  const supported = (): boolean => probe().enumerates;
 
   const enumerate = (target: EnumerateTarget): readonly Pipeline[] => {
     const result = run(
@@ -294,6 +302,7 @@ export function createPipelineEnumerator(opts: {
 
   return {
     supported,
+    supportsContainer: () => probe().container,
     pipelinesFor: (target) => {
       if (!supported()) return [IMPLICIT_WORK_PIPELINE];
       const cached = cache.get(target.configPath);

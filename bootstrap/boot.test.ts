@@ -13,6 +13,7 @@ import {
   reportPipelineExit,
   reportSpawnFailure,
   resolveEngineEntry,
+  discoverSolo,
   resolveSoloTenant,
   setupGitCredentials,
   pipelineArgv,
@@ -794,6 +795,25 @@ describe("workspacePipelineFingerprint", () => {
   test("an unknown enumerated fingerprint stays unknown", () => {
     const t = tenantDir("FOO=public\n");
     expect(workspacePipelineFingerprint(t.pipeline("work", [], []), null)).toBeNull();
+  });
+});
+
+describe("solo's tenant with a container of its own (#1307)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "phoebe-solo-container-"));
+  writeFileSync(join(dir, "phoebe.config.ts"), "export default {};\n");
+  const tenant = resolveSoloTenant(dir, { repoSlug: "acme/widget" });
+  const fingerprintOf = async (config: Record<string, unknown>) =>
+    (await discoverSolo(tenant, async () => config)).samples[0]?.fingerprint;
+
+  test("setting or removing the block moves the fingerprint, and no other edit does", async () => {
+    const plain = await fingerprintOf({ repoSlug: "acme/widget" });
+    expect(await fingerprintOf({ repoSlug: "acme/widget", disabled: true })).toBe(plain);
+    expect(await fingerprintOf({ container: { dockerfile: "Dockerfile" } })).not.toBe(plain);
+  });
+
+  test("a config that will not load keeps the running pipelines and starts none", async () => {
+    const unreadable = discoverSolo(tenant, () => Promise.reject(new Error("mid-rewrite")));
+    expect(await unreadable).toEqual({ samples: [], hold: [tenant.id] });
   });
 });
 

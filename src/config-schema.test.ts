@@ -1349,3 +1349,59 @@ describe("the notice block (#1200)", () => {
     ).toThrow(/`notice` on a workspace root/);
   });
 });
+
+describe("the container block (#1307)", () => {
+  const container = (block: unknown, rest: Partial<PhoebeUserConfig> = {}) =>
+    ({ ...minimalUserConfig(rest), container: block }) as PhoebeUserConfig;
+  const full = { dockerfile: "docker/dev.Dockerfile", target: "dev", group: "node" };
+
+  test("is absent when undeclared, and resolves to what was declared", () => {
+    expect(resolveConfig(minimalUserConfig())).not.toHaveProperty("container");
+    expect(resolveConfig(container(full)).container).toEqual(full);
+    expect(resolveConfig(container({ dockerfile: "Dockerfile" })).container).toEqual({
+      dockerfile: "Dockerfile",
+    });
+  });
+
+  test.each([
+    ["Dockerfile", /`container` must be an object/],
+    [null, /`container` must be an object/],
+    [{}, /`container.dockerfile` must be a non-empty path/],
+    [{ dockerfile: " " }, /`container.dockerfile` must be a non-empty path/],
+    [{ dockerfile: "/etc/Dockerfile" }, /must be relative to the repository root/],
+    [{ dockerfile: "../Dockerfile" }, /must stay inside the repository/],
+    [{ dockerfile: "Dockerfile", target: "--push" }, /`container.target` must name a build stage/],
+    [{ dockerfile: "Dockerfile", target: 1 }, /`container.target` must name a build stage/],
+    [{ dockerfile: "Dockerfile", group: "" }, /`container.group` must name a group/],
+    [{ dockerfile: "Dockerfile", image: "node" }, /`container` names unknown field "image"/],
+  ])("refuses %j", (block, message) => {
+    expect(() => resolveConfig(container(block))).toThrow(message);
+  });
+
+  test("is refused beside lifecycle commands, naming the ones to remove", () => {
+    const deployment = { startCommand: "./up.sh", stopCommand: "./down.sh" };
+    expect(() => resolveConfig(container(full, { deployment }))).toThrow(
+      /Remove `startCommand`, `stopCommand` from `deployment`, or remove `container`/,
+    );
+  });
+
+  test("is accepted beside the other deployment settings", () => {
+    const deployment = { slotCap: 2, reconcileIntervalMs: 30_000 };
+    expect(resolveConfig(container(full, { deployment })).container).toEqual(full);
+  });
+
+  test("is refused beside legacyAgentGitHubToken, naming the fix", () => {
+    expect(() => resolveConfig(container(full, { legacyAgentGitHubToken: true }))).toThrow(
+      /remove `legacyAgentGitHubToken`, or remove `container`/,
+    );
+    expect(resolveConfig(container(full, { legacyAgentGitHubToken: false })).container).toEqual(
+      full,
+    );
+  });
+
+  test("is refused on a workspace root", () => {
+    expect(() =>
+      validateUserConfig({ workspace: {}, container: full } as unknown as PhoebeUserConfig),
+    ).toThrow(/`container` on a workspace root/);
+  });
+});

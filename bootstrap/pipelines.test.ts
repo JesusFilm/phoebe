@@ -85,6 +85,18 @@ describe("the capability probe", () => {
     expect(engine.calls).toEqual([["pipelines", "--probe"]]);
   });
 
+  test("only an engine that says so supports `container` (#1307)", () => {
+    const supports = (stdout: string, status = 0) =>
+      createPipelineEnumerator({
+        entry: "/engine/src/cli.ts",
+        run: fakeEngine(() => ({ status, stdout, stderr: "" })).run,
+      }).supportsContainer();
+    expect(supports(`{"version":1,"supported":true,"container":true}\n`)).toBe(true);
+    expect(supports(PROBE_OK)).toBe(false);
+    expect(supports("ok\n")).toBe(false);
+    expect(supports(`{"version":1,"supported":true,"container":true}\n`, 1)).toBe(false);
+  });
+
   test("an engine that exits 0 saying nothing useful does not count as support", () => {
     const engine = fakeEngine(() => ({ status: 0, stdout: "ok\n", stderr: "" }));
     expect(
