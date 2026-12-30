@@ -404,7 +404,7 @@ const NO_AGENT = {
   issueWorkflow: async () => {
     throw new Error("unused");
   },
-  cleanMerge: () => "failed" as const,
+  cleanMerge: () => Promise.resolve("failed" as const),
   regradePr: () => {},
 };
 

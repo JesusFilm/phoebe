@@ -308,7 +308,7 @@ function harness(
         prWorkflow: async () => {},
         issueWorkflow: async () => {},
         recordRun: () => {},
-        cleanMerge: () => "pushed",
+        cleanMerge: () => Promise.resolve("pushed"),
         regradePr: (pr) => void agent.regraded.push(pr),
       },
     };

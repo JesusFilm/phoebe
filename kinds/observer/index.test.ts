@@ -324,7 +324,7 @@ describe("a run in issue mode", () => {
           throw new Error("unused");
         },
         recordRun: () => {},
-        cleanMerge: () => "failed",
+        cleanMerge: () => Promise.resolve("failed"),
         regradePr: () => {},
       },
     };

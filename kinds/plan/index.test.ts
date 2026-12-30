@@ -276,8 +276,6 @@ function stubHub(worktrees: string): OriginHub {
     },
     lockWorktree: () => {},
     unlockWorktree: () => {},
-    dirtyFileCount: () => 0,
-    commitCount: () => 0,
     listWorktrees: () => [],
     withOutput: () => stubbed,
   };

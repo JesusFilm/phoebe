@@ -2283,7 +2283,7 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   the [variables that read GitHub](configuration.md#prompt-variables-that-read-github)), `recordRun` (below), the two skeletons the
   built-ins share — `prWorkflow` (the PR-fix shape) and `issueWorkflow` (the
   issue-producer shape; a prompt-only producer is a kind whose `run` is one
-  call to it) — `cleanMerge` (the no-agent catch-up merge), and `regradePr`
+  call to it) — `cleanMerge` (the no-agent catch-up merge; `await` its outcome), and `regradePr`
   (below). Both merge
   helpers take the branch to catch up _with_: `cleanMerge`'s third argument and
   `prWorkflow`'s `baseBranch`, each defaulting to `defaultBranch`. Pass the

@@ -384,7 +384,7 @@ describe("ask_human", () => {
     let unsavable: string | null = "a pause cannot save work inside submodules (lib)";
     const { outcome, posted, ask } = askingTools(
       { objectType: "issue", id: 7 },
-      { asked: 0, max: 3, unsavable: () => unsavable },
+      { asked: 0, max: 3, unsavable: () => Promise.resolve(unsavable) },
     );
     const refused = ask({ question: "REST or gRPC?" });
     await expect(refused).rejects.toBeInstanceOf(UnitToolRefusal);
