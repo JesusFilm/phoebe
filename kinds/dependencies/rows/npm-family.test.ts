@@ -336,7 +336,7 @@ describe("a missing tool", () => {
 });
 
 describe("finding projects", () => {
-  test("packageManager settles a directory with two lockfiles, and node_modules is not searched", () => {
+  test("packageManager settles a directory with two lockfiles, and node_modules is not searched", async () => {
     const checkout = writeFiles({
       "package.json": '{ "packageManager": "yarn@4.12.0" }\n',
       "pnpm-lock.yaml": "",
@@ -350,9 +350,9 @@ describe("finding projects", () => {
       "node_modules/x/package-lock.json": "{}\n",
       "docs/package.json": "{}\n",
     });
-    expect(findProjects(checkout, "yarn")).toEqual([""]);
-    expect(findProjects(checkout, "pnpm")).toEqual(["site"]);
-    expect(findProjects(checkout, "npm")).toEqual(["legacy"]);
+    expect(await findProjects(checkout, "yarn")).toEqual([""]);
+    expect(await findProjects(checkout, "pnpm")).toEqual(["site"]);
+    expect(await findProjects(checkout, "npm")).toEqual(["legacy"]);
   });
 
   test("a declared dependency the lockfile lacks is left out and logged", async () => {

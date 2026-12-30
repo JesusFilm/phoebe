@@ -1,13 +1,15 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
+import { checkoutReader, diskOf } from "./checkout.ts";
 import {
   detectRoots,
   dirOf,
   fileIn,
   findDirs,
+  hasFile,
   isRecord,
   logUnresolved,
   str,
+  type Folder,
   type Json,
 } from "./common.ts";
 import {
@@ -39,6 +41,7 @@ type LockedRow = {
 };
 
 function lockedRow(deps: RowDeps, spec: LockedRow): Row {
+  const reader = checkoutReader(diskOf(deps));
   const findPython = pythonFinder(deps);
   const audit = pipAuditor(deps, spec.name);
 
@@ -55,15 +58,17 @@ function lockedRow(deps: RowDeps, spec: LockedRow): Row {
     system: "pypi",
     ecosystem: "PyPI",
 
-    detect(checkout) {
-      const roots = findDirs(
+    async detect(checkout) {
+      const folders = await findDirs(
+        reader,
         checkout,
-        (dir) =>
-          existsSync(join(dir, "pyproject.toml")) &&
-          existsSync(join(dir, spec.lockfile)) &&
-          !(spec.lockfile === "poetry.lock" && existsSync(join(dir, "uv.lock"))),
+        (folder) =>
+          hasFile(folder, "pyproject.toml") &&
+          hasFile(folder, spec.lockfile) &&
+          !(spec.lockfile === "poetry.lock" && hasFile(folder, "uv.lock")),
         SKIP,
       );
+      const roots = folders.map(({ path }) => path);
       return detectRoots(deps, spec.name, checkout, roots, {
         manifest: "pyproject.toml",
         probe: (root) => findPython(join(checkout, root)),
@@ -149,15 +154,10 @@ export function poetryRow(deps: RowDeps): Row {
 
 const REQUIREMENTS_RE = /^[\w-]*requirements([-.]\w+)?\.txt$/;
 
-function requirementFiles(dir: string): string[] {
-  try {
-    return readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && REQUIREMENTS_RE.test(entry.name))
-      .map((entry) => entry.name)
-      .sort();
-  } catch {
-    return [];
-  }
+function requirementFiles({ entries }: Folder): string[] {
+  return entries
+    .filter(({ name, kind }) => kind === "file" && REQUIREMENTS_RE.test(name))
+    .map(({ name }) => name);
 }
 
 export type Requirements = {
@@ -196,16 +196,15 @@ export function readRequirements(text: string): Requirements {
  * so this row claims its files whatever is installed.
  */
 export function pipRow(deps: RowDeps): Row {
+  const reader = checkoutReader(diskOf(deps));
   const audit = pipAuditor(deps, "pip");
 
-  const read = (manifest: Manifest): Map<string, Requirements> | string => {
+  const read = async (manifest: Manifest): Promise<Map<string, Requirements> | string> => {
     const byFile = new Map<string, Requirements>();
     for (const path of manifest.workspaces) {
-      try {
-        byFile.set(path, readRequirements(readFileSync(join(manifest.checkout, path), "utf8")));
-      } catch {
-        return `${path} is not readable`;
-      }
+      const text = await reader.read(manifest.checkout, path);
+      if (text === null) return `${path} is not readable`;
+      byFile.set(path, readRequirements(text));
     }
     return byFile;
   };
@@ -217,15 +216,21 @@ export function pipRow(deps: RowDeps): Row {
     ecosystem: "PyPI",
 
     async detect(checkout) {
-      return findDirs(checkout, (dir) => requirementFiles(dir).length > 0, SKIP).map((dir) => {
-        const files = requirementFiles(join(checkout, dir)).map((file) => fileIn(dir, file));
+      const folders = await findDirs(
+        reader,
+        checkout,
+        (folder) => requirementFiles(folder).length > 0,
+        SKIP,
+      );
+      return folders.map((folder) => {
+        const files = requirementFiles(folder).map((file) => fileIn(folder.path, file));
         const root = files.find((f) => posix.basename(f) === "requirements.txt") ?? files[0]!;
         return { checkout, path: root, workspaces: [root, ...files.filter((f) => f !== root)] };
       });
     },
 
     async list(manifest) {
-      const byFile = read(manifest);
+      const byFile = await read(manifest);
       if (typeof byFile === "string") return { ok: false, problem: byFile };
       const listed: ListedDependency[] = [];
       const unresolved: string[] = [];
@@ -245,7 +250,7 @@ export function pipRow(deps: RowDeps): Row {
     },
 
     async audit(manifest) {
-      const byFile = read(manifest);
+      const byFile = await read(manifest);
       if (typeof byFile === "string") return { ok: false, problem: byFile };
       const pins = [...byFile.values()].flatMap((r) => r.pins);
       return audit(join(manifest.checkout, dirOf(manifest.path)), pins);

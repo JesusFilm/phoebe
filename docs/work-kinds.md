@@ -737,6 +737,10 @@ a 2 GiB limit killed it with no report, and 4 GiB passed; nothing between was
 tested ([the spike](research/renovate-extraction-spike.md#4-time-and-memory-on-jesusfilmcore)).
 Below that, take `renovate` out of `sources`.
 
+**Renovate gets a checkout of its own.** It runs in the engine, while package
+managers and the agent run in the unit, so a scan with the `renovate` source
+checks the default branch out twice. The second copy is removed with the scan.
+
 **The sources run at once**, each under its own deadline: 15 minutes for
 `native`, 30 for `agent`, and 21 for `renovate`, a minute past Renovate's own.
 The native rows' detection runs first, because the agent is told which
@@ -2271,6 +2275,18 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   with `dir` and `scratch` the same directory. The mode is not renamed, so
   nothing you have declared changes.
 
+- `ctx.execution` is where this unit's processes run and its files are.
+  `start(command)` starts a process there. `files` reads, writes, lists and
+  removes files inside the folders you opened with `openFolder`, and refuses a
+  link that leads out of them. Use it to run the tenant's own tools and to read
+  what an agent could have written. Absent outside the engine loop.
+- `ctx.engineWorkspace` is a second `{ mode, dir, scratch }` that belongs to the
+  engine: a detached checkout of the default branch and an empty directory. Use
+  it for a tool that runs in the engine, beside its secrets. No unit process is
+  started there or given its path. That is the only protection in the shared
+  container, where a unit runs as the engine's own user. Both directories are
+  made the first time they are read and removed with the unit. Absent outside
+  the engine loop.
 - `ctx.signal` — an `AbortSignal` that fires when the unit's wall-clock budget
   expires. Pass it to async operations (fetch, sleep, agent helpers) or poll
   `signal.aborted` to stop early and let the slot release cleanly. The engine
