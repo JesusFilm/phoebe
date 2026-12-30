@@ -31,7 +31,8 @@ entered with [`proot`](https://proot-me.github.io/), which changes the root dire
 without a container. That shows whether a binary finds its loader and libraries. It does not test
 Compose, a build, a volume, `USER` or an entrypoint.
 
-- **No image was built and no Compose file was run.** Section 1 rests on documentation and source.
+- **No image was built and Docker Compose was not run.** Section 1 rests on documentation and source,
+  apart from one dry run of podman-compose.
 - **Every run was x86-64.** The arm64 claims come from the binaries' headers.
 - **"Runs" means `--version` printed the pinned version**, unless a line says more.
 - No CLI had a working key. Claude, OpenCode and Codex were also sent one prompt with an invented key.
@@ -68,7 +69,8 @@ services:
         tenant-base: "service:tenant-base"
 ```
 
-`FROM tenant-base` in `tenant.Dockerfile` then means that service's image. This file was not run.
+`FROM tenant-base` in `tenant.Dockerfile` then means that service's image. Docker Compose has not run
+this file.
 
 The versions that matter, read from the tags that contain each commit in
 [docker/compose](https://github.com/docker/compose):
@@ -112,8 +114,14 @@ separate Bake file would only add a second description of the same builds.
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Docker Desktop                       | Yes. [4.39.0](https://docs.docker.com/desktop/release-notes/) ships Compose 2.33.1 and Buildx 0.21.1. 4.95.0 ships Compose 5.6.0, which has the profile fix (documented)                                         |
 | Rootless Docker                      | Nothing rules it out. [Its limitations](https://docs.docker.com/engine/security/rootless/troubleshoot/#known-limitations) do not mention builds or Compose, and both are client plugins (inferred)               |
-| `podman compose` with podman-compose | Yes, from podman-compose 1.6.0. It rewrites `service:x` to the built image's name and orders the builds. Version 1.2.0 added `additional_contexts` alone (read, `09c0bb5` and its changelogs)                    |
+| `podman compose` with podman-compose | Only with the base service's profile active. 1.6.0 is the first version that rewrites `service:x` to the built image's name and orders the builds (read, `09c0bb5` and its changelogs). See below                |
 | `podman compose` with docker-compose | Expect it to fail. Buildx's `docker` driver dials BuildKit at `/grpc` on the daemon. Podman 5.8.6 has no such route, and the gRPC service in 6.0.0 and 6.1.0 offers one method that does nothing (read). Not run |
+
+**podman-compose 1.6.0 cannot load the example above with `build-only` inactive.** It drops
+`tenant-base` with the other inactive services, then looks it up to resolve `service:tenant-base`.
+A dry run of `build` and `up` stopped with `KeyError: 'tenant-base'`. With `--profile build-only` the
+file loaded (observed, no Podman installed). An active profile also puts the base service in a plain
+`up`, so a Podman setup needs another way to keep it from starting (inferred).
 
 `podman compose` is a wrapper that runs one of those two programs, and
 [it prefers docker-compose](https://docs.podman.io/en/latest/markdown/podman-compose.1.html) when both
@@ -166,10 +174,24 @@ Three things would break that:
 - **Installing with `npm install -g`.** It writes into the prefix of whichever npm runs. Use Phoebe's
   npm in a stage of its own and copy the result.
 - **The `#!/usr/bin/env node` line** at the top of `pi` and `codex`. It picks the tenant's Node. Pi on
-  `node:20-slim` failed at start because that Node lacks a function it imports (observed). The runner should
-  start Pi as `/opt/phoebe/node/bin/node <path to Pi's cli.js>`, and start Codex's native binary
-  directly, which also ran (observed).
+  `node:20-slim` failed at start because that Node lacks a function it imports (observed).
 - **Setting `LD_LIBRARY_PATH`** to find private libraries. The tenant's commands would inherit it.
+
+**The runner has to start every CLI by absolute path.** The drivers name a bare command, and the
+tenant's `PATH` has nothing from `/opt/phoebe` on it. The runner should map each name to a file there
+and leave `PATH` as the tenant set it (inferred, not built):
+
+| Provider    | Command today | What the runner starts from `/opt/phoebe`       |
+| ----------- | ------------- | ----------------------------------------------- |
+| Claude      | `claude`      | The native binary                               |
+| Cursor      | `agent`       | The `cursor-agent` start script                 |
+| Codex       | `codex`       | The native binary, which ran directly           |
+| Pi          | `pi`          | `/opt/phoebe/node/bin/node`, then Pi's `cli.js` |
+| OpenCode    | `opencode`    | The native binary                               |
+| Antigravity | `agy`         | The native binary                               |
+| Grok        | `grok`        | The native binary                               |
+
+The same mapping has to cover `opencode export`, which the engine also spawns by name.
 
 **The official Node 26 build does not run on most base images.** It needs `libatomic.so.1`, which the
 plain Debian, Ubuntu, Python, `node:20-slim`, UBI 9 and Amazon Linux 2 images all lack
@@ -277,7 +299,7 @@ The binaries' `0711` mode comes along only if the `phoebe-tools` image sets it.
 
 | Way                                 | Needs                                                                                                                                                                                                                            | What stops working                                                                                                                                     |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Named volume filled from an image   | Nothing new                                                                                                                                                                                                                      | Updates. Docker [copies files in only while the volume is empty](https://docs.docker.com/engine/storage/volumes/#mounting-a-volume-over-existing-data) |
+| Named volume filled from an image   | A service from `phoebe-tools` that mounts the volume at `/opt/phoebe` before the tenant's service does                                                                                                                           | Updates. Docker [copies files in only while the volume is empty](https://docs.docker.com/engine/storage/volumes/#mounting-a-volume-over-existing-data) |
 | Volume filled by a `pre_start` step | [Compose 5.3.0](https://docs.docker.com/compose/how-tos/init-containers/)                                                                                                                                                        | A changed step reruns, so a pinned image tag would trigger the copy (inferred). A running agent may still be using the files being replaced            |
 | Image mount, `type: image`          | The [containerd image store](https://docs.docker.com/engine/storage/image-mounts/), and the image already present. [Compose 2.35.0](https://docs.docker.com/reference/compose-file/container-spec/#volumes) for a path inside it | Hosts on the older storage drivers. The mount is read-only, which suits Phoebe                                                                         |
 | Bind mount from the host            | The files unpacked on the host                                                                                                                                                                                                   | macOS and Windows hosts need a Linux copy. The host can change the files                                                                               |
