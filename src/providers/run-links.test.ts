@@ -30,6 +30,18 @@ describe("linkFolder", () => {
     expect(readdirSync(target)).toEqual([]);
     expect(lstatSync(target).mode & 0o777).toBe(0o700);
   });
+
+  test("replaces a link that points elsewhere without writing into either folder", async () => {
+    const { root, place } = world();
+    const [old, target, link] = [join(root, "old"), join(root, "new"), join(root, "link")];
+    mkdirSync(old);
+    symlinkSync(old, link);
+    await linkFolder(place, target, link);
+    expect(readlinkSync(link)).toBe(target);
+    expect(readdirSync(old)).toEqual([]);
+    expect(readdirSync(target)).toEqual([]);
+    expect(readdirSync(root).sort()).toEqual(["link", "new", "old"]);
+  });
 });
 
 describe("linkMissingFile", () => {

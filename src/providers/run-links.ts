@@ -15,8 +15,10 @@ if [ -e "$link" ] && [ ! -L "$link" ]; then
   exit 1
 fi
 mkdir -p "$(dirname "$link")"
-rm -f "$link"
-ln -sn "$target" "$link" || in_place
+staged="$link.$$"
+rm -f "$staged"
+ln -s "$target" "$staged"
+mv -fT "$staged" "$link" 2>/dev/null || mv -fh "$staged" "$link" || { rm -f "$staged"; in_place; }
 `;
 
 const LINK_MISSING_FILE = `
