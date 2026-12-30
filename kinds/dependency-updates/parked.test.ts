@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import { BLOCKED_MARKER, PHOEBE_BLOCKED_LABEL } from "../../src/blocked.ts";
+import { GitHubRateLimitError } from "../../src/gh-error.ts";
 import type { MentioningIssue } from "../../src/github-client.ts";
 import { stubGitHub, type GitHubStubOverrides } from "../../src/github-stub.ts";
 import type { WorkKindCtx } from "../../src/work-kinds/definition.ts";
@@ -85,6 +86,36 @@ describe("readParked", () => {
     expect(parked).toEqual([{ number: 4, open: true, blocked: true, comments: [], unread: true }]);
     expect(parkedRecords(parked)).toEqual([]);
     expect(logged.join("\n")).toContain("Could not read the comments on #4");
+  });
+
+  test("a used-up rate limit stops the reads and marks every issue left unread", () => {
+    const logged: string[] = [];
+    const asked: number[] = [];
+    const ctx = ctxFor(
+      {
+        resolveLogin: () => PHOEBE,
+        issueTimeoutInputs: (n) => {
+          asked.push(n);
+          if (n === 1) return { comments: [], extraActivityAt: null, baseline: "body:aa" };
+          throw new GitHubRateLimitError({
+            kind: "rate-limit",
+            resource: "graphql",
+            resetAt: null,
+          });
+        },
+      },
+      logged,
+    );
+    const parked = readParked([issue(1, []), issue(2, []), issue(3, []), issue(4, [])], ctx);
+    expect(asked).toEqual([1, 2]);
+    expect(parked.map((entry) => [entry.number, entry.unread ?? false])).toEqual([
+      [1, false],
+      [2, true],
+      [3, true],
+      [4, true],
+    ]);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain("3 issue(s), from #2 on");
   });
 });
 

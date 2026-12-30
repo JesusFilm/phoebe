@@ -119,7 +119,7 @@ import {
 import { assertProviderKeysPresent, loginFileProbe } from "./provider-key.ts";
 import { parsePipelineName, declaredPipeline, resolvePollIntervalMs } from "./pipeline.ts";
 import { detectAppCredentials, mintInstallationToken } from "./gh-app.ts";
-import { isCommentRefusedError } from "./gh-error.ts";
+import { GitHubRateLimitError, isCommentRefusedError, rateLimitWaitMs } from "./gh-error.ts";
 import { asBranchRef, asPrNumber, type BranchRef, type PrNumber } from "./branded.ts";
 import {
   createGitHubClient,
@@ -3138,6 +3138,19 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
+  async function waitOutRateLimit(error: GitHubRateLimitError): Promise<void> {
+    const waitMs = rateLimitWaitMs({
+      resetAt: error.resetAt,
+      now: clock.now(),
+      ceilingMs: pollIntervalMs,
+    });
+    log.warn(
+      `${error.message}. Starting no new work; trying again in ${Math.ceil(waitMs / 1000)}s.`,
+    );
+    reportClient?.pass(pollIntervalMs);
+    await drain.wait(waitMs);
+  }
+
   async function settleInFlight(): Promise<void> {
     while (inFlight.size > 0) {
       await Promise.all([...inFlight.values()].map((unit) => unit.settled));
@@ -4304,6 +4317,31 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
+  async function gatherAndSelect(kinds: readonly string[], limit: number) {
+    const cycle = await workSource.gatherCycle(kinds);
+    const selection = selectWorkUnits({
+      registry,
+      kinds: cycle.record.kindsGathered,
+      gathered: cycle.record.gathered,
+      ctxFor: cycle.ctxFor,
+      limit,
+      inFlight: selectionExcludes,
+      onDropped: (kind, ref) =>
+        log.say(
+          `${kind} offered ${ref}, which this pipeline is already running — dropped, and ` +
+            `${kind} is not asked again this cycle. Its \`select\` is ignoring \`ctx.inFlight\`.`,
+        ),
+      refuseQuarantined: refuseQuarantinedPick,
+      onQuarantineDropped: (kind, ref) =>
+        log.say(
+          `${kind} offered ${ref}, which timed out ${maxUnproductiveRuns()}× and is ` +
+            `quarantined in memory — dropped, and ${kind} is not asked again this cycle. ` +
+            `Its \`select\` is ignoring \`ctx.quarantined\`.`,
+        ),
+    });
+    return { cycle, ...selection };
+  }
+
   async function runPasses(): Promise<void> {
     if (inContainer && !dryRun && usesRepoWorkspace) {
       try {
@@ -4475,27 +4513,15 @@ export function createEngine(options: EngineOptions): Engine {
         runOnce ? oneShotWorkKinds(workOrder, registry) : workOrder,
       );
       const resuming = resumableUnits(paused, fetchKinds, free);
-      const cycle = await workSource.gatherCycle(fetchKinds);
-      const { units, skipped } = selectWorkUnits({
-        registry,
-        kinds: cycle.record.kindsGathered,
-        gathered: cycle.record.gathered,
-        ctxFor: cycle.ctxFor,
-        limit: free - resuming.length,
-        inFlight: selectionExcludes,
-        onDropped: (kind, ref) =>
-          log.say(
-            `${kind} offered ${ref}, which this pipeline is already running — dropped, and ` +
-              `${kind} is not asked again this cycle. Its \`select\` is ignoring \`ctx.inFlight\`.`,
-          ),
-        refuseQuarantined: refuseQuarantinedPick,
-        onQuarantineDropped: (kind, ref) =>
-          log.say(
-            `${kind} offered ${ref}, which timed out ${maxUnproductiveRuns()}× and is ` +
-              `quarantined in memory — dropped, and ${kind} is not asked again this cycle. ` +
-              `Its \`select\` is ignoring \`ctx.quarantined\`.`,
-          ),
-      });
+      let selected: Awaited<ReturnType<typeof gatherAndSelect>>;
+      try {
+        selected = await gatherAndSelect(fetchKinds, free - resuming.length);
+      } catch (error) {
+        if (runOnce || dryRun || !(error instanceof GitHubRateLimitError)) throw error;
+        await waitOutRateLimit(error);
+        continue;
+      }
+      const { cycle, units, skipped } = selected;
 
       if (units.length === 0 && resuming.length === 0) {
         if (runOnce) {

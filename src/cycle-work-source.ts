@@ -51,7 +51,8 @@ export type WorkSource = {
    * Gather one cycle's work data across the given kinds in order.
    *
    * A single unreadable unit is warned and dropped inside that kind's fetch;
-   * the gather continues. A whole kind failing to fetch throws — the
+   * the gather continues. A whole kind failing to fetch throws. The
+   * engine loop waits out a `GitHubRateLimitError`; for anything else the
    * bootstrapper's restart loop is the recovery path.
    */
   gatherCycle(kinds: readonly string[]): Promise<GatheredCycle>;

@@ -6,6 +6,7 @@ import {
   isTransientGhError,
   isGoneRead,
   isRateLimitedRead,
+  rateLimitWaitMs,
 } from "./gh-error.ts";
 
 function makeGhError(stderr: string): unknown {
@@ -270,6 +271,26 @@ describe("isCommentRefusedError", () => {
     "",
   ])("a failure that can pass is not: %s", (stderr) => {
     expect(isCommentRefusedError(makeGhError(stderr))).toBe(false);
+  });
+});
+
+describe("rateLimitWaitMs", () => {
+  const now = new Date("2026-12-30T08:00:00Z");
+  const wait = (resetAt: string | null) =>
+    rateLimitWaitMs({
+      resetAt: resetAt === null ? null : new Date(resetAt),
+      now,
+      ceilingMs: 300_000,
+    });
+
+  test("waits until just past a reset inside the ceiling", () => {
+    expect(wait("2026-12-30T08:03:28Z")).toBe(209_000);
+  });
+
+  test("waits the ceiling when the reset is further off, past or unknown", () => {
+    expect(wait("2026-12-30T08:50:00Z")).toBe(300_000);
+    expect(wait("2026-12-30T07:59:00Z")).toBe(300_000);
+    expect(wait(null)).toBe(300_000);
   });
 });
 
