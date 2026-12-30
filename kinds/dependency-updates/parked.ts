@@ -1,4 +1,5 @@
 import { PHOEBE_BLOCKED_LABEL, hasBlockedMarker } from "../../src/blocked.ts";
+import { isRateLimitedRead } from "../../src/gh-error.ts";
 import type { MentioningIssue } from "../../src/github-client.ts";
 import type { WorkKindCtx } from "../../src/work-kinds/definition.ts";
 import { parseDropped } from "../dependencies-work/dropped.ts";
@@ -27,7 +28,8 @@ export type ParkedIssue = {
  * public repo cannot pad a failure count or lift a label by pasting a section.
  * An issue whose comments cannot be read is logged and kept with none, marked
  * `unread`: its drops count for nothing this scan, and a refresh of it waits
- * (see {@link releaseParked}).
+ * (see {@link releaseParked}). Once GitHub says the rate limit is used up, the
+ * issues left are marked `unread` without being asked for.
  */
 export function readParked(
   issues: readonly MentioningIssue[],
@@ -36,7 +38,14 @@ export function readParked(
   if (issues.length === 0) return [];
   const login = ctx.github.resolveLogin(ctx.env["PHOEBE_GH_LOGIN"]);
   const read: ParkedIssue[] = [];
-  for (const issue of issues) {
+  const unreadIssue = (issue: MentioningIssue): ParkedIssue => ({
+    number: issue.number,
+    open: issue.state === "open",
+    blocked: issue.labels.includes(PHOEBE_BLOCKED_LABEL),
+    comments: [],
+    unread: true,
+  });
+  for (const [index, issue] of issues.entries()) {
     try {
       const { comments } = ctx.github.issueTimeoutInputs(issue.number);
       read.push({
@@ -46,13 +55,16 @@ export function readParked(
         comments: comments.filter((c) => c.authorLogin === login).map((c) => c.body),
       });
     } catch (error) {
-      read.push({
-        number: issue.number,
-        open: issue.state === "open",
-        blocked: issue.labels.includes(PHOEBE_BLOCKED_LABEL),
-        comments: [],
-        unread: true,
-      });
+      if (isRateLimitedRead(error)) {
+        const left = issues.slice(index);
+        read.push(...left.map(unreadIssue));
+        ctx.log(
+          `Could not read the comments on ${left.length} issue(s), from #${issue.number} on; ` +
+            `their drops are not counted this scan. ${(error as Error).message}`,
+        );
+        break;
+      }
+      read.push(unreadIssue(issue));
       ctx.log(
         `Could not read the comments on #${issue.number}; its drops are not counted ` +
           `this scan. ${error instanceof Error ? error.message : String(error)}`,

@@ -10,6 +10,7 @@ import {
   type GhExecutor,
   type GitHubClient,
 } from "./github-client.ts";
+import { GitHubRateLimitError } from "./gh-error.ts";
 import { buildUnitTimeoutMarker, decideTimeoutRecord } from "./quarantine.ts";
 
 function minimalUser(): PhoebeUserConfig {
@@ -618,7 +619,15 @@ describe("error enrichment", () => {
       internal: { exec },
     });
 
-    expect(() => github.listReadyIssues()).toThrow(/rate limit/i);
+    let thrown: unknown;
+    try {
+      github.listReadyIssues();
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(GitHubRateLimitError);
+    expect((thrown as GitHubRateLimitError).message).toMatch(/rate limit/i);
+    expect((thrown as GitHubRateLimitError).resetAt).toEqual(new Date(reset * 1000));
     expect(calls.at(-1)!.args).toEqual(["api", "rate_limit"]);
   });
 
