@@ -588,6 +588,56 @@ only ([`work-kinds.md`](work-kinds.md#declared-keys-requiredenv-and-agentenv)).
 The `dependencies`, `sentry` and `observer` catalog kinds set it for now,
 because their prompts still read or write GitHub with `gh`.
 
+## A container for one tenant (`container`)
+
+> **Not ready for use.** Phoebe accepts and checks this block, and nothing can run
+> units in a tenant's own container yet. A tenant that sets it starts no units. The
+> engine logs that when it starts, and `phoebe doctor` warns about it. Leave the block
+> out until a release says it is ready.
+
+```ts
+container: { dockerfile: "docker/dev.Dockerfile", target: "dev", group: "node" },
+```
+
+| Field        | Default        | Meaning                                                                                  |
+| ------------ | -------------- | ---------------------------------------------------------------------------------------- |
+| `dockerfile` | required       | The Dockerfile to build, relative to the repository root. It cannot contain `..`.        |
+| `target`     | the last stage | The build stage to use.                                                                  |
+| `group`      | none           | A group in the image that each unit's user joins, for files that only the group can use. |
+
+The block goes in the tenant's own config, for a workspace tenant and for a tenant that
+runs alone. A workspace root cannot declare it, and it has no environment variable.
+Without the block, units run in the shared container as they always have.
+
+**Upgrade the installed Phoebe before you set it.** The installed `phoebe boot` asks the
+engine whether it supports `container`, and it does not start the tenant on an engine that
+does not. A Phoebe from before this setting does not ask. With an engine that is also too
+old, it ignores the block and runs the tenant's units in the shared container.
+
+A tenant that sets `container` never runs in the shared container. When you add the block
+to a running tenant, its pipelines finish the unit in flight and start no more.
+`phoebe bench select` and `phoebe bench run` refuse the tenant, because trials run in the
+shared container. Remove the block and the tenant runs there again.
+
+Phoebe refuses the block in these cases, and each message says what to change:
+
+- The `deployment` block sets `startCommand`, `stopCommand` or `stopNowCommand`. Those
+  commands replace Docker Compose, which has to start the tenant's container. For a
+  workspace tenant this is the root config's `deployment` block. The
+  [host knobs](#host-knobs) are fine beside `container`.
+- The tenant sets [`legacyAgentGitHubToken`](#agent-github-access-legacyagentgithubtoken).
+- A provider that the tenant's kinds run on has no key or token. A login file does not
+  count, because it does not work in the tenant's container. The message names the
+  variable to set.
+- The engine does not support the setting. Move `engine` to a version that does.
+
+`phoebe boot` leaves such a tenant stopped and logs the reason. The other tenants keep
+running. The missing key is the exception, because the engine finds it when it starts. It
+exits with the message, as it does for any tenant without a provider key.
+
+The setting does not isolate a custom kind. A custom kind's own code runs in the engine
+process, beside the engine's secrets, whether or not the tenant sets `container`.
+
 ## Pipelines
 
 This section is the field reference. For the model, meaning why a pipeline is a

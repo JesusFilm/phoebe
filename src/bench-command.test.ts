@@ -760,6 +760,30 @@ describe("resolveBenchTenant", () => {
   });
 });
 
+describe("a tenant with a container of its own (#1307)", () => {
+  test("select and run refuse it before touching the clone", async () => {
+    const root = mkdtempSync(join(tmpdir(), "phoebe-bench-own-container-"));
+    writeFileSync(
+      join(root, "phoebe.config.ts"),
+      TENANT_CONFIG.replace("};", `  container: { dockerfile: "Dockerfile" },\n};`),
+    );
+    const prepared: string[] = [];
+    const deps = {
+      cwd: root,
+      env: { GH_TOKEN: "t", PHOEBE_DATA_DIR: join(root, "data") },
+      prepareClone: () => prepared.push("clone"),
+    };
+    await expect(runBenchSelectInContainer(parseBenchArgs(["select"]), deps)).rejects.toThrow(
+      /sets `container`.*Remove `container`/,
+    );
+    await expect(runBenchRunInContainer(parseBenchArgs(["run", "s.json"]), deps)).rejects.toThrow(
+      /sets `container`/,
+    );
+    expect(prepared).toEqual([]);
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
 describe("ensureGhToken", () => {
   test("keeps a token already set", async () => {
     const env: NodeJS.ProcessEnv = { GH_TOKEN: "set" };

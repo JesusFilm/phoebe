@@ -322,6 +322,21 @@ describe("the bootstrapper's fields", () => {
   });
 });
 
+describe("the container block (#1307)", () => {
+  test("each field comes from the file, and an unset one is null", () => {
+    const { fields } = compute({
+      user: { container: { dockerfile: "docker/dev.Dockerfile", target: "dev" } },
+    });
+    expect(leafAt(fields, "container.dockerfile")).toMatchObject({
+      value: "docker/dev.Dockerfile",
+      source: "file",
+      reader: "both",
+    });
+    expect(leafAt(fields, "container.target")).toMatchObject({ value: "dev" });
+    expect(leafAt(fields, "container.group").value).toBeNull();
+  });
+});
+
 describe("risk rules (#1184)", () => {
   test("the lists come from the file, and env wins for lowMaxLines", () => {
     const fields = compute({

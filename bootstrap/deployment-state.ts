@@ -232,9 +232,10 @@ export type DeploymentState = {
    */
   noteRemote: (status: RemoteStatus) => void;
   /**
-   * The tenants discovery is holding right now, with their reasons. Nothing is
-   * held until something says so, which is also solo's whole answer: the root is
-   * the tenant, and a root that will not load never reaches supervision.
+   * The tenants boot is not starting right now, with their reasons: the ones
+   * discovery holds, and the ones whose `container` block it refuses. Nothing is
+   * held until something says so. Solo's one tenant is only ever held by the
+   * second, since a root that will not load never reaches supervision.
    */
   noteHolds: (held: readonly HeldTenant[]) => void;
   /**

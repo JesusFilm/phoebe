@@ -29,6 +29,7 @@ import {
   scanDeclaredEnv,
   providerKeyCheck,
   credentialIsolationCheck,
+  containerCheck,
   scanProviderKeys,
   scanStepUps,
   stepUpsCheck,
@@ -558,6 +559,28 @@ describe("tenantRow landed-member label (#449)", () => {
     expect(labelsResult?.detail).toContain(
       `gh label create "merged-to-feature" --repo acme/widget`,
     );
+  });
+});
+
+describe("the container check (#1307)", () => {
+  const container = { dockerfile: "Dockerfile" };
+
+  test("a tenant without the block gets no check", () => {
+    expect(containerCheck({}, null)).toBeNull();
+  });
+
+  test("an accepted block warns that no unit starts", () => {
+    const check = containerCheck({ container }, { workspace: {}, deployment: { slotCap: 2 } });
+    expect(check).toMatchObject({ id: "container", state: "warn" });
+    expect(check?.detail).toContain("starts no units");
+  });
+
+  test("a refused block fails with the fix, and the root's lifecycle commands count", () => {
+    expect(containerCheck({ container: {} }, null)).toMatchObject({ state: "fail" });
+    const commands = { startCommand: "./up.sh", stopCommand: "./down.sh" };
+    const check = containerCheck({ container }, { workspace: {}, deployment: commands });
+    expect(check?.state).toBe("fail");
+    expect(check?.detail).toMatch(/in the root config.*Remove `startCommand`, `stopCommand`/);
   });
 });
 

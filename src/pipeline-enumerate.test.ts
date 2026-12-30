@@ -269,6 +269,21 @@ describe("the per-pipeline `env` (#425)", () => {
     }
   });
 
+  test("setting `container` moves every pipeline, a hot edit beside it or not (#1307)", async () => {
+    const { dir } = kindModule(DECLARING_KIND_SOURCE);
+    const enumerated = (extra: Partial<PhoebeUserConfig>, priority: number) =>
+      enumerate(
+        { ...extra, pipelines: { intake: { priority, kinds: { nudge: "./nudge.ts" } } } },
+        dir,
+      );
+    const before = await enumerated({}, 0);
+    const after = await enumerated({ container: { dockerfile: "Dockerfile" } }, 5);
+    expect(after).toHaveLength(2);
+    for (const [index, { fingerprint }] of after.entries()) {
+      expect(fingerprint).not.toBe(before[index]?.fingerprint);
+    }
+  });
+
   test("the declaring pipeline reports the key and its sibling does not", async () => {
     const { dir } = kindModule(DECLARING_KIND_SOURCE);
     const pipelines = await enumerate(
