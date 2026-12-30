@@ -1,7 +1,8 @@
-import { readdirSync } from "node:fs";
-import { join, relative, sep } from "node:path";
-import type { Advisory } from "../candidate.ts";
+import { relative, sep } from "node:path";
+import type { UnitEntry } from "../../../src/execution-backend.ts";
+import { byText, type Advisory } from "../candidate.ts";
 import { compareVersions } from "../registry/versions.ts";
+import type { CheckoutReader } from "./checkout.ts";
 import type { AuditFinding, Manifest, RowDeps, RowResult, ToolOutput } from "./row.ts";
 
 export type Json = Record<string, unknown>;
@@ -37,39 +38,43 @@ export function dirOf(manifestPath: string): string {
   return slash < 0 ? "" : manifestPath.slice(0, slash);
 }
 
+/** A directory of the checkout, `path` relative to it (`""` for the root), and what is directly in it. */
+export type Folder = { path: string; entries: readonly UnitEntry[] };
+
+/** Whether a directory has something of that name that is not itself a directory. */
+export function hasFile(folder: Folder, name: string): boolean {
+  return folder.entries.some((entry) => entry.name === name && entry.kind !== "folder");
+}
+
 /**
- * Every directory under the checkout `isProject` accepts, relative to it (`""`
- * for the root), in path order, so a workspace root comes before its members.
- * Dot directories, `node_modules` and the names in `skip` are not searched.
+ * Every directory under the checkout `isProject` accepts, in path order, so a
+ * workspace root comes before its members. Links, dot directories,
+ * `node_modules` and the names in `skip` are not searched.
  */
-export function findDirs(
+export async function findDirs(
+  reader: CheckoutReader,
   checkout: string,
-  isProject: (dir: string) => boolean,
+  isProject: (folder: Folder) => boolean | Promise<boolean>,
   skip: readonly string[] = [],
-): string[] {
-  const found: string[] = [];
-  const walk = (dir: string): void => {
-    if (isProject(dir)) found.push(toPosix(relative(checkout, dir)));
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
+): Promise<Folder[]> {
+  const found: Folder[] = [];
+  const walk = async (path: string): Promise<void> => {
+    const folder: Folder = { path, entries: await reader.list(checkout, path) };
+    if (await isProject(folder)) found.push(folder);
+    for (const { name, kind } of folder.entries) {
       if (
-        !entry.isDirectory() ||
-        entry.name === "node_modules" ||
-        entry.name.startsWith(".") ||
-        skip.includes(entry.name)
+        kind !== "folder" ||
+        name === "node_modules" ||
+        name.startsWith(".") ||
+        skip.includes(name)
       ) {
         continue;
       }
-      walk(join(dir, entry.name));
+      await walk(fileIn(path, name));
     }
   };
-  walk(checkout);
-  return found.sort();
+  await walk("");
+  return found.sort((a, b) => byText(a.path, b.path));
 }
 
 type Unavailable = { missing: boolean; problem: string };

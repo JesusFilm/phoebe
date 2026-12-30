@@ -1,7 +1,7 @@
 import type { BranchRef, PrNumber, Sha } from "../branded.ts";
 import type { PhoebeConfig, PreReviewOptions, StepUp } from "../config-schema.ts";
 import type { AgentRunRecord } from "../contracts/unit-record.ts";
-import type { UnitFiles } from "../execution-backend.ts";
+import type { OpenExecution, UnitFiles } from "../execution-backend.ts";
 import type { Feature } from "../feature-branch.ts";
 import type { CycleGitHubClient, GitHubClient } from "../github-client.ts";
 import type { ManualRun } from "../manual-run.ts";
@@ -451,9 +451,22 @@ export type WorkKindExecution = {
    * The unit's files, by absolute path, inside `ctx.workspace.dir`,
    * `ctx.workspace.scratch` or a worktree a `ctx.agent` helper hands over. Any
    * other path is refused, and so is a link that leads out of those folders.
-   * Once the unit's budget expires, only `remove` still works.
+   * `openFolder` adds a folder to them. Once the unit's budget expires, only
+   * `remove` still works.
    */
   files: UnitFiles;
+  /**
+   * Start a process and get it while it runs, to stream its output or to stop
+   * it with a signal of your choice. Unlike `run`, it gets exactly the `cwd`
+   * and `env` it is given, and the unit's budget does not stop it at once: what
+   * is still running is ended with the unit.
+   */
+  start: OpenExecution["start"];
+  /**
+   * Make one more folder the unit's own, by its path or as a new temporary one,
+   * and answer with its path. Remove a temporary folder when done with it.
+   */
+  openFolder: OpenExecution["openFolder"];
 };
 
 /** {@link WorkKindCtx} widened for `run`, once the workspace exists. */
@@ -461,6 +474,15 @@ export type WorkKindRunCtx = WorkKindCtx & {
   workspace: WorkspaceHandle;
   /** Commands and files where the unit's work runs. See {@link WorkKindDefinition.usesExecutionBackend}. */
   execution: WorkKindExecution;
+  /**
+   * A checkout of the default branch and an empty directory that belong to the
+   * engine, for a tool that runs beside the engine's secrets. No unit process
+   * is started in them or told where they are. Each is made the first time it
+   * is read and removed with the unit. `dir` needs the clone, which a pipeline
+   * whose kinds all declare `scratch` does not have. Absent outside the engine
+   * loop.
+   */
+  engineWorkspace?: Extract<WorkspaceHandle, { mode: "readonly" }>;
   agent: AgentHelpers;
   /**
    * Fires when the unit's wall-clock budget expires (#359). Cooperative kinds

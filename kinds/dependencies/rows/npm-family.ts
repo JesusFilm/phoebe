@@ -1,7 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SEVERITIES, type DepType, type Severity } from "../candidate.ts";
 import { UNRATED_SEVERITY } from "../registry/osv.ts";
+import { checkoutReader, diskOf, type CheckoutReader } from "./checkout.ts";
 import {
   detectRoots,
   findDirs,
@@ -9,10 +9,12 @@ import {
   FindingSet,
   fixedFromPatched,
   fixedFromVulnerable,
+  hasFile,
   inRange,
   isRecord,
   logUnresolved,
   str,
+  type Folder,
   type Json,
 } from "./common.ts";
 import type {
@@ -50,20 +52,26 @@ export function manifestIn(dir: string): string {
   return fileIn(dir, "package.json");
 }
 
-function readJson(path: string): Json | null {
-  try {
-    const value = JSON.parse(readFileSync(path, "utf8")) as unknown;
-    return isRecord(value) ? value : null;
-  } catch {
-    return null;
-  }
+async function readJson(
+  reader: CheckoutReader,
+  checkout: string,
+  path: string,
+): Promise<Json | null> {
+  const text = await reader.read(checkout, path);
+  const value = text === null ? undefined : tryParseJson(text);
+  return isRecord(value) ? value : null;
 }
 
-function managerOf(dir: string): NpmManager | null {
-  const manifest = readJson(join(dir, "package.json"));
-  if (manifest === null) return null;
-  const lockfiles = LOCKFILES.filter(([file]) => existsSync(join(dir, file)));
+async function managerOf(
+  reader: CheckoutReader,
+  checkout: string,
+  folder: Folder,
+): Promise<NpmManager | null> {
+  if (!hasFile(folder, "package.json")) return null;
+  const lockfiles = LOCKFILES.filter(([file]) => hasFile(folder, file));
   if (lockfiles.length === 0) return null;
+  const manifest = await readJson(reader, checkout, manifestIn(folder.path));
+  if (manifest === null) return null;
   const pinned = typeof manifest["packageManager"] === "string" ? manifest["packageManager"] : "";
   const named = LOCKFILES.find(([, manager]) => pinned.startsWith(`${manager}@`));
   return named?.[1] ?? lockfiles[0]![1];
@@ -74,13 +82,26 @@ function managerOf(dir: string): NpmManager | null {
  * it (`""` for the root), in path order. Installed packages and dot
  * directories are not searched.
  */
-export function findProjects(checkout: string, manager: NpmManager): string[] {
-  return findDirs(checkout, (dir) => managerOf(dir) === manager);
+export async function findProjects(
+  checkout: string,
+  manager: NpmManager,
+  reader: CheckoutReader = checkoutReader(),
+): Promise<string[]> {
+  const folders = await findDirs(
+    reader,
+    checkout,
+    async (folder) => (await managerOf(reader, checkout, folder)) === manager,
+  );
+  return folders.map(({ path }) => path);
 }
 
 /** Whether a project's manifest declares workspaces, as npm and yarn read it. */
-export function declaresWorkspaces(checkout: string, root: string): boolean {
-  const workspaces = readJson(join(checkout, manifestIn(root)))?.["workspaces"];
+export async function declaresWorkspaces(
+  reader: CheckoutReader,
+  checkout: string,
+  root: string,
+): Promise<boolean> {
+  const workspaces = (await readJson(reader, checkout, manifestIn(root)))?.["workspaces"];
   return Array.isArray(workspaces) || isRecord(workspaces);
 }
 
@@ -109,8 +130,12 @@ export function registryPackage(name: string, spec: string): string | null {
   return value.includes(":") || value.includes("/") ? null : name;
 }
 
-function readDeclared(checkout: string, manifestPath: string): Declared | null {
-  const manifest = readJson(join(checkout, manifestPath));
+async function readDeclared(
+  reader: CheckoutReader,
+  checkout: string,
+  manifestPath: string,
+): Promise<Declared | null> {
+  const manifest = await readJson(reader, checkout, manifestPath);
   if (manifest === null) return null;
   const dependencies: Declared["dependencies"] = [];
   for (const [section, depType] of SECTIONS) {
@@ -143,15 +168,16 @@ export type WorkspaceRef = { path: string; name: string | undefined; root: boole
  * is counted in one log line, since a declared dependency the lockfile lacks
  * means the lockfile is out of date.
  */
-export function listDeclared(
+export async function listDeclared(
+  deps: RowDeps,
   manifest: Manifest,
   versionOf: (workspace: WorkspaceRef, name: string) => string | undefined,
-  log: RowDeps["log"],
   rowName: string,
-): RowResult<ListedDependency[]> {
+): Promise<RowResult<ListedDependency[]>> {
+  const reader = checkoutReader(diskOf(deps));
   const declared = new Map<string, Declared>();
   for (const path of manifest.workspaces) {
-    const read = readDeclared(manifest.checkout, path);
+    const read = await readDeclared(reader, manifest.checkout, path);
     if (read === null) return { ok: false, problem: `${path} is not a readable package.json` };
     declared.set(path, read);
   }
@@ -175,7 +201,7 @@ export function listDeclared(
       });
     }
   }
-  logUnresolved(log, rowName, manifest.path, unresolved);
+  logUnresolved(deps.log, rowName, manifest.path, unresolved);
   return { ok: true, value: listed };
 }
 
@@ -212,13 +238,14 @@ export function reportedError(value: unknown): string | null {
  * The detect every npm-family row runs: find the manager's projects, check its
  * tool runs in each, and ask for each project's workspace packages.
  */
-export function detectProjects(
+export async function detectProjects(
   deps: RowDeps,
   manager: NpmManager,
   checkout: string,
   workspacesOf: (root: string, version: string) => Promise<RowResult<string[]>>,
 ): Promise<Manifest[]> {
-  return detectRoots(deps, manager, checkout, findProjects(checkout, manager), {
+  const roots = await findProjects(checkout, manager, checkoutReader(diskOf(deps)));
+  return detectRoots(deps, manager, checkout, roots, {
     manifest: "package.json",
     probe: (root) => deps.run(manager, ["--version"], join(checkout, root)),
     workspacesOf,

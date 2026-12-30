@@ -81,6 +81,9 @@ export class OutsideUnitError extends Error {
   }
 }
 
+/** One name in a folder. A link is `other`, whatever it leads to. */
+export type UnitEntry = { readonly name: string; readonly kind: "file" | "folder" | "other" };
+
 /**
  * The files of one work unit. A path is absolute and inside a folder that
  * {@link UnitExecution.openFolder} answered with. Any other path is refused with
@@ -91,8 +94,8 @@ export type UnitFiles = {
   read(path: string): Promise<Buffer | null>;
   /** Replace what the file holds. A new file, and any folder it needs, is the unit's alone to read. */
   write(path: string, data: string | Uint8Array): Promise<void>;
-  /** The names directly in a folder, sorted, or none when it is not there. */
-  list(path: string): Promise<readonly string[]>;
+  /** What is directly in a folder, sorted by name, or nothing when it is not there. */
+  list(path: string): Promise<readonly UnitEntry[]>;
   /**
    * Remove a file, a link or a whole folder. A link goes and what it leads to
    * stays. Nothing being there is fine, and so is a closed execution, so that a

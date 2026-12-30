@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { checkoutReader, diskOf } from "./checkout.ts";
 import { dirOf, FindingSet, isRecord, parseJson } from "./common.ts";
 import {
   addNpmAdvisory,
@@ -122,6 +123,7 @@ function locationIn(manifest: Manifest, workspace: WorkspaceRef): string {
 }
 
 export function yarnRow(deps: RowDeps): Row {
+  const reader = checkoutReader(diskOf(deps));
   const run = (manifest: Manifest, args: string[]) =>
     deps.run("yarn", args, join(manifest.checkout, dirOf(manifest.path)));
 
@@ -146,7 +148,7 @@ export function yarnRow(deps: RowDeps): Row {
         const parsed = yarnMajor(version);
         if (parsed === null) return { ok: false, problem: `yarn --version printed ${version}` };
         if (parsed === 1) {
-          if (!declaresWorkspaces(checkout, root)) return { ok: true, value: [] };
+          if (!(await declaresWorkspaces(reader, checkout, root))) return { ok: true, value: [] };
           const info = parseJsonLines(
             await deps.run("yarn", ["workspaces", "--json", "info"], cwd),
           );
@@ -167,6 +169,7 @@ export function yarnRow(deps: RowDeps): Row {
         const tree = classicTree(listed.value);
         if (tree === null) return { ok: false, problem: "yarn list printed no tree" };
         return listDeclared(
+          deps,
           manifest,
           (workspace, name) => {
             const own =
@@ -175,7 +178,6 @@ export function yarnRow(deps: RowDeps): Row {
                 : undefined;
             return own ?? tree.get(name)?.version;
           },
-          deps.log,
           "yarn",
         );
       }
@@ -183,9 +185,9 @@ export function yarnRow(deps: RowDeps): Row {
       if (!info.ok) return info;
       const versions = modernVersions(info.value);
       return listDeclared(
+        deps,
         manifest,
         (workspace, name) => versions.get(locationIn(manifest, workspace))?.get(name),
-        deps.log,
         "yarn",
       );
     },

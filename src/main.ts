@@ -209,7 +209,7 @@ import {
   type OriginHub,
 } from "./origin-hub.ts";
 import { formatLeaseReason, WorktreeLeasedError } from "./worktree-lease.ts";
-import { unitDir, unitOwner } from "./unit-scope.ts";
+import { engineOwned, unitDir, unitOwner } from "./unit-scope.ts";
 import { prefixedWriter, runCommandPrefixed } from "./prefixed-output.ts";
 import { withCloneLock } from "./clone-lock.ts";
 import { READONLY_WORKTREES_SEGMENT } from "./paths.ts";
@@ -1659,8 +1659,7 @@ export function createEngine(options: EngineOptions): Engine {
     log.say(`Co-author trailer for #${opts.issueNumber}: ${detail}.`);
   }
 
-  function prepareScratchDir(ref: UnitRef): string {
-    const dir = unitDir(config.paths.scratchDir, ref);
+  function prepareScratchDir(dir: string): string {
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
     return dir;
@@ -2946,15 +2945,10 @@ export function createEngine(options: EngineOptions): Engine {
     };
   }
 
-  function prepareReadonlyWorktree(scope: UnitScope): string {
-    const worktreeDir = unitDir(
-      join(config.paths.worktreesDir, READONLY_WORKTREES_SEGMENT),
-      scope.ref,
-    );
+  function prepareReadonlyWorktree(scope: UnitScope, worktreeDir: string): string {
     releaseWorktree(worktreeDir, scope);
     scope.hub.addWorktreeDetached({ worktreeDir, ref: `origin/${config.defaultBranch}` });
     scope.hub.lockWorktree(worktreeDir, scope.leaseReason);
-    scope.folders.add(worktreeDir);
     return worktreeDir;
   }
 
@@ -2983,6 +2977,7 @@ export function createEngine(options: EngineOptions): Engine {
     execution: UnitExecution,
   ): {
     handle: WorkspaceHandle;
+    engine: NonNullable<WorkKindRunCtx["engineWorkspace"]>;
     dir: () => string;
     restorePaused: () => Promise<void>;
     inspect: () => Promise<void>;
@@ -2991,23 +2986,39 @@ export function createEngine(options: EngineOptions): Engine {
     const mode = picked.definition.workspace;
     const branch = asBranchRef(`${config.branchPrefix}workspace`);
     const baseRef = `origin/${config.defaultBranch}`;
-    let scratch: string | null = null;
-    const materializeScratch = (): string => {
-      if (scratch === null) {
-        scratch = prepareScratchDir(scope.ref);
-        scope.folders.add(scratch);
-      }
-      return scratch;
+    const readonlyDir = unitDir(
+      join(config.paths.worktreesDir, READONLY_WORKTREES_SEGMENT),
+      scope.ref,
+    );
+    const scratchDir = unitDir(config.paths.scratchDir, scope.ref);
+    const once = (make: () => string): { read: () => string; made: () => string | null } => {
+      let made: string | null = null;
+      return { read: () => (made ??= make()), made: () => made };
     };
+    let fetched = false;
+    const fetchOnce = (): void => {
+      if (!fetched) scope.hub.fetch();
+      fetched = true;
+    };
+    const forUnit = (made: string): string => {
+      scope.folders.add(made);
+      return made;
+    };
+    const scratch = once(() => forUnit(prepareScratchDir(scratchDir)));
+    const engineScratch = once(() => prepareScratchDir(engineOwned(scratchDir)));
+    const engineDir = once(() => {
+      fetchOnce();
+      return prepareReadonlyWorktree(scope, engineOwned(readonlyDir));
+    });
 
     let dir: string | null = null;
     const materialize = (): string => {
-      if (mode === "scratch") return materializeScratch();
+      if (mode === "scratch") return scratch.read();
       if (dir === null) {
-        scope.hub.fetch();
+        fetchOnce();
         dir =
           mode === "readonly"
-            ? prepareReadonlyWorktree(scope)
+            ? forUnit(prepareReadonlyWorktree(scope, readonlyDir))
             : addUnitWorktree({ branch, baseRef, scope });
       }
       return dir;
@@ -3019,13 +3030,22 @@ export function createEngine(options: EngineOptions): Engine {
           return materialize();
         },
         get scratch(): string {
-          return materializeScratch();
+          return scratch.read();
+        },
+      },
+      engine: {
+        mode: "readonly",
+        get dir(): string {
+          return engineDir.read();
+        },
+        get scratch(): string {
+          return engineScratch.read();
         },
       },
       dir: materialize,
       restorePaused: async () => {
         if (mode !== "worktree" || checkpointToRestore(scope, branch) === null) return;
-        scope.hub.fetch();
+        fetchOnce();
         dir = await prepareWorktree({ branch, baseRef, scope, execution });
       },
       inspect: async () => {
@@ -3033,9 +3053,12 @@ export function createEngine(options: EngineOptions): Engine {
         await warnIfReadonlyTreeTouched(scope, gitIn(execution, dir));
       },
       remove: () => {
-        if (scratch !== null) rmSync(scratch, { recursive: true, force: true });
-        if (dir === null) return;
-        releaseWorktree(dir, scope);
+        for (const made of [scratch.made(), engineScratch.made()]) {
+          if (made !== null) rmSync(made, { recursive: true, force: true });
+        }
+        for (const made of [dir, engineDir.made()]) {
+          if (made !== null) releaseWorktree(made, scope);
+        }
       },
     };
   }
@@ -3110,6 +3133,7 @@ export function createEngine(options: EngineOptions): Engine {
             github: unitGitHub(scope, ctx.github),
             log: unitLog(picked),
             workspace: workspace.handle,
+            engineWorkspace: workspace.engine,
             signal,
             execution: kindExecution({
               execution,

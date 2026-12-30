@@ -118,8 +118,8 @@ export function injectCodexMcp(servers: readonly McpServer[]): McpInjection {
 async function hasOwnCursorServers(stage: McpStage): Promise<boolean> {
   await stage.execution.openFolder({ dir: stage.cwd });
   try {
-    const names = await stage.execution.files.list(join(stage.cwd, ".cursor"));
-    return names.includes("mcp.json");
+    const entries = await stage.execution.files.list(join(stage.cwd, ".cursor"));
+    return entries.some(({ name }) => name === "mcp.json");
   } catch (error) {
     if (error instanceof OutsideUnitError) return true;
     if ((error as NodeJS.ErrnoException).code === "ELOOP") return false;

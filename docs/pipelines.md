@@ -260,7 +260,8 @@ Per-unit paths are the other half. A unit's scratch is `scratch/<kind>/<ref>` an
 its read-only tree `worktrees/readonly/<kind>/<ref>`, the ref percent-encoded, both
 created when first read and removed with the unit. Two units of one kind in flight
 together never share a path, so one unit's preparation cannot clear the other's
-work.
+work. A path that ends in `~engine` is the engine's own copy beside a unit's, which
+Renovate runs in. It is made and removed the same way.
 
 The full ownership table is [`configuration.md` → What a pipeline owns on
 disk](configuration.md#what-a-pipeline-owns-on-disk).

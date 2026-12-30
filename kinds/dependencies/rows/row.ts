@@ -1,6 +1,7 @@
 import { byText, type Advisory, type Candidate, type DepType } from "../candidate.ts";
 import type { DepsDevSystem } from "../registry/deps-dev.ts";
 import type { OsvEcosystem } from "../registry/osv.ts";
+import type { UnitDisk } from "./checkout.ts";
 
 /** One project a row claimed: a root manifest and the workspace packages it covers. */
 export type Manifest = {
@@ -80,9 +81,11 @@ export type CandidateRow = {
   candidates(manifest: Manifest): Promise<RowResult<Candidate[]>>;
 };
 
-/** What a row needs from its caller: a way to run the tool, and a log. */
+/** What a row needs from its caller: a way to run the tool, the unit's files, and a log. */
 export type RowDeps = {
   run: RunTool;
+  /** Where the checkout's files are. Defaults to the engine's own container. */
+  disk?: UnitDisk;
   log: (line: string) => void;
   /**
    * Called when the row could not see something it reads: a tool that will

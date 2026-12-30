@@ -737,6 +737,10 @@ a 2 GiB limit killed it with no report, and 4 GiB passed; nothing between was
 tested ([the spike](research/renovate-extraction-spike.md#4-time-and-memory-on-jesusfilmcore)).
 Below that, take `renovate` out of `sources`.
 
+**Renovate gets a checkout of its own.** It runs in the engine, while package
+managers and the agent run in the unit, so a scan with the `renovate` source
+checks the default branch out twice. The second copy is removed with the scan.
+
 **The sources run at once**, each under its own deadline: 15 minutes for
 `native`, 30 for `agent`, and 21 for `renovate`, a minute past Renovate's own.
 The native rows' detection runs first, because the agent is told which
@@ -2274,6 +2278,13 @@ resolve. Everything arrives on `ctx` (types via `import type` from
 
 - `ctx.execution` runs commands and uses files where the unit's work runs. See
   [Commands and files](#commands-and-files-ctxexecution).
+- `ctx.engineWorkspace` is a second `{ mode, dir, scratch }` that belongs to the
+  engine: a detached checkout of the default branch and an empty directory. Use
+  it for a tool that runs in the engine, beside its secrets. No unit process is
+  started there or given its path. That is the only protection in the shared
+  container, where a unit runs as the engine's own user. Both directories are
+  made the first time they are read and removed with the unit. Absent outside
+  the engine loop.
 - `ctx.signal` — an `AbortSignal` that fires when the unit's wall-clock budget
   expires. Pass it to async operations (fetch, sleep, agent helpers) or poll
   `signal.aborted` to stop early and let the slot release cleanly. The engine
@@ -2347,18 +2358,31 @@ async run(unit, ctx) {
 
 `ctx.execution.files` has four calls, and each returns a promise:
 
-| Call                | What it does                                                                                  |
-| ------------------- | --------------------------------------------------------------------------------------------- |
-| `read(path)`        | Resolves with the file as a `Buffer`, or `null` when it is not there.                         |
-| `write(path, data)` | Replaces the file with a string or bytes, and creates the folders it needs.                   |
-| `list(path)`        | Resolves with the sorted names in a folder, or an empty list when the folder is not there.    |
-| `remove(path)`      | Removes a file, a link or a whole folder. It is not an error when there is nothing to remove. |
+| Call                | What it does                                                                                                                                                                                       |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read(path)`        | Resolves with the file as a `Buffer`, or `null` when it is not there.                                                                                                                              |
+| `write(path, data)` | Replaces the file with a string or bytes, and creates the folders it needs.                                                                                                                        |
+| `list(path)`        | Resolves with a `{ name, kind }` for each thing in a folder, sorted by name. `kind` is `"file"`, `"folder"` or `"other"`, and a link is `"other"`. The list is empty when the folder is not there. |
+| `remove(path)`      | Removes a file, a link or a whole folder. It is not an error when there is nothing to remove.                                                                                                      |
 
 Paths are absolute. They have to be inside `ctx.workspace.dir`, `ctx.workspace.scratch`
 or a worktree that `prWorkflow` hands to `beforeAgent` or `onResult`. Any other path is
-refused, and so is a link that leads out of those folders. Once the unit's budget runs
-out, `read`, `write` and `list` reject, and `remove` still works. `beforeAgent` may return a
-promise, so it can write files before the agent starts.
+refused unless you opened it with `openFolder`. A link that leads out of those folders is
+refused too. Once the unit's budget runs out, `read`, `write` and `list` reject, and
+`remove` still works. `beforeAgent` may return a promise, so it can write files before the
+agent starts.
+
+Two more calls cover what those do not:
+
+- `ctx.execution.start(command)` starts a process and returns it while it runs, so you can
+  stream its output or stop it yourself. It gets exactly the `cwd` and `env` you give it.
+  The unit's budget does not stop it at once. Phoebe ends it with the unit.
+- `ctx.execution.openFolder({ temporary: "prefix-" })` makes a new folder that `files` can
+  then use, and resolves with its path. Remove it when you are done. `{ dir }` adds a
+  folder by its path instead.
+
+`files` refuses `ctx.engineWorkspace`, because that belongs to the engine. Do not pass
+its paths to `openFolder` or to a command.
 
 **Declare it with `usesExecutionBackend: true`.** The setting says that every command
 `run` starts, and every file of the unit it touches, goes through `ctx.execution` or

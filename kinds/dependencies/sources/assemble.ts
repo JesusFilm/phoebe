@@ -50,10 +50,16 @@ export function sharedClients(): RegistryClients {
 /**
  * The real sources. Native detection runs before any source starts, because
  * the agent is told which manifests the rows claimed; with the native source
- * off, the rows claim nothing and the agent covers every manifest.
+ * off, the rows claim nothing and the agent covers every manifest. Package
+ * managers run in the unit's execution. Renovate runs in the engine, so it gets
+ * the engine's workspace and never the one the unit works in.
  */
 export function realSources(clients: RegistryClients, native: NativePass): CreateSources {
   return async (ctx, names) => {
+    const { execution, engineWorkspace } = ctx;
+    if (engineWorkspace === undefined) {
+      throw new Error("the dependency sources need the engine's workspace.");
+    }
     const log = (line: string) => ctx.log(line);
     const now = ctx.clock.now();
     const env: NodeJS.ProcessEnv = {};
@@ -61,7 +67,12 @@ export function realSources(clients: RegistryClients, native: NativePass): Creat
     const nativeDeadline = new AbortController();
     let unseen = false;
     const rows = nativeRows({
-      run: createToolRunner({ env, signal: AbortSignal.any([ctx.signal, nativeDeadline.signal]) }),
+      run: createToolRunner({
+        env,
+        start: execution.start,
+        signal: AbortSignal.any([ctx.signal, nativeDeadline.signal]),
+      }),
+      disk: execution,
       log,
       incomplete: () => {
         unseen = true;
@@ -103,7 +114,8 @@ export function realSources(clients: RegistryClients, native: NativePass): Creat
           return {
             name,
             timeoutMs,
-            run: (signal) => runRenovateSource({ ...ctx, signal }),
+            run: async (signal) =>
+              await runRenovateSource({ ...ctx, workspace: engineWorkspace, signal }),
           };
       }
     });

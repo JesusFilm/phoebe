@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { dirOf, FindingSet, isRecord, parseJson } from "./common.ts";
+import { checkoutReader, diskOf, type CheckoutReader } from "./checkout.ts";
+import { dirOf, fileIn, FindingSet, isRecord, parseJson } from "./common.ts";
 import {
   addNpmAuditReport,
   auditResult,
@@ -20,12 +20,16 @@ function child(record: unknown, key: string): Json | undefined {
   return isRecord(value) ? value : undefined;
 }
 
-function lockPackages(dir: string): Json | null {
+async function lockPackages(
+  reader: CheckoutReader,
+  checkout: string,
+  root: string,
+): Promise<Json | null> {
   for (const file of ["npm-shrinkwrap.json", "package-lock.json"]) {
-    const path = join(dir, file);
-    if (!existsSync(path)) continue;
+    const text = await reader.read(checkout, fileIn(root, file));
+    if (text === null) continue;
     try {
-      return child(JSON.parse(readFileSync(path, "utf8")) as unknown, "packages") ?? null;
+      return child(JSON.parse(text) as unknown, "packages") ?? null;
     } catch {
       return null;
     }
@@ -34,6 +38,7 @@ function lockPackages(dir: string): Json | null {
 }
 
 export function npmRow(deps: RowDeps): Row {
+  const reader = checkoutReader(diskOf(deps));
   const run = (manifest: Manifest, args: string[]) =>
     deps.run("npm", args, join(manifest.checkout, dirOf(manifest.path)));
 
@@ -45,7 +50,7 @@ export function npmRow(deps: RowDeps): Row {
 
     detect: (checkout) =>
       detectProjects(deps, "npm", checkout, async (root) => {
-        if (!declaresWorkspaces(checkout, root)) return { ok: true, value: [] };
+        if (!(await declaresWorkspaces(reader, checkout, root))) return { ok: true, value: [] };
         const queried = parseJson(
           await deps.run(
             "npm",
@@ -85,6 +90,7 @@ export function npmRow(deps: RowDeps): Row {
         deps.log(`npm row: npm ls reported tree problems (${error}); listing what resolved.`);
       }
       return listDeclared(
+        deps,
         manifest,
         (workspace, name) => {
           const owner = workspace.root
@@ -95,7 +101,6 @@ export function npmRow(deps: RowDeps): Row {
           const version = owner === undefined ? undefined : child(owner, name)?.["version"];
           return typeof version === "string" ? version : undefined;
         },
-        deps.log,
         "npm",
       );
     },
@@ -112,7 +117,7 @@ export function npmRow(deps: RowDeps): Row {
       if (vulnerabilities === undefined) {
         return { ok: false, problem: "npm audit printed no vulnerabilities" };
       }
-      const packages = lockPackages(join(manifest.checkout, dirOf(manifest.path)));
+      const packages = await lockPackages(reader, manifest.checkout, dirOf(manifest.path));
       if (packages === null) return { ok: false, problem: "the npm lockfile has no packages" };
       const set = new FindingSet();
       addNpmAuditReport(set, vulnerabilities, packages);

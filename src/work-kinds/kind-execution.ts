@@ -24,6 +24,8 @@ export function kindExecution(opts: {
   };
 
   return {
+    start: (command) => execution.start(command),
+    openFolder: (folder) => execution.openFolder(folder),
     run: async ({ file, args = [], cwd, env, input, timeoutMs, signal: own }) => {
       signal.throwIfAborted();
       const dir = cwd ?? opts.workspaceDir();

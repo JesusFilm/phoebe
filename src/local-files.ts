@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { constants, type Dirent } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -12,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { OutsideUnitError, type UnitExecution } from "./execution-backend.ts";
+import { OutsideUnitError, type UnitEntry, type UnitExecution } from "./execution-backend.ts";
 
 const { O_CREAT, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = constants;
 
@@ -34,6 +34,11 @@ async function isLink(path: string): Promise<boolean> {
     lstat(path).then((stats) => stats.isSymbolicLink()),
     false,
   );
+}
+
+function unitEntry(entry: Dirent): UnitEntry {
+  const kind = entry.isFile() ? "file" : entry.isDirectory() ? "folder" : "other";
+  return { name: entry.name, kind };
 }
 
 const MAX_LINK_HOPS = 40;
@@ -127,7 +132,9 @@ export function createLocalFiles(
       },
       list: async (path) => {
         assertOpen(`listing ${path}`);
-        return (await unlessMissing(readdir(await locate(path)), [])).sort();
+        const real = await locate(path);
+        const entries = await unlessMissing<Dirent[]>(readdir(real, { withFileTypes: true }), []);
+        return entries.map(unitEntry).sort((a, b) => (a.name < b.name ? -1 : 1));
       },
       remove: async (path) => {
         const named = resolve(path);

@@ -1,5 +1,7 @@
 import { tmpdir } from "node:os";
 import { describe, expect, test } from "vite-plus/test";
+import type { UnitCommand } from "../../../src/execution-backend.ts";
+import { startLocalProcess } from "../../../src/local-backend.ts";
 import { createToolRunner } from "./tool.ts";
 
 const run = createToolRunner({ env: process.env });
@@ -53,5 +55,50 @@ describe("createToolRunner", () => {
       missing: false,
       problem: expect.stringMatching(/killed by SIGTERM$/),
     });
+  });
+
+  test("starts each command with the start it was given", async () => {
+    const started: UnitCommand[] = [];
+    const inUnit = createToolRunner({
+      env: { PATH: process.env["PATH"] },
+      start: (command) => {
+        started.push(command);
+        return startLocalProcess(command);
+      },
+    });
+    expect(await inUnit("sh", ["-c", "echo hi"], tmpdir())).toMatchObject({ stdout: "hi\n" });
+    expect(started).toMatchObject([{ file: "sh", args: ["-c", "echo hi"], cwd: tmpdir() }]);
+  });
+
+  test("a run that is aborted is stopped, and one that is already aborted never starts", async () => {
+    const controller = new AbortController();
+    const signals: (string | undefined)[] = [];
+    let starts = 0;
+    const stoppable = createToolRunner({
+      env: process.env,
+      signal: controller.signal,
+      start: (command) => {
+        starts += 1;
+        const child = startLocalProcess(command);
+        return {
+          ...child,
+          kill: (signal) => {
+            signals.push(signal);
+            return child.kill(signal);
+          },
+        };
+      },
+    });
+    const aborted = {
+      ok: false,
+      missing: false,
+      problem: "sleep 10 failed: The operation was aborted",
+    };
+    const running = stoppable("sleep", ["10"], tmpdir());
+    controller.abort();
+    expect(await running).toEqual(aborted);
+    expect(signals).toEqual(["SIGTERM"]);
+    expect(await stoppable("sleep", ["10"], tmpdir())).toEqual(aborted);
+    expect(starts).toBe(1);
   });
 });
