@@ -945,8 +945,13 @@ therefore held back even when `providerEnv.claude` names another variable. If a
 kind or a command needs it, point `providerEnv.opencode` and `providerEnv.pi` at
 another name too.
 
-In a unit's record, OpenCode's token counts cover the last model call of the run,
-because that is what OpenCode 1.19.6 reports. The cost covers the whole run.
+After each run, Phoebe runs `opencode export` on the session and records the
+tokens, cost, model calls and models it reports. The command gets no provider key and
+makes no model call. When it fails or takes more than 10 seconds, or the run's budget
+killed the run, the record keeps what OpenCode sent during the run and is marked
+incomplete. Those token counts cover the last model call only. A run that starts a subagent with OpenCode's `task` tool is
+marked incomplete too, because OpenCode keeps the subagent's usage in a separate
+session.
 
 ### Antigravity
 
@@ -976,6 +981,9 @@ Before you run Antigravity, know that:
   and any other value fails the run with a message that lists the two.
 - Its units cannot pause. They are not offered `ask_human`, and a `plan` kind that
   resolves to `antigravity` fails at boot.
+- Its token counts are a lower bound on any run that calls a tool, and the unit's
+  record marks them incomplete. Nobody has recorded whether they cover the whole
+  run or its last model call.
 - Its real key is in the agent's environment, as Cursor's is. The
   [credential proxy](trust.md#credential-proxy) does not cover it.
 

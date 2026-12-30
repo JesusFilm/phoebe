@@ -209,7 +209,8 @@ import { READONLY_WORKTREES_SEGMENT } from "./paths.ts";
 import { sweepScope, type SweepScope } from "./sweep-scope.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 import { resolveIssueCoAuthorTrailer } from "./co-author.ts";
-import { McpSetupError, runAgent } from "./providers/run-agent.ts";
+import { McpSetupError } from "./providers/run-agent.ts";
+import { runTrackedAgent } from "./tracked-agent-run.ts";
 import type { AgentRunResult } from "./providers/types.ts";
 import { costBasisFor } from "./providers/usage.ts";
 import {
@@ -220,6 +221,8 @@ import {
   promptShaOf,
   readEngineCommit,
   unitsPathFor,
+  sessionTotals,
+  usageReadingMs,
   type AgentRunTrack,
   type RecordUnit,
 } from "./unit-record.ts";
@@ -672,6 +675,7 @@ export function createEngine(options: EngineOptions): Engine {
     pause: PendingPause | null;
     preReview: PreReviewReport | null;
     preReviewBudget: AbortController | null;
+    budgetSpent: boolean;
     risk: UnitRisk | null;
   };
 
@@ -705,6 +709,7 @@ export function createEngine(options: EngineOptions): Engine {
       pause: null,
       preReview: null,
       preReviewBudget: null,
+      budgetSpent: false,
       risk: riskGrader?.forUnit({ hub: unitHub, log: echo }) ?? null,
     };
   }
@@ -1888,7 +1893,6 @@ export function createEngine(options: EngineOptions): Engine {
       session?.close();
       throw error;
     }
-    const meter = provider.meterUsage();
     const track: AgentRunTrack = {
       ...(opts.duty !== undefined ? { role: opts.duty.role } : {}),
       startedAt: clock.now(),
@@ -1898,16 +1902,18 @@ export function createEngine(options: EngineOptions): Engine {
         opts.agentEnv,
         loginFileProbe(opts.agentEnv["HOME"])(provider.name) === true,
       ),
-      meter,
+      meter: provider.meterUsage(),
       endedAt: null,
       exitCode: null,
       ...(opts.priorUsage != null
-        ? { priorUsage: provider.repeatedOnResume?.(opts.priorUsage) ?? opts.priorUsage }
+        ? { priorUsage: opts.priorUsage, repeatedOnResume: provider.repeatedOnResume }
         : {}),
     };
     scope.agentRuns.push(track);
     try {
-      const result = await runAgent({
+      const result = await runTrackedAgent({
+        track,
+        now: () => clock.now(),
         provider,
         model: opts.model,
         effort: opts.effort,
@@ -1931,16 +1937,15 @@ export function createEngine(options: EngineOptions): Engine {
                 },
               ],
             }),
-        signal: AbortSignal.any([opts.signal, stopper.signal]),
+        signal: opts.signal,
+        stop: stopper.signal,
         deployment,
         tenant: config.repoSlug,
         pipeline,
         unit,
-        meter,
         ...(opts.resumeSessionId !== undefined ? { resumeSessionId: opts.resumeSessionId } : {}),
         ...(options.spawnAgent !== undefined ? { spawn: options.spawnAgent } : {}),
       });
-      track.exitCode = result.exitCode;
       if (result.exitCode !== 0) log.say(`Agent exited with code ${result.exitCode}.`);
       return { result, track };
     } catch (error) {
@@ -1950,7 +1955,6 @@ export function createEngine(options: EngineOptions): Engine {
       throw error;
     } finally {
       credential.release();
-      track.endedAt = clock.now();
       session?.close();
     }
   }
@@ -2092,7 +2096,7 @@ export function createEngine(options: EngineOptions): Engine {
         agentEnv,
         promptSha: promptShaOf(template),
         sessionId: last.result.sessionId,
-        usageTotals: last.track.meter.read(),
+        usageTotals: sessionTotals(last.track),
         renderPrompt: renderOriginalPrompt,
       };
     }
@@ -2111,7 +2115,7 @@ export function createEngine(options: EngineOptions): Engine {
       kindPause: scope.toolOutcome.kindPause,
       sessionId: last.result.sessionId,
       checkpoint,
-      priorUsageTotals: last.track.meter.read(),
+      priorUsageTotals: sessionTotals(last.track),
       provider: provider.name,
       model,
       effort: effort ?? null,
@@ -2251,6 +2255,10 @@ export function createEngine(options: EngineOptions): Engine {
       definitionDefaults: picked.definition,
     });
     if (selection === null || opts.signal.aborted || commitsMade() === 0) return null;
+    if (scope.budgetSpent) {
+      scope.echo("Not pre-reviewing: the unit's budget is spent.");
+      return null;
+    }
 
     const budget = new AbortController();
     const signal = AbortSignal.any([opts.signal, budget.signal]);
@@ -2974,7 +2982,13 @@ export function createEngine(options: EngineOptions): Engine {
             scope.preReviewBudget.abort();
             return PRE_REVIEW_OVERTIME_MS;
           }
-          if (scope.toolOutcome.paused === null) return 0;
+          if (scope.toolOutcome.paused === null) {
+            const readingMs = scope.agentRuns
+              .map((run) => ("meter" in run ? usageReadingMs(run, clock.now()) : 0))
+              .reduce((sum, ms) => sum + ms, 0);
+            scope.budgetSpent = readingMs > 0;
+            return readingMs;
+          }
           log.say(
             `${describeUnit(picked)} ran out of its budget while stopping to ask a person — ` +
               `waiting up to ${PAUSE_OVERTIME_MS / 1000}s for its pause to be saved.`,

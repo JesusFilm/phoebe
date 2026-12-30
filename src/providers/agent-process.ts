@@ -1,4 +1,8 @@
 import { spawn as nodeSpawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { AgentChild, AgentRun, AgentRunRequest, AgentRunResult, SpawnAgent } from "./types.ts";
 
@@ -12,8 +16,47 @@ export const AGENT_KILL_GRACE_MS = 5_000;
  */
 export const AGENT_STOP_MAX_MS = 2 * AGENT_KILL_GRACE_MS;
 
+/** How long a provider's command gets to print a session's usage before it is killed. */
+export const SESSION_USAGE_TIMEOUT_MS = 10_000;
+
+/** The longest reading a session's usage takes to settle, its command's stop included. */
+export const SESSION_USAGE_MAX_MS = SESSION_USAGE_TIMEOUT_MS + AGENT_STOP_MAX_MS;
+
 const defaultSpawn: SpawnAgent = (file, args, opts) =>
   nodeSpawn(file, args, { ...opts, stdio: ["pipe", "pipe", "pipe"] });
+
+/**
+ * Spawns a command with a file as its stdout, and hands over what the file
+ * holds once the command has exited. For a command that exits without waiting
+ * for its output to be read, which on a pipe loses all but the first part.
+ */
+export const spawnWithStdoutInFile: SpawnAgent = (file, args, opts) => {
+  const dir = mkdtempSync(join(tmpdir(), "phoebe-stdout-"));
+  const path = join(dir, "stdout");
+  const removeDir = (): void => rmSync(dir, { recursive: true, force: true });
+  const spawnInto = (fd: number) => {
+    try {
+      return nodeSpawn(file, args, { ...opts, stdio: ["pipe", fd, "pipe"] });
+    } finally {
+      closeSync(fd);
+    }
+  };
+  try {
+    const child = spawnInto(openSync(path, "w", 0o600));
+    const { stdin, stderr } = child;
+    if (stdin === null || stderr === null) throw new Error(`${file} started without its pipes.`);
+    const stdout = new EventEmitter();
+    child.on("error", removeDir);
+    child.on("close", () => {
+      if (existsSync(path)) stdout.emit("data", readFileSync(path));
+      removeDir();
+    });
+    return Object.assign(child, { stdin, stdout, stderr });
+  } catch (error) {
+    removeDir();
+    throw error;
+  }
+};
 
 /** An agent's child process, as the driver talking to it sees it. */
 export type AgentProcess = {

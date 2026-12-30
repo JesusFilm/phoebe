@@ -61,7 +61,7 @@ import { runPromptShell } from "./prompt-shell.ts";
 import { discoverTitleConvention, worktreeFiles } from "./pr-title.ts";
 import { selectProviderForKind } from "./provider-selection.ts";
 import { PROVIDERS } from "./providers/providers.ts";
-import { runAgent } from "./providers/run-agent.ts";
+import { runTrackedAgent } from "./tracked-agent-run.ts";
 import type { SpawnAgent } from "./providers/types.ts";
 import { costBasisFor } from "./providers/usage.ts";
 import { resolveRunTimeoutMsForKind, RunTimeoutError, runWithDeadline } from "./run-timeout.ts";
@@ -72,6 +72,7 @@ import {
   capDetail,
   promptShaOf,
   readEngineCommit,
+  usageReadingMs,
   type AgentRunTrack,
 } from "./unit-record.ts";
 
@@ -281,6 +282,10 @@ export type BenchRunDeps = {
   /** The file the trial's `gh` runs; the shim beside this module by default. */
   ghShimPath?: string;
   engineCommit?: string | null;
+};
+
+type ResolvedBenchDeps = Required<Omit<BenchRunDeps, "engineCommit" | "spawnAgent">> & {
+  spawnAgent: SpawnAgent | undefined;
 };
 
 type RunPlan = {
@@ -658,7 +663,7 @@ async function runTrial(opts: {
   repeat: number;
   fixtureIndex: number;
   signal: AbortSignal;
-  deps: Required<Omit<BenchRunDeps, "engineCommit">>;
+  deps: ResolvedBenchDeps;
 }): Promise<BenchTrial | null> {
   const { plan, fixture, fixtureIndex, repeat, signal, deps } = opts;
   const { config, contender } = plan;
@@ -756,12 +761,11 @@ async function runTrial(opts: {
           provider: provider.name,
           dirs: trialDirs,
         });
-        const meter = provider.meterUsage();
         const run: AgentRunTrack = {
           startedAt: now(),
           promptSha: contender.promptSha,
           costBasis: costBasisFor(provider.name, agentEnv),
-          meter,
+          meter: provider.meterUsage(),
           endedAt: null,
           exitCode: null,
         };
@@ -769,29 +773,25 @@ async function runTrial(opts: {
         try {
           await runWithDeadline({
             ms: plan.runTimeoutMs,
-            work: async (deadline) => {
-              try {
-                const { exitCode } = await runAgent({
-                  provider,
-                  model: contender.model,
-                  ...(contender.effort !== null ? { effort: contender.effort } : {}),
-                  prompt,
-                  cwd: trialDirs.repo,
-                  env: agentEnv,
-                  keyVariable: config.providerEnv[provider.name],
-                  signal: AbortSignal.any([deadline, signal]),
-                  tenant: config.repoSlug,
-                  pipeline: BENCH_PIPELINE,
-                  unit: `issues issue:${issue}`,
-                  meter,
-                  log: deps.log,
-                  spawn: deps.spawnAgent,
-                });
-                run.exitCode = exitCode;
-              } finally {
-                run.endedAt = now();
-              }
-            },
+            overtimeMs: () => usageReadingMs(run, now()),
+            work: (deadline) =>
+              runTrackedAgent({
+                track: run,
+                now,
+                provider,
+                model: contender.model,
+                ...(contender.effort !== null ? { effort: contender.effort } : {}),
+                prompt,
+                cwd: trialDirs.repo,
+                env: agentEnv,
+                keyVariable: config.providerEnv[provider.name],
+                signal: AbortSignal.any([deadline, signal]),
+                tenant: config.repoSlug,
+                pipeline: BENCH_PIPELINE,
+                unit: `issues issue:${issue}`,
+                log: deps.log,
+                ...(deps.spawnAgent !== undefined ? { spawn: deps.spawnAgent } : {}),
+              }),
           });
         } catch (error) {
           checkInterrupt();
@@ -1122,7 +1122,7 @@ async function runBaselines(opts: {
   concurrency: number;
   guidanceSha?: string;
   signal: AbortSignal;
-  deps: Required<Omit<BenchRunDeps, "engineCommit">>;
+  deps: ResolvedBenchDeps;
 }): Promise<{ baselines: Record<string, BenchGates>; unstable: BenchUnstableFixture[] }> {
   const { fixtures, signal, deps } = opts;
   const failures: Array<BenchUnstableFixture | null> = fixtures.map(() => null);
@@ -1229,12 +1229,9 @@ export async function runBench(opts: {
   const config = issuesPipelineConfig(opts.config);
   const signal = opts.signal ?? new AbortController().signal;
   const concurrency = Math.max(1, Math.floor(opts.concurrency ?? 1));
-  const deps: Required<Omit<BenchRunDeps, "engineCommit">> = {
+  const deps: ResolvedBenchDeps = {
     git: opts.deps?.git ?? defaultGit,
-    spawnAgent:
-      opts.deps?.spawnAgent ??
-      ((file, args, spawnOpts) =>
-        spawn(file, args, { ...spawnOpts, stdio: ["pipe", "pipe", "pipe"] })),
+    spawnAgent: opts.deps?.spawnAgent,
     runGate: opts.deps?.runGate ?? defaultRunGate,
     now: opts.deps?.now ?? (() => new Date()),
     log: opts.deps?.log ?? ((line) => process.stderr.write(`${line}\n`)),

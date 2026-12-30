@@ -62,6 +62,19 @@ function mcpStartupProblem(
   return null;
 }
 
+/** What opens each log line of a run: the unit's bracket when it has one, then the provider's. */
+export function agentLogPrefix(
+  opts: Pick<RunAgentOptions, "provider" | "deployment" | "tenant" | "pipeline" | "unit">,
+  stream = "",
+): string {
+  const pipeline = opts.pipeline ?? DEFAULT_PIPELINE_NAME;
+  const unit = opts.unit ? `[${opts.unit}]` : "";
+  const head = opts.tenant
+    ? `${unitTag(opts.deployment ?? opts.tenant, opts.tenant, pipeline)}${unit}`
+    : "";
+  return `${head}[${opts.provider.name}${stream}]`;
+}
+
 /**
  * Runs one agent to completion through its provider's runner, logging what it
  * says under the unit's bracket. Every feature check reads
@@ -71,13 +84,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentRunResult> {
   const { provider } = opts;
   const { capabilities } = provider;
   const log = opts.log ?? ((line: string) => console.log(line));
-  const pipeline = opts.pipeline ?? DEFAULT_PIPELINE_NAME;
-  const unit = opts.unit ? `[${opts.unit}]` : "";
-  const head = opts.tenant
-    ? `${unitTag(opts.deployment ?? opts.tenant, opts.tenant, pipeline)}${unit}`
-    : "";
-  const out = `${head}[${provider.name}]`;
-  const err = `${head}[${provider.name}:stderr]`;
+  const out = agentLogPrefix(opts);
+  const err = agentLogPrefix(opts, ":stderr");
 
   if (opts.credentialProxy !== undefined && !capabilities.credentialProxy) {
     throw new Error(

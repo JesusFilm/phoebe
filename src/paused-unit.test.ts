@@ -346,6 +346,12 @@ describe("metering a resumed run", () => {
     });
     expect(subtractPriorUsage(usage({ costUsd: 0.1 }), prior).costUsd).toBe(0);
   });
+
+  test("what is left after a lower bound comes off is incomplete", () => {
+    const total = usage({ usageComplete: true });
+    expect(subtractPriorUsage(total, usage({ usageComplete: true })).usageComplete).toBe(true);
+    expect(subtractPriorUsage(total, usage({ usageComplete: false })).usageComplete).toBe(false);
+  });
 });
 
 describe("the prompts a resumed unit gets", () => {

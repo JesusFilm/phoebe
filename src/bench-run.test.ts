@@ -46,6 +46,7 @@ import { readBenchReport, renderBenchReport } from "./bench-report.ts";
 import { NOTICE_DEFAULTS, resolveConfig, type PhoebeConfig, type StepUp } from "./config-schema.ts";
 import type { BenchConfig, BenchRunConfig, BenchSuite, BenchTrial } from "./contracts/bench.ts";
 import type { BenchReport } from "./contracts/bench-report.ts";
+import type { AcpScript } from "./providers/scripted-acp-agent.ts";
 import type { SpawnAgent } from "./providers/types.ts";
 
 const IDENTITY = [
@@ -304,6 +305,7 @@ describe("runBench", () => {
       guidance?: BenchGuidance;
       onTrialSpawn?: (contender: string, repo: string) => void;
       onTrial?: (trial: BenchTrial) => void;
+      spawnAgent?: SpawnAgent;
     } = {},
   ) {
     const agent = fakeAgent(modes, extra.onSpawn);
@@ -344,7 +346,7 @@ describe("runBench", () => {
       ...(extra.onTrial !== undefined ? { onTrial: extra.onTrial } : {}),
       deploymentDir,
       deps: {
-        spawnAgent,
+        spawnAgent: extra.spawnAgent ?? spawnAgent,
         log: (line) => lines.push(line),
         engineCommit: "e".repeat(40),
       },
@@ -849,6 +851,66 @@ describe("runBench", () => {
     ) as BenchRunConfig;
     expect(runConfig.judge).toEqual(judge);
     expect(existsSync(join(runDir, WORK_DIR))).toBe(false);
+  }, 20_000);
+
+  test("an OpenCode trial and its judge report the figures of their session's export (#1270)", async () => {
+    const model = "anthropic/claude-sonnet-5-6";
+    const acpAgent = join(import.meta.dirname, "providers", "scripted-acp-agent.ts");
+    const exported = JSON.stringify({
+      info: {
+        cost: 0.75,
+        tokens: { input: 300, output: 40, reasoning: 5, cache: { read: 60, write: 7 } },
+      },
+      messages: [{ info: { role: "assistant", modelID: "claude-sonnet-5-6" }, parts: [] }],
+    });
+    const script: AcpScript = {
+      log: join(reportsDir, "acp.jsonl"),
+      options: [
+        { id: "model", category: "model", currentValue: model, options: [{ value: model }] },
+      ],
+      updates: [
+        { sessionUpdate: "tool_call", toolCallId: "c", title: "bash" },
+        {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: '{"verdict":"better","rationale":"Same."}' },
+        },
+      ],
+      prompt: { stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 1 } },
+    };
+    const exportHomes: (string | undefined)[] = [];
+    const contender = { provider: "opencode", model };
+    const { trials } = await run(
+      [7],
+      {},
+      {
+        benchConfig: { contenders: [{ name: "oc", ...contender }], judge: contender },
+        spawnAgent: (_file, args, { cwd, env }) => {
+          const node = (nodeArgs: string[]) =>
+            spawn(process.execPath, nodeArgs, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+          if (args[0] === "export") {
+            exportHomes.push(env["HOME"]);
+            return node(["-e", "process.stdout.write(process.argv[1])", exported]);
+          }
+          if (cwd.endsWith("repo")) {
+            writeFileSync(join(cwd, "fixed.txt"), "the trial's answer\n");
+            git(cwd, "add", ".");
+            git(cwd, "commit", "-q", "-m", "fix");
+          }
+          return node([acpAgent, JSON.stringify(script)]);
+        },
+      },
+    );
+
+    const figures = { inputTokens: 300, outputTokens: 40, costUsd: 0.75, turns: 1 };
+    expect(trials[0]!.agentRuns).toMatchObject([{ ...figures, usageComplete: true }]);
+    expect(trials[0]!.judgement).toMatchObject({
+      verdict: "better",
+      run: { ...figures, usageComplete: true },
+    });
+    expect(exportHomes).toEqual([
+      expect.stringContaining("issue-7-oc-0"),
+      expect.stringContaining("issue-7-oc-0-judge"),
+    ]);
   }, 20_000);
 
   test("hands over each trial as it is recorded, its judgement included", async () => {

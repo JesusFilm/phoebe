@@ -476,7 +476,7 @@ function PartialChip() {
   return (
     <span
       className="chip warn"
-      title="The run ended before it reported its usage, so these numbers are a lower bound."
+      title="These numbers are a lower bound. The run ended before it reported its usage, or its provider's figures do not cover the whole run."
     >
       partial
     </span>
