@@ -17,7 +17,12 @@ import {
   type IssueGraphNode,
 } from "./feature-branch.ts";
 import type { MergedMemberPr } from "./feature-closes.ts";
-import { classifyGhError, describeGhError, isTransientGhError } from "./gh-error.ts";
+import {
+  classifyGhError,
+  describeGhError,
+  GitHubRateLimitError,
+  isTransientGhError,
+} from "./gh-error.ts";
 import { resolvePrScopeForKind, widestPrScope } from "./pr-scope.ts";
 import {
   isCompletedBlockerIssue,
@@ -903,7 +908,7 @@ function rethrowAsGhError(error: unknown, ghArgs: readonly string[], exec: GhExe
   if (c !== null) {
     if (c.kind === "rate-limit") {
       const resetAt = c.resource ? tryFetchRateLimitReset(c.resource, exec) : null;
-      throw new Error(describeGhError({ ...c, resetAt }));
+      throw new GitHubRateLimitError({ ...c, resetAt });
     }
     throw new Error(describeGhError(c));
   }

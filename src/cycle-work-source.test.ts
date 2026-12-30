@@ -83,6 +83,7 @@ function checksGitHub(opts: {
 function noopOriginHub(): OriginHub {
   return {
     fetch: () => {},
+    fetchForMerge: () => {},
     branchHead: () => asSha("a".padEnd(40, "0")),
     commitsBehind: () => 0,
     worktreeDirFor: () => "/tmp/stub",
@@ -94,11 +95,8 @@ function noopOriginHub(): OriginHub {
     unlockWorktree: () => {},
     worktreeLease: () => ({ locked: false, holder: null }),
     listWorktrees: () => [],
-    commitCount: () => 0,
-    dirtyFileCount: () => 0,
     pushBranch: () => {},
     pushBranchWithLease: () => {},
-    appendTrailerToCommits: () => "nothing" as const,
     withOutput: () => noopOriginHub(),
     filesAt: () => ({ list: () => [], read: () => null }),
     changedFiles: () => [],

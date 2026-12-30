@@ -337,7 +337,7 @@ describe("run", () => {
           throw new Error("unused");
         },
         recordRun: () => {},
-        cleanMerge: () => "failed",
+        cleanMerge: () => Promise.resolve("failed"),
         regradePr: () => {},
       },
     };

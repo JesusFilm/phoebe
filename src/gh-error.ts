@@ -91,6 +91,35 @@ export function describeGhError(c: GhErrorClassification): string {
   return parts.join(" — ");
 }
 
+/** The error a `GitHubClient` call throws when the rate limit is used up. */
+export class GitHubRateLimitError extends Error {
+  readonly resetAt: Date | null;
+
+  constructor(classification: GhRateLimitClassification) {
+    super(describeGhError(classification));
+    this.name = "GitHubRateLimitError";
+    this.resetAt = classification.resetAt;
+  }
+}
+
+const RESET_MARGIN_MS = 1_000;
+
+/**
+ * How long to leave GitHub alone after a rate limit: until just past the reset,
+ * and never longer than `ceilingMs`. An unknown reset, or one already past, says
+ * nothing about when a call will work again, so those wait the whole ceiling.
+ */
+export function rateLimitWaitMs(opts: {
+  resetAt: Date | null;
+  now: Date;
+  ceilingMs: number;
+}): number {
+  if (opts.resetAt === null) return opts.ceilingMs;
+  const untilReset = opts.resetAt.getTime() - opts.now.getTime();
+  if (untilReset <= 0) return opts.ceilingMs;
+  return Math.min(untilReset + RESET_MARGIN_MS, opts.ceilingMs);
+}
+
 /**
  * Whether an error a `GitHubClient` read threw says the rate limit is used up,
  * so a caller reading one thing after another can stop.

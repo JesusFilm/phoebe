@@ -35,7 +35,8 @@ export function prefixedWriter(
  *
  * Rejects on a non-zero exit, on a spawn failure, and on the timeout — the
  * contract the `execSync` call this replaced had, since a failed install must
- * still fail its unit.
+ * still fail its unit. When `signal` aborts, the command and everything it
+ * started is killed, and the promise rejects with the abort reason.
  */
 export function runCommandPrefixed(opts: {
   start: StartProcess;
@@ -44,7 +45,11 @@ export function runCommandPrefixed(opts: {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   echo: (line: string) => void;
+  signal?: AbortSignal;
 }): Promise<void> {
+  const { signal } = opts;
+  if (signal?.aborted) return Promise.reject(signal.reason);
+
   return new Promise<void>((resolve, reject) => {
     const child = opts.start({
       ...inShell(opts.command),
@@ -74,19 +79,24 @@ export function runCommandPrefixed(opts: {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       flush();
       child.stdout.destroy();
       child.stderr.destroy();
       outcome();
     };
 
-    const timer = setTimeout(() => {
+    const terminate = (error: unknown): void => {
       child.kill("SIGKILL");
-      finish(() =>
-        reject(new Error(`Command timed out after ${opts.timeoutMs}ms: ${opts.command}`)),
-      );
-    }, opts.timeoutMs);
+      finish(() => reject(error));
+    };
+    const onAbort = (): void => terminate(signal?.reason);
+    const timer = setTimeout(
+      () => terminate(new Error(`Command timed out after ${opts.timeoutMs}ms: ${opts.command}`)),
+      opts.timeoutMs,
+    );
     timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     child.stdout.on("data", (chunk) => take("stdout", chunk));
     child.stderr.on("data", (chunk) => take("stderr", chunk));

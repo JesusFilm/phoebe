@@ -426,6 +426,10 @@ GitHub the same way a timed pass does, so labelling an issue and then running
 remembers the wake and starts its next pass straight after, and several wakes
 in that time still make one pass. The poll interval keeps running as before.
 
+When GitHub's rate limit is used up, a pipeline starts no new work and logs when it
+will try again: just after the limit resets, or after one poll interval if that is
+sooner. Units already running carry on. A wake does not shorten this wait.
+
 The verb drops an ask under `state/wake/`, and the bootstrapper answers it
 within a second or two with one of three outcomes:
 

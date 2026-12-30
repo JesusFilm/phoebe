@@ -104,7 +104,7 @@ export type UnitFiles = {
 /** A folder to make the unit's own: `dir` by its path, or a new one whose name starts with `temporary`. */
 export type UnitFolder = { readonly dir: string } | { readonly temporary: string };
 
-/** Where one work unit's processes run and its files are, open for as long as the unit is. */
+/** Where one work unit's processes run and its files are, open until all the unit's work has settled. */
 export type UnitExecution = {
   /** Throws once the execution is closed. */
   readonly start: StartProcess;

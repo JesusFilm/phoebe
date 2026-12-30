@@ -83,7 +83,7 @@ function ctxFor(
         calls.workflows.push(opts);
       },
       recordRun: () => {},
-      cleanMerge: () => "pushed",
+      cleanMerge: () => Promise.resolve("pushed"),
       regradePr: () => {},
     },
   };

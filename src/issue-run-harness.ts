@@ -14,6 +14,7 @@ import {
 } from "./config-schema.ts";
 import { AGENT_PROVIDERS } from "./contracts/agent-providers.ts";
 import type { ExecutionBackend, UnitCommand, UnitPlace, UnitProcess } from "./execution-backend.ts";
+import { defaultGit } from "./git-model.ts";
 import type { PrGradeFacts } from "./github-client.ts";
 import { stubGitHub, type GitHubStubOverrides } from "./github-stub.ts";
 import { createLocalBackend } from "./local-backend.ts";
@@ -209,6 +210,8 @@ beforeAll(() => {
   const repo = join(template, "repo");
   git(template, "init", "--quiet", "--bare", "--initial-branch=main", origin);
   git(template, "clone", "--quiet", origin, repo);
+  git(repo, "config", "user.name", "t");
+  git(repo, "config", "user.email", "t@e");
   writeFileSync(join(repo, "app.ts"), "export const a = 1;\n");
   git(repo, "add", "-A");
   git(repo, "commit", "--quiet", "-m", "base");
@@ -261,6 +264,7 @@ export async function work(
   if (opts.builtIn !== undefined) writeFileSync(join(w.root, "pr.md"), "FIX PR #{{PR_NUMBER}}");
   const runs: Run[] = [];
   const units: OpenedUnit[] = [];
+  const engineGit: { args: readonly string[]; cwd: string | undefined }[] = [];
   const records: UnitRecordInput[] = [];
   const writes: string[] = [];
   const lines: string[] = [];
@@ -414,6 +418,10 @@ export async function work(
           },
         }
       : {}),
+    git: (args, gitOpts) => {
+      engineGit.push({ args, cwd: gitOpts?.cwd });
+      return defaultGit(args, gitOpts);
+    },
     executionBackend: withScriptedAgents(scripted(turns, runs), units),
     emitUnitEvent: () => {},
     recordUnit: (record) => void records.push(record),
@@ -428,7 +436,7 @@ export async function work(
     Object.assign(console, original);
   }
   if (records[0] === undefined) throw new Error(`no unit was recorded:\n${lines.join("\n")}`);
-  return { runs, units, record: records[0], writes, log: lines.join("\n") };
+  return { runs, units, engineGit, record: records[0], writes, log: lines.join("\n") };
 }
 
 /** `name` as origin's issue branch has it, or `null`. */

@@ -145,7 +145,7 @@ export function checksKind(config: PhoebeConfig): AnyWorkKindDefinition {
           ctx.log(`Behind ${base} — catch-up merge for PR #${pr.prNumber}.`);
         }
 
-        const cleanResult = ctx.agent.cleanMerge(pr.headRefName, merged, base);
+        const cleanResult = await ctx.agent.cleanMerge(pr.headRefName, merged, base);
         if (cleanResult === "pushed") {
           ctx.log(`Catch-up merge for PR #${pr.prNumber} — pushed; waiting for CI on next cycle.`);
           if (merged.length > 0) {

@@ -53,8 +53,11 @@ import {
 import { BLOCKED_MARKER, buildBlockedComment } from "./blocked.ts";
 import type { UnitToolGitHub } from "./mcp/unit-github.ts";
 import type { UnitToolDefinition, UnitToolPause } from "./mcp/unit-tool.ts";
+import type { ExecutionBackend, UnitCommand, UnitProcess } from "./execution-backend.ts";
+import { createLocalBackend } from "./local-backend.ts";
 import { createEngine, type EngineRunOptions } from "./main.ts";
 import type { DrainSignal } from "./drain.ts";
+import { GitHubRateLimitError } from "./gh-error.ts";
 import { CredentialRefreshBlockedError, type CredentialClient } from "./credential-client.ts";
 import type { SlotClient } from "./slot-client.ts";
 import type { ProxyClient, ProxyMintRequest } from "./credential-proxy-client.ts";
@@ -433,6 +436,40 @@ function stubGit(
   return { git, calls };
 }
 
+function backendRunningGitWith(git: GitRunner): ExecutionBackend {
+  const local = createLocalBackend();
+  const startGit = ({ args, cwd }: UnitCommand): UnitProcess => {
+    const events = new EventEmitter();
+    const stderr = new EventEmitter();
+    queueMicrotask(() => {
+      let code = 0;
+      try {
+        events.emit("data", git([...args], { cwd, stdio: "pipe" }));
+      } catch (error) {
+        stderr.emit("data", String(error));
+        code = 1;
+      }
+      events.emit("close", code, null);
+    });
+    return {
+      stdin: { write: () => {}, end: () => {}, on: () => {} },
+      stdout: { on: (event, listener) => events.on(event, listener), destroy: () => {} },
+      stderr: { on: (event, listener) => stderr.on(event, listener), destroy: () => {} },
+      on: (event, listener) => events.on(event, listener),
+      kill: () => true,
+    };
+  };
+  return {
+    openUnit: async (place) => {
+      const execution = await local.openUnit(place);
+      return {
+        ...execution,
+        start: (command) => (command.file === "git" ? startGit(command) : execution.start(command)),
+      };
+    },
+  };
+}
+
 async function runCycle(opts: {
   github: GitHubStubOverrides;
   config?: Partial<PhoebeUserConfig>;
@@ -497,6 +534,7 @@ async function runCycle(opts: {
     ...(opts.inContainer !== undefined ? { inContainer: opts.inContainer } : {}),
     github: stubGitHub(opts.github),
     git,
+    executionBackend: backendRunningGitWith(git),
     clock: { sleep: () => Promise.resolve(), now: () => new Date("2026-08-19T00:00:00Z") },
     drain: {
       requested: false,
@@ -4195,6 +4233,7 @@ function concurrentEngine(opts: {
     },
     onSnapshot: (next) => opts.reportClient?.snapshot(next),
   };
+  const git = opts.git ? opts.git(stubGit({}).git) : stubGit({}).git;
   const engine = createEngine({
     config,
     deployment: DEPLOYMENT,
@@ -4209,7 +4248,8 @@ function concurrentEngine(opts: {
       newestUnitMarkerAuthor: () => PHOEBE_LOGIN,
       ...opts.github,
     }),
-    git: opts.git ? opts.git(stubGit({}).git) : stubGit({}).git,
+    git,
+    executionBackend: backendRunningGitWith(git),
     clock: {
       sleep: () => Promise.resolve(),
       now: opts.now ?? (() => new Date("2026-08-19T00:00:00Z")),
@@ -4421,6 +4461,92 @@ describe("wakes (#1133)", () => {
 
     engine.drain.request();
     await loop;
+  });
+});
+
+describe("a used-up GitHub rate limit", () => {
+  function limitedKind(opts: { refs: readonly number[]; failOn: (pass: number) => Error | null }) {
+    const gated = gatedKind({ refs: opts.refs });
+    const definition = gated.kind.definition;
+    let passes = 0;
+    return {
+      gated,
+      passes: () => passes,
+      kind: {
+        ...gated.kind,
+        definition: {
+          ...definition,
+          fetch: (ctx) => {
+            passes += 1;
+            const error = opts.failOn(passes);
+            return error === null ? definition.fetch(ctx) : Promise.reject(error);
+          },
+        } as AnyWorkKindDefinition,
+      },
+    };
+  }
+
+  function rateLimited(): GitHubRateLimitError {
+    return new GitHubRateLimitError({
+      kind: "rate-limit",
+      resource: "graphql",
+      resetAt: new Date("2026-08-19T00:03:28Z"),
+    });
+  }
+
+  test("the pipeline waits and then works, instead of exiting", async () => {
+    const limited = limitedKind({
+      refs: [1],
+      failOn: (pass) => (pass === 1 ? rateLimited() : null),
+    });
+    const engine = concurrentEngine({ kinds: [limited], concurrency: 1 });
+    const loop = engine.loop();
+    await settle();
+    expect(limited.passes()).toBe(1);
+    expect(limited.gated.started).toEqual([]);
+    expect(engine.lines.join("\n")).toContain("trying again in 1s");
+
+    engine.drain.tick();
+    await settle();
+    expect(limited.gated.started).toEqual(["u:1"]);
+
+    engine.drain.request();
+    await limited.gated.release("u:1");
+    await loop;
+  });
+
+  test("a unit already running is kept, and a drain ends the wait", async () => {
+    const limited = limitedKind({
+      refs: [1],
+      failOn: (pass) => (pass === 2 ? rateLimited() : null),
+    });
+    const engine = concurrentEngine({ kinds: [limited], concurrency: 2 });
+    let ended = false;
+    const loop = engine.loop().then(() => {
+      ended = true;
+    });
+    await waitUntil(() => {
+      if (limited.passes() === 2) return true;
+      engine.drain.tick();
+      return false;
+    }, "the rate-limited pass");
+    await settle();
+    expect(limited.passes()).toBe(2);
+    expect(limited.gated.started).toEqual(["u:1"]);
+
+    engine.drain.request();
+    await settle();
+    expect(ended).toBe(false);
+
+    await limited.gated.release("u:1");
+    await loop;
+    expect(ended).toBe(true);
+  });
+
+  test("any other failed fetch still ends the pipeline", async () => {
+    const broken = limitedKind({ refs: [], failOn: () => new Error("bad kind") });
+    const engine = concurrentEngine({ kinds: [broken], concurrency: 1 });
+    await expect(engine.loop()).rejects.toThrow("bad kind");
   });
 });
 

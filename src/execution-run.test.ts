@@ -1,14 +1,25 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test, vi } from "vite-plus/test";
+import { asBranchRef } from "./branded.ts";
 import { inShell } from "./execution-backend.ts";
-import { git, pushedLog, work, world, type Turn, type World } from "./issue-run-harness.ts";
+import { gitSubcommand } from "./git-auth.ts";
+import { BRANCH, git, pushedLog, work, world, type Turn, type World } from "./issue-run-harness.ts";
 import { derivePaths } from "./paths.ts";
 import { COMMITLINT_TIMEOUT_MS } from "./pr-title.ts";
+import { defineWorkKind } from "./work-kinds/definition.ts";
 
 const commit: Turn = (run) => run.commit({ "b.ts": "export const b = 1;\n" }, "work");
 const noObjections: Turn = async (run) => {
   await run.call("report_objections", { objections: [] });
+};
+
+const isRunning = (pidFile: string): boolean => {
+  try {
+    return process.kill(Number(readFileSync(pidFile, "utf8")), 0);
+  } catch {
+    return false;
+  }
 };
 
 describe("a unit's execution (#1299)", () => {
@@ -27,7 +38,8 @@ describe("a unit's execution (#1299)", () => {
     const [unit] = units;
     expect(unit!.place).toMatchObject({ unit: record.unit });
     expect(unit!.closed).toBe(true);
-    expect(unit!.commands.map(({ file, args }) => ({ file, args }))).toEqual([
+    const commands = unit!.commands.filter(({ file }) => file !== "git");
+    expect(commands.map(({ file, args }) => ({ file, args }))).toEqual([
       inShell("echo installing"),
       inShell("echo the issue"),
       inShell("echo main"),
@@ -56,19 +68,12 @@ describe("a unit's execution (#1299)", () => {
   test("ends what the install left running once the unit is over, and not before", async () => {
     const w = world();
     const pidFile = join(w.root, "pid");
-    const isRunning = (): boolean => {
-      try {
-        return process.kill(Number(readFileSync(pidFile, "utf8")), 0);
-      } catch {
-        return false;
-      }
-    };
     const duringTheRun: boolean[] = [];
     const { record } = await work(
       w,
       [
         (run) => {
-          duringTheRun.push(isRunning());
+          duringTheRun.push(isRunning(pidFile));
           return commit(run);
         },
       ],
@@ -76,7 +81,131 @@ describe("a unit's execution (#1299)", () => {
     );
     expect(record.outcome).toBe("completed");
     expect(duringTheRun).toEqual([true]);
-    await expect.poll(isRunning, { timeout: 5_000 }).toBe(false);
+    await expect.poll(() => isRunning(pidFile), { timeout: 5_000 }).toBe(false);
+  });
+
+  test("a deadline that passes during the install ends the install", async () => {
+    const w = world();
+    const pidFile = join(w.root, "pid");
+    const timers: Array<() => void> = [];
+    const working = work(w, [], {
+      config: { installCommand: `echo $$ > ${pidFile}; sleep 60; true` },
+      onTimer: (fire) => void timers.push(fire),
+    });
+    await expect.poll(() => isRunning(pidFile), { timeout: 5_000 }).toBe(true);
+    timers[0]!();
+    const { units, runs, record } = await working;
+    expect(record).toMatchObject({ outcome: "timed-out" });
+    await expect.poll(() => isRunning(pidFile), { timeout: 5_000 }).toBe(false);
+    await expect.poll(() => units[0]!.closed).toBe(true);
+    expect(runs).toEqual([]);
+  });
+
+  test("a run stopped by its deadline still has its commits pushed", async () => {
+    const w = world();
+    const timers: Array<() => void> = [];
+    const { units, record } = await work(
+      w,
+      [
+        async (run) => {
+          run.commit({ "b.ts": "export const b = 1;\n" }, "work");
+          timers[0]!();
+          await run.killed;
+          return 143;
+        },
+      ],
+      { onTimer: (fire) => void timers.push(fire) },
+    );
+    expect(record).toMatchObject({ outcome: "timed-out" });
+    await vi.waitFor(() => expect(w.pr.body).not.toBeNull());
+    expect(pushedLog(w)).toEqual(["work"]);
+    await vi.waitFor(() => expect(units[0]!.closed).toBe(true));
+  });
+});
+
+describe("git in a unit's checkout (#1301)", () => {
+  type Work = Awaited<ReturnType<typeof work>>;
+  const subcommands = (commands: readonly { args: readonly string[] }[]) =>
+    new Set(commands.map(({ args }) => gitSubcommand(args)));
+  const throughTheUnit = ({ units }: Work) =>
+    subcommands(units[0]!.commands.filter(({ file }) => file === "git"));
+  const byTheEngineInAWorktree = ({ engineGit }: Work, root: string) => {
+    const { worktreesDir } = derivePaths("acme/widget", root);
+    const inWorktree = (dir: string | undefined): boolean => dir?.startsWith(worktreesDir) === true;
+    return subcommands(
+      engineGit.filter(
+        ({ args, cwd }) => inWorktree(cwd) || (args[0] === "-C" && inWorktree(args[1])),
+      ),
+    );
+  };
+
+  test("an issue run snapshots, puts back, counts and credits through the unit, and only pushes itself", async () => {
+    const w = world();
+    const meddle: Turn = async (run) => {
+      run.commit({ "sneak.ts": "export {};\n" }, "sneak");
+      await run.call("report_objections", { objections: [] });
+    };
+    const done = await work(w, [commit, meddle], {
+      config: { creditIssueAuthor: true },
+      kind: { preReview: true },
+      env: { ANTHROPIC_API_KEY: "sk-test", GH_APP_PRIVATE_KEY: "app-key" },
+      github: {
+        issueAuthorLogin: () => "octocat",
+        lookupUser: () => ({ login: "octocat", id: 583231, type: "User" }) as never,
+      },
+    });
+    expect(done.record.outcome).toBe("completed");
+    expect(done.log).toContain("changed the worktree or its branch; put both back");
+    expect(pushedLog(w)).toEqual(["work"]);
+    expect(git(w.origin, "log", "-1", "--format=%B", BRANCH)).toContain(
+      "Co-authored-by: octocat <583231+octocat@users.noreply.github.com>",
+    );
+    expect(byTheEngineInAWorktree(done, w.root)).toEqual(new Set(["push"]));
+    expect([...throughTheUnit(done)]).toEqual(
+      expect.arrayContaining(["write-tree", "reset", "rev-list", "rebase"]),
+    );
+    for (const { env } of done.units[0]!.commands.filter(({ file }) => file === "git")) {
+      expect(env).not.toHaveProperty("ANTHROPIC_API_KEY");
+      expect(env).not.toHaveProperty("GH_APP_PRIVATE_KEY");
+    }
+  });
+
+  test("a clean merge is pushed, and a conflicted one is aborted and reported", async () => {
+    const w = world();
+    const seed = join(w.root, "seed");
+    git(w.root, "clone", "--quiet", w.origin, seed);
+    const push = (branch: string, name: string, text: string): void => {
+      git(seed, "checkout", "--quiet", "-B", branch, "origin/main");
+      writeFileSync(join(seed, name), text);
+      git(seed, "add", "-A");
+      git(seed, "commit", "--quiet", "-m", branch);
+      git(seed, "push", "--quiet", "origin", `HEAD:${branch}`);
+    };
+    push("phoebe/clean", "other.ts", "export {};\n");
+    push("phoebe/clashing", "app.ts", "export const a = 2;\n");
+    push("main", "app.ts", "export const a = 3;\n");
+    const outcomes: string[] = [];
+    const custom = defineWorkKind({
+      name: "catch-up",
+      oneShotEligible: true,
+      promptFile: "issue.md",
+      workspace: "scratch",
+      report: { noun: "unit(s)", describe: () => "a unit" },
+      fetch: () => Promise.resolve({}),
+      select: () => ({ unit: { ref: "u" }, skipped: [], total: 1 }),
+      run: async (_unit, ctx) => {
+        ctx.origin.fetch();
+        outcomes.push(await ctx.agent.cleanMerge(asBranchRef("phoebe/clean")));
+        outcomes.push(await ctx.agent.cleanMerge(asBranchRef("phoebe/clashing")));
+      },
+    });
+    const done = await work(w, [], { custom });
+    expect(done.record.outcome).toBe("completed");
+    expect(outcomes).toEqual(["pushed", "conflicted"]);
+    expect(git(w.origin, "show", "phoebe/clean:app.ts")).toBe("export const a = 3;");
+    expect(git(w.origin, "log", "--format=%s", "main..phoebe/clashing")).toBe("phoebe/clashing");
+    expect(byTheEngineInAWorktree(done, w.root)).toEqual(new Set(["push"]));
+    expect(throughTheUnit(done)).toEqual(new Set(["merge", "diff"]));
   });
 });
 

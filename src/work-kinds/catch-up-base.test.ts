@@ -25,7 +25,7 @@ type Recorded = {
   logs: string[];
 };
 
-function makeCtx(cleanMergeOutcome: ReturnType<AgentHelpers["cleanMerge"]>): {
+function makeCtx(cleanMergeOutcome: Awaited<ReturnType<AgentHelpers["cleanMerge"]>>): {
   ctx: WorkKindRunCtx;
   recorded: Recorded;
 } {
@@ -72,7 +72,7 @@ function makeCtx(cleanMergeOutcome: ReturnType<AgentHelpers["cleanMerge"]>): {
       issueWorkflow: () => Promise.resolve(),
       cleanMerge: (branch: BranchRef, _blockers?: readonly PrNumber[], base?: string) => {
         recorded.cleanMerge.push({ branch, base });
-        return cleanMergeOutcome;
+        return Promise.resolve(cleanMergeOutcome);
       },
       regradePr: () => {},
     },
