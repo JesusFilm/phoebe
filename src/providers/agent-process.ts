@@ -1,10 +1,10 @@
 import { StringDecoder } from "node:string_decoder";
-import type { StartProcess } from "../execution-backend.ts";
+import { STOP_GRACE_MS, type StartProcess } from "../execution-backend.ts";
 import { startLocalProcess } from "../local-backend.ts";
 import type { AgentChild, AgentRun, AgentRunRequest, AgentRunResult, SpawnAgent } from "./types.ts";
 
 /** Grace between SIGTERM and SIGKILL when a run is stopped or aborted (#72). */
-export const AGENT_KILL_GRACE_MS = 5_000;
+export const AGENT_KILL_GRACE_MS = STOP_GRACE_MS;
 
 /**
  * The longest a stopped run takes to settle: the SIGTERM grace, then as long

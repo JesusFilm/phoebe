@@ -14,7 +14,7 @@ export function runToEnd(
   opts: { input?: string; timeoutMs: number },
 ): Promise<CommandEnd> {
   return new Promise((resolve, reject) => {
-    const child = start({ ...command, killTree: true });
+    const child = start(command);
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     const timer = setTimeout(() => {
