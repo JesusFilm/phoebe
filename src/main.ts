@@ -262,6 +262,7 @@ import { checkTourStops, type ReviewTour, type TourStop } from "./review-tour.ts
 import { riskLineOf } from "./risk-grade.ts";
 import { createRiskGrader, type KnownInputs, type UnitRisk } from "./risk-grader.ts";
 import {
+  COMMITLINT_TIMEOUT_MS,
   cachedTitleConvention,
   commitlintTitle,
   dependencyGroupOf,
@@ -328,6 +329,8 @@ type CredentialArm = "pat" | "app";
 
 const CHILD_PROCESS_TIMEOUT_MS = 120_000;
 const SHELL_COMMAND_TIMEOUT_MS = 600_000;
+const MOST_TITLE_CHECKS_PER_UNIT = 3;
+const TITLE_CHECK_OVERTIME_MS = MOST_TITLE_CHECKS_PER_UNIT * COMMITLINT_TIMEOUT_MS;
 const MERGED_TITLE_SAMPLE = 20;
 
 type CleanMergeOutcome = "pushed" | "conflicted" | "failed";
@@ -691,6 +694,7 @@ export function createEngine(options: EngineOptions): Engine {
     preReview: PreReviewReport | null;
     preReviewBudget: AbortController | null;
     budgetSpent: boolean;
+    checkingTitle: boolean;
     risk: UnitRisk | null;
   };
 
@@ -725,6 +729,7 @@ export function createEngine(options: EngineOptions): Engine {
       preReview: null,
       preReviewBudget: null,
       budgetSpent: false,
+      checkingTitle: false,
       risk: riskGrader?.forUnit({ hub: unitHub, log: echo }) ?? null,
     };
   }
@@ -1277,83 +1282,89 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
-  function titlePasses(convention: TitleConvention, worktreeDir: string, title: string): boolean {
-    const verdict = commitlintTitle(
-      convention,
-      worktreeDir,
-      title,
-      buildInstallCommandEnv(env, providerKeyNames(config.providerEnv), childHiddenEnv),
-    );
-    return verdict === null ? titleProblems(convention, title).length === 0 : verdict.ok;
+  type TitleCheck = {
+    convention: TitleConvention;
+    scope: UnitScope;
+    execution: UnitExecution;
+    worktreeDir: string;
+    signal: AbortSignal;
+  };
+
+  async function titlePasses(check: TitleCheck, title: string): Promise<boolean> {
+    const { convention, scope } = check;
+    scope.checkingTitle = true;
+    try {
+      const verdict = await commitlintTitle(
+        check.execution.start,
+        convention,
+        check.worktreeDir,
+        title,
+        buildInstallCommandEnv(env, providerKeyNames(config.providerEnv), childHiddenEnv),
+      );
+      check.signal.throwIfAborted();
+      return verdict === null ? titleProblems(convention, title).length === 0 : verdict.ok;
+    } finally {
+      scope.checkingTitle = false;
+    }
   }
 
-  function issuePrTitle(opts: {
-    convention: TitleConvention;
+  async function issuePrTitle(opts: {
+    check: TitleCheck;
     issueNumber: number;
     issueTitle: string;
-    worktreeDir: string;
     dependencyGroup: string | null;
-    echo: (line: string) => void;
-  }): string {
+  }): Promise<string> {
+    const { convention, scope } = opts.check;
     const title = prTitle(
-      opts.convention,
+      convention,
       intentFromTitle(opts.issueTitle, { dependencyGroup: opts.dependencyGroup }),
       `Phoebe: ${opts.issueTitle} (#${opts.issueNumber})`,
     );
-    if (
-      opts.convention.style === "conventional" &&
-      !titlePasses(opts.convention, opts.worktreeDir, title)
-    ) {
-      opts.echo(
+    if (convention.style === "conventional" && !(await titlePasses(opts.check, title))) {
+      scope.echo(
         `The PR title "${title}" breaks the title rule in ` +
-          `${opts.convention.sources.join(", ")}; opening the PR with it anyway.`,
+          `${convention.sources.join(", ")}; opening the PR with it anyway.`,
       );
     }
     return title;
   }
 
-  function passingDescribedTitle(
-    convention: TitleConvention,
-    worktreeDir: string,
-    title: string,
-    echo: (line: string) => void,
-  ): string | null {
-    if (convention.style === "free" || titlePasses(convention, worktreeDir, title)) return title;
-    echo(
+  async function passingDescribedTitle(check: TitleCheck, title: string): Promise<string | null> {
+    const { convention, scope } = check;
+    if (convention.style === "free" || (await titlePasses(check, title))) return title;
+    scope.echo(
       `The agent's PR title "${title}" breaks the title rule in ` +
         `${convention.sources.join(", ")}; using the engine's title instead.`,
     );
     return null;
   }
 
-  function conformPrTitle(opts: {
-    convention: TitleConvention;
+  async function conformPrTitle(opts: {
+    check: TitleCheck;
     prNumber: PrNumber;
-    worktreeDir: string;
     dependencyGroup: string | null;
-    echo: (line: string) => void;
-  }): void {
-    const { convention } = opts;
+  }): Promise<void> {
+    const { convention, scope } = opts.check;
     if (convention.style === "free") return;
     try {
       const current = github.prTitle(opts.prNumber);
-      if (titlePasses(convention, opts.worktreeDir, current)) return;
+      if (await titlePasses(opts.check, current)) return;
       const next = prTitle(
         convention,
         intentFromTitle(current, { dependencyGroup: opts.dependencyGroup }),
         current,
       );
-      if (next === current || !titlePasses(convention, opts.worktreeDir, next)) {
-        opts.echo(
+      if (next === current || !(await titlePasses(opts.check, next))) {
+        scope.echo(
           `PR #${opts.prNumber}'s title "${current}" breaks the title rule in ` +
             `${convention.sources.join(", ")}, and no rewrite passes it; leaving it.`,
         );
         return;
       }
       github.retitlePr(opts.prNumber, next);
-      opts.echo(`Retitled PR #${opts.prNumber} from "${current}" to "${next}".`);
+      scope.echo(`Retitled PR #${opts.prNumber} from "${current}" to "${next}".`);
     } catch (error) {
-      opts.echo(
+      scope.echo(
         `Could not check PR #${opts.prNumber}'s title — ` +
           `${error instanceof Error ? error.message : String(error)}`,
       );
@@ -1961,6 +1972,7 @@ export function createEngine(options: EngineOptions): Engine {
         unit,
         ...(opts.resumeSessionId !== undefined ? { resumeSessionId: opts.resumeSessionId } : {}),
         spawn: options.spawnAgent ?? spawnThrough(opts.execution.start),
+        execution: opts.execution,
       });
       if (result.exitCode !== 0) log.say(`Agent exited with code ${result.exitCode}.`);
       return { result, track };
@@ -2022,9 +2034,10 @@ export function createEngine(options: EngineOptions): Engine {
     const agentEnv = {
       ...baseAgentEnv,
       ...((askHumanOff === null || resume !== null) && provider.persistSessions !== undefined
-        ? provider.persistSessions(
+        ? await provider.persistSessions(
             sessionsDirFor(config.paths.stateDir, pipeline, provider.name),
             baseAgentEnv,
+            opts.execution,
           )
         : {}),
     };
@@ -2696,7 +2709,13 @@ export function createEngine(options: EngineOptions): Engine {
 
       const newCommitsSince = preReview === null ? startRef : startSha;
       const newCommitCount = scope.hub.commitCount(worktreeDir, `${newCommitsSince}..HEAD`);
-      const convention = titleConvention();
+      const check: TitleCheck = {
+        convention: titleConvention(),
+        scope,
+        execution: opts.execution,
+        worktreeDir,
+        signal: opts.signal,
+      };
       const dependencyGroup =
         opts.prBodyTrailer === undefined ? null : dependencyGroupOf(opts.prBodyTrailer);
 
@@ -2730,7 +2749,7 @@ export function createEngine(options: EngineOptions): Engine {
       const describedTitle =
         described === null || (newCommitCount === 0 && openPr === null)
           ? null
-          : passingDescribedTitle(convention, worktreeDir, described.title, scope.echo);
+          : await passingDescribedTitle(check, described.title);
       const showPreReview = (prNumber: PrNumber): void => {
         if (preReview === null) return;
         try {
@@ -2768,14 +2787,7 @@ export function createEngine(options: EngineOptions): Engine {
         if (existingPr === null) {
           const title =
             describedTitle ??
-            issuePrTitle({
-              convention,
-              issueNumber,
-              issueTitle,
-              worktreeDir,
-              dependencyGroup,
-              echo: scope.echo,
-            });
+            (await issuePrTitle({ check, issueNumber, issueTitle, dependencyGroup }));
           const openIssuePr = (risk?: string): PrNumber | null => {
             if (described === null) {
               const prBody = buildInitialPrBody({
@@ -2819,13 +2831,7 @@ export function createEngine(options: EngineOptions): Engine {
           github.postPrComment(existingPr, followUpPrComment(issueNumber, newCommitCount));
           describeOpenPr(existingPr);
           scope.risk?.regrade(existingPr, riskInputs);
-          conformPrTitle({
-            convention,
-            prNumber: existingPr,
-            worktreeDir,
-            dependencyGroup,
-            echo: scope.echo,
-          });
+          await conformPrTitle({ check, prNumber: existingPr, dependencyGroup });
         }
         if (stackedOn) {
           const retargeted = ensureNativeStack({
@@ -2848,13 +2854,7 @@ export function createEngine(options: EngineOptions): Engine {
             const ungraded = riskLineOf(github.prBody(openPr)) === null;
             if (agentPushed || ungraded) scope.risk.regrade(openPr, riskInputs);
           }
-          conformPrTitle({
-            convention,
-            prNumber: openPr,
-            worktreeDir,
-            dependencyGroup,
-            echo: scope.echo,
-          });
+          await conformPrTitle({ check, prNumber: openPr, dependencyGroup });
         }
       }
     } finally {
@@ -3036,6 +3036,13 @@ export function createEngine(options: EngineOptions): Engine {
             );
             scope.preReviewBudget.abort();
             return PRE_REVIEW_OVERTIME_MS;
+          }
+          if (scope.checkingTitle) {
+            log.say(
+              `${describeUnit(picked)} ran out of its budget while its pull request's title was ` +
+                `being checked — waiting up to ${TITLE_CHECK_OVERTIME_MS / 1000}s for that.`,
+            );
+            return TITLE_CHECK_OVERTIME_MS;
           }
           if (scope.toolOutcome.paused === null) {
             const readingMs = scope.agentRuns

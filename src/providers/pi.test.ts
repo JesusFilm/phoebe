@@ -1,8 +1,9 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vite-plus/test";
+import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
 import { subtractPriorUsage } from "../paused-unit.ts";
+import { localExecution } from "../local-backend.ts";
 import { runAgent, type RunAgentOptions } from "./run-agent.ts";
 import { CLI_DRIVERS, PROVIDERS } from "./providers.ts";
 import { piSessionStore } from "./session-store.ts";
@@ -269,7 +270,7 @@ describe("the config folder", () => {
     const stopper = new AbortController();
     const agent = fakePi(FIRST_RUN.slice(0, 5), { staysUp: true });
     const running = runPi(agent, { signal: stopper.signal });
-    await new Promise((resolve) => setTimeout(resolve, 1));
+    await vi.waitUntil(() => agent.spawned.length > 0);
     const dir = agent.spawned[0]!.env["PI_CODING_AGENT_DIR"]!;
     expect(existsSync(dir)).toBe(true);
     stopper.abort();
@@ -289,7 +290,11 @@ describe("the config folder", () => {
 describe("sessions", () => {
   test("a resumed run finds the session a first run left in the engine's folder", async () => {
     const dir = join(scratch(), "sessions", "pi");
-    const env = { ANTHROPIC_API_KEY: "k", PHOEBE_MCP_TOKEN: TOKEN, ...piSessionStore(dir, {}) };
+    const env = {
+      ANTHROPIC_API_KEY: "k",
+      PHOEBE_MCP_TOKEN: TOKEN,
+      ...(await piSessionStore(dir, {}, localExecution())),
+    };
     const first = fakePi(FIRST_RUN, {
       during: (runEnv) =>
         writeFileSync(join(runEnv["PI_CODING_AGENT_SESSION_DIR"]!, "t_sess-1.jsonl"), "saved"),

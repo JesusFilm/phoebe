@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import { buildAgentEnv } from "../agent-env.ts";
 import { CONFIG_DEFAULTS } from "../config-schema.ts";
+import { localExecution } from "../local-backend.ts";
 import {
   claudeSessionProject,
   claudeSessionStore,
@@ -31,7 +32,7 @@ function scratch(): string {
 }
 
 describe("claudeSessionStore", () => {
-  test("keeps the config dir in HOME and links only this session dir's transcripts onto the data volume", () => {
+  test("keeps the config dir in HOME and links only this session dir's transcripts onto the data volume", async () => {
     const root = scratch();
     const home = join(root, "home");
     const dir = join(root, "data", "sessions", "claude");
@@ -39,7 +40,7 @@ describe("claudeSessionStore", () => {
     mkdirSync(join(home, ".claude"), { recursive: true });
     writeFileSync(login, "old");
 
-    const env = claudeSessionStore(dir, { HOME: home });
+    const env = await claudeSessionStore(dir, { HOME: home }, localExecution());
 
     const project = claudeSessionProject(dir);
     expect(env).toEqual({ CLAUDE_CODE_PROJECT_DIR_NAME: project });
@@ -59,18 +60,22 @@ describe("claudeSessionStore", () => {
     expect(claudeSessionProject(join(root, "a"))).toBe(claudeSessionProject(join(root, "a")));
   });
 
-  test("links under a config dir the run already names", () => {
+  test("links under a config dir the run already names", async () => {
     const root = scratch();
     const config = join(root, "config");
     const dir = join(root, "sessions");
 
-    claudeSessionStore(dir, { HOME: join(root, "home"), CLAUDE_CONFIG_DIR: config });
+    await claudeSessionStore(
+      dir,
+      { HOME: join(root, "home"), CLAUDE_CONFIG_DIR: config },
+      localExecution(),
+    );
 
     const project = claudeSessionProject(dir);
     expect(readlinkSync(join(config, "projects", project))).toBe(join(dir, "projects", project));
   });
 
-  test("is idempotent and repoints a link left at another path", () => {
+  test("is idempotent and repoints a link left at another path", async () => {
     const root = scratch();
     const home = join(root, "home");
     const dir = join(root, "sessions");
@@ -79,25 +84,27 @@ describe("claudeSessionStore", () => {
     mkdirSync(join(home, ".claude", "projects"), { recursive: true });
     symlinkSync(join(root, "elsewhere"), link);
 
-    claudeSessionStore(dir, { HOME: home });
-    claudeSessionStore(dir, { HOME: home });
+    await claudeSessionStore(dir, { HOME: home }, localExecution());
+    await claudeSessionStore(dir, { HOME: home }, localExecution());
 
     expect(readlinkSync(link)).toBe(join(dir, "projects", project));
   });
 
-  test("refuses to replace a real folder where the link goes", () => {
+  test("refuses to replace a real folder where the link goes", async () => {
     const root = scratch();
     const home = join(root, "home");
     const dir = join(root, "sessions");
     mkdirSync(join(home, ".claude", "projects", claudeSessionProject(dir)), { recursive: true });
 
-    expect(() => claudeSessionStore(dir, { HOME: home })).toThrow(/is not a link/);
+    await expect(claudeSessionStore(dir, { HOME: home }, localExecution())).rejects.toThrow(
+      /is not a link/,
+    );
   });
 
-  test("moves the whole config dir onto the data volume when the run has no HOME", () => {
+  test("moves the whole config dir onto the data volume when the run has no HOME", async () => {
     const dir = join(scratch(), "sessions");
 
-    expect(claudeSessionStore(dir, {})).toEqual({
+    expect(await claudeSessionStore(dir, {}, localExecution())).toEqual({
       CLAUDE_CONFIG_DIR: dir,
       CLAUDE_CODE_PROJECT_DIR_NAME: claudeSessionProject(dir),
     });
@@ -105,20 +112,22 @@ describe("claudeSessionStore", () => {
 });
 
 describe("codexSessionStore", () => {
-  test("moves CODEX_HOME onto the data volume and links the login from HOME", () => {
+  test("moves CODEX_HOME onto the data volume and links the login from HOME", async () => {
     const root = scratch();
     const home = join(root, "home");
     const dir = join(root, "sessions");
     mkdirSync(join(home, ".codex"), { recursive: true });
     writeFileSync(join(home, ".codex", "auth.json"), "{}");
 
-    expect(codexSessionStore(dir, { HOME: home })).toEqual({ CODEX_HOME: dir });
+    expect(await codexSessionStore(dir, { HOME: home }, localExecution())).toEqual({
+      CODEX_HOME: dir,
+    });
     expect(readlinkSync(join(dir, "auth.json"))).toBe(join(home, ".codex", "auth.json"));
   });
 });
 
 describe("opencodeSessionStore", () => {
-  test("puts the session file in the engine's folder and moves no other tool's data", () => {
+  test("puts the session file in the engine's folder and moves no other tool's data", async () => {
     const root = scratch();
     const dir = join(root, "sessions", "opencode");
     const envFor = (provider: "claude" | "opencode") =>
@@ -129,7 +138,7 @@ describe("opencodeSessionStore", () => {
       });
     const base = envFor("opencode");
 
-    const added = opencodeSessionStore(dir, base);
+    const added = await opencodeSessionStore(dir, base, localExecution());
 
     expect(added).toEqual({ OPENCODE_DB: join(dir, "opencode.db") });
     expect(statSync(dir).isDirectory()).toBe(true);
@@ -140,7 +149,7 @@ describe("opencodeSessionStore", () => {
 });
 
 describe("grokSessionStore", () => {
-  test("keeps sessions in the engine's folder and names the one login file under HOME", () => {
+  test("keeps sessions in the engine's folder and names the one login file under HOME", async () => {
     const root = scratch();
     const home = join(root, "home");
     const dir = join(root, "sessions", "grok");
@@ -148,7 +157,7 @@ describe("grokSessionStore", () => {
     mkdirSync(join(home, ".grok"), { recursive: true });
     writeFileSync(login, "{}");
 
-    expect(grokSessionStore(dir, { HOME: home })).toEqual({
+    expect(await grokSessionStore(dir, { HOME: home }, localExecution())).toEqual({
       GROK_HOME: dir,
       GROK_AUTH_PATH: login,
     });
@@ -156,11 +165,13 @@ describe("grokSessionStore", () => {
     expect(lstatSync(login).isFile()).toBe(true);
   });
 
-  test("names the path before anyone has signed in, so a later sign-in is found", () => {
+  test("names the path before anyone has signed in, so a later sign-in is found", async () => {
     const root = scratch();
     const home = join(root, "home");
-    expect(grokSessionStore(join(root, "sessions"), { HOME: home })["GROK_AUTH_PATH"]).toBe(
-      join(home, ".grok", "auth.json"),
-    );
+    expect(
+      (await grokSessionStore(join(root, "sessions"), { HOME: home }, localExecution()))[
+        "GROK_AUTH_PATH"
+      ],
+    ).toBe(join(home, ".grok", "auth.json"));
   });
 });

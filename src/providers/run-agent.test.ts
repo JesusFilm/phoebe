@@ -850,9 +850,9 @@ describe("per-run MCP injection", () => {
     }
   });
 
-  test("a server naming a token the run's env lacks spawns nothing", () => {
+  test("a server naming a token the run's env lacks spawns nothing", async () => {
     const spawned: string[] = [];
-    expect(() =>
+    await expect(
       PROVIDERS.claude.startRun({
         prompt: "p",
         model: "m",
@@ -863,8 +863,8 @@ describe("per-run MCP injection", () => {
           spawned.push(file);
           return makeFakeChild().child;
         },
-      }),
-    ).toThrow(/PHOEBE_MCP_TOKEN/);
+      }).done,
+    ).rejects.toThrow(/PHOEBE_MCP_TOKEN/);
     expect(spawned).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { OutsideUnitError } from "../execution-backend.ts";
 import type { McpInjection, McpStage } from "./cli-runner.ts";
+import { linkCursorHome } from "./run-links.ts";
 import { PI_SESSION_DIR_ENV } from "./session-store.ts";
 import type { McpServer } from "./types.ts";
 
@@ -46,8 +47,8 @@ function jsonConfigEntry(
   };
 }
 
-function writePrivateJson(path: string, value: unknown): void {
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+async function writeJson(stage: McpStage, path: string, value: unknown): Promise<void> {
+  await stage.execution.files.write(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 /**
@@ -56,9 +57,12 @@ function writePrivateJson(path: string, value: unknown): void {
  * token is written into the file rather than left as `${VAR}`: Claude expands
  * credential-named variables to empty in a remote server's headers.
  */
-export function injectClaudeMcp(servers: readonly McpServer[], stage: McpStage): McpInjection {
+export async function injectClaudeMcp(
+  servers: readonly McpServer[],
+  stage: McpStage,
+): Promise<McpInjection> {
   const file = join(stage.dir, "mcp.json");
-  writePrivateJson(file, {
+  await writeJson(stage, file, {
     mcpServers: Object.fromEntries(
       servers.map((server) => [server.name, jsonConfigEntry(server, stage, "http")]),
     ),
@@ -111,16 +115,14 @@ export function injectCodexMcp(servers: readonly McpServer[]): McpInjection {
   return { args };
 }
 
-function linkEntries(from: string, into: string, except: string): void {
-  let entries: string[];
+async function hasOwnCursorServers(stage: McpStage): Promise<boolean> {
+  await stage.execution.openFolder({ dir: stage.cwd });
   try {
-    entries = readdirSync(from);
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    if (entry === except) continue;
-    symlinkSync(join(from, entry), join(into, entry));
+    const names = await stage.execution.files.list(join(stage.cwd, ".cursor"));
+    return names.includes("mcp.json");
+  } catch (error) {
+    if (error instanceof OutsideUnitError) return true;
+    throw error;
   }
 }
 
@@ -131,20 +133,21 @@ function linkEntries(from: string, into: string, except: string): void {
  * and Cursor's own settings still resolve. A repository's own
  * `.cursor/mcp.json` is not shut out; the run is warned about it.
  */
-export function injectCursorMcp(servers: readonly McpServer[], stage: McpStage): McpInjection {
+export async function injectCursorMcp(
+  servers: readonly McpServer[],
+  stage: McpStage,
+): Promise<McpInjection> {
+  const { start } = stage.execution;
   const realHome = stage.env["HOME"];
-  if (realHome !== undefined && realHome !== "") linkEntries(realHome, stage.dir, ".cursor");
-  const cursorDir = join(stage.dir, ".cursor");
-  mkdirSync(cursorDir, { recursive: true });
   if (realHome !== undefined && realHome !== "") {
-    linkEntries(join(realHome, ".cursor"), cursorDir, "mcp.json");
+    await linkCursorHome({ start, cwd: stage.dir, env: stage.env }, realHome, stage.dir);
   }
-  writePrivateJson(join(cursorDir, "mcp.json"), {
+  await writeJson(stage, join(stage.dir, ".cursor", "mcp.json"), {
     mcpServers: Object.fromEntries(
       servers.map((server) => [server.name, jsonConfigEntry(server, stage, undefined)]),
     ),
   });
-  const warnings = existsSync(join(stage.cwd, ".cursor", "mcp.json"))
+  const warnings = (await hasOwnCursorServers(stage))
     ? [
         "This repository has its own .cursor/mcp.json. Cursor has no flag to ignore it, so its servers may load beside Phoebe's.",
       ]
@@ -180,8 +183,11 @@ function piConfigEntry(server: McpServer, stage: McpStage): Record<string, unkno
  * repository's `sessionDir` setting even when it is told not to trust the
  * repository, and the variable outranks that setting.
  */
-export function injectPiMcp(servers: readonly McpServer[], stage: McpStage): McpInjection {
-  writePrivateJson(join(stage.dir, "mcp.json"), {
+export async function injectPiMcp(
+  servers: readonly McpServer[],
+  stage: McpStage,
+): Promise<McpInjection> {
+  await writeJson(stage, join(stage.dir, "mcp.json"), {
     mcpServers: Object.fromEntries(
       servers.map((server) => [server.name, piConfigEntry(server, stage)]),
     ),

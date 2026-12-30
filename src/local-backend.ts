@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
   ExecutionBackend,
+  OpenExecution,
   StartProcess,
   UnitCommand,
   UnitOutput,
   UnitProcess,
 } from "./execution-backend.ts";
+import { createLocalFiles } from "./local-files.ts";
 
 const NO_INPUT: UnitProcess["stdin"] = { write: () => {}, end: () => {}, on: () => {} };
 const NO_OUTPUT: UnitOutput = { on: () => {}, destroy: () => {} };
@@ -82,6 +84,11 @@ export const startLocalProcess: StartProcess = (command) =>
     ? startWithStdoutInFile(command)
     : processOf(spawnChild(command, "pipe"), command);
 
+/** An execution on this machine that belongs to no unit, for a caller that was given none. */
+export function localExecution(): OpenExecution {
+  return { start: startLocalProcess, ...createLocalFiles(() => {}) };
+}
+
 /**
  * The backend that runs unit work in the engine's own container, as child
  * processes of the engine. Closing a unit leaves its running processes alone,
@@ -91,13 +98,15 @@ export function createLocalBackend(): ExecutionBackend {
   return {
     openUnit: ({ unit }) => {
       let closed = false;
+      const assertOpen = (refused: string): void => {
+        if (closed) throw new Error(`${unit.kind} ${unit.id} is over; not ${refused}.`);
+      };
       return Promise.resolve({
         start: (command) => {
-          if (closed) {
-            throw new Error(`${unit.kind} ${unit.id} is over; not starting ${command.file}.`);
-          }
+          assertOpen(`starting ${command.file}`);
           return startLocalProcess(command);
         },
+        ...createLocalFiles(assertOpen),
         close: () => {
           closed = true;
           return Promise.resolve();

@@ -426,7 +426,7 @@ describe("signing in", () => {
         effortFlag: true,
       },
       meterUsage: meterAcpUsage,
-      persistSessions: () => ({}),
+      persistSessions: async () => ({}),
     });
     const agent = harness({ authMethods: [METHOD] });
     const result = await agent.run({ provider, resumeSessionId: SESSION_ID });

@@ -1,5 +1,11 @@
+import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
-import { inShell, type ExecutionBackend, type UnitCommand } from "./execution-backend.ts";
+import {
+  inShell,
+  OutsideUnitError,
+  type ExecutionBackend,
+  type UnitCommand,
+} from "./execution-backend.ts";
 
 /** A backend to test, and a directory its processes can run in. */
 export type BackendUnderTest = {
@@ -196,7 +202,154 @@ export function describeExecutionBackend(name: string, setup: () => BackendUnder
       });
     });
 
+    const openWithFolder = async () => {
+      const opened = await open();
+      const folder = await opened.execution.openFolder({ dir: join(opened.cwd, "unit") });
+      const sh = async (script: string): Promise<string> => {
+        const { code, stdout, stderr } = await opened.start(script).ended;
+        expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+        return stdout;
+      };
+      return { ...opened, files: opened.execution.files, folder, sh };
+    };
+
+    describe("files", () => {
+      test("what is written is there for a process, and what a process writes can be read", async () => {
+        const { files, folder, sh } = await openWithFolder();
+        await files.write(join(folder, "deep/er/in.txt"), "a long first line\n");
+        await files.write(join(folder, "deep/er/in.txt"), "twö\n");
+        expect(await sh("cat unit/deep/er/in.txt")).toBe("twö\n");
+        await sh("printf '\\000\\377' > unit/out.bin");
+        expect(await files.read(join(folder, "out.bin"))).toEqual(Buffer.from([0, 255]));
+      });
+
+      test("a folder's names are listed, sorted", async () => {
+        const { files, folder, sh } = await openWithFolder();
+        await sh("mkdir unit/b; touch unit/c unit/.a unit/b/inner");
+        expect(await files.list(folder)).toEqual([".a", "b", "c"]);
+      });
+
+      test("a file and a whole folder are removed", async () => {
+        const { files, folder, sh } = await openWithFolder();
+        await sh("mkdir -p unit/b/c; touch unit/a unit/b/c/d unit/kept");
+        await files.remove(join(folder, "a"));
+        await files.remove(join(folder, "b"));
+        expect(await sh("ls unit")).toBe("kept\n");
+        await files.remove(folder);
+        expect(await sh("ls")).toBe("");
+      });
+
+      test("nothing being there is not an error", async () => {
+        const { files, folder } = await openWithFolder();
+        expect(await files.read(join(folder, "no/such"))).toBeNull();
+        expect(await files.list(join(folder, "no/such"))).toEqual([]);
+        await files.remove(join(folder, "no/such"));
+      });
+
+      test("a pipe a unit left where a file should be holds nothing up", async () => {
+        const { files, folder, sh } = await openWithFolder();
+        await sh("mkfifo unit/pipe");
+        await expect(files.read(join(folder, "pipe"))).rejects.toThrow("is not a file");
+      });
+
+      test("a temporary folder is new each time, and only its user can read it", async () => {
+        const { execution, sh } = await openWithFolder();
+        const first = await execution.openFolder({ temporary: "phoebe-suite-" });
+        const second = await execution.openFolder({ temporary: "phoebe-suite-" });
+        expect(first).not.toBe(second);
+        await execution.files.write(join(first, "token"), "secret");
+        expect(await sh(`ls -ld '${first}' '${first}/token' | cut -c1-10`)).toBe(
+          "drwx------\n-rw-------\n",
+        );
+        await execution.files.remove(first);
+        await execution.files.remove(second);
+        expect(await sh(`ls -d '${first}' '${second}' 2>/dev/null || echo gone`)).toBe("gone\n");
+      });
+    });
+
+    describe("files outside the unit's folders", () => {
+      const refused = async (call: Promise<unknown>): Promise<void> => {
+        await expect(call).rejects.toThrow(OutsideUnitError);
+      };
+
+      test.each(["outside/f", "unit/../outside/f", "unit-too/f", "outside/new"])(
+        "%s is refused",
+        async (path) => {
+          const { files, cwd, sh } = await openWithFolder();
+          await sh("mkdir outside unit-too; echo theirs | tee outside/f > unit-too/f");
+          const named = `${cwd}/${path}`;
+          await refused(files.read(named));
+          await refused(files.write(named, "mine"));
+          await refused(files.list(named));
+          await refused(files.remove(named));
+          expect(await sh("cat outside/* unit-too/*")).toBe("theirs\ntheirs\n");
+        },
+      );
+
+      test("another unit's folder is refused", async () => {
+        const { folder, sh } = await openWithFolder();
+        await sh("echo theirs > unit/f");
+        const other = await setup().backend.openUnit(PLACE);
+        await refused(other.files.read(join(folder, "f")));
+      });
+
+      test.each([
+        ["a file", "ln -s ../outside/f unit/link", "link"],
+        ["a file, by its whole path", 'ln -s "$PWD/outside/f" unit/link', "link"],
+        ["a folder on the way", "ln -s ../outside unit/link", "link/f"],
+        ["another link", "ln -s ../outside unit/a; ln -s a/f unit/link", "link"],
+        ["a file that is not there yet", "ln -s ../outside/new unit/link", "link"],
+        ["a folder that is not there yet", "ln -s ../nowhere unit/link", "link/new"],
+      ])("a link that leads there is refused: %s", async (_what, makeLink, path) => {
+        const { files, folder, sh } = await openWithFolder();
+        await sh(`mkdir outside; echo theirs > outside/f; ${makeLink}`);
+        await refused(files.read(join(folder, path)));
+        await refused(files.write(join(folder, path), "mine"));
+        await refused(files.list(join(folder, path)));
+        expect(await sh("ls; cat outside/*")).toBe("outside\nunit\ntheirs\n");
+      });
+
+      test("removing goes through no such link, and takes only the link itself", async () => {
+        const { files, folder, sh } = await openWithFolder();
+        await sh("mkdir outside; echo theirs > outside/f; ln -s ../outside unit/link");
+        await refused(files.remove(join(folder, "link/f")));
+        await files.remove(join(folder, "link"));
+        expect(await sh("ls unit; cat outside/f")).toBe("theirs\n");
+      });
+
+      test("a folder the unit swapped for a link is refused, opened again or not", async () => {
+        const { execution, files, folder, sh } = await openWithFolder();
+        await sh("mkdir outside; echo theirs > outside/f; rmdir unit; ln -s outside unit");
+        await refused(files.read(join(folder, "f")));
+        await execution.openFolder({ dir: folder });
+        await refused(files.read(join(folder, "f")));
+      });
+
+      test("a link that stays inside is followed", async () => {
+        const { files, folder, sh } = await openWithFolder();
+        await sh("mkdir unit/a; echo one > unit/a/f; ln -s a unit/b; ln -s b/f unit/c");
+        expect(String(await files.read(join(folder, "c")))).toBe("one\n");
+        await files.write(join(folder, "b/f"), "two\n");
+        expect(await sh("cat unit/a/f")).toBe("two\n");
+      });
+    });
+
     describe("closing", () => {
+      test("a closed unit's files can be removed and nothing else", async () => {
+        const { execution, files, folder, sh } = await openWithFolder();
+        await sh("touch unit/f");
+        await execution.close();
+        const over = "issues issue:7 is over";
+        await expect(files.read(join(folder, "f"))).rejects.toThrow(over);
+        await expect(files.write(join(folder, "f"), "x")).rejects.toThrow(over);
+        await expect(files.list(folder)).rejects.toThrow(over);
+        await expect(execution.openFolder({ temporary: "phoebe-suite-" })).rejects.toThrow(over);
+        await files.remove(join(folder, "f"));
+        const { execution: next } = await open();
+        await next.openFolder({ dir: folder });
+        expect(await next.files.list(folder)).toEqual([]);
+      });
+
       test("a closed unit starts nothing, however often it is closed", async () => {
         const { execution, start } = await open();
         expect(await start("exit 0").ended).toMatchObject({ code: 0 });
