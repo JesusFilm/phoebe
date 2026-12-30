@@ -105,6 +105,12 @@ import {
   type StrayMember,
 } from "./stray-members.ts";
 import { enumerateWorkspaceTenants } from "./tenant-commands.ts";
+import {
+  CONTAINER_NOT_READY,
+  containerProblem,
+  declaresContainer,
+  lifecycleCommandsProblem,
+} from "./tenant-container.ts";
 import type {
   CheckState,
   DoctorCheck,
@@ -1776,6 +1782,24 @@ export function noticeCheck(
   return { id, state: "ok", detail: `${notice.urlEnv} set; sent on ${events}; ${signed}` };
 }
 
+/**
+ * The `container` check: null, and so no check at all, for a tenant without the
+ * block. A failure is a combination boot refuses. `rootConfig` is the
+ * deployment's own config, which for a tenant that runs alone is the same file.
+ */
+export function containerCheck(
+  user: Record<string, unknown>,
+  rootConfig: Record<string, unknown> | null,
+): DoctorCheck | null {
+  if (!declaresContainer(user)) return null;
+  const id = "container";
+  const problem =
+    containerProblem(user) ??
+    (rootConfig === null ? null : lifecycleCommandsProblem(rootConfig, "the root config"));
+  if (problem !== null) return { id, state: "fail", detail: problem };
+  return { id, state: "warn", detail: CONTAINER_NOT_READY };
+}
+
 export async function tenantRow(fields: {
   path: string;
   slug: string | null;
@@ -1794,6 +1818,7 @@ export async function tenantRow(fields: {
   leased?: boolean;
   secrets?: TenantSecretStore;
   deadline?: Deadline;
+  rootConfig?: Record<string, unknown> | null;
 }): Promise<TenantDoctorRow> {
   const checks: DoctorCheck[] = [];
   const deadline = fields.deadline ?? noDeadline();
@@ -1813,6 +1838,7 @@ export async function tenantRow(fields: {
     let disabled = false;
     let legacyAgentGitHubToken = false;
     let notice: unknown;
+    let container: DoctorCheck | null = null;
     try {
       const user = applyEnvOverlay(
         await loadUserConfig(fields.configPath),
@@ -1836,6 +1862,10 @@ export async function tenantRow(fields: {
       disabled = anyUser.disabled === true;
       legacyAgentGitHubToken = anyUser.legacyAgentGitHubToken === true;
       notice = anyUser.notice;
+      container = containerCheck(
+        user as unknown as Record<string, unknown>,
+        fields.rootConfig ?? null,
+      );
       if (typeof anyUser.readyLabel === "string") readyLabel = anyUser.readyLabel;
       if (typeof anyUser.researchLabel === "string") researchLabel = anyUser.researchLabel;
       if (typeof anyUser.processingLabel === "string") processingLabel = anyUser.processingLabel;
@@ -1859,6 +1889,7 @@ export async function tenantRow(fields: {
         detail: "tenant is disabled — no agent work will start until `disabled` is removed",
       });
     }
+    if (container !== null) checks.push(container);
     if (legacyAgentGitHubToken) checks.push(LEGACY_AGENT_GITHUB_TOKEN_CHECK);
     const noticeFinding = noticeCheck(notice, fields.env ?? process.env);
     if (noticeFinding !== null) checks.push(noticeFinding);
@@ -2342,6 +2373,7 @@ export async function runDoctor(
           fetchFn,
           inContainer,
           configPath: tenant.configPath,
+          rootConfig,
           dataBase,
           env: tenantEnv,
           secrets: storeByTenant.get(tenant.id) ?? { values: {}, path: null, shadowed: [] },
@@ -2384,6 +2416,7 @@ export async function runDoctor(
         fetchFn,
         inContainer,
         configPath,
+        rootConfig,
         dataBase,
         env: soloEnv,
         secrets: soloStore,
@@ -2436,7 +2469,8 @@ it, repo reachable with that token, the four workflow labels present in the
 repo, no open member of a retired feature left wearing one, every env key a
 scheduled work kind declares set in that tenant's .env, the provider key each
 scheduled kind's agent signs in with (the var providerEnv names) set, an https
-notice URL when the config has a \`notice\` block (nothing is sent to it), and
+notice URL when the config has a \`notice\` block (nothing is sent to it), a
+\`container\` block that Phoebe refuses or cannot run units in yet, and
 (when the issues prompt is overridden) that it includes the blocker-recording
 rule.
 

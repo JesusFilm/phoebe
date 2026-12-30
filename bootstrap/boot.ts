@@ -96,6 +96,7 @@ import {
 import { readConfigDir } from "./config-dir.ts";
 import { readHostPlatform } from "./host-platform.ts";
 import { prepareRemote } from "./remote-boot.ts";
+import { createContainerGate, type ContainerGate, type GatedEngine } from "./container-gate.ts";
 import { createFleetHold, type FleetHold } from "./fleet-hold.ts";
 import { createObserveDispatcher, watchObserveDrop, type ObserveDispatcher } from "./observe.ts";
 import { createWakeRouter, watchWakeDrop, type WakeRouter } from "./wake.ts";
@@ -109,6 +110,7 @@ import { deliverSecret } from "./secret-delivery.ts";
 import { resolveDataBase } from "../src/paths.ts";
 import { tenantSecrets, tenantStateDir, type SecretValues } from "../src/secret-store.ts";
 import type { InventoryTenant } from "../src/secret-inventory.ts";
+import { declaresContainer } from "../src/tenant-container.ts";
 import { createSecretInventory, type SecretInventoryRunner } from "./secret-inventory-runner.ts";
 import type { DeploymentArm, SlotReport } from "../src/contracts/deployment.ts";
 import { readGitIdentity, soloIdentityEnv, type GitIdentity } from "./git-identity.ts";
@@ -172,6 +174,30 @@ export function resolveSoloTenant(
 export function soloSlug(config: Record<string, unknown>): string | null {
   const declared = config["repoSlug"];
   return typeof declared === "string" && declared.trim().length > 0 ? declared.trim() : null;
+}
+
+/**
+ * Solo's one tenant at one poll. Its fingerprint never moves, because an edit to
+ * the root config is the engine axis's business (#138), with one exception: the
+ * engine axis leaves the engine running unless `engine` itself changed. While
+ * the config sets `container` the fingerprint follows the file, so setting the
+ * block relaunches the engine that was running units without it, and removing it
+ * relaunches the one that was holding.
+ */
+export async function discoverSolo(
+  tenant: DiscoveredTenant,
+  loadConfig: () => Promise<Record<string, unknown>>,
+): Promise<FleetDiscoverResult> {
+  let config: Record<string, unknown>;
+  try {
+    config = await loadConfig();
+  } catch {
+    return { samples: [], hold: [tenant.id] };
+  }
+  const fingerprint = declaresContainer(config)
+    ? `${SOLO_TENANT_FINGERPRINT}:${configFingerprint(tenant.configPath) ?? "unread"}`
+    : SOLO_TENANT_FINGERPRINT;
+  return { samples: [{ tenant, fingerprint }] };
 }
 
 const LAUNCHER_VERSION: string = (() => {
@@ -795,6 +821,16 @@ export function engineRefOf(engine: LaunchedEngine): string | null {
   return engine.source.source === "github" ? engine.source.ref : "local";
 }
 
+/** What the container gate asks of a launched engine, and how a refusal names it. */
+export function gatedEngineOf(engine: LaunchedEngine): GatedEngine {
+  const { source, sha } = engine;
+  const commit = sha === null ? "" : ` (${sha.slice(0, 12)})`;
+  return {
+    label: source.source === "github" ? `${source.repo}@${source.ref}${commit}` : "local mount",
+    supportsContainer: engine.pipelines?.supportsContainer() === true,
+  };
+}
+
 /** The broker's numbers as the deployment report publishes them (#532). */
 export function brokerSlots(broker: SlotBroker): SlotReport {
   return {
@@ -857,6 +893,7 @@ function runFleet(opts: {
   editor: ConfigEditor;
   hostKnobs: DeploymentHostKnobs;
   hold: FleetHold;
+  containerGate: ContainerGate;
   observer: ObserveDispatcher;
   waker: WakeRouter;
   paused: PausedRouter;
@@ -955,6 +992,7 @@ function runFleet(opts: {
       const engine = await launchTarget(opts.configPath, opts.guard);
       opts.editor.useEngine(engine.entry);
       opts.telemetry?.useEngine(engine.entry);
+      opts.containerGate.useEngine(gatedEngineOf(engine));
       deployment.noteEngine({
         ref: engineRefOf(engine),
         sha: engine.sha,
@@ -963,7 +1001,7 @@ function runFleet(opts: {
       });
       return engine;
     },
-    discover: opts.hold.gate(opts.discover),
+    discover: opts.hold.gate(opts.containerGate.gate(opts.discover)),
     spawn: spawnFleetChild,
     stop: opts.stop,
     intervalMs: opts.intervalMs,
@@ -1620,6 +1658,18 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
     onSpendHolds: (holds) => spendHolds.update(holds),
   });
   hold.onChange(() => deployment.publish());
+  let discoveryHolds: readonly HeldTenant[] = [];
+  let containerRefusals: readonly HeldTenant[] = [];
+  const heldTenants = (): readonly HeldTenant[] => [...discoveryHolds, ...containerRefusals];
+  const containerGate = createContainerGate({
+    loadConfig: loadTenantConfig,
+    rootConfigPath: configPath,
+    onRefused: (refused) => {
+      containerRefusals = refused;
+      deployment.noteHolds(heldTenants());
+    },
+    warn: (message) => console.warn(message),
+  });
   const observer = createObserveDispatcher({
     stopped: () => hold.current(),
     report: () => deployment.latest(),
@@ -1742,7 +1792,6 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
       }
     }
 
-    let held: readonly HeldTenant[] = [];
     let fleetExit: EngineExit;
     try {
       fleetExit = await runFleet({
@@ -1759,6 +1808,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
         hostKnobs,
         secrets,
         hold,
+        containerGate,
         observer,
         waker,
         paused,
@@ -1767,10 +1817,10 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
         credentialProxy,
         output,
         redactor,
-        heldTenants: () => held,
+        heldTenants,
         discover: workspaceDiscover(configDir, configPath, workspace, appMint, (holding) => {
-          held = holding;
-          deployment.noteHolds(holding);
+          discoveryHolds = holding;
+          deployment.noteHolds(heldTenants());
         }),
       });
     } catch (error) {
@@ -1816,6 +1866,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
     const engine = await launchTarget(configPath, guard);
     editor.useEngine(engine.entry);
     telemetry?.useEngine(engine.entry);
+    containerGate.useEngine(gatedEngineOf(engine));
     deployment.noteEngine({
       ref: engineRefOf(engine),
       sha: engine.sha,
@@ -1919,7 +1970,9 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
         hold.useNudge(wake);
       },
       launch: launchSolo,
-      discover: hold.gate(() => [{ tenant: soloTenant, fingerprint: SOLO_TENANT_FINGERPRINT }]),
+      discover: hold.gate(
+        containerGate.gate(() => discoverSolo(soloTenant, () => loadTenantConfig(configPath))),
+      ),
       pipelineFingerprint: (pipeline, enumerated) =>
         soloPipelineFingerprint(pipeline, enumerated, tenantSecretStore(soloTenant)),
       spawn: spawnSolo,
@@ -1929,7 +1982,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
       onPipelines: withSecretInventory(
         trackFleetPipelines(broker, deployment, process.env, hostKnobs),
         secrets,
-        () => [],
+        heldTenants,
       ),
       crashBackoffMs: CRASH_BACKOFF_MS,
       onStateSweep: reportStateSweep,

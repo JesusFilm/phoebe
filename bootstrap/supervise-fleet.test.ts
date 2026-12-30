@@ -1246,6 +1246,7 @@ function matrixHarness(
     const cache = new Map<string, { fingerprint: string; pipelines: readonly Pipeline[] }>();
     return {
       supported: () => options.supported ?? true,
+      supportsContainer: () => true,
       pipelinesFor: ({ configPath, fingerprint }) => {
         const cached = cache.get(configPath);
         if (cached && fingerprint !== null && cached.fingerprint === fingerprint)

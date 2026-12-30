@@ -414,6 +414,13 @@ function globalFields(pass: Pass): EffectiveFields {
     ]),
   );
 
+  fields["container"] = Object.fromEntries(
+    (["dockerfile", "target", "group"] as const).map((key) => [
+      key,
+      leafFrom(fileCandidate(user.container?.[key], configPath), "both"),
+    ]),
+  );
+
   const paths: EffectiveFields = {};
   for (const [name, value] of Object.entries(config.paths)) {
     paths[name] = leafFrom(derive(value, "repoSlug"), "both");

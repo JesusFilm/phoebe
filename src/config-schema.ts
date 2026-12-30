@@ -10,6 +10,7 @@ import { AGENT_PROVIDER_NAMES, perProvider } from "./contracts/agent-providers.t
 import type { HarnessName } from "./contracts/harness.ts";
 import type { SpendField } from "./contracts/spend.ts";
 import type { RiskRules } from "./risk-grade.ts";
+import { containerProblem, type ContainerField } from "./tenant-container.ts";
 import type { AnyWorkKindDefinition } from "./work-kinds/definition.ts";
 
 export type ProviderName = HarnessName;
@@ -1130,6 +1131,12 @@ export type PhoebeConfig = {
    */
   notice?: ResolvedNotice;
   /**
+   * The container this tenant's units run in. Absent when they run in the shared
+   * one. While it is set the engine starts no units, because nothing can run
+   * them there yet.
+   */
+  container?: ContainerField;
+  /**
    * Per-tenant filesystem layout. Not user-supplied: derived from `repoSlug`
    * and the deployment data base by `resolveConfig` (see src/paths.ts, #58/#62).
    */
@@ -1345,6 +1352,12 @@ export type PhoebeUserConfig = {
    * `pipelines`. No block means nothing is sent.
    */
   notice?: NoticeField;
+  /**
+   * Runs this tenant's units in a container of their own, built from the
+   * repository's Dockerfile; see {@link ContainerField}. Not ready for use: a
+   * tenant that sets it starts no units. Tenant-only, like `pipelines`.
+   */
+  container?: ContainerField;
 };
 
 /**
@@ -1578,6 +1591,8 @@ export function validateUserConfig(user: PhoebeUserConfig): void {
   if (user.wake !== undefined) {
     validateWakeField(user.wake);
   }
+  const container = containerProblem(user);
+  if (container !== null) throw new Error(container);
 }
 
 const RISK_FIELDS: readonly string[] = ["high", "low", "lowMaxLines"] satisfies (keyof RiskField)[];
@@ -2402,6 +2417,7 @@ export function resolveConfig(
     ...spendOf(user),
     ...riskOf(user),
     ...(user.notice !== undefined ? { notice: resolveNotice(user.notice) } : {}),
+    ...(user.container !== undefined ? { container: user.container } : {}),
     paths: derivePaths(user.repoSlug, opts.dataBase),
   };
 }
