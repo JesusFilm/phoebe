@@ -303,6 +303,26 @@ export type BenchIssueFacts = {
   comments: GhComment[];
 };
 
+/** An issue as a prompt shows it: comment bodies only, oldest first. */
+export type IssueText = {
+  number: number;
+  title: string;
+  body: string;
+  labels: string[];
+  comments: string[];
+};
+
+/** A PR as a prompt shows it. */
+export type PrText = {
+  number: number;
+  title: string;
+  body: string;
+  headRefName: string;
+  baseRefName: string;
+  mergeable: string;
+  mergeStateStatus: string;
+};
+
 /**
  * An open PR carrying a label, as the bench kind lists the PRs a person asked it
  * to measure (#989). Any author and any base: the label is the whole filter.
@@ -407,6 +427,12 @@ export type GitHubClient = {
    *  producers build on; the two methods above are its fixed-label views. */
   listLabeledIssues(label: string): Issue[];
   issueBody(issueNumber: number): string;
+  /** What a prompt shows of an issue, in one fresh read. */
+  issueText(issueNumber: number): IssueText;
+  /** What a prompt shows of a PR, in one fresh read. */
+  prText(prNumber: PrNumber): PrText;
+  /** Up to `limit` merged PRs on Phoebe's branch prefix, in GitHub's search order. */
+  recentPhoebePrs(limit: number): Array<{ number: number; title: string }>;
   blockerPrState(blockerIssueNumber: number): BlockerPrState;
   /**
    * One issue as the feature-membership walk reads it (#341): its labels, body,
@@ -1360,6 +1386,55 @@ export function createGitHubClient({
 
     issueBody: (issueNumber) =>
       ghJson<{ body: string }>(["issue", "view", String(issueNumber), "--json", "body"]).body,
+
+    issueText: (issueNumber) => {
+      type Raw = {
+        number: number;
+        title: string;
+        body: string | null;
+        labels: Array<{ name: string }>;
+        comments: Array<{ body: string }>;
+      };
+      const issue = ghJson<Raw>([
+        "issue",
+        "view",
+        String(issueNumber),
+        "--json",
+        "number,title,body,labels,comments",
+      ]);
+      return {
+        number: issue.number,
+        title: issue.title,
+        body: issue.body ?? "",
+        labels: issue.labels.map((label) => label.name),
+        comments: issue.comments.map((comment) => comment.body),
+      };
+    },
+
+    prText: (prNumber) => {
+      const pr = ghJson<Omit<PrText, "body"> & { body: string | null }>([
+        "pr",
+        "view",
+        String(prNumber),
+        "--json",
+        "number,title,body,headRefName,baseRefName,mergeable,mergeStateStatus",
+      ]);
+      return { ...pr, body: pr.body ?? "" };
+    },
+
+    recentPhoebePrs: (limit) =>
+      ghJson<Array<{ number: number; title: string }>>([
+        "pr",
+        "list",
+        "--state",
+        "merged",
+        "--search",
+        `head:${config.branchPrefix}`,
+        "--limit",
+        String(limit),
+        "--json",
+        "number,title",
+      ]),
 
     issueGraphNode: (issueNumber) => {
       type RestIssue = {

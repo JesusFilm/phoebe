@@ -437,7 +437,10 @@ issue, push to another branch, or read a private repo the token could reach.
 
 The prompt `` !`…` `` expansions keep `GH_TOKEN`. They come from the raw template
 the operator controls, and the engine runs them before the agent starts. Shell
-blocks that arrive through substituted values are never run.
+blocks that arrive through substituted values are never run. A block that names a
+[variable read from GitHub](configuration.md#prompt-variables-that-read-github) is
+refused, because an issue's author would choose what the shell runs. The shipped
+prompts call no `gh` in a block.
 
 Two settings put the token back in the agent's environment:
 

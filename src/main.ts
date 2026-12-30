@@ -237,6 +237,7 @@ import {
   renderPrompt,
   type PromptShell,
 } from "./prompt.ts";
+import { withGitHubPromptArgs } from "./prompt-github.ts";
 import { runPromptShell } from "./prompt-shell.ts";
 import type { ExecutionBackend, StartProcess, UnitExecution } from "./execution-backend.ts";
 import { createLocalBackend } from "./local-backend.ts";
@@ -1989,13 +1990,14 @@ export function createEngine(options: EngineOptions): Engine {
     const { model, effort, stepUp, ...selected } = scope.settings();
     const provider = PROVIDERS[selected.provider];
     const template = loadPromptTemplate(opts.promptFile);
-    const renderOriginalPrompt = (signal: AbortSignal = opts.signal): Promise<string> =>
-      renderPrompt(
+    const renderOriginalPrompt = async (signal: AbortSignal = opts.signal): Promise<string> =>
+      await renderPrompt(
         template,
-        {
-          ...buildDefaultPromptArgs(config, titleConvention()),
-          ...opts.promptArgs,
-        },
+        withGitHubPromptArgs(
+          template,
+          { ...buildDefaultPromptArgs(config, titleConvention()), ...opts.promptArgs },
+          github,
+        ),
         promptShell(
           opts.execution.start,
           worktreeDir,
@@ -2172,11 +2174,15 @@ export function createEngine(options: EngineOptions): Engine {
       effort: selection.effort,
       prompt: await renderPrompt(
         template,
-        {
-          ...buildDefaultPromptArgs(config, titleConvention()),
-          ISSUE_NUMBER: String(issueNumber),
-          PR_BASE: opts.baseBranch,
-        },
+        withGitHubPromptArgs(
+          template,
+          {
+            ...buildDefaultPromptArgs(config, titleConvention()),
+            ISSUE_NUMBER: String(issueNumber),
+            PR_BASE: opts.baseBranch,
+          },
+          github,
+        ),
         promptShell(
           opts.execution.start,
           worktreeDir,

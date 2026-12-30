@@ -4,15 +4,15 @@
 
 You are working **exactly** dependency ticket **#{{ISSUE_NUMBER}}** — the orchestrator selected it before this run started. Do not pick a different issue. A Phoebe dependency detector filed it: the body is a table of version bumps for one bundle, the changelog links for each package, any advisories, and a hidden marker on its last line.
 
-!`gh issue view {{ISSUE_NUMBER}} --json number,title,body,labels,comments --jq '{number, title, body, labels: [.labels[].name], comments: [.comments[].body]}'`
+{{ISSUE_JSON}}
 
 The marker, which the PR body must carry:
 
-!`gh issue view {{ISSUE_NUMBER}} --json body --jq '[.body | scan("<!-- phoebe-dependencies [^>]*-->")] | last // "(no marker found)"'`
+{{DEPENDENCY_MARKER}}
 
 ## Recent Phoebe PRs (last 10 merged)
 
-!`gh pr list --state merged --search "head:{{BRANCH_PREFIX}}" --limit 10 --json number,title --jq '.[] | "#\(.number) \(.title)"'`
+{{RECENT_PHOEBE_PRS}}
 
 # Task
 

@@ -4,11 +4,11 @@
 
 You are resolving **exactly** wayfinder research ticket **#{{ISSUE_NUMBER}}** — the orchestrator selected it before this run started. Do not pick a different ticket. It is a child of a `wayfinder:map` issue and carries the `{{RESEARCH_LABEL}}` label.
 
-!`gh issue view {{ISSUE_NUMBER}} --json number,title,body,labels,comments --jq '{number, title, body, labels: [.labels[].name], comments: [.comments[].body]}'`
+{{ISSUE_JSON}}
 
 ## Candidate parent maps
 
-!`gh issue list --label "wayfinder:map" --state open --json number,title --jq '[.[] | {number, title}]'`
+{{WAYFINDER_MAPS}}
 
 # Task
 

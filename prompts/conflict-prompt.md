@@ -4,7 +4,7 @@
 
 Phoebe's host detected that **PR #{{PR_NUMBER}}** (`{{PR_BRANCH}}`) conflicts with `{{BASE_BRANCH}}`. Your job is to reconcile this branch with `{{BASE_BRANCH}}`, resolve any conflicts, verify, and commit — or abort and leave a PR comment if you cannot fix it cleanly.
 
-!`gh pr view {{PR_NUMBER}} --json number,title,body,headRefName,baseRefName,mergeable,mergeStateStatus`
+{{PR_JSON}}
 
 # Task
 

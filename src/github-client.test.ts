@@ -206,6 +206,24 @@ const ARGV_CASES: ArgvCase[] = [
     fields: "comments",
   },
   {
+    name: "issueText",
+    call: (g) => void g.issueText(1),
+    replies: [JSON.stringify({ number: 1, title: "t", body: "b", labels: [], comments: [] })],
+    fields: "number,title,body,labels,comments",
+  },
+  {
+    name: "prText",
+    call: (g) => void g.prText(asPrNumber(1)),
+    replies: [JSON.stringify({ number: 1, title: "t", body: null })],
+    fields: "number,title,body,headRefName,baseRefName,mergeable,mergeStateStatus",
+  },
+  {
+    name: "recentPhoebePrs",
+    call: (g) => void g.recentPhoebePrs(10),
+    replies: ["[]"],
+    fields: "number,title",
+  },
+  {
     name: "issueCommentBodies",
     call: (g) => void g.issueCommentBodies(1),
     replies: [JSON.stringify({ comments: [] })],
@@ -2341,6 +2359,45 @@ describe("listOwnOpenPrs", () => {
     expect(github.listOwnOpenPrs()).toEqual([
       { number: 1, title: "Phoebe: t", headRefName: "phoebe/issue-1", body: "" },
       { number: 5, title: "Phoebe: t", headRefName: "phoebe/feature-9", body: "Part of #9." },
+    ]);
+  });
+});
+
+describe("the prompt's reads", () => {
+  test("issueText keeps label names and every comment body, in order", () => {
+    const { github } = clientWith([
+      JSON.stringify({
+        number: 7,
+        title: "Fix it",
+        body: "Broken.",
+        labels: [{ name: "bug" }, { name: "ready-for-agent" }],
+        comments: [
+          { body: "first", author: { login: "ada" } },
+          { body: "second", author: null },
+        ],
+      }),
+    ]);
+    expect(github.issueText(7)).toEqual({
+      number: 7,
+      title: "Fix it",
+      body: "Broken.",
+      labels: ["bug", "ready-for-agent"],
+      comments: ["first", "second"],
+    });
+  });
+
+  test("recentPhoebePrs searches merged PRs on Phoebe's branch prefix", () => {
+    const { github, calls } = clientWith([JSON.stringify([{ number: 3, title: "Phoebe: a" }])]);
+    expect(github.recentPhoebePrs(10)).toEqual([{ number: 3, title: "Phoebe: a" }]);
+    expect(calls[0]!.args.slice(0, 8)).toEqual([
+      "pr",
+      "list",
+      "--state",
+      "merged",
+      "--search",
+      "head:phoebe/",
+      "--limit",
+      "10",
     ]);
   });
 });

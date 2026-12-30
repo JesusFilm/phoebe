@@ -116,6 +116,21 @@ const SHELL_BLOCK_PATTERN = /!`([^`]+)`/g;
 const MARKED_SHELL_BLOCK_PATTERN = new RegExp(`!${SHELL_BLOCK_MARKER}\`([^\`]+)\``, "g");
 const PLACEHOLDER_PATTERN = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 
+/** The commands of the shell blocks a template holds, in order. */
+export function shellBlocksIn(template: string): string[] {
+  return [...template.matchAll(SHELL_BLOCK_PATTERN)].map((match) => match[1]!);
+}
+
+/** The names of the `{{KEY}}` placeholders in `text`. */
+export function placeholdersIn(text: string): Set<string> {
+  return new Set([...text.matchAll(PLACEHOLDER_PATTERN)].map((match) => match[1]!));
+}
+
+/**
+ * Mark the template's own shell blocks, then fill its placeholders. Only a
+ * marked block runs, so the marker is stripped from every value: a value that
+ * carried one could pass its own text off as a block of the template.
+ */
 export function substitutePromptArgs(template: string, args: PromptArgs): string {
   const marked = template.replace(SHELL_BLOCK_PATTERN, (_m, cmd: string) => {
     return `!${SHELL_BLOCK_MARKER}\`${cmd}\``;
@@ -125,7 +140,7 @@ export function substitutePromptArgs(template: string, args: PromptArgs): string
     if (value === undefined) {
       throw new Error(`Prompt placeholder {{${key}}} has no value.`);
     }
-    return value;
+    return value.replaceAll(SHELL_BLOCK_MARKER, "");
   });
 }
 

@@ -165,7 +165,7 @@ Conventional Commits rule:
 
 Nothing in the engine reads the `Phoebe:` prefix to find Phoebe's work. It finds
 its PRs by their `branchPrefix` branch and the markers in their bodies, and the
-prompts list recent Phoebe PRs with `gh pr list --search "head:<branchPrefix>"`.
+prompts list recent Phoebe PRs with `{{RECENT_PHOEBE_PRS}}`, a search for `head:<branchPrefix>`.
 
 ## Risk grades
 
@@ -2279,7 +2279,8 @@ resolve. Everything arrives on `ctx` (types via `import type` from
 - `ctx.agent` — the sanctioned agent machinery: `run` (the low-level spawn:
   provider ladder, prompt render, and env allowlist are engine-fixed; you supply
   `promptArgs` and optionally a `promptFile` override, and may pass `mcpTools`
-  for that one call), `recordRun` (below), the two skeletons the
+  for that one call; pass `ISSUE_NUMBER` or `PR_NUMBER` in `promptArgs` and the prompt can use
+  the [variables that read GitHub](configuration.md#prompt-variables-that-read-github)), `recordRun` (below), the two skeletons the
   built-ins share — `prWorkflow` (the PR-fix shape) and `issueWorkflow` (the
   issue-producer shape; a prompt-only producer is a kind whose `run` is one
   call to it) — `cleanMerge` (the no-agent catch-up merge), and `regradePr`

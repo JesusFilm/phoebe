@@ -56,6 +56,7 @@ import { defaultGit, type GitRunner } from "./git-model.ts";
 import { carryGuidance } from "./guidance.ts";
 import { pipelineOwnedKinds, selectPipeline } from "./pipeline.ts";
 import { outputLines } from "./prefixed-output.ts";
+import { withGitHubPromptArgs, type PromptGitHub } from "./prompt-github.ts";
 import { buildDefaultPromptArgs, loadPromptTemplate, renderPrompt } from "./prompt.ts";
 import { startLocalProcess } from "./local-backend.ts";
 import { runPromptShell } from "./prompt-shell.ts";
@@ -658,6 +659,23 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message.split("\n")[0]! : String(error);
 }
 
+function fixtureGitHub({ issue }: BenchFixture): PromptGitHub {
+  return {
+    issueText: () => ({
+      number: issue.number,
+      title: issue.title,
+      body: issue.body,
+      labels: [],
+      comments: issue.comments.map((comment) => comment.body),
+    }),
+    prText: () => {
+      throw new Error("a bench trial works an issue and has no pull request to show");
+    },
+    recentPhoebePrs: () => [],
+    listLabeledIssues: () => [],
+  };
+}
+
 async function runTrial(opts: {
   plan: TrialPlan;
   fixture: BenchFixture;
@@ -738,14 +756,18 @@ async function runTrial(opts: {
         const provider = PROVIDERS[contender.provider as keyof typeof PROVIDERS];
         const prompt = await renderPrompt(
           plan.template,
-          {
-            ...buildDefaultPromptArgs(
-              config,
-              discoverTitleConvention(worktreeFiles(trialDirs.repo), () => []),
-            ),
-            ISSUE_NUMBER: String(issue),
-            PR_BASE: config.defaultBranch,
-          },
+          withGitHubPromptArgs(
+            plan.template,
+            {
+              ...buildDefaultPromptArgs(
+                config,
+                discoverTitleConvention(worktreeFiles(trialDirs.repo), () => []),
+              ),
+              ISSUE_NUMBER: String(issue),
+              PR_BASE: config.defaultBranch,
+            },
+            fixtureGitHub(fixture),
+          ),
           (command) =>
             runPromptShell({
               start: startLocalProcess,

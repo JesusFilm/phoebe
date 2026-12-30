@@ -185,8 +185,8 @@ branch's install hooks execute as the engine's child — so its environment is
 the engine's minus the engine's own credentials: no `GH_TOKEN`, no `GH_APP_*`,
 no provider API keys (`src/shell-env.ts`). An install that needs GitHub auth of
 its own — private git dependencies, GitHub Packages — must bring a dedicated
-token. The prompt `` !`…` `` expansions keep `GH_TOKEN` (the shipped templates
-open with `gh` calls) but likewise never see provider keys. The agent itself
+token. The prompt `` !`…` `` expansions keep `GH_TOKEN`, so a prompt of your own can
+call `gh`, but likewise never see provider keys. The shipped prompts do not call `gh`. The agent itself
 gets no `GH_TOKEN` ([agent GitHub access](#agent-github-access-legacyagentgithubtoken)).
 
 | Field          | Default           | Meaning                                                                            |
@@ -571,8 +571,8 @@ whose scheduled kinds all declare `workspace: "scratch"` skips it and leaves an
 existing tokenised remote in place.
 
 The `` !`…` `` expansions in a prompt template still get `GH_TOKEN`. The engine
-runs them before it starts the agent, and the shipped templates open with
-`gh pr view` or `gh issue view`.
+runs them before it starts the agent. The shipped prompts do not need it: they use the
+[variables that read GitHub](#prompt-variables-that-read-github).
 
 A prompt override written for an earlier version may tell the agent to run
 `gh pr create`, `gh issue comment` or `git push`. Under the default those
@@ -1582,6 +1582,29 @@ containment: `promptFiles: { issue: "../prompts/issues-prompt.md", … }` is how
 [`configDir`](#asset-directory-configdir) tenant reaches the prompts at its repo
 root instead of keeping a second copy under `.phoebe/prompts/`, a copy that
 receives no prompt improvement you later merge.
+
+### Prompt variables that read GitHub
+
+The engine fills these variables by reading GitHub itself, so a prompt that uses them needs no
+GitHub token. The shipped prompts use them in place of the `gh` calls they used to make.
+
+| Variable                | Holds                                                                                          | Needs          | Replaces                                                                                                                                                       |
+| ----------------------- | ---------------------------------------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{{ISSUE_JSON}}`        | The issue's number, title, body, label names and comment bodies, as JSON.                      | `ISSUE_NUMBER` | `gh issue view {{ISSUE_NUMBER}} --json number,title,body,labels,comments --jq '{number, title, body, labels: [.labels[].name], comments: [.comments[].body]}'` |
+| `{{PR_JSON}}`           | The pull request's number, title, body, head and base branches, and merge state, as JSON.      | `PR_NUMBER`    | `gh pr view {{PR_NUMBER}} --json number,title,body,headRefName,baseRefName,mergeable,mergeStateStatus`, and the same call without the last two fields          |
+| `{{RECENT_PHOEBE_PRS}}` | Up to 10 merged pull requests from Phoebe's branches, one `#<number> <title>` per line.        |                | `gh pr list --state merged --search "head:{{BRANCH_PREFIX}}" --limit 10 --json number,title --jq '.[] \| "#\(.number) \(.title)"'`                             |
+| `{{WAYFINDER_MAPS}}`    | The number and title of up to 100 open issues labelled `wayfinder:map`, oldest first, as JSON. |                | `gh issue list --label "wayfinder:map" --state open --json number,title --jq '[.[] \| {number, title}]'`                                                       |
+| `{{DEPENDENCY_MARKER}}` | The last `<!-- phoebe-dependencies … -->` marker in the issue's body, or `(no marker found)`.  | `ISSUE_NUMBER` | `gh issue view {{ISSUE_NUMBER}} --json body --jq '[.body \| scan("<!-- phoebe-dependencies [^>]*-->")] \| last // "(no marker found)"'`                        |
+
+The engine reads GitHub only for the variables a prompt names, and reads again each time it
+renders the prompt. A variable in the Needs column has a value only in a prompt that also gets
+that number. The built-in kinds pass it. A custom kind passes it in `promptArgs`, and a value it
+passes under one of these names is used as is.
+
+These variables hold text that anyone who can edit the issue or pull request chose. The engine
+never runs a `` !`…` `` block that arrives in one. It also refuses to render a prompt whose own
+`` !`…` `` block names one, because the shell would run that text. A block that calls `gh` still
+works, since the blocks keep `GH_TOKEN`.
 
 ## Container paths (derived, not configured)
 

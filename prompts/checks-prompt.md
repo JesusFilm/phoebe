@@ -4,7 +4,7 @@
 
 Phoebe's host detected that **PR #{{PR_NUMBER}}** (`{{PR_BRANCH}}`) has failing CI on its current head. Your job is to fix the failures, verify locally, and commit — or leave a PR comment if you cannot fix them.
 
-!`gh pr view {{PR_NUMBER}} --json number,title,body,headRefName,baseRefName`
+{{PR_JSON}}
 
 ## Failing checks
 

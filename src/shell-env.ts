@@ -42,8 +42,8 @@ export function buildInstallCommandEnv(
 }
 
 /**
- * Env for prompt `!`...`` expansions: keeps GH_TOKEN — the shipped templates
- * open with `gh pr view` / `gh issue view` — but drops the GH_APP_*
+ * Env for prompt `!`...`` expansions: keeps GH_TOKEN, because a tenant's own
+ * prompt may call `gh` (the shipped ones do not), but drops the GH_APP_*
  * credentials, every provider API key, and every declared key, none of which an
  * expansion has a use for.
  */

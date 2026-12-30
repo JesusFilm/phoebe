@@ -611,6 +611,8 @@ blocked. Here is what a trial gets:
 - The agent and the prompt's `!` commands get a HOME of their own with no git
   credential helper, and no `GH_TOKEN` or `GH_APP_*`. Provider keys pass
   through as they do in production.
+- The [prompt variables that read GitHub](configuration.md#prompt-variables-that-read-github)
+  come from the suite: the issue with no labels, and empty lists.
 - The `gh` on their PATH is a shim. `gh issue view` returns the issue from the
   suite. Writes such as `gh pr create` and `gh issue comment` get a plausible
   success and are recorded as "would have". Other reads answer as an empty

@@ -1,16 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import {
-  chmodSync,
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, onTestFinished } from "vite-plus/test";
 import { createDependenciesKind } from "../kinds/dependencies-work/index.ts";
 import { asBranchRef, asPrNumber } from "./branded.ts";
@@ -234,13 +226,9 @@ export function world() {
   cpSync(join(template, "repo"), repoDir, { recursive: true });
   const gitConfig = join(repoDir, ".git", "config");
   writeFileSync(gitConfig, readFileSync(gitConfig, "utf8").replaceAll(template, root));
-  const bin = join(root, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "gh"), "#!/bin/sh\necho 'ISSUE TEXT: export b as well'\n");
-  chmodSync(join(bin, "gh"), 0o755);
   writeFileSync(join(root, "issue.md"), "IMPLEMENT #{{ISSUE_NUMBER}}");
   const pr = { body: null as string | null, base: "main", head: BRANCH, labels: [] as string[] };
-  return { root, origin, bin, pr };
+  return { root, origin, pr };
 }
 
 /** What {@link world} makes. */
@@ -388,6 +376,13 @@ export async function work(
       w.pr.labels = w.pr.labels.filter((name) => name !== label);
     },
     issueBody: () => issue.body,
+    issueText: () => ({
+      number: ISSUE,
+      title: issue.title,
+      body: "ISSUE TEXT: export b as well",
+      labels: issue.labels,
+      comments: [],
+    }),
     prGradeFacts: gradeFacts,
     branchGradeFacts: (branch) =>
       branch === w.pr.head && w.pr.body !== null ? [gradeFacts()] : [],
@@ -396,7 +391,7 @@ export async function work(
   const engine = createEngine({
     config,
     registry: buildRegistry(config, customs),
-    env: { GH_TOKEN: "t", PATH: `${w.bin}${delimiter}${process.env["PATH"]}`, ...opts.env },
+    env: { GH_TOKEN: "t", PATH: process.env["PATH"], ...opts.env },
     inContainer: true,
     github: stubGitHub(github),
     unitToolGitHub,
