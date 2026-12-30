@@ -52,6 +52,7 @@ export type ProviderKeyConfig = Pick<
   | "providerEnv"
   | "model"
   | "effort"
+  | "container"
 >;
 
 /** One scheduled kind, under the config its pipeline runs it with. */
@@ -86,7 +87,14 @@ export type ProviderKeyUse = {
    * holds it (`OPENAI_KEY` for `CODEX_API_KEY`). Absent otherwise.
    */
   legacyKey?: string;
+  /**
+   * The tenant's units run in a container of their own, where a login file does
+   * not work, so none was looked for. Absent otherwise.
+   */
+  ownContainer?: true;
 };
+
+const noLoginFile: LoginFileProbe = () => false;
 
 /**
  * Every provider these kinds run on, grouped, in first-use order. The provider
@@ -120,7 +128,12 @@ export function providerKeyUses(opts: {
         provider,
         key,
         kinds: [label ?? kind],
-        state: keyState(provider, opts.env[source], opts.loginFile),
+        state: keyState(
+          provider,
+          opts.env[source],
+          config.container === undefined ? opts.loginFile : noLoginFile,
+        ),
+        ...(config.container === undefined ? {} : { ownContainer: true as const }),
         ...(source === key ? {} : { legacyKey: source }),
       });
     }
@@ -183,6 +196,9 @@ export function describeMissingKey(use: ProviderKeyUse, envLabel: string): strin
   const unset =
     `providerEnv.${use.provider} names ${use.key}, which is unset in ${envLabel} ` +
     `(used by ${use.kinds.join(", ")})`;
+  if (use.ownContainer === true) {
+    return `${unset}. A login file does not work in a tenant's own container, so set the key`;
+  }
   const login = PROVIDER_LOGIN_COMMANDS[use.provider];
   if (use.state !== "missing" || login === undefined) return unset;
   return (

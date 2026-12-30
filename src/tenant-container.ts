@@ -1,0 +1,131 @@
+import { configDirProblem, type ConfigDirProblem } from "../bootstrap/config-dir.ts";
+import type { PhoebeUserConfig } from "./config-schema.ts";
+
+/**
+ * The tenant's `container` block: units run in a container built from the
+ * repository's own Dockerfile. Accepted and validated, but not ready for use. A
+ * tenant that sets it starts no units.
+ */
+export type ContainerField = {
+  /** The Dockerfile to build, relative to the repository root. */
+  dockerfile: string;
+  /** The build stage to use, for a Dockerfile with several. Omitted ⇒ the last one. */
+  target?: string;
+  /** A group from the image that every unit's user joins. */
+  group?: string;
+};
+
+const CONTAINER_FIELDS: readonly string[] = [
+  "dockerfile",
+  "target",
+  "group",
+] satisfies (keyof ContainerField)[];
+
+const LIFECYCLE_COMMANDS = ["startCommand", "stopCommand", "stopNowCommand"] as const;
+
+const DOCKERFILE_REFUSALS: Record<ConfigDirProblem, string> = {
+  blank: "must be a non-empty path to a Dockerfile, relative to the repository root",
+  absolute: "must be relative to the repository root, not absolute",
+  escapes: 'must stay inside the repository, with no ".." segments',
+};
+
+const STAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const GROUP_NAME = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
+
+/** What the engine and `phoebe doctor` say about a tenant whose `container` block is accepted. */
+export const CONTAINER_NOT_READY =
+  "`container` is set, so this tenant starts no units. Running units in a tenant's own " +
+  "container is not ready for use. Remove `container` from phoebe.config.ts to run them in " +
+  "the shared container.";
+
+/** Whether a loaded config opts its tenant in to a container of its own, well-formed or not. */
+export function declaresContainer(user: { container?: unknown }): boolean {
+  return user.container !== undefined;
+}
+
+function shapeProblem(container: unknown): string | null {
+  if (typeof container !== "object" || container === null || Array.isArray(container)) {
+    return (
+      `phoebe.config.ts \`container\` must be an object with \`dockerfile\` and optional ` +
+      `\`target\` and \`group\` (got ${JSON.stringify(container)}).`
+    );
+  }
+  const unknownField = Object.keys(container).find((key) => !CONTAINER_FIELDS.includes(key));
+  if (unknownField !== undefined) {
+    return (
+      `phoebe.config.ts \`container\` names unknown field "${unknownField}". The block holds ` +
+      `only \`dockerfile\`, \`target\` and \`group\`.`
+    );
+  }
+  const { dockerfile, target, group } = container as Record<string, unknown>;
+  const problem = configDirProblem(dockerfile);
+  if (problem !== null) {
+    return (
+      `phoebe.config.ts \`container.dockerfile\` ${DOCKERFILE_REFUSALS[problem]} ` +
+      `(got ${JSON.stringify(dockerfile)}).`
+    );
+  }
+  if (target !== undefined && (typeof target !== "string" || !STAGE_NAME.test(target))) {
+    return (
+      `phoebe.config.ts \`container.target\` must name a build stage in the Dockerfile ` +
+      `(got ${JSON.stringify(target)}).`
+    );
+  }
+  if (group !== undefined && (typeof group !== "string" || !GROUP_NAME.test(group))) {
+    return (
+      `phoebe.config.ts \`container.group\` must name a group in the image ` +
+      `(got ${JSON.stringify(group)}).`
+    );
+  }
+  return null;
+}
+
+/**
+ * Why a deployment whose `deployment` block sets its own lifecycle commands
+ * cannot give a tenant a container, or null when the block sets none. `where`
+ * names the config that holds the block.
+ */
+export function lifecycleCommandsProblem(
+  config: { deployment?: unknown },
+  where: string,
+): string | null {
+  const block = config.deployment;
+  if (typeof block !== "object" || block === null) return null;
+  const set = LIFECYCLE_COMMANDS.filter(
+    (key) => (block as Record<string, unknown>)[key] !== undefined,
+  );
+  if (set.length === 0) return null;
+  const named = set.map((key) => `\`${key}\``).join(", ");
+  return (
+    `\`container\` needs Docker Compose, and the \`deployment\` block in ${where} replaces ` +
+    `Compose with its own commands. Remove ${named} from \`deployment\`, or remove \`container\`.`
+  );
+}
+
+/**
+ * Why this config's `container` block is refused, naming the fix, or null when
+ * it is accepted or absent. Reads one file. A workspace tenant's root config
+ * needs {@link lifecycleCommandsProblem} as well.
+ */
+export function containerProblem(
+  user: Partial<Record<keyof PhoebeUserConfig, unknown>>,
+): string | null {
+  if (!declaresContainer(user)) return null;
+  if (user.workspace !== undefined) {
+    return (
+      `phoebe.config.ts declares \`container\` on a workspace root. A container belongs to one ` +
+      `tenant, so the block goes on a tenant config.`
+    );
+  }
+  const shape = shapeProblem(user.container);
+  if (shape !== null) return shape;
+  if (user.legacyAgentGitHubToken === true) {
+    return (
+      `phoebe.config.ts sets both \`container\` and \`legacyAgentGitHubToken\`. Agents in a ` +
+      `tenant's own container get no GitHub token. Move prompt overrides that run \`gh\` or ` +
+      `\`git push\` to the unit tools and remove \`legacyAgentGitHubToken\`, or remove ` +
+      `\`container\`.`
+    );
+  }
+  return lifecycleCommandsProblem(user, "phoebe.config.ts");
+}
