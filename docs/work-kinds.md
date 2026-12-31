@@ -2438,6 +2438,7 @@ A tenant with a `container` block can schedule these catalog kinds:
 - `dependency-updates` and `dependency-security`. Renovate still runs in the engine's
   container, in `ctx.engineWorkspace`.
 - [`plan`](#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in)
+- [`flaky-tests`](#flaky-tests-find-tests-that-fail-on-and-off-opt-in)
 
 The others do not declare `usesExecutionBackend` yet, so Phoebe refuses them there.
 

@@ -1,4 +1,3 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { isGoneRead, isRateLimitedRead } from "../../src/gh-error.ts";
@@ -23,6 +22,15 @@ export const LOGS_PER_RUN = 10;
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Write `value` as JSON to one of the unit's files. */
+export async function writeUnitJson(
+  { execution }: WorkKindRunCtx,
+  path: string,
+  value: unknown,
+): Promise<void> {
+  await execution.files.write(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 /**
@@ -112,39 +120,42 @@ async function readBatch(
   jobs: readonly FailedJob[],
   promptFile: string,
 ): Promise<{ fetched: number; answered: number }> {
+  const { files } = ctx.execution;
   const dir = join(ctx.workspace.scratch, "logs");
   const jobsPath = join(dir, "jobs.json");
   const namesPath = join(dir, "names.json");
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
+  await files.remove(dir);
 
   const logs = new Map<number, string>();
   const listed: Array<{ id: number; workflow: string; job: string; log: string }> = [];
   for (const job of jobs) {
     await setImmediate();
     ctx.signal.throwIfAborted();
+    let log: string;
     try {
-      const log = cleanLog(ctx.github.jobLog(job.jobId));
-      const path = join(dir, `${job.jobId}.log`);
-      writeFileSync(path, log);
-      logs.set(job.jobId, log);
-      listed.push({ id: job.jobId, workflow: job.workflow, job: job.job, log: path });
+      log = cleanLog(ctx.github.jobLog(job.jobId));
     } catch (error) {
       if (isRateLimitedRead(error)) throw error;
       ctx.log(`could not read the log of ${job.url}, so it names no test. ${message(error)}`);
       const age = ctx.clock.now().getTime() - Date.parse(job.failedAt);
       if (isGoneRead(error) && age > MISSING_LOG_MAY_APPEAR_MS) store.saveTests(job.jobId, []);
+      continue;
     }
+    const path = join(dir, `${job.jobId}.log`);
+    await files.write(path, log);
+    logs.set(job.jobId, log);
+    listed.push({ id: job.jobId, workflow: job.workflow, job: job.job, log: path });
   }
   if (logs.size === 0) return { fetched: 0, answered: 0 };
-  writeFileSync(jobsPath, `${JSON.stringify(listed, null, 2)}\n`);
+  await writeUnitJson(ctx, jobsPath, listed);
 
   await ctx.agent.run({
     promptFile,
     promptArgs: { JOBS_JSON: jobsPath, NAMES_JSON: namesPath, LOG_COUNT: String(logs.size) },
   });
 
-  const named = existsSync(namesPath) ? parseNamedTests(readFileSync(namesPath, "utf8")) : null;
+  const names = await files.read(namesPath);
+  const named = names === null ? null : parseNamedTests(names.toString("utf8"));
   let answered = 0;
   for (const [jobId, log] of logs) {
     const tests = named?.get(jobId);

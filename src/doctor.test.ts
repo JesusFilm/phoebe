@@ -587,7 +587,7 @@ describe("the container check (#1307)", () => {
 });
 
 describe("the container-kinds check (#1305)", () => {
-  const check = async (kinds: string, block = `container: { dockerfile: "Dockerfile" },`) => {
+  const scan = (kinds: string, block = `container: { dockerfile: "Dockerfile" },`) => {
     const dir = mkdtempSync(join(tmpdir(), "phoebe-doctor-container-kinds-"));
     const configPath = join(dir, "phoebe.config.ts");
     writeFileSync(
@@ -603,8 +603,10 @@ describe("the container-kinds check (#1305)", () => {
 };
 `,
     );
-    return containerKindsCheck(await scanContainerKinds({ configPath }));
+    return scanContainerKinds({ configPath });
   };
+  const check = async (kinds: string, block?: string) =>
+    containerKindsCheck(await scan(kinds, block));
   const SENTRY = `path: "phoebe-agent/kinds/sentry", org: "acme", project: 123`;
 
   test("a scheduled kind the container cannot run fails with the fix", async () => {
@@ -613,10 +615,10 @@ describe("the container-kinds check (#1305)", () => {
     expect(found?.detail).toMatch(/^kinds\.sentry .*Set `disabled: true` in its block/);
   });
 
-  test.each(["observer", "dependency-updates", "dependency-security", "plan"])(
+  test.each(["observer", "dependency-updates", "dependency-security", "plan", "flaky-tests"])(
     "is absent for %s",
     async (name) => {
-      expect(await check(`"${name}": { path: "phoebe-agent/kinds/${name}" }`)).toBeNull();
+      expect(await scan(`"${name}": { path: "phoebe-agent/kinds/${name}" }`)).toEqual([]);
     },
   );
 
