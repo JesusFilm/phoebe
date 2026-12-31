@@ -169,9 +169,9 @@ describe.skipIf(process.platform !== "linux")("a unit's clone on the runner", ()
       const { clones } = await setUp({ fetchMs: 1_500 });
       const clone = await clones.open(REQUEST);
       const commit = await inClone(clone, COMMIT_WORK);
-      await inClone(clone, "mkfifo .git/refs/heads/stuck");
+      await inClone(clone, "mkfifo .git/packed-refs");
       await expect(clone.fetchBranch(WORK_BRANCH)).rejects.toThrow("timed out after 1500ms");
-      await inClone(clone, "rm .git/refs/heads/stuck");
+      await inClone(clone, "rm .git/packed-refs");
       expect(await clone.fetchBranch(WORK_BRANCH)).toBe(commit);
     });
 
