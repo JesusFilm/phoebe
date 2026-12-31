@@ -613,6 +613,10 @@ describe("the container-kinds check (#1305)", () => {
     expect(found?.detail).toMatch(/^kinds\.observer .*Set `disabled: true` in its block/);
   });
 
+  test("is absent for a shipped kind that works in the container", async () => {
+    expect(await check(`plan: { path: "phoebe-agent/kinds/plan" }`)).toBeNull();
+  });
+
   test("is absent for a disabled kind and without the block", async () => {
     expect(await check(`observer: { ${OBSERVER}, disabled: true }`)).toBeNull();
     expect(await check(`observer: { ${OBSERVER} }`, "")).toBeNull();

@@ -1808,6 +1808,9 @@ on its first run or on a step-up, `phoebe pipelines` and the pipeline's boot fai
 message that names the provider. `pausable: false` fails them too. The kind never runs under
 `--run-once`, which cannot pause.
 
+A tenant with a [`container` block](configuration.md#a-container-for-one-tenant-container)
+can schedule `plan`.
+
 Do not leave the `readyLabel` on a spec. The `issues` kind would work the spec itself.
 
 **Fetch and select.** Each poll lists the open issues with the label and takes the oldest. It
@@ -2393,8 +2396,9 @@ as `container-kinds`. The same goes for a module that replaces a built-in kind.
 
 A kind that sets `legacyAgentGitHubToken` is refused there as well, because agents in a
 tenant's own container get no GitHub token. Of the kinds Phoebe ships, `dependencies`,
-`sentry` and `observer` set it. No other catalog kind declares `usesExecutionBackend`
-yet, so a tenant with a `container` block cannot schedule any catalog kind.
+`sentry` and `observer` set it. The only catalog kind that declares `usesExecutionBackend`
+so far is [`plan`](#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in). A tenant
+with a `container` block can schedule `plan` and no other catalog kind.
 
 **A tenant's container does not isolate a custom kind.** The kind's own code runs in the
 engine's process, beside the engine's secrets, with or without `usesExecutionBackend`.
