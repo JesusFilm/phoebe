@@ -641,7 +641,8 @@ the image sets with `ENV` reach every command a unit runs, unless Phoebe sets th
 
 The tenant's image needs glibc 2.28 or newer on x64 or arm64, and git, `bash` and CA
 certificates. Alpine and distroless images do not work. The runner checks this when it
-starts and logs what is missing. An image with no shell at all cannot run that check, so
+starts. If git, `bash`, the certificates or the `group` is missing, it stays up but runs no
+units, and `phoebe start`, `phoebe status` and `phoebe doctor` name what to add. An image with no shell at all cannot run that check, so
 Docker reports that `/bin/sh` is missing.
 
 A later `phoebe start` builds the image again in these cases:
@@ -658,6 +659,12 @@ Each tenant's image is built by itself. When one fails, the deployment and the o
 tenants' images are not affected. `phoebe start` names the tenant and the reason, and exits
 with 1. If that tenant has an image from before, its container starts from that one.
 
+Until you run `phoebe start`, units keep using the image they have. When the Dockerfile, the
+`devcontainer.json` or its lock file changes on the default branch, `phoebe status` and
+`phoebe doctor` say that the image is out of date. They say the same while a container finishes its
+units before it is replaced. Run doctor in the deployment's container, because on the host it cannot
+see this. Neither command notices a change to the deployment's image or to the installed Phoebe.
+
 **`phoebe start` then starts the tenant's container.** This needs Docker Engine 28.0 or newer
 and Docker Compose 5.6.0 or newer. `phoebe start` refuses an older one before it starts
 anything.
@@ -667,9 +674,14 @@ anything.
   deployment is stopped when you add the block, one `phoebe start` is enough.
 - To add a later tenant, run `phoebe start` while the deployment runs. It starts that
   tenant's container and restarts nothing else.
-- `phoebe start` leaves a tenant's container that already runs as it is, even when its image
-  or its settings changed. It says that the container is out of date. `phoebe stop` and then
-  `phoebe start` replaces it.
+- When a tenant's image or settings changed and its container runs, `phoebe start` replaces the
+  container without cutting off its units. It builds first. The tenant then starts no new units,
+  and those that run get up to an hour to finish. Units that take longer are cut off and start
+  again from scratch in the new container. Other tenants keep working. `phoebe start` waits for
+  all of this. If you interrupt it, run it again, because the tenant may have no container until
+  you do.
+- If you add the block while Phoebe runs, the units that are running finish in the shared
+  container. The tenant starts no new ones until `phoebe start` has started its container.
 - `phoebe stop` stops the deployment first, so that units can finish, and then the tenants'
   containers.
 - When you remove the block, the next `phoebe start` removes the container, with any unit
@@ -745,7 +757,7 @@ Without it, a fresh run takes over the paused work.
 
 When the container goes down, the tenant waits for it and Phoebe reconnects by itself.
 [When a tenant's own container goes down](operating.md#when-a-tenants-own-container-goes-down)
-says what happens to the units that were running.
+says what happens to the units that were running, and how to find out what is wrong.
 
 The setting does not isolate a custom kind. A custom kind's own code runs in the engine
 process, beside the engine's secrets, whether or not the tenant sets `container` and
@@ -2045,7 +2057,8 @@ The limits have no environment variables.
 1 GB, is part of the memory it uses. Phoebe keeps the output of running commands there. Allow
 for that 1 GB when you choose `memory`.
 
-To change the limits of a container that is running, run `phoebe stop` and then `phoebe start`.
+To change the limits of a container that is running, change the root config and run `phoebe start`.
+It [replaces the container](#a-container-for-one-tenant-container) without cutting off its units.
 
 `phoebe doctor` shows each tenant's limits beside the most units it can run at once, and its
 [disk use](operating.md#checking-the-deployments-health-phoebe-doctor). There is no disk limit.

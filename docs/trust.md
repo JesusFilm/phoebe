@@ -340,7 +340,8 @@ never gives the key itself.
 `phoebe doctor` reports each tenant's providers in a `credential-isolation`
 check. `proxied` means the agent holds only a per-run token.
 `direct-file-login` means it signs in from a login file in its `HOME`.
-`direct-env` means it holds the key in its env. Any direct posture is a warn.
+`direct-env` means it holds the key in its env. Any direct posture is a warn, and the
+line names the providers that hold their key in the agent's environment.
 
 **The proxy does not close the same-uid residual.** The proxy stops an agent
 from reading its key from its own environment or a sibling's

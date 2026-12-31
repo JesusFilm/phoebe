@@ -34,6 +34,7 @@ import type { AgentChild, SpawnAgent } from "./providers/types.ts";
 import { buildUnitTimeoutMarker } from "./quarantine.ts";
 import { openCloneStore } from "./runner/clone-store.ts";
 import { connectToRunner, type CloneExecution, type RunnerConnection } from "./runner/connect.ts";
+import type { ReportClient } from "./report-client.ts";
 import type { SlotClient } from "./slot-client.ts";
 import { startRunner } from "./runner/serve.ts";
 import type { UnitRecordInput } from "./unit-record.ts";
@@ -263,13 +264,18 @@ function giveUnitsAHome(w: World): void {
 }
 
 /** A runner that {@link startRunnerOf} started. */
-export type StartedRunner = { connect(): Promise<RunnerConnection>; stop(): Promise<void> };
+export type StartedRunner = {
+  connect(): Promise<RunnerConnection>;
+  /** Let the engine finish its units first, as a container that is replaced does. */
+  finish(): Promise<void>;
+  stop(): Promise<void>;
+};
 
 /**
  * Start a runner with no users of its own, which keeps its clones in `w`
  * between runs. Its units have a home in `w` too.
  */
-export async function startRunnerOf(w: World): Promise<StartedRunner> {
+export async function startRunnerOf(w: World, madeFrom?: string): Promise<StartedRunner> {
   giveUnitsAHome(w);
   const key = randomBytes(32);
   const runner = await startRunner({
@@ -277,9 +283,11 @@ export async function startRunnerOf(w: World): Promise<StartedRunner> {
     port: 0,
     log: () => {},
     clones: openCloneStore(runnerVolume(w)),
+    madeFrom,
   });
   return {
     connect: () => connectToRunner({ host: "127.0.0.1", port: runner.port, key }),
+    finish: () => runner.finish(),
     stop: () => runner.close(),
   };
 }
@@ -382,7 +390,10 @@ export async function work(
     connect?: () => Promise<RunnerConnection>;
     until?: (records: readonly UnitRecordInput[]) => boolean;
     slotClient?: SlotClient;
+    reportClient?: ReportClient;
     onTimer?: (fire: () => void, ms: number) => void;
+    noteContainer?: (outOfDate: string | null) => void;
+    concurrency?: number;
     env?: NodeJS.ProcessEnv;
     openRelay?: OpenRelay;
     proxyClient?: ProxyClient;
@@ -563,6 +574,7 @@ export async function work(
       dispose: () => {},
     },
     slotClient: opts.slotClient ?? null,
+    reportClient: opts.reportClient ?? null,
     credentialClient: null,
     ...(opts.onTimer !== undefined
       ? {
@@ -580,8 +592,14 @@ export async function work(
     runner: hasRunner ? { connect, reconnectMs: 5 } : null,
     proxyClient: opts.proxyClient ?? (hasRunner ? grantingProxy : null),
     emitUnitEvent: () => {},
+    ...(opts.noteContainer !== undefined ? { noteContainer: opts.noteContainer } : {}),
     recordUnit: (record) => void records.push(record),
-    run: { runOnce: false, dryRun: false, pollIntervalMs: 1 },
+    run: {
+      runOnce: false,
+      dryRun: false,
+      pollIntervalMs: 1,
+      concurrency: opts.concurrency ?? 1,
+    },
   });
   const original = { log: console.log, warn: console.warn, error: console.error };
   const say = (...args: unknown[]): void => void lines.push(args.map(String).join(" "));

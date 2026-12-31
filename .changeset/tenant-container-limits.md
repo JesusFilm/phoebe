@@ -8,4 +8,4 @@ The root config can limit the memory and CPUs of tenants' own containers with `d
 - **Limits in `phoebe doctor`.** A new `container-limits` check shows each tenant's limits beside the most units it can run at once. It warns when there is no memory limit. Run it on the host to see how much disk the tenant uses as well.
 - **Renovate's memory in `phoebe doctor`.** A new `renovate-memory` check warns when a tenant uses the Renovate source and the deployment's container has less than 4 GiB. Renovate runs in that container, so `deployment.containers` does not limit it.
 
-To change the limits of a container that is running, run `phoebe stop` and then `phoebe start`.
+To change the limits of a container that is running, change the root config and run `phoebe start`. It replaces the container once its units have finished, or after an hour.

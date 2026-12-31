@@ -5,10 +5,9 @@ import { parseDotenv } from "../bootstrap/engine-child-env.ts";
 import { memoryInMib, type ContainerLimits } from "./container-limits.ts";
 import type { ContainerTenant } from "./container-tenants.ts";
 import type { VerbIo } from "./contracts/verb-io.ts";
-import { DEPLOYMENT_ENV_REL_PATH } from "./deployment-compose.ts";
+import { DEPLOYMENT_ENV_REL_PATH, PHOEBE_SERVICE } from "./deployment-compose.ts";
 import { mergeGitignore, TENANTS_COMPOSE_IGNORED } from "./init.ts";
 import { DEFAULT_RUNNER_DIR } from "./runner/protocol.ts";
-import { PHOEBE_SERVICE } from "./status.ts";
 import { tenantImageName } from "./tenant-image.ts";
 import {
   CONTAINER_SECRET_ENV,

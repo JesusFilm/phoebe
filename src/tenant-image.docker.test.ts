@@ -195,9 +195,7 @@ describe.runIf(HAS_DOCKER)("a tenant's image, built by Docker", () => {
       const plain = tenantOf("plain", { Dockerfile: "FROM debian:bookworm-slim" });
       expect(await build(broken, plain)).toMatchObject([{ tenant: broken.slug }]);
       const runner = startRunnerIn(tenantImageName(plain.slug), "a".repeat(64));
-      await expect
-        .poll(runner.log, { timeout: 30_000 })
-        .toContain("Install git, ca-certificates in the Dockerfile");
+      await expect.poll(runner.log, { timeout: 30_000 }).toContain("lacks git, ca-certificates.");
     },
   );
 

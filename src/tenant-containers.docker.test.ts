@@ -9,6 +9,7 @@ import { tempDir } from "./runner/runner-test-kit.ts";
 import { runStart } from "./start.ts";
 import { runStop } from "./stop.ts";
 import { tenantVolumeName } from "./tenant-compose.ts";
+import { lookAtTenantContainers } from "./tenant-container-state.ts";
 import { tenantImageName } from "./tenant-image.ts";
 import { tenantServiceName } from "./tenant-keys.ts";
 import { PROCESS_IO } from "./verb-io.ts";
@@ -81,6 +82,13 @@ function deployment(project: string, services: Record<string, unknown>) {
         },
       }),
     stop: () => runStop({ now: false, deps }),
+    seen: async (...all: ContainerTenant[]) => {
+      const service = { Name: nameOf("phoebe"), Project: project };
+      const slugs = all.map(({ slug }) => slug);
+      return [...(await lookAtTenantContainers({ service, slugs })).values()].map(
+        ({ state }) => state,
+      );
+    },
     orchestrator: nameOf("phoebe"),
     containerOf: ({ slug }: ContainerTenant) => nameOf(tenantServiceName(slug)),
   };
@@ -156,7 +164,7 @@ describe.runIf(HAS_DOCKER)("tenants' containers, run by Docker", () => {
   });
 
   test(
-    "two tenants start apart from each other, one works a unit, and one opts out",
+    "two tenants start apart from each other, one is replaced, one works a unit, and one opts out",
     SLOW,
     async () => {
       const project = "phoebe-tenants-test";
@@ -173,6 +181,15 @@ describe.runIf(HAS_DOCKER)("tenants' containers, run by Docker", () => {
       const before = running();
       expect(await d.start(first, second)).toEqual({ kind: "already-running" });
       expect(running()).toEqual(before);
+
+      const startOf = (tenant: ContainerTenant) => stateOf(d.containerOf(tenant)).StartedAt;
+      const [firstStart, secondStart] = [startOf(first), startOf(second)];
+      const changed = { ...second, container: { dockerfile: "Dockerfile" } };
+      expect(await d.start(first, changed)).toEqual({ kind: "already-running" });
+      expect(running()).toEqual(before);
+      expect(startOf(first)).toBe(firstStart);
+      expect(startOf(second)).not.toBe(secondStart);
+      expect(await d.start(first, second)).toEqual({ kind: "already-running" });
 
       testInside(d.orchestrator);
 
@@ -207,6 +224,20 @@ describe.runIf(HAS_DOCKER)("tenants' containers, run by Docker", () => {
         expect.stringMatching(/^[\d.]+ ?[kMG]?B$/),
         expect.stringMatching(/^[\d.]+ ?[kMG]?B$/),
       ]);
+
+      const seen = () => d.seen(first, second);
+      expect(await seen()).toEqual(["running", "running"]);
+      docker("container", "pause", d.containerOf(first));
+      expect(await seen()).toEqual(["frozen", "running"]);
+      docker("container", "unpause", d.containerOf(first));
+      const link = `${project}_${tenantServiceName(first.slug)}-link`;
+      docker("network", "disconnect", link, d.orchestrator);
+      expect(await seen()).toEqual(["not on its network", "running"]);
+      expect(await d.start(first, second)).toEqual({ kind: "already-running" });
+      docker("container", "stop", d.containerOf(second));
+      expect(await seen()).toEqual(["running", "stopped"]);
+      expect(await d.start(first, second)).toEqual({ kind: "already-running" });
+      expect(await seen()).toEqual(["running", "running"]);
 
       expect(await d.stop()).toEqual({ kind: "stopped" });
       const finished = [d.orchestrator, d.containerOf(first), d.containerOf(second)].map((name) => {

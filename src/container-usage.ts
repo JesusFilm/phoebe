@@ -103,7 +103,7 @@ export function containerLimitsCheck(tenant: {
     ...(memory === undefined
       ? [
           "Its units can use up the machine's memory. Set `deployment.containers.memory` in the " +
-            "root config, then run `phoebe stop` and `phoebe start`.",
+            "root config, then run `phoebe start`.",
         ]
       : []),
     ...(setsItsOwn
