@@ -431,8 +431,8 @@ The Phoebe process in a tenant's own container that carries out unit work for th
 _Avoid_: agent, worker, daemon
 
 **Tenant image**:
-The image a tenant's own container runs: the tenant's Dockerfile, built from its default
-branch, with the runner and the provider CLIs added.
+The image a tenant's own container runs: the tenant's Dockerfile or `devcontainer.json`, built
+from its default branch, with the runner and the provider CLIs added.
 _Avoid_: runtime image (that is the orchestrator's), base image, dev image
 
 **Agent relay**:

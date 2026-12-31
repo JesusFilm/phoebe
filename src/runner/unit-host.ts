@@ -23,7 +23,7 @@ import {
   type ProcessEnd,
 } from "./protocol.ts";
 import { readyHome } from "./unit-home.ts";
-import { REFUSED_EXIT_CODE, UNIT_STREAM_FD } from "./unit-host-process.ts";
+import { IMAGE_VARIABLES, REFUSED_EXIT_CODE, UNIT_STREAM_FD } from "./unit-host-process.ts";
 import { killTheRestOfOwnUser, RUN_VARIABLE } from "./unit-processes.ts";
 
 const IN_MEMORY_DIR = "/dev/shm";
@@ -81,7 +81,12 @@ async function useFiles(
   }
 }
 
-function serveUnit(stream: Duplex, backend: LocalBackend, env: NodeJS.ProcessEnv): void {
+function serveUnit(
+  stream: Duplex,
+  backend: LocalBackend,
+  { [IMAGE_VARIABLES]: variables = "{}", ...own }: NodeJS.ProcessEnv,
+): void {
+  const env: NodeJS.ProcessEnv = { ...(JSON.parse(variables) as Record<string, string>), ...own };
   const processes = new Map<number, UnitProcess>();
   const running = new Set<number>();
   const paused = new Set<Readable>();

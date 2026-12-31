@@ -8,7 +8,8 @@ name: runner-container
 #
 # The `tenant-image` job builds a tenant's image the way `phoebe start` does
 # (#1314), from a small repository it makes itself, and runs a unit's command in
-# it. A small image stands in for the orchestrator's. provider-images.yml checks
+# it. One tenant has a devcontainer.json, which the real Dev Containers CLI
+# builds. A small image stands in for the orchestrator's. provider-images.yml checks
 # the real CLIs.
 #
 # The `tenant-containers` job starts two tenants the way `phoebe start` does
@@ -38,6 +39,7 @@ on:
       - "src/local-files.ts"
       - "src/contracts/agent-providers.ts"
       - "src/tenant-*.ts"
+      - "src/devcontainer-*.ts"
       - "src/runner-session.ts"
       - "src/container-*.ts"
       - "src/issue-run-harness.ts"
@@ -55,6 +57,7 @@ on:
     paths:
       - "src/runner/**"
       - "src/tenant-*.ts"
+      - "src/devcontainer-*.ts"
       - "src/runner-session.ts"
       - "src/start.ts"
       - "src/stop.ts"

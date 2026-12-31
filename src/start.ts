@@ -83,10 +83,10 @@ prompt; follow logs with docker compose rather than tailing from this command.
 Refuses inside the container — run this on the host.
 
 A tenant whose config has a "container" block gets an image and a container of
-its own, once the deployment is up. The image is made from the Dockerfile on the
-tenant's default branch, which Phoebe downloads for the build. A later start
-builds it again when that Dockerfile, the deployment's image or the installed
-Phoebe changed. --build always does. If one tenant fails, Phoebe still goes on
+its own, once the deployment is up. The image is made from the Dockerfile or
+devcontainer.json on the tenant's default branch, which Phoebe downloads for the
+build. A later start builds it again when that file, the deployment's image or
+the installed Phoebe changed. --build always does. If one tenant fails, Phoebe still goes on
 with the others, names the one that failed and exits with 1. This needs Docker
 Engine 28.0 and Docker Compose 5.6.0.
 

@@ -10,7 +10,10 @@ export type UnitPlace = {
 /** The longest a process that was asked to stop gets before it is killed. */
 export const STOP_GRACE_MS = 5_000;
 
-/** One process to start. Nothing but `env` reaches its environment. */
+/**
+ * One process to start. Its environment is `env`. In a tenant's own container it
+ * also gets the image's variables, where `env` does not set them.
+ */
 export type UnitCommand = {
   readonly file: string;
   readonly args: readonly string[];

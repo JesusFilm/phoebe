@@ -1354,8 +1354,8 @@ export type PhoebeUserConfig = {
   notice?: NoticeField;
   /**
    * Runs this tenant's units in a container of their own, built from the
-   * repository's Dockerfile; see {@link ContainerField}. Not ready for use: a
-   * tenant that sets it starts no units. Tenant-only, like `pipelines`.
+   * repository's Dockerfile or `devcontainer.json`; see {@link ContainerField}.
+   * Not ready for general use. Tenant-only, like `pipelines`.
    */
   container?: ContainerField;
 };
