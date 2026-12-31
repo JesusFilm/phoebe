@@ -108,7 +108,7 @@ export type {
   InitScaffoldOutcome,
   InitTenantOutcome,
 } from "./init-report.ts";
-export type { ServeOutcome, StartOutcome } from "./start-outcome.ts";
+export type { FailedTenantImage, ServeOutcome, StartOutcome } from "./start-outcome.ts";
 export type {
   AgentSessionOutcome,
   McpServerEntry,

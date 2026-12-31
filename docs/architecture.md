@@ -167,9 +167,24 @@ and temporary folders are emptied first (`src/runner/unit-home.ts`). When memory
 the kernel kills units' commands first, then the process that carries a unit out, and the
 runner last.
 
+`phoebe start` builds the image of such a container (`src/tenant-image.ts`). The first
+build is the tenant's own Dockerfile, from a download of its default branch. The second is
+`src/runner/image/Dockerfile`, which copies the runner, Node 24 and the provider CLIs to
+`/opt/phoebe`. It has no `RUN` step, so it needs nothing from the tenant's image. The CLIs
+come from the finished orchestrator image, which it names with `docker-image://`. A Compose
+`service:` context would build that image again. Both builds name the builder of the current
+Docker context, because a Buildx builder in a container of its own cannot read local
+images. A label on the image holds a hash of what it was made from, and `phoebe start`
+compares that to decide whether to build. The scripts in `/opt/phoebe/bin` start each CLI by
+its full path, and Codex and Pi with Phoebe's Node, which is not on `PATH`. The container
+starts `src/runner/image/start.sh`, which reports a system that cannot run that Node. The
+runner itself reports a missing git, `bash` or CA certificates.
+
 Only root can show most of this, so `src/runner/container.test.ts` runs in a container of
 its own, in the `runner-container` workflow. With Docker, run it after `vp install` with
-`scripts/runner-container/test.sh`.
+`scripts/runner-container/test.sh`. The same workflow builds a tenant's image from a small
+repository and runs a command in it. The command for that is
+`PHOEBE_DOCKER_TEST=1 vp test src/tenant-image.docker.test.ts`.
 
 The child sees a **deliberately narrow env allowlist** (`src/agent-env.ts`):
 `PATH`, `HOME`, the git identity vars, `CI=true`, and **only the active

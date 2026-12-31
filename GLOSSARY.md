@@ -430,6 +430,11 @@ _Avoid_: sandbox, executor, environment
 The Phoebe process in a tenant's own container that carries out unit work for the engine.
 _Avoid_: agent, worker, daemon
 
+**Tenant image**:
+The image a tenant's own container runs: the tenant's Dockerfile, built from its default
+branch, with the runner and the provider CLIs added.
+_Avoid_: runtime image (that is the orchestrator's), base image, dev image
+
 **Unit user**:
 The Linux user that a work unit's processes run as in a tenant's own container. No two open
 units have the same one.
