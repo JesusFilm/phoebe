@@ -7,10 +7,13 @@ import type {
   UnitOutput,
   UnitPlace,
   UnitProcess,
+  UnitRelay,
 } from "../execution-backend.ts";
+import { openRelay } from "./open-relay.ts";
 import {
   bodyOf,
   CONNECTION_OPTIONS,
+  errorOf,
   HELLO_PATH,
   readFrames,
   RUNNER_VERSION,
@@ -22,7 +25,6 @@ import {
   type Frame,
   type Hello,
   type ProcessEnd,
-  type SentError,
 } from "./protocol.ts";
 import { watchForSilence } from "./silence.ts";
 
@@ -41,7 +43,7 @@ export class RunnerError extends Error {
 }
 
 /** A unit open on a runner. It has no files yet. */
-export type RunnerExecution = Pick<UnitExecution, "start" | "close">;
+export type RunnerExecution = Required<Pick<UnitExecution, "start" | "openRelay" | "close">>;
 
 /** One engine's connection to its tenant's runner. */
 export type RunnerConnection = {
@@ -80,11 +82,6 @@ function whyNotConnected(where: string, cause: Error | null): RunnerError {
     `The runner at ${where} did not answer${cause === null ? "" : `: ${cause.message}`}.`,
     { cause },
   );
-}
-
-function errorOf(frame: Frame): Error {
-  const { message, code } = bodyOf<SentError>(frame);
-  return Object.assign(new Error(message), code === undefined ? {} : { code });
 }
 
 type RemoteProcess = {
@@ -173,25 +170,43 @@ function openUnit(session: ClientHttp2Session, place: UnitPlace): Promise<Runner
     if (session.destroyed) return reject(connectionLost());
     const stream = session.request({ ":method": "POST", ":path": UNIT_PATH });
     const processes = new Map<number, RemoteProcess>();
+    const relays: Promise<UnitRelay>[] = [];
     let closing = false;
     let sayClosed: () => void = () => {};
     const closed = new Promise<void>((done) => (sayClosed = done));
 
+    const assertOpen = (refused: string): void => {
+      if (closing) throw new Error(`${unit.kind} ${unit.id} is over; not ${refused}.`);
+    };
+
     const execution: RunnerExecution = {
       start: (command) => {
-        if (closing) {
-          throw new Error(`${unit.kind} ${unit.id} is over; not starting ${command.file}.`);
-        }
+        assertOpen(`starting ${command.file}`);
         if (!stream.writable) throw connectionLost();
         const id = processes.size + 1;
         const started = remoteProcess(stream, id, command);
         processes.set(id, started);
         return started.process;
       },
-      close: () => {
+      openRelay: async (targets) => {
+        assertOpen("opening a relay");
+        const opening = openRelay(session, targets, connectionLost);
+        relays.push(opening);
+        const relay = await opening;
+        if (closing) await relay.close();
+        assertOpen("opening a relay");
+        return relay;
+      },
+      close: async () => {
         closing = true;
         stream.end();
-        return closed;
+        const relaysClosed = relays.map((opening) =>
+          opening.then(
+            (relay) => relay.close(),
+            () => {},
+          ),
+        );
+        await Promise.all([closed, ...relaysClosed]);
       },
     };
 
