@@ -8,7 +8,7 @@ import {
   rmdirSync,
   rmSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { cleanUpAs, type Ids } from "./clean-up-process.ts";
 import { isCloneId, type ClonePlace, type ListedClone } from "./protocol.ts";
@@ -90,8 +90,9 @@ function serveGit(
  * copy while there is a clone. Throws when `dir` cannot be used.
  */
 export function openCloneStore(dir: string): CloneStore {
-  const repository = join(dir, "repository.git");
-  const clones = join(dir, "clones");
+  const root = resolve(dir);
+  const repository = join(root, "repository.git");
+  const clones = join(root, "clones");
   const borrowFrom = join(repository, "objects");
   const open = new Set<string>();
   let lastTurn: Promise<unknown> = Promise.resolve();
@@ -158,7 +159,7 @@ export function openCloneStore(dir: string): CloneStore {
   };
 
   mkdirSync(clones, { recursive: true });
-  chmodSync(dir, 0o755);
+  chmodSync(root, 0o755);
   chmodSync(clones, 0o711);
   execFileSync("git", ["init", "--quiet", "--bare", "--shared=0644", "--template=", repository], {
     env: GIT_ENV,

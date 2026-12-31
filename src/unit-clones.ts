@@ -12,6 +12,8 @@ import { leasePipeline } from "./worktree-lease.ts";
 
 const GIT_ENV = { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" };
 const INSPECT_TIMEOUT_MS = 120_000;
+const INSPECT_INDEX = ".git/phoebe-inspect-index";
+const ENTRIES_PER_COMMAND = 500;
 const LATEST_BASE_REF = "refs/phoebe/base";
 const MAX_SLUG_LENGTH = 60;
 
@@ -77,6 +79,50 @@ function lines(output: string): string[] {
   return output.split("\n").filter((line) => line !== "");
 }
 
+const records = (output: string): string[] => output.split("\0").filter((entry) => entry !== "");
+
+type FlaggedEntry = { readonly path: string; readonly cacheInfo: string; readonly sparse: boolean };
+
+function flaggedEntries(listing: string): FlaggedEntry[] {
+  return records(listing).flatMap((record) => {
+    const tab = record.indexOf("\t");
+    const [tag, mode, object] = record.slice(0, tab).split(" ") as [string, string, string];
+    const sparse = tag.toUpperCase() === "S";
+    if (!sparse && tag === tag.toUpperCase()) return [];
+    const path = record.slice(tab + 1);
+    return [{ path, cacheInfo: `${mode},${object},${path}`, sparse }];
+  });
+}
+
+async function changedBehindFlags(execution: UnitExecution, dir: string): Promise<string[]> {
+  const git = gitIn(execution, dir);
+  const limit = { timeoutMs: INSPECT_TIMEOUT_MS };
+  const flagged = flaggedEntries(await git(["ls-files", "-v", "--stage", "-z"], limit));
+  if (flagged.length === 0) return [];
+  const index = join(dir, INSPECT_INDEX);
+  const inScratchIndex = { ...limit, env: { GIT_INDEX_FILE: index } };
+  await execution.openFolder({ dir });
+  await execution.files.remove(index);
+  try {
+    for (let from = 0; from < flagged.length; from += ENTRIES_PER_COMMAND) {
+      const entries = flagged
+        .slice(from, from + ENTRIES_PER_COMMAND)
+        .flatMap(({ cacheInfo }) => ["--cacheinfo", cacheInfo]);
+      await git(["update-index", "--add", ...entries], inScratchIndex);
+    }
+    const diff = ["diff", "--name-status", "--no-renames", "--no-ext-diff", "-z"];
+    const found = records(await git(diff, inScratchIndex));
+    const sparse = new Set(flagged.filter((entry) => entry.sparse).map(({ path }) => path));
+    return found.flatMap((status, at) => {
+      if (at % 2 !== 0) return [];
+      const path = found[at + 1]!;
+      return status === "D" && sparse.has(path) ? [] : [path];
+    });
+  } finally {
+    await execution.files.remove(index);
+  }
+}
+
 /** One line for an operator about a clone that was kept. */
 export function describeKeptClone({ id, branch, why }: KeptClone): string {
   return `Kept unit clone ${id}${branch === null ? "" : ` of ${branch}`}: ${why}.`;
@@ -124,8 +170,9 @@ export function createUnitClones(opts: {
     try {
       const git = gitIn(execution, dir);
       const limit = { timeoutMs: INSPECT_TIMEOUT_MS };
-      const status = ["status", "--porcelain", "--untracked-files=normal"];
-      const changed = lines(await git(status, limit)).length;
+      const status = ["status", "--porcelain", "--untracked-files=normal", "--no-renames", "-z"];
+      const shown = records(await git(status, limit)).map((entry) => entry.slice(3));
+      const changed = new Set([...shown, ...(await changedBehindFlags(execution, dir))]).size;
       const refs = lines(await git(["for-each-ref", "--format=%(objectname) %(refname)"], limit))
         .map((line) => line.split(" "))
         .filter(([, name]) => name?.startsWith("refs/remotes/") !== true)
