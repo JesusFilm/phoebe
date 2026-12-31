@@ -12,7 +12,9 @@ import { BRANCH, git, pushedLog, work, world, type Turn, type World } from "./is
 import { derivePaths } from "./paths.ts";
 import type { ProxyClient } from "./credential-proxy-client.ts";
 import { COMMITLINT_TIMEOUT_MS } from "./pr-title.ts";
+import { openCloneStore } from "./runner/clone-store.ts";
 import { connectToRunner } from "./runner/connect.ts";
+import { runnerDir } from "./runner/runner-test-kit.ts";
 import { startRunner } from "./runner/serve.ts";
 import {
   defineWorkKind,
@@ -146,7 +148,12 @@ describe("a unit whose agents call the engine through a relay (#1311)", () => {
 
   async function runnerRelay() {
     const key = randomBytes(32);
-    const runner = await startRunner({ key, port: 0, log: () => {} });
+    const runner = await startRunner({
+      key,
+      port: 0,
+      log: () => {},
+      clones: openCloneStore(runnerDir()),
+    });
     onTestFinished(() => runner.close());
     const connection = await connectToRunner({ host: "127.0.0.1", port: runner.port, key });
     onTestFinished(() => connection.close());

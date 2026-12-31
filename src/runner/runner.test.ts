@@ -6,7 +6,8 @@ import { connect as connectTcp, createServer, type AddressInfo, type Socket } fr
 import { dirname, join, resolve } from "node:path";
 import { connect as connectTls } from "node:tls";
 import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
-import { describeUnitProcesses } from "../execution-backend-suite.ts";
+import { describeExecutionBackend } from "../execution-backend-suite.ts";
+import { openCloneStore } from "./clone-store.ts";
 import { connectToRunner } from "./connect.ts";
 import { parseRunnerKey, RUNNER_VERSION } from "./protocol.ts";
 import {
@@ -21,6 +22,7 @@ import {
   MAIN,
   PLACE,
   runMain,
+  runnerDir,
   startIn,
   tempDir,
 } from "./runner-test-kit.ts";
@@ -31,7 +33,13 @@ async function runnerFor(
   opts: Partial<RunnerOptions> = {},
 ): Promise<Runner & { readonly log: string[] }> {
   const log: string[] = [];
-  const runner = await startRunner({ key, port: 0, log: (line) => log.push(line), ...opts });
+  const runner = await startRunner({
+    key,
+    port: 0,
+    log: (line) => log.push(line),
+    clones: openCloneStore(runnerDir()),
+    ...opts,
+  });
   onTestFinished(() => runner.close());
   return { ...runner, log };
 }
@@ -72,7 +80,7 @@ async function relayTo(port: number): Promise<Relay> {
 }
 
 describe.skipIf(process.platform !== "linux")("on Linux, where a runner runs", () => {
-  describeUnitProcesses("runner", { childInOwnSession: "escapes" }, async () => {
+  describeExecutionBackend("runner", { childInOwnSession: "escapes" }, async () => {
     const key = randomBytes(32);
     const { port } = await runnerFor(key);
     return { backend: await connected({ port, key }), cwd: tempDir() };
@@ -295,6 +303,7 @@ describe("the runner process", () => {
     };
     visit(MAIN);
     visit(join(dirname(MAIN), "unit-host.ts"));
+    visit(join(dirname(MAIN), "clean-up.ts"));
     expect([...packages]).toEqual([]);
     expect(seen.size).toBeGreaterThan(3);
   });

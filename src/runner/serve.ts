@@ -1,19 +1,36 @@
-import { createSecureServer, type ServerHttp2Session, type ServerHttp2Stream } from "node:http2";
+import {
+  createSecureServer,
+  type IncomingHttpHeaders,
+  type ServerHttp2Session,
+  type ServerHttp2Stream,
+} from "node:http2";
 import type { AddressInfo } from "node:net";
+import { text } from "node:stream/consumers";
 import { STOP_GRACE_MS } from "../execution-backend.ts";
+import { cleanUpAs } from "./clean-up-process.ts";
+import type { CloneStore } from "./clone-store.ts";
 import { createWaitingCalls, serveCall, serveRelay } from "./serve-relay.ts";
 import {
   CALL_PATH,
+  CLONES_PATH,
   CONNECTION_OPTIONS,
   HELLO_PATH,
+  KEPT_CLONE_HEADER,
+  LEFTOVER_PATH,
+  NEW_CLONE_HEADER,
+  OPENED_UNIT_HEADER,
   RELAY_PATH,
+  REPOSITORY_PATH,
   RUNNER_VERSION,
   sendFrame,
   sentError,
   SILENCE_MS,
   ToEngine,
   UNIT_PATH,
+  type ClonePlace,
   type Hello,
+  type Leftover,
+  type OpenedUnit,
 } from "./protocol.ts";
 import { watchForSilence } from "./silence.ts";
 import { REFUSED_EXIT_CODE, startUnitHost, type UnitHost } from "./unit-host-process.ts";
@@ -39,6 +56,8 @@ export type RunnerOptions = {
   readonly port: number;
   /** Told what happened to connections, and nothing of what units run or print. */
   readonly log: (line: string) => void;
+  /** Keeps the runner's copy of the repository and the units' clones. */
+  readonly clones: CloneStore;
   readonly silenceMs?: number;
   /** Gives each open unit a user of its own. Without it, units run as the runner's own user. */
   readonly users?: UnitUsers;
@@ -52,6 +71,7 @@ export type Runner = {
 };
 
 type CarriedUnit = {
+  readonly opened: OpenedUnit;
   stop(): void;
   readonly allEnded: Promise<void>;
 };
@@ -63,13 +83,44 @@ function exitCode({ process: host }: UnitHost): Promise<number | null> {
   });
 }
 
+type UnitClone = ClonePlace & { readonly id: string };
+
+function claimUserAndClone(
+  headers: IncomingHttpHeaders,
+  { users, clones }: Pick<RunnerOptions, "users" | "clones">,
+): { user: UnitUser | null; clone: UnitClone | null } {
+  const [kept, made] = [headers[KEPT_CLONE_HEADER], headers[NEW_CLONE_HEADER]].map((id) =>
+    id === undefined ? null : String(id),
+  );
+  if (kept) {
+    const { owner, ...place } = clones.reopen(kept);
+    try {
+      return { user: users?.takeOwner(owner.uid) ?? null, clone: { ...place, id: kept } };
+    } catch (error) {
+      clones.letGo(kept);
+      throw error;
+    }
+  }
+  const user = users?.take(clones.owners()) ?? null;
+  if (!made) return { user, clone: null };
+  try {
+    return { user, clone: { ...clones.make(made, user), id: made } };
+  } catch (error) {
+    if (user !== null) void users?.release(user, true);
+    throw error;
+  }
+}
+
 function carryUnit(
   stream: ServerHttp2Stream,
-  { users, log }: Pick<RunnerOptions, "users" | "log">,
+  headers: IncomingHttpHeaders,
+  options: Pick<RunnerOptions, "users" | "clones" | "log">,
 ): CarriedUnit {
-  const user: UnitUser | null = users?.take() ?? null;
+  const { users, clones, log } = options;
+  const { user, clone } = claimUserAndClone(headers, options);
   const giveBack = async (reusable: boolean): Promise<void> => {
     if (user !== null) await users?.release(user, reusable);
+    if (clone !== null) clones.letGo(clone.id);
   };
   let host: UnitHost;
   try {
@@ -109,12 +160,37 @@ function carryUnit(
       stream.end();
     });
   };
-  return { stop, allEnded: finish() };
+  const place = clone === null ? null : { dir: clone.dir, borrowFrom: clone.borrowFrom };
+  return { opened: { user: user?.uid ?? null, clone: place }, stop, allEnded: finish() };
 }
 
-function answer(stream: ServerHttp2Stream, status: number, body: object): void {
+function answerWith(stream: ServerHttp2Stream, status: number, json: string): void {
+  if (stream.destroyed) return;
   stream.respond({ ":status": status, "content-type": "application/json" });
-  stream.end(JSON.stringify(body));
+  stream.end(json);
+}
+
+const answer = (stream: ServerHttp2Stream, status: number, body: object): void =>
+  answerWith(stream, status, JSON.stringify(body));
+
+const refuse = (stream: ServerHttp2Stream, error: unknown): void =>
+  answerWith(stream, 409, sentError(error));
+
+async function removeLeftover(
+  stream: ServerHttp2Stream,
+  users: UnitUsers | undefined,
+): Promise<void> {
+  const { user, path, folders } = JSON.parse(await text(stream)) as Leftover;
+  const owner = user === null ? null : (users?.known(user) ?? null);
+  if ((owner === null) !== (users === undefined)) throw new Error("No unit had that user.");
+  await cleanUpAs(owner, { remove: path, folders });
+}
+
+function answerOnceDone(stream: ServerHttp2Stream, work: Promise<void>): void {
+  void work.then(
+    () => answer(stream, 200, {}),
+    (error: unknown) => refuse(stream, error),
+  );
 }
 
 /**
@@ -124,9 +200,24 @@ function answer(stream: ServerHttp2Stream, status: number, body: object): void {
  * unit's user, reads it and starts the commands.
  */
 export async function startRunner(options: RunnerOptions): Promise<Runner> {
-  const { key, log, silenceMs = SILENCE_MS } = options;
+  const { key, log, clones, users, silenceMs = SILENCE_MS } = options;
   const sessions = new Set<ServerHttp2Session>();
   const units = new Set<CarriedUnit>();
+
+  const openUnit = (stream: ServerHttp2Stream, headers: IncomingHttpHeaders): void => {
+    let unit: CarriedUnit;
+    try {
+      unit = carryUnit(stream, headers, options);
+    } catch (error) {
+      return refuse(stream, error);
+    }
+    stream.respond({
+      ":status": 200,
+      [OPENED_UNIT_HEADER]: encodeURIComponent(JSON.stringify(unit.opened)),
+    });
+    units.add(unit);
+    void unit.allEnded.then(() => units.delete(unit));
+  };
 
   const server = createSecureServer({
     ...CONNECTION_OPTIONS,
@@ -151,25 +242,36 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     const waiting = createWaitingCalls();
     session.on("stream", (stream, headers) => {
       stream.on("error", () => {});
-      if (headers[":path"] === HELLO_PATH) {
-        return answer(stream, 200, { version: RUNNER_VERSION } satisfies Hello);
+      const { ":path": path = "", ":method": method } = headers;
+      switch (path) {
+        case HELLO_PATH:
+          return answer(stream, 200, { version: RUNNER_VERSION } satisfies Hello);
+        case UNIT_PATH:
+          return openUnit(stream, headers);
+        case RELAY_PATH:
+          stream.respond({ ":status": 200 });
+          return serveRelay(stream, waiting, log);
+        case CALL_PATH:
+          return serveCall(stream, headers, waiting);
+        case CLONES_PATH:
+          return answer(stream, 200, clones.list());
+        case LEFTOVER_PATH:
+          return answerOnceDone(stream, removeLeftover(stream, users));
+        case REPOSITORY_PATH:
+          stream.respond({ ":status": 200 });
+          return void clones.receive(stream);
       }
-      if (headers[":path"] === CALL_PATH) return serveCall(stream, headers, waiting);
-      if (headers[":path"] === RELAY_PATH) {
-        stream.respond({ ":status": 200 });
-        return serveRelay(stream, waiting, log);
-      }
-      if (headers[":path"] !== UNIT_PATH) return answer(stream, 404, {});
-      stream.respond({ ":status": 200 });
-      let unit: CarriedUnit;
+      if (!path.startsWith(`${CLONES_PATH}/`)) return answer(stream, 404, {});
+      const id = path.slice(CLONES_PATH.length + 1);
+      if (method === "DELETE") return answerOnceDone(stream, clones.remove(id));
+      let send: ReturnType<CloneStore["sender"]>;
       try {
-        unit = carryUnit(stream, options);
+        send = clones.sender(id);
       } catch (error) {
-        sendFrame(stream, ToEngine.refused, 0, sentError(error));
-        return stream.end();
+        return refuse(stream, error);
       }
-      units.add(unit);
-      void unit.allEnded.then(() => units.delete(unit));
+      stream.respond({ ":status": 200 });
+      void send(stream);
     });
   });
 

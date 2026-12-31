@@ -8,6 +8,7 @@ import { buffer, text } from "node:stream/consumers";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import { openAgentRelay } from "../agent-relay.ts";
 import type { RelayPorts } from "../execution-backend.ts";
+import { openCloneStore } from "./clone-store.ts";
 import { connectToRunner, type RunnerConnection, type RunnerExecution } from "./connect.ts";
 import {
   bodyOf,
@@ -15,6 +16,7 @@ import {
   CALL_PATH,
   CONNECTION_OPTIONS,
   MAX_CALLS_PER_RUN,
+  OPENED_UNIT_HEADER,
   readFrames,
   RELAY_PATH,
   RUNNER_VERSION,
@@ -22,7 +24,9 @@ import {
   ToEngine,
   ToRunner,
   type Listen,
+  type OpenedUnit,
 } from "./protocol.ts";
+import { runnerDir } from "./runner-test-kit.ts";
 import { startRunner, type Runner } from "./serve.ts";
 
 const HOST = "127.0.0.1";
@@ -38,7 +42,12 @@ type Unit = {
 async function openUnit(): Promise<Unit> {
   const key = randomBytes(32);
   const log: string[] = [];
-  const runner = await startRunner({ key, port: 0, log: (line) => log.push(line) });
+  const runner = await startRunner({
+    key,
+    port: 0,
+    log: (line) => log.push(line),
+    clones: openCloneStore(runnerDir()),
+  });
   onTestFinished(() => runner.close());
   const connection = await connectToRunner({ host: HOST, port: runner.port, key });
   onTestFinished(() => connection.close());
@@ -181,12 +190,16 @@ describe("an agent's relay", () => {
     const [mcp, secret] = [await targetNamed("mcp"), await targetNamed("secret")];
     const asked: unknown[] = [];
     const callsOpened: unknown[] = [];
+    const openedUnit: OpenedUnit = { user: null, clone: null };
     const server = createSecureServer({ ...CONNECTION_OPTIONS, pskCallback: () => key });
     const sessions: ServerHttp2Session[] = [];
     server.on("session", (session) => sessions.push(session));
     server.on("stream", (stream: ServerHttp2Stream, headers) => {
       stream.on("error", () => {});
-      stream.respond({ ":status": 200 });
+      stream.respond({
+        ":status": 200,
+        [OPENED_UNIT_HEADER]: encodeURIComponent(JSON.stringify(openedUnit)),
+      });
       const path = headers[":path"];
       if (path === CALL_PATH) {
         callsOpened.push(headers[CALL_HEADER]);

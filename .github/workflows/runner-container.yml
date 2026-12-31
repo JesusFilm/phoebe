@@ -23,6 +23,8 @@ on:
     paths:
       - "src/runner/**"
       - "src/checkout-git.ts"
+      - "src/clone-*.ts"
+      - "src/unit-clones*.ts"
       - "src/execution-backend.ts"
       - "src/execution-backend-suite.ts"
       - "src/local-backend.ts"

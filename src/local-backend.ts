@@ -9,10 +9,12 @@ import {
   type OpenExecution,
   type StartProcess,
   type UnitCommand,
+  type UnitExecution,
   type UnitOutput,
+  type UnitPlace,
   type UnitProcess,
 } from "./execution-backend.ts";
-import { createLocalFiles } from "./local-files.ts";
+import { createLocalFiles, type LocalFiles } from "./local-files.ts";
 
 const KILLED_EXIT_MAX_MS = 1_000;
 
@@ -173,6 +175,14 @@ function startProcess(
 /** Starts a command as a child process of the engine. */
 export const startLocalProcess: StartProcess = (command) => startProcess(command);
 
+/** A unit open on this machine, which can tell what folders were opened for it. */
+export type LocalExecution = UnitExecution & Pick<LocalFiles, "openedFolders">;
+
+/** The backend {@link createLocalBackend} makes. */
+export type LocalBackend = {
+  openUnit(place: UnitPlace): Promise<LocalExecution>;
+};
+
 /** An execution on this machine that belongs to no unit, for a caller that was given none. */
 export function localExecution(): OpenExecution {
   return { start: startLocalProcess, ...createLocalFiles(() => {}) };
@@ -184,7 +194,7 @@ export function localExecution(): OpenExecution {
  * or closing its unit kills that group. A child that starts a session of its
  * own has left the group and keeps running, unless `killStrays` ends it.
  */
-export function createLocalBackend(opts: LocalBackendOptions = {}): ExecutionBackend {
+export function createLocalBackend(opts: LocalBackendOptions = {}): LocalBackend {
   return {
     openUnit: ({ unit }) => {
       const started: LocalProcess[] = [];

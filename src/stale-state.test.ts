@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 import { asBranchRef } from "./branded.ts";
+import { CLONE_LEASES_DIR } from "./clone-lease.ts";
 import { CLONE_LOCK_DIR } from "./clone-lock.ts";
 import { resolveConfig, type PathsConfig, type PhoebeUserConfig } from "./config-schema.ts";
 import {
@@ -201,11 +202,14 @@ describe("state directories", () => {
     expect(existsSync(intake)).toBe(true);
   });
 
-  test("the clone lock is not a pipeline's directory", () => {
-    const lock = join(paths.stateDir, CLONE_LOCK_DIR);
-    mkdirSync(lock, { recursive: true });
+  test.each([
+    ["clone lock", CLONE_LOCK_DIR],
+    ["folder of clone leases", CLONE_LEASES_DIR],
+  ])("the %s is not a pipeline's directory", (_what, name) => {
+    const dir = join(paths.stateDir, name);
+    mkdirSync(dir, { recursive: true });
     sweep(owns(["work"], ["issues"]));
-    expect(existsSync(lock)).toBe(true);
+    expect(existsSync(dir)).toBe(true);
   });
 
   test("a stray status tmp file is reported and goes with its orphaned directory", () => {

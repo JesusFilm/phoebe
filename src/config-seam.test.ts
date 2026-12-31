@@ -80,6 +80,8 @@ describe("config seam", () => {
     "/var/run/phoebe/api.sock",
     "refs/phoebe/paused",
     "refs/phoebe/blockers",
+    "refs/phoebe/base",
+    "refs/phoebe/clones",
   ];
 
   test("engine body never mentions the config's repo-specific literals", () => {
