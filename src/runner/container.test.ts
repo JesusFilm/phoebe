@@ -255,11 +255,11 @@ describe.runIf(IN_THE_TEST_IMAGE)("in a container, with a user for each unit", (
       expect(await said(await connection.openUnit(PLACE), "id -u")).toBe(uid);
     });
 
-    test("a runner that is asked to stop leaves nothing running", async () => {
+    test("a runner that is stopped at once leaves nothing running", async () => {
       const { runner, connection } = await runnerInUse();
       const child = startIn(await connection.openUnit(PLACE), LEAVES_A_CHILD);
       const left = await pidFrom(child);
-      runner.child.kill("SIGTERM");
+      runner.child.kill("SIGINT");
       expect(await runner.exit).toBe(0);
       expect(isRunning(left)).toBe(false);
       expect(await connection.lost).toMatchObject({ problem: "lost" });
@@ -305,7 +305,7 @@ describe.runIf(IN_THE_TEST_IMAGE)("in a container, with a user for each unit", (
       const before = await runnerInUse();
       const unit = await before.connection.openUnit(PLACE);
       const who = await said(unit, "id; echo x > ~/.cache-of-a-tool; echo $HOME");
-      before.runner.child.kill("SIGTERM");
+      before.runner.child.kill("SIGINT");
       await before.runner.exit;
       const after = await (await runnerInUse()).connection.openUnit(PLACE);
       expect(await said(after, "id; cat ~/.cache-of-a-tool >/dev/null && echo $HOME")).toBe(who);
@@ -370,7 +370,7 @@ describe.runIf(IN_THE_TEST_IMAGE)("in a container, with a user for each unit", (
       await inClone(clone, "echo kept > kept.txt");
       await clone.finish();
       await other.finish();
-      before.runner.child.kill("SIGTERM");
+      before.runner.child.kill("SIGINT");
       await before.runner.exit;
 
       const { connection } = await runnerInUse(env);
