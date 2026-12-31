@@ -1,6 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import type { WorkKindRunCtx } from "../../../src/work-kinds/definition.ts";
+import type { WorkKindExecution, WorkKindRunCtx } from "../../../src/work-kinds/definition.ts";
 import {
   byText,
   DEP_TYPES,
@@ -34,7 +33,9 @@ export const CANDIDATES_FILE = "agent-candidates.json";
 const REASONS_LOGGED = 3;
 
 /** The part of a kind's run context this source reaches. */
-export type AgentSourceCtx = Pick<WorkKindRunCtx, "agent" | "workspace" | "log">;
+export type AgentSourceCtx = Pick<WorkKindRunCtx, "agent" | "workspace" | "log"> & {
+  execution: Pick<WorkKindExecution, "files">;
+};
 
 export type ParsedCandidates =
   | {
@@ -47,6 +48,10 @@ export type ParsedCandidates =
   | { ok: false; problem: string };
 
 type Checked<T> = { ok: true; value: T } | { ok: false; problem: string };
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 function text(record: Record<string, unknown>, key: string): Checked<string> {
   const value = record[key];
@@ -208,7 +213,7 @@ export function parseAgentCandidates(
   } catch (error) {
     return {
       ok: false,
-      problem: `not JSON (${error instanceof Error ? error.message : String(error)})`,
+      problem: `not JSON (${errorText(error)})`,
     };
   }
   if (!Array.isArray(parsed)) return { ok: false, problem: "not a JSON array" };
@@ -240,13 +245,14 @@ export async function runAgentSource(
   ctx: AgentSourceCtx,
   opts: { claimed: readonly string[] },
 ): Promise<SourceResult> {
+  const { files } = ctx.execution;
   const scratch = ctx.workspace.scratch;
   const claimedPath = join(scratch, CLAIMED_FILE);
   const candidatesPath = join(scratch, CANDIDATES_FILE);
   const claimed = [...new Set(opts.claimed)].sort(byText);
-  writeFileSync(claimedPath, `${JSON.stringify(claimed, null, 2)}\n`);
 
   try {
+    await files.write(claimedPath, `${JSON.stringify(claimed, null, 2)}\n`);
     await ctx.agent.run({
       promptArgs: {
         SCRATCH_DIR: scratch,
@@ -255,16 +261,19 @@ export async function runAgentSource(
       },
     });
   } catch (error) {
-    return {
-      ok: false,
-      problem: `the agent run failed: ${error instanceof Error ? error.message : String(error)}`,
-    };
+    return { ok: false, problem: `the agent run failed: ${errorText(error)}` };
   }
 
-  if (!existsSync(candidatesPath)) {
+  let written: Buffer | null;
+  try {
+    written = await files.read(candidatesPath);
+  } catch (error) {
+    return { ok: false, problem: `${CANDIDATES_FILE} could not be read: ${errorText(error)}` };
+  }
+  if (written === null) {
     return { ok: false, problem: `the agent left no ${CANDIDATES_FILE} in ${scratch}` };
   }
-  const parsed = parseAgentCandidates(readFileSync(candidatesPath, "utf8"), claimed);
+  const parsed = parseAgentCandidates(written.toString("utf8"), claimed);
   if (!parsed.ok) return { ok: false, problem: `${CANDIDATES_FILE} is ${parsed.problem}` };
   if (parsed.dropped.length > 0) {
     const shown = parsed.dropped.slice(0, REASONS_LOGGED).join("; ");

@@ -2393,8 +2393,13 @@ as `container-kinds`. The same goes for a module that replaces a built-in kind.
 
 A kind that sets `legacyAgentGitHubToken` is refused there as well, because agents in a
 tenant's own container get no GitHub token. Of the kinds Phoebe ships, `dependencies`,
-`sentry` and `observer` set it. No other catalog kind declares `usesExecutionBackend`
-yet, so a tenant with a `container` block cannot schedule any catalog kind.
+`sentry` and `observer` set it.
+
+A tenant with a `container` block can schedule two catalog kinds, `dependency-updates`
+and `dependency-security`. Their package managers and their agent work through
+`ctx.execution` and `ctx.agent`. Renovate runs in the engine's container, in
+`ctx.engineWorkspace`. Phoebe refuses every other catalog kind for such a tenant,
+because none of them declares `usesExecutionBackend` yet.
 
 **A tenant's container does not isolate a custom kind.** The kind's own code runs in the
 engine's process, beside the engine's secrets, with or without `usesExecutionBackend`.
