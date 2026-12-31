@@ -2429,9 +2429,13 @@ A kind that sets `legacyAgentGitHubToken` is refused there as well, because agen
 tenant's own container get no GitHub token. Of the kinds Phoebe ships, `dependencies` and
 `sentry` set it.
 
-Of the catalog kinds, a tenant with a `container` block can schedule only
-[`observer`](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in). The others do not
-declare `usesExecutionBackend` yet.
+A tenant with a `container` block can schedule these catalog kinds:
+
+- [`observer`](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in)
+- `dependency-updates` and `dependency-security`. Renovate still runs in the engine's
+  container, in `ctx.engineWorkspace`.
+
+The others do not declare `usesExecutionBackend` yet, so Phoebe refuses them there.
 
 **A tenant's container does not isolate a custom kind.** The kind's own code runs in the
 engine's process, beside the engine's secrets, with or without `usesExecutionBackend`.
