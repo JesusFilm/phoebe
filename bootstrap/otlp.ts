@@ -256,7 +256,7 @@ class Attributes {
   }
 }
 
-const ERROR_OUTCOMES = new Set(["failed", "timed-out", "abandoned"]);
+const ERROR_OUTCOMES = new Set(["failed", "timed-out", "abandoned", "lost"]);
 
 function unitSpan(record: UnitRecord, traceId: string, startMs: number, endMs: number): OtlpSpan {
   const failed = ERROR_OUTCOMES.has(record.outcome);

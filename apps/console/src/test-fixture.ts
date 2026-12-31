@@ -686,6 +686,7 @@ export function historyPage(
         "timed-out": 0,
         abandoned: 0,
         paused: 0,
+        lost: 0,
       },
       quarantined: 0,
       costUsd: { api: 0.42, subscriptionEstimate: 0 },
@@ -703,7 +704,15 @@ export function historyPage(
 export function historyWindow(overrides: Partial<HistoryWindow> = {}): HistoryWindow {
   return {
     units: 10,
-    outcomes: { completed: 9, unproductive: 0, failed: 1, "timed-out": 0, abandoned: 0, paused: 0 },
+    outcomes: {
+      completed: 9,
+      unproductive: 0,
+      failed: 1,
+      "timed-out": 0,
+      abandoned: 0,
+      paused: 0,
+      lost: 0,
+    },
     quarantined: 0,
     costUsd: { api: 4.2, subscriptionEstimate: 0 },
     unitsWithoutCost: 0,
@@ -728,6 +737,7 @@ export function historySummary(
         "timed-out": 0,
         abandoned: 0,
         paused: 0,
+        lost: 0,
       },
       costUsd: { api: 0.84, subscriptionEstimate: 0 },
       ...overrides.last24h,

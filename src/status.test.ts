@@ -162,7 +162,15 @@ function history(last24h: Partial<HistoryWindow> = {}): HistorySummary {
 
 const BUSY_DAY: Partial<HistoryWindow> = {
   units: 31,
-  outcomes: { completed: 27, unproductive: 0, failed: 3, "timed-out": 1, abandoned: 0, paused: 0 },
+  outcomes: {
+    completed: 27,
+    unproductive: 0,
+    failed: 3,
+    "timed-out": 1,
+    abandoned: 0,
+    paused: 0,
+    lost: 0,
+  },
   costUsd: { api: 8.2, subscriptionEstimate: 4.1 },
 };
 
@@ -543,6 +551,7 @@ describe("the history line (#929)", () => {
             "timed-out": 0,
             abandoned: 1,
             paused: 0,
+            lost: 0,
           },
           costUsd: { api: 0.42, subscriptionEstimate: 0 },
         }),
@@ -562,6 +571,7 @@ describe("the history line (#929)", () => {
             "timed-out": 0,
             abandoned: 0,
             paused: 0,
+            lost: 0,
           },
           unitsWithoutCost: 3,
         }),

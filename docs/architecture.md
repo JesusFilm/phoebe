@@ -216,9 +216,21 @@ The engine writes one lease record per clone in `state/clone.leases/`
 (`src/clone-lease.ts`). It deletes a clone when its unit ends. It reports a clone with
 uncommitted files, or with commits that are not on GitHub, and keeps it. No other unit gets
 that clone's user while the clone is there, so no other unit can read it. When a pipeline
-starts, it gives up the leases it still held and goes through the clones that no pipeline
-holds, by the same rule. A readonly workspace and a merge that failed are deleted whatever
-they hold.
+starts, it gives up the leases it still held. Each time it connects to the runner, it goes
+through the clones that no pipeline holds, by the same rule. A readonly workspace, a merge that
+failed and the clone of a lost unit are deleted whatever they hold.
+
+The engine opens the connection itself and keeps it open (`src/runner/keep-connected.ts`).
+When the connection is lost or refused, the engine tries again five seconds later, and it
+gives each try ten seconds. While there is no connection, the pipeline takes no slot and
+starts no unit. Its sweeps, such as the one that clears stale labels, still run on every pass.
+
+When a unit's run throws, the engine sends the runner a ping. If no answer comes, the
+run was cut off, and its record says `lost`. The engine removes the processing label at once,
+and marks the clone's lease so that the clone is deleted when the runner is back. It counts
+the losses of each unit in `state/<pipeline>/lost-units.json` (`src/lost-units.ts`). The count
+is not in the comments, because the first two losses post none. If GitHub refuses to release the label,
+the entry stays open and the next pass tries again.
 
 When a unit pauses there, the engine fetches its checkpoint into the hub, under the ref the
 checkpoint has in the clone, and then deletes the clone. If the fetch fails, the unit fails and
@@ -257,10 +269,9 @@ container. `phoebe boot` takes the secret out of its own environment, works out 
 and gives each engine only the one of its tenant. A label on the orchestrator holds a hash of
 the secret, and `phoebe start` compares it to see whether the orchestrator has to restart.
 
-An engine whose tenant has a container waits until the runner answers
-(`src/runner-session.ts`). When it loses the connection, it stops picking up units, lets the open
-ones fail, connects again and goes on. It does not exit, because a tenant that runs alone
-would take the whole deployment down with it.
+An engine takes the runner's address and key out of its environment when it starts
+(`src/runner-session.ts`). When it loses the connection it does not exit, because a tenant that
+runs alone would take the whole deployment down with it.
 
 Only root can show most of this, so `src/runner/container.test.ts` runs in a container of
 its own, in the `runner-container` workflow. With Docker, run it after `vp install` with

@@ -730,6 +730,10 @@ A unit there can [pause on a question](#questions-for-a-person-paused-units) and
 after its container was rebuilt. Resuming the agent's session needs `tar` in the image.
 Without it, a fresh run takes over the paused work.
 
+When the container goes down, the tenant waits for it and Phoebe reconnects by itself.
+[When a tenant's own container goes down](operating.md#when-a-tenants-own-container-goes-down)
+says what happens to the units that were running.
+
 The setting does not isolate a custom kind. A custom kind's own code runs in the engine
 process, beside the engine's secrets, whether or not the tenant sets `container` and
 whatever the kind declares.

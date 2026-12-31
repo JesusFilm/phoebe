@@ -150,7 +150,8 @@ export function latestQuarantineNote(
  * description: `"timeout"` (default, for PR-shaped units) says the work timed
  * out K times; `"failed"` says it failed K times after its agent ran;
  * `"unproductive"` (for issue-shaped units counted by the stranded-unit sweep)
- * says K runs produced no PR. All record the baseline so the auto-un-stick
+ * says K runs produced no PR; `"lost"` says the tenant's container went down
+ * under each of K runs. All record the baseline so the auto-un-stick
  * sweep can tell when someone has actually changed the thing.
  */
 export function buildQuarantineComment(opts: {
@@ -158,7 +159,7 @@ export function buildQuarantineComment(opts: {
   id: number;
   k: number;
   baseline: string;
-  cause?: QuarantineCause;
+  cause?: QuarantineCause | "lost";
 }): string {
   const work = `the \`${opts.kind}\` work on #${opts.id}`;
   const detail =
@@ -166,11 +167,20 @@ export function buildQuarantineComment(opts: {
       ? `${opts.k} consecutive runs of ${work} produced no PR`
       : opts.cause === "failed"
         ? `${work} failed ${opts.k} times in a row without completing`
-        : `${work} timed out ${opts.k} times in a row without completing`;
+        : opts.cause === "lost"
+          ? `the tenant's container went down each of the last ${opts.k} times it ran ${work}`
+          : `${work} timed out ${opts.k} times in a row without completing`;
   return [
     `⚠️ Phoebe quarantined this unit: ${detail}. It has been labelled ` +
       `\`${PHOEBE_QUARANTINE_LABEL}\` and skipped so it stops burning the run budget. ` +
       `A human should take a look.`,
+    ...(opts.cause === "lost"
+      ? [
+          "",
+          `The work itself may be what takes the container down, for example by using up its ` +
+            `memory. If something else did, fix that first.`,
+        ]
+      : []),
     "",
     `Remove the \`${PHOEBE_QUARANTINE_LABEL}\` label to retry, or push a fix / edit the ` +
       `issue — Phoebe auto-clears the label when the content advances past the baseline below.`,
