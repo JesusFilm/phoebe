@@ -63,6 +63,7 @@ function run(opts: {
       issueWorkflow: () => Promise.resolve(),
       recordRun: () => {},
       cleanMerge: () => Promise.resolve("pushed"),
+      withCheckout: () => Promise.reject(new Error("unused")),
       regradePr: () => {},
       prWorkflow: async (opts2: Parameters<AgentHelpers["prWorkflow"]>[0]) => {
         await opts2.onResult({

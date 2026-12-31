@@ -69,7 +69,6 @@ describe("kinds of a tenant with a container of its own (#1305)", () => {
 
   test.each([
     ["dependencies", "kinds/dependencies-work", {}],
-    ["observer", "kinds/observer", {}],
     ["sentry", "kinds/sentry", { org: "acme", project: 123 }],
   ])("the shipped %s kind is refused for its token", async (name, path, options) => {
     const block = { path: `${CATALOG_KIND_PREFIX}${path}`, ...options };
@@ -81,6 +80,15 @@ describe("kinds of a tenant with a container of its own (#1305)", () => {
     expect(others).toEqual([]);
     expect(problem).toContain(`kinds.${name} sets \`legacyAgentGitHubToken\``);
     expect(problem).toContain("Set `disabled: true` in its block, or remove `container`.");
+  });
+
+  test("the shipped observer kind may run there", async () => {
+    const observer = { path: `${CATALOG_KIND_PREFIX}kinds/observer` };
+    const config = tenant({ container, pipelines: { apart: { kinds: { observer } } } });
+    const scheduled = await enumerateScheduledKinds(config, import.meta.dirname);
+    const kinds = scheduled.map(({ kind: name, ...rest }) => ({ name, ...rest }));
+    expect(kinds.map(({ name }) => name)).toContain("observer");
+    expect(containerKindProblems(kinds)).toEqual([]);
   });
 
   test("a module that replaces a built-in has to declare it too", () => {
