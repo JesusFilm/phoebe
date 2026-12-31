@@ -430,6 +430,11 @@ _Avoid_: sandbox, executor, environment
 The Phoebe process in a tenant's own container that carries out unit work for the engine.
 _Avoid_: agent, worker, daemon
 
+**Tenant image**:
+The image a tenant's own container runs: the tenant's Dockerfile, built from its default
+branch, with the runner and the provider CLIs added.
+_Avoid_: runtime image (that is the orchestrator's), base image, dev image
+
 **Agent relay**:
 The loopback ports one agent run gets in a tenant's own container to call the credential
 proxy and the MCP server, which the engine joins to them over its connection to the runner.
