@@ -228,7 +228,7 @@ next to the paused unit's file and never opens it. On resume the engine makes a 
 earlier one's name, because a saved session holds paths into it, and unpacks the archive there.
 
 `phoebe start` builds the image of such a container (`src/tenant-image.ts`). The first
-build is the tenant's own Dockerfile, from a download of its default branch. The second is
+build is the tenant's own Dockerfile or `devcontainer.json`, from a download of its default branch. The second is
 `src/runner/image/Dockerfile`, which copies the runner, Node 24 and the provider CLIs to
 `/opt/phoebe`. It has no `RUN` step, so it needs nothing from the tenant's image. The CLIs
 come from the finished orchestrator image, which it names with `docker-image://`. A Compose
@@ -238,7 +238,16 @@ images. A label on the image holds a hash of what it was made from, and `phoebe 
 compares that to decide whether to build. The scripts in `/opt/phoebe/bin` start each CLI by
 its full path, and Codex and Pi with Phoebe's Node, which is not on `PATH`. The container
 starts `src/runner/image/start.sh`, which reports a system that cannot run that Node. The
-runner itself reports a missing git, `bash` or CA certificates.
+runner itself reports a missing git, `bash` or CA certificates. It gives units the variables the
+image sets, but does not use the image's `NODE_OPTIONS` itself.
+
+For a `devcontainer.json`, the first build runs the Dev Containers CLI
+(`src/devcontainer-build.ts`). Phoebe reads the file itself (`src/devcontainer-file.ts`) and
+writes a copy with only the fields it uses over the downloaded one, so the CLI never sees a
+command or a `${localEnv:NAME}`. The CLI puts `containerEnv` in an image only when the file has
+Features, so Phoebe leaves it out of that copy and sets it in the second build. The CLI's version
+is a constant in the source. `package.json` pins the same one for the tests, which run the real
+CLI, and one of them fails when the two differ.
 
 `phoebe start` then starts the containers (`src/tenant-containers.ts`). It writes
 `container/compose.tenants.yml` first (`src/tenant-compose.ts`) and passes it to Compose

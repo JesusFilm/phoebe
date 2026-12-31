@@ -286,6 +286,22 @@ describe("losing the connection", () => {
     expect(await ask({ HOME: "/its/own" })).toBe(`${PATH}|/its/own|${TMPDIR}\n`);
   });
 
+  test("a unit's commands get the image's variables, where they bring no value of their own", async () => {
+    const key = randomBytes(32);
+    const variables = { JAVA_HOME: "/opt/java", HOME: "/root", NODE_OPTIONS: "--no-such-option" };
+    const { port } = await runnerFor(key, { variables });
+    const execution = await (await connected({ port, key })).openUnit(PLACE);
+    const ask = async (env: Record<string, string>): Promise<string> =>
+      await firstOutput(
+        startIn(execution, 'echo "$JAVA_HOME|$HOME|$NODE_OPTIONS|$PHOEBE_IMAGE_VARIABLES"', {
+          env,
+        }),
+      );
+    const { HOME = "" } = process.env;
+    expect(await ask({})).toBe(`/opt/java|${HOME}|--no-such-option|\n`);
+    expect(await ask({ JAVA_HOME: "/its/own" })).toBe(`/its/own|${HOME}|--no-such-option|\n`);
+  });
+
   test("an engine that disconnects leaves nothing running", async () => {
     const key = randomBytes(32);
     const runner = await runnerFor(key);

@@ -1,5 +1,6 @@
 import { openCloneStore } from "./clone-store.ts";
 import { imageProblem } from "./image-requirements.ts";
+import { imageVariables } from "./image-variables.ts";
 import { DEFAULT_RUNNER_DIR, DEFAULT_RUNNER_PORT, parseRunnerKey } from "./protocol.ts";
 import { startRunner } from "./serve.ts";
 import { createUnitUsers } from "./unit-users.ts";
@@ -46,7 +47,14 @@ const clones = setting(() => {
   }
 });
 
-const runner = await startRunner({ key, port, log, users, clones });
+const runner = await startRunner({
+  key,
+  port,
+  log,
+  users,
+  clones,
+  variables: imageVariables(process.env),
+});
 const stop = (): void => void runner.close().then(() => process.exit(0));
 process.once("SIGTERM", stop);
 process.once("SIGINT", stop);

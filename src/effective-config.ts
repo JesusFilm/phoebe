@@ -415,7 +415,7 @@ function globalFields(pass: Pass): EffectiveFields {
   );
 
   fields["container"] = Object.fromEntries(
-    (["dockerfile", "target", "group"] as const).map((key) => [
+    (["dockerfile", "devcontainer", "target", "group"] as const).map((key) => [
       key,
       leafFrom(fileCandidate(user.container?.[key], configPath), "both"),
     ]),

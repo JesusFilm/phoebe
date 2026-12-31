@@ -63,6 +63,8 @@ export type RunnerOptions = {
   readonly silenceMs?: number;
   /** Gives each open unit a user of its own. Without it, units run as the runner's own user. */
   readonly users?: UnitUsers;
+  /** The image's own variables, which units' commands get where they bring no value of their own. */
+  readonly variables?: Readonly<Record<string, string>>;
 };
 
 /** A runner that is listening. */
@@ -116,9 +118,9 @@ function claimUserAndClone(
 function carryUnit(
   stream: ServerHttp2Stream,
   headers: IncomingHttpHeaders,
-  options: Pick<RunnerOptions, "users" | "clones" | "log">,
+  options: Pick<RunnerOptions, "users" | "clones" | "log" | "variables">,
 ): CarriedUnit {
-  const { users, clones, log } = options;
+  const { users, clones, log, variables } = options;
   const { user, clone } = claimUserAndClone(headers, options);
   const giveBack = async (reusable: boolean): Promise<void> => {
     if (user !== null) await users?.release(user, reusable);
@@ -126,7 +128,7 @@ function carryUnit(
   };
   let host: UnitHost;
   try {
-    host = startUnitHost(user);
+    host = startUnitHost(user, variables);
   } catch (error) {
     void giveBack(true);
     throw error;

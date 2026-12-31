@@ -1,4 +1,7 @@
 #!/bin/sh
+if [ -n "${NODE_OPTIONS+set}" ]; then
+  export PHOEBE_UNIT_NODE_OPTIONS="$NODE_OPTIONS"
+fi
 unset NODE_OPTIONS
 node=/opt/phoebe/node/bin/node
 
