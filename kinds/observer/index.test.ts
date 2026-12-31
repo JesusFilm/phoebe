@@ -327,6 +327,7 @@ describe("a run in issue mode", () => {
         },
         recordRun: () => {},
         cleanMerge: () => Promise.resolve("failed"),
+        withCheckout: () => Promise.reject(new Error("unused")),
         regradePr: () => {},
       },
     };

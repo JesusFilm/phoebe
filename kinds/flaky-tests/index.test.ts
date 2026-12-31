@@ -265,6 +265,7 @@ function world(options: Record<string, unknown> = {}) {
       prWorkflow: async () => {},
       issueWorkflow: async () => {},
       cleanMerge: () => Promise.resolve("failed"),
+      withCheckout: () => Promise.reject(new Error("unused")),
       regradePr: () => {},
     },
   });

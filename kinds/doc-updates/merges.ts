@@ -1,4 +1,5 @@
-import { git } from "../skill-updates/upstream.ts";
+import { git as engineGit } from "../skill-updates/upstream.ts";
+import type { UnitGit } from "./unit-git.ts";
 
 /** The value of the trailer every commit this kind makes carries. */
 export const KIND_TRAILER = "Phoebe-Kind: doc-updates";
@@ -27,19 +28,14 @@ export type Reading = {
 type FirstParentCommit = { sha: string; title: string; message: string };
 
 /** Whether `position` is `commit` or in its history. */
-export function isIn(repoDir: string, position: Position, commit: string): boolean {
+export async function isIn(git: UnitGit, position: Position, commit: string): Promise<boolean> {
   if (position === null || position === commit) return true;
-  try {
-    git(["merge-base", "--is-ancestor", position, commit], repoDir);
-    return true;
-  } catch {
-    return false;
-  }
+  return (await git.ask(["merge-base", "--is-ancestor", position, commit])) !== null;
 }
 
 /** The later of two positions on the default branch. */
-export function later(repoDir: string, a: Position, b: string): string {
-  return a !== null && isIn(repoDir, b, a) ? a : b;
+export async function later(git: UnitGit, a: Position, b: string): Promise<string> {
+  return a !== null && (await isIn(git, b, a)) ? a : b;
 }
 
 /**
@@ -47,8 +43,12 @@ export function later(repoDir: string, a: Position, b: string): string {
  * put any number of commits with old dates above newer ones, so the whole history
  * is searched.
  */
-export function positionBefore(repoDir: string, head: string, cutoffMs: number): Position {
-  const log = git(["log", "--first-parent", "--format=%H %ct", head], repoDir)
+export async function positionBefore(
+  git: UnitGit,
+  head: string,
+  cutoffMs: number,
+): Promise<Position> {
+  const log = (await git.run(["log", "--first-parent", "--format=%H %ct", head]))
     .split("\n")
     .filter((line) => line !== "")
     .map((line) => line.split(" "));
@@ -61,25 +61,27 @@ export function positionBefore(repoDir: string, head: string, cutoffMs: number):
  * `head`. A commit off that chain becomes the newest one on it that `at`
  * contains, so nothing `at` had not read is passed over.
  */
-export function onFirstParent(repoDir: string, head: string, at: Position): Position {
+export async function onFirstParent(git: UnitGit, head: string, at: Position): Promise<Position> {
   if (at === null) return null;
-  const unread = git(["rev-list", "--first-parent", head, `^${at}`], repoDir)
+  const unread = (await git.run(["rev-list", "--first-parent", head, `^${at}`]))
     .split("\n")
     .filter((sha) => sha !== "");
   const oldest = unread.at(-1);
   if (oldest === undefined) return at;
-  const [, parent] = git(["rev-list", "--parents", "--max-count=1", oldest], repoDir)
+  const [, parent] = (await git.run(["rev-list", "--parents", "--max-count=1", oldest]))
     .trim()
     .split(" ");
   return parent ?? null;
 }
 
-function commitsAfter(repoDir: string, from: Position, head: string): FirstParentCommit[] {
+async function commitsAfter(
+  git: UnitGit,
+  from: Position,
+  head: string,
+): Promise<FirstParentCommit[]> {
   const range = from === null ? head : `${from}..${head}`;
-  return git(
-    ["log", "--first-parent", "--reverse", "-z", "--format=%H%x1f%s%x1f%B", range],
-    repoDir,
-  )
+  const format = "--format=%H%x1f%s%x1f%B";
+  return (await git.run(["log", "--first-parent", "--reverse", "-z", format, range]))
     .split("\0")
     .filter((entry) => entry !== "")
     .map((entry) => {
@@ -88,11 +90,9 @@ function commitsAfter(repoDir: string, from: Position, head: string): FirstParen
     });
 }
 
-function changesOf(repoDir: string, sha: string): MergeChange[] {
-  const fields = git(
-    ["show", "--format=", "--diff-merges=first-parent", "--name-status", "--no-renames", "-z", sha],
-    repoDir,
-  )
+async function changesOf(git: UnitGit, sha: string): Promise<MergeChange[]> {
+  const names = ["--name-status", "--no-renames", "-z"];
+  const fields = (await git.run(["show", "--format=", "--diff-merges=first-parent", ...names, sha]))
     .trimStart()
     .split("\0")
     .filter((field) => field !== "");
@@ -113,20 +113,20 @@ function prNumber(title: string): number | null {
  * ones each file in `behind` still has to be checked against. `ownMerges`
  * and commits with the kind's trailer are left out.
  */
-export function planReading(opts: {
-  repoDir: string;
+export async function planReading(opts: {
+  git: UnitGit;
   head: string;
   position: Position;
   behind: ReadonlyMap<string, Position>;
   max: number;
   ownMerges: ReadonlySet<string>;
-}): Reading {
-  const { repoDir, head, position, behind } = opts;
-  const from = [...behind.values()].reduce(
-    (oldest, at) => (oldest !== null && isIn(repoDir, at, oldest) ? at : oldest),
-    position,
-  );
-  const commits = commitsAfter(repoDir, from, head);
+}): Promise<Reading> {
+  const { git, head, position, behind } = opts;
+  let from = position;
+  for (const at of behind.values()) {
+    if (from !== null && (await isIn(git, at, from))) from = at;
+  }
+  const commits = await commitsAfter(git, from, head);
   const indexes = new Map(commits.map(({ sha }, i) => [sha, i]));
   const indexOf = (at: Position): number => (at === null ? -1 : (indexes.get(at) ?? -1));
   const waiting = commits.filter(
@@ -135,13 +135,12 @@ export function planReading(opts: {
   );
   const taken = waiting.slice(0, opts.max);
   const left = waiting.length - taken.length;
+  const merges: Merge[] = [];
+  for (const { sha, title } of taken) {
+    merges.push({ sha, title, pr: prNumber(title), changes: await changesOf(git, sha) });
+  }
   return {
-    merges: taken.map(({ sha, title }) => ({
-      sha,
-      title,
-      pr: prNumber(title),
-      changes: changesOf(repoDir, sha),
-    })),
+    merges,
     until: left === 0 ? head : taken.at(-1)!.sha,
     left,
     onlyFor: (sha) => {
@@ -152,19 +151,14 @@ export function planReading(opts: {
 }
 
 /** Whether `commit` has a file or folder at `path`. */
-export function hasPath(repoDir: string, commit: string, path: string): boolean {
-  try {
-    git(["cat-file", "-e", `${commit}:${path}`], repoDir);
-    return true;
-  } catch {
-    return false;
-  }
+export async function hasPath(git: UnitGit, commit: string, path: string): Promise<boolean> {
+  return (await git.ask(["cat-file", "-e", `${commit}:${path}`])) !== null;
 }
 
-/** Whether git can merge `theirs` into `ours` with no conflict. */
+/** Whether git can merge `theirs` into `ours` with no conflict, asked of the engine's own clone. */
 export function mergesCleanly(repoDir: string, ours: string, theirs: string): boolean {
   try {
-    git(["merge-tree", "--write-tree", "--name-only", ours, theirs], repoDir);
+    engineGit(["merge-tree", "--write-tree", "--name-only", ours, theirs], repoDir);
     return true;
   } catch (error) {
     if ((error as { status?: unknown }).status === 1) return false;

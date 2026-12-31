@@ -631,7 +631,8 @@ Phoebe refuses the block in these cases, and each message says what to change:
   variable to set.
 - A scheduled custom or catalog kind does not set
   [`usesExecutionBackend`](work-kinds.md#commands-and-files-ctxexecution) on its
-  definition, or sets `legacyAgentGitHubToken` there. The five built-in kinds are fine.
+  definition, or sets `legacyAgentGitHubToken` there. The five built-in kinds and the
+  `doc-updates` catalog kind are fine.
 - The engine does not support the setting. Move `engine` to a version that does.
 
 `phoebe boot` leaves such a tenant stopped and logs the reason. The other tenants keep

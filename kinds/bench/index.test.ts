@@ -406,6 +406,7 @@ const NO_AGENT = {
     throw new Error("unused");
   },
   cleanMerge: () => Promise.resolve("failed" as const),
+  withCheckout: () => Promise.reject(new Error("unused")),
   regradePr: () => {},
 };
 

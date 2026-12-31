@@ -83,6 +83,18 @@ describe("kinds of a tenant with a container of its own (#1305)", () => {
     expect(problem).toContain("Set `disabled: true` in its block, or remove `container`.");
   });
 
+  test("the doc-updates catalog kind may run there", async () => {
+    const block = { path: `${CATALOG_KIND_PREFIX}kinds/doc-updates` };
+    const config = tenant({
+      container,
+      pipelines: { docs: { kinds: { "doc-updates": block } } },
+    });
+    const scheduled = await enumerateScheduledKinds(config, import.meta.dirname);
+    const kinds = scheduled.map(({ kind: name, ...rest }) => ({ name, ...rest }));
+    expect(kinds.map(({ name }) => name)).toContain("doc-updates");
+    expect(containerKindProblems(kinds)).toEqual([]);
+  });
+
   test("a module that replaces a built-in has to declare it too", () => {
     const config = tenant({ container, workKinds: { checks: { path: "./checks.ts" } } });
     const registry: WorkKindRegistry = new Map([

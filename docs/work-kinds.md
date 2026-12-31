@@ -1581,6 +1581,15 @@ commit in that history, the kind goes back `lookback`.
 The kind never merges. Agents read these files before anything else, so a person
 reads every correction.
 
+**A tenant with its own container.** A tenant with a
+[`container` block](configuration.md#a-container-for-one-tenant-container) can schedule
+`doc-updates`. The kind's git, its files and its agent go through the unit's execution
+and get no GitHub token. The engine pushes the corrections and keeps the saved position.
+
+**Git LFS.** With or without that block, the kind's git does not download LFS files,
+because a download can need the token. When it merges the default branch into an open pull
+request, the agent sees each LFS file that the merge changed as a pointer.
+
 ## `bench`, measure a PR's prompt and model against the default branch (opt-in)
 
 When an open PR gets the `phoebe:bench` label, from a person or from an observer
@@ -2297,8 +2306,8 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   the [variables that read GitHub](configuration.md#prompt-variables-that-read-github)), `recordRun` (below), the two skeletons the
   built-ins share — `prWorkflow` (the PR-fix shape) and `issueWorkflow` (the
   issue-producer shape; a prompt-only producer is a kind whose `run` is one
-  call to it) — `cleanMerge` (the no-agent catch-up merge; `await` its outcome), and `regradePr`
-  (below). Both merge
+  call to it) — `cleanMerge` (the no-agent catch-up merge; `await` its outcome), `withCheckout`
+  (below), and `regradePr` (below). Both merge
   helpers take the branch to catch up _with_: `cleanMerge`'s third argument and
   `prWorkflow`'s `baseBranch`, each defaulting to `defaultBranch`. Pass the
   PR's own base. Each helper passes `ctx.signal` to the agent subprocess
@@ -2314,6 +2323,39 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   holds the issue's claim: the issue is open and carries `processingLabel`, and
   this kind owns it. Without that claim the failure is recorded and nothing is
   counted.
+
+  `withCheckout(work)` is for a kind that commits a change itself. It makes a fresh,
+  detached checkout of the default branch, hands it to `work`, and removes it when
+  `work` is done. It resolves with what `work` returned. `dir` is the checkout's folder.
+  `push(branch)` has the engine push the checkout's current commit to a branch on GitHub.
+  It replaces what that branch held, and it opens no pull request. Run git in the
+  checkout with `ctx.execution.run({ file: "git", args, cwd: dir })`, which gets no GitHub
+  token. Run an agent there with `ctx.agent.run({ worktreeDir: dir })`. For example:
+
+  ```ts
+  await ctx.agent.withCheckout(async ({ dir, push }) => {
+    const git = async (...args: string[]) => {
+      const { code, stderr } = await ctx.execution.run({ file: "git", args, cwd: dir });
+      if (code !== 0) throw new Error(`git ${args[0]} failed: ${stderr}`);
+    };
+    await ctx.execution.files.write(`${dir}/NOTES.md`, notes);
+    await git("add", "NOTES.md");
+    await git("commit", "-m", title);
+    await push(branch);
+    ctx.github.createPullRequest({ head: branch, base: ctx.config.defaultBranch, title, body });
+  });
+  ```
+
+  To add to a branch that other people may push to, start from it with
+  `withCheckout(work, { branch })` and push with `push(branch, { fastForward: true })`.
+  That push is refused when the branch holds a commit the checkout lacks. The checkout's
+  `fetch([branch])` brings the branch's newest commits in as `origin/<branch>`, so the
+  kind can merge them and push again. Fetch any other branch the same way before you read
+  it. In a tenant's own container the checkout starts with only the default branch and
+  `branch`.
+
+  `withCheckout` needs the origin hub, the engine's own clone. A pipeline whose kinds all declare the
+  `scratch` workspace has none, so declare `readonly` or `worktree`.
 
   `regradePr(prNumber)` puts a pull request's [risk grade](#risk-grades) to its
   new diff. Call it after your kind pushes to an open pull request with git of its
@@ -2365,8 +2407,9 @@ async run(unit, ctx) {
 | `list(path)`        | Resolves with a `{ name, kind }` for each thing in a folder, sorted by name. `kind` is `"file"`, `"folder"` or `"other"`, and a link is `"other"`. The list is empty when the folder is not there. |
 | `remove(path)`      | Removes a file, a link or a whole folder. It is not an error when there is nothing to remove.                                                                                                      |
 
-Paths are absolute. They have to be inside `ctx.workspace.dir`, `ctx.workspace.scratch`
-or a worktree that `prWorkflow` hands to `beforeAgent` or `onResult`. Any other path is
+Paths are absolute. They have to be inside `ctx.workspace.dir`, `ctx.workspace.scratch`,
+a worktree that `prWorkflow` hands to `beforeAgent` or `onResult`, or a checkout from
+`withCheckout`. Any other path is
 refused unless you opened it with `openFolder`. A link that leads out of those folders is
 refused too. Once the unit's budget runs out, `read`, `write` and `list` reject, and
 `remove` still works. `beforeAgent` may return a promise, so it can write files before the
@@ -2393,8 +2436,11 @@ as `container-kinds`. The same goes for a module that replaces a built-in kind.
 
 A kind that sets `legacyAgentGitHubToken` is refused there as well, because agents in a
 tenant's own container get no GitHub token. Of the kinds Phoebe ships, `dependencies`,
-`sentry` and `observer` set it. No other catalog kind declares `usesExecutionBackend`
-yet, so a tenant with a `container` block cannot schedule any catalog kind.
+`sentry` and `observer` set it.
+
+Of the catalog kinds, a tenant with a `container` block can schedule only
+[`doc-updates`](#doc-updates-correct-docs-that-merged-code-made-false-opt-in). The others
+do not declare `usesExecutionBackend` yet.
 
 **A tenant's container does not isolate a custom kind.** The kind's own code runs in the
 engine's process, beside the engine's secrets, with or without `usesExecutionBackend`.

@@ -281,6 +281,7 @@ function harness(opts: {
       },
       recordRun: () => {},
       cleanMerge: () => Promise.resolve("failed"),
+      withCheckout: () => Promise.reject(new Error("unused")),
       regradePr: () => {},
     },
   };

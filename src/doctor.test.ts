@@ -618,6 +618,10 @@ describe("the container-kinds check (#1305)", () => {
     expect(await check(`observer: { ${OBSERVER} }`, "")).toBeNull();
   });
 
+  test("is absent for doc-updates", async () => {
+    expect(await check(`"doc-updates": { path: "phoebe-agent/kinds/doc-updates" }`)).toBeNull();
+  });
+
   test("a scan that could not read the config leaves the finding to provider-key", () => {
     expect(containerKindsCheck({ error: "boom" })).toBeNull();
     expect(containerKindsCheck(null)).toBeNull();
