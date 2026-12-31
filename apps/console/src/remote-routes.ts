@@ -10,7 +10,14 @@ import type {
 import { age } from "./facts.ts";
 import { crashLoopingCells, tenantChildRow, type RailChild } from "./local-install.ts";
 import { blockedLine, coarseDuration, expiryNotice, hostnameOf, portOf } from "./reachability.ts";
-import { cellsOf, childrenOf, readReport, type ReportReading } from "./report.ts";
+import {
+  cellsOf,
+  childrenOf,
+  currentChecks,
+  readReport,
+  tenantsOf,
+  type ReportReading,
+} from "./report.ts";
 import type { ConnectionCard } from "./tabs.ts";
 
 /** What is wrong on a row, counted off its last report. */
@@ -19,9 +26,17 @@ export type RowProblems = {
   crashLooping: number;
   doctorFails: number;
   held: number;
+  /** Tenants whose own container is unavailable. */
+  containersDown: number;
 };
 
-const NO_PROBLEMS: RowProblems = { wedged: 0, crashLooping: 0, doctorFails: 0, held: 0 };
+const NO_PROBLEMS: RowProblems = {
+  wedged: 0,
+  crashLooping: 0,
+  doctorFails: 0,
+  held: 0,
+  containersDown: 0,
+};
 
 /** The problems one report carries, in the counts a row shows. */
 export function problemsOf(reading: ReportReading): RowProblems {
@@ -36,15 +51,16 @@ export function problemsOf(reading: ReportReading): RowProblems {
     doctorFails:
       checks === null || checks === undefined
         ? 0
-        : [...checks.checks, ...checks.tenants.flatMap((row) => row.checks)].filter(
+        : [...checks.checks, ...checks.tenants.flatMap((row) => currentChecks(report, row))].filter(
             (check) => check.state === "fail",
           ).length,
-    held: (report.fleet?.tenants ?? []).filter((tenant) => tenant.held).length,
+    held: tenantsOf(report).filter((tenant) => tenant.held).length,
+    containersDown: tenantsOf(report).filter((tenant) => tenant.container).length,
   };
 }
 
 export function hasProblems(problems: RowProblems): boolean {
-  return problems.wedged + problems.crashLooping + problems.doctorFails + problems.held > 0;
+  return Object.values(problems).some((count) => count > 0);
 }
 
 /** The problems as the sub-line's clauses: `2 wedged · crash-loop · doctor 1`. */
@@ -54,6 +70,7 @@ export function problemClauses(problems: RowProblems): string[] {
   if (problems.crashLooping > 0) clauses.push("crash-loop");
   if (problems.doctorFails > 0) clauses.push(`doctor ${problems.doctorFails}`);
   if (problems.held > 0) clauses.push(`${problems.held} held`);
+  if (problems.containersDown > 0) clauses.push(`${problems.containersDown} without a container`);
   return clauses;
 }
 

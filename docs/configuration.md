@@ -690,8 +690,11 @@ anything.
 
 Use `phoebe start` and `phoebe stop` for such a deployment. A plain `docker compose up -d` leaves
 out what the tenants' containers need, so their tenants start no units. An engine that
-`docker compose run` starts cannot reach them either. The companion does not build these images
-or start these containers yet. Run `phoebe start` in a terminal on the host.
+`docker compose run` starts cannot reach them either.
+
+**Start** and **Stop** in the companion do the same as the two commands, with one exception. For an
+install in WSL, the companion does not build these images or start these containers. It starts the
+deployment and names each such tenant. Run `phoebe start` in a terminal of that distro.
 
 `phoebe start` writes two things to the deployment directory, and `.gitignore` covers both:
 
@@ -2057,6 +2060,9 @@ The limits have no environment variables.
 **`/dev/shm` counts toward the memory limit.** What a container keeps in `/dev/shm`, up to
 1 GB, is part of the memory it uses. Phoebe keeps the output of running commands there. Allow
 for that 1 GB when you choose `memory`.
+
+When a container reaches the limit, the kernel kills a process in it. Phoebe
+[reports that on the unit](operating.md#when-memory-runs-out-in-a-tenants-own-container).
 
 To change the limits of a container that is running, change the root config and run `phoebe start`.
 It [replaces the container](#a-container-for-one-tenant-container) without cutting off its units.

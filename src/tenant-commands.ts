@@ -19,7 +19,7 @@ import {
 import { resolveCredentialArm, type CredentialArm } from "../bootstrap/credential-arm.ts";
 import { PROVIDER_NAMES, type ProviderName } from "./config-schema.ts";
 import { orList } from "./contracts/agent-providers.ts";
-import { loadUserConfig } from "./load-config.ts";
+import { loadUserConfig, type LoadConfig } from "./load-config.ts";
 import { listPipelines, type LoadPipelines, type PipelineListing } from "./pipeline-listing.ts";
 
 /**
@@ -326,8 +326,8 @@ function relativeTenantPath(configDir: string, dir: string): string {
   return rel.length > 0 ? rel : dir;
 }
 
-async function defaultLoadRepoSlug(configPath: string): Promise<string> {
-  const user = await loadUserConfig(configPath);
+async function repoSlugIn(configPath: string, load: LoadConfig): Promise<string> {
+  const user = await load(configPath);
   const slug = user.repoSlug;
   if (typeof slug !== "string" || slug.trim().length === 0) {
     throw new Error(`missing or empty repoSlug in ${configPath}`);
@@ -335,20 +335,23 @@ async function defaultLoadRepoSlug(configPath: string): Promise<string> {
   return slug.trim();
 }
 
-async function resolveRootWorkspace(configDir: string): Promise<ResolvedWorkspace | null> {
+async function resolveRootWorkspace(
+  configDir: string,
+  load: LoadConfig,
+): Promise<ResolvedWorkspace | null> {
   const rootConfigPath = join(configDir, TENANT_CONFIG_FILE);
   if (!existsSync(rootConfigPath)) return null;
   let root: Record<string, unknown>;
   try {
-    root = (await loadUserConfig(rootConfigPath)) as Record<string, unknown>;
+    root = (await load(rootConfigPath)) as Record<string, unknown>;
   } catch {
     return null;
   }
   return resolveWorkspace(root, { root: configDir });
 }
 
-async function defaultLoadConfigDir(configPath: string): Promise<string> {
-  const user = await loadUserConfig(configPath);
+async function configDirIn(configPath: string, load: LoadConfig): Promise<string> {
+  const user = await load(configPath);
   return readConfigDir(user as unknown as Record<string, unknown>);
 }
 
@@ -406,13 +409,14 @@ function definedSeams(seams: TenantDiscoverySeams): TenantDiscoverySeams {
  * letting callers fall through the detection ladder (#83) as boot does.
  */
 export async function enumerateWorkspaceTenants(
-  opts: TenantDiscoverySeams & { configDir: string },
+  opts: TenantDiscoverySeams & { configDir: string; load?: LoadConfig },
 ): Promise<WorkspaceEnumeration | null> {
-  const workspace = await resolveRootWorkspace(opts.configDir);
+  const load = opts.load ?? loadUserConfig;
+  const workspace = await resolveRootWorkspace(opts.configDir, load);
   if (workspace === null) return null;
   const discovery = await discoverWorkspaceTenants(opts.configDir, workspace, {
-    loadRepoSlug: opts.loadRepoSlug ?? defaultLoadRepoSlug,
-    loadConfigDir: opts.loadConfigDir ?? defaultLoadConfigDir,
+    loadRepoSlug: opts.loadRepoSlug ?? ((path) => repoSlugIn(path, load)),
+    loadConfigDir: opts.loadConfigDir ?? ((path) => configDirIn(path, load)),
     ...(opts.readOriginUrl !== undefined ? { readOriginUrl: opts.readOriginUrl } : {}),
   });
   return {
@@ -598,7 +602,7 @@ async function listSoloTenant(
   let slug: string | null = null;
   let disabled = false;
   try {
-    slug = await (opts.loadRepoSlug ?? defaultLoadRepoSlug)(configPath);
+    slug = await (opts.loadRepoSlug?.(configPath) ?? repoSlugIn(configPath, loadUserConfig));
     disabled = await (opts.loadDisabled ?? defaultLoadDisabled)(configPath);
   } catch {
     slug = null;

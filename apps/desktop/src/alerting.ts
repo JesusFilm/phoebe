@@ -2,6 +2,7 @@ import { DEPLOYMENT_SCHEMA } from "phoebe-agent/contracts";
 import type {
   AlertMessage,
   ChildLiveness,
+  ContainerAlertFacts,
   DeploymentReport,
   FleetCell,
   LocalAlertEvent,
@@ -12,12 +13,15 @@ import type {
   RemoteAlertEvent,
   ReportAlertFacts,
   StoredReport,
+  TenantEffectiveConfig,
+  TenantFacts,
 } from "phoebe-agent/contracts";
 import {
   alertEdges,
   alertText,
   ALERT_SCHEMA,
   INFORMATIONAL_CONDITIONS,
+  nextContainerAlertAt,
 } from "phoebe-agent/contracts/alerts";
 import { spendCrossingText, spendReleaseText } from "phoebe-agent/contracts/spend";
 
@@ -50,6 +54,11 @@ export type RemoteAlertOutcome = {
   alerts: RemoteAlertEvent[];
   notified: NotifiedAlerts;
   seeded: boolean;
+  /**
+   * When to evaluate again though nothing new is heard, in ms since the epoch: a
+   * tenant's container that is down now becomes an alert then. Null when none does.
+   */
+  recheckAt: number | null;
 };
 
 export type CompanionAlerts = {
@@ -90,7 +99,7 @@ export function createCompanionAlerts(options: CompanionAlertsOptions = {}): Com
   return {
     remote(input) {
       if (input.reachability === "blocked") {
-        return { alerts: [], notified: input.notified, seeded: input.seeded };
+        return { alerts: [], notified: input.notified, seeded: input.seeded, recheckAt: null };
       }
       const held: NotifiedAlerts = { ...input.notified };
       if (!raisedRemote.has(input.deploymentId)) {
@@ -100,6 +109,8 @@ export function createCompanionAlerts(options: CompanionAlertsOptions = {}): Com
       }
       const at = clock().toISOString();
       const heardAt = input.lastHeardAt === null ? null : Date.parse(input.lastHeardAt);
+      const report = reportFactsOf(input.report);
+      const recheckAt = nextContainerAlertAt(report, at);
       const quiet =
         heardAt === null || !Number.isFinite(heardAt)
           ? null
@@ -113,7 +124,7 @@ export function createCompanionAlerts(options: CompanionAlertsOptions = {}): Com
           quietSince:
             input.reachability === "connected" || heardAt === null ? null : input.lastHeardAt,
           maybeReplaced: input.maybeReplaced,
-          report: reportFactsOf(input.report),
+          report,
         },
         notified: held,
         now: at,
@@ -122,10 +133,11 @@ export function createCompanionAlerts(options: CompanionAlertsOptions = {}): Com
         held[edge.key] = { state: edge.state, at, since: edge.since };
         mark(raisedRemote, input.deploymentId, edge.key, edge.state);
       }
-      if (!input.seeded) return { alerts: [], notified: held, seeded: true };
+      if (!input.seeded) return { alerts: [], notified: held, seeded: true, recheckAt };
       return {
         seeded: true,
         notified: held,
+        recheckAt,
         alerts: edges.map((edge) => ({
           type: "alert",
           deploymentId: input.deploymentId,
@@ -137,6 +149,7 @@ export function createCompanionAlerts(options: CompanionAlertsOptions = {}): Com
             state: edge.state,
             deployment: { name: input.name, keyFingerprint: input.deploymentId },
             ...(edge.pipeline !== null ? { pipeline: edge.pipeline } : {}),
+            ...(edge.tenant !== null ? { tenant: edge.tenant } : {}),
             since: edge.since,
             detail: edge.detail,
             text: alertText({ name: input.name, edge }),
@@ -184,6 +197,7 @@ export function createCompanionAlerts(options: CompanionAlertsOptions = {}): Com
           state: edge.state,
           deployment: { name: event.facts.name, keyFingerprint: event.install },
           ...(edge.pipeline !== null ? { pipeline: edge.pipeline } : {}),
+          ...(edge.tenant !== null ? { tenant: edge.tenant } : {}),
           since: edge.since,
           detail: edge.detail,
           text: alertText({ name: event.facts.name, edge }),
@@ -238,7 +252,31 @@ export function reportFactsOf(stored: StoredReport | null): ReportAlertFacts | n
     doctor: "unknown",
     doctorDetail: "",
     pipelines: cellsOf(report).map((cell) => pipelineAlertFacts(cell, children.get(cell.id))),
+    containers: containersOf(report),
   };
+}
+
+function containersOf(report: DeploymentReport): ContainerAlertFacts[] {
+  const tenants: unknown = report.fleet?.tenants;
+  if (!Array.isArray(tenants)) return [];
+  return (tenants.filter(isRecord) as TenantFacts[]).map(({ id, slug, path, container }) => ({
+    tenant: slug ?? path ?? id,
+    outage: container ?? (container === null || setsNoContainer(report, slug) ? null : "unknown"),
+  }));
+}
+
+function setsNoContainer(report: DeploymentReport, slug: string | null): boolean {
+  const rows: unknown = report.config?.tenants;
+  if (slug === null || !Array.isArray(rows)) return false;
+  const row = (rows.filter(isRecord) as TenantEffectiveConfig[]).find(
+    ({ tenant }) => tenant === slug,
+  );
+  if (!isRecord(row?.fields)) return false;
+  const block = row.fields["container"];
+  return (
+    !isRecord(block) ||
+    Object.values(block).every((leaf) => !isRecord(leaf) || leaf["value"] === null)
+  );
 }
 
 function pipelineAlertFacts(cell: FleetCell, child: ChildLiveness | undefined): PipelineAlertFacts {

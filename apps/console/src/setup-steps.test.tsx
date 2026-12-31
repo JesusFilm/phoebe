@@ -217,4 +217,15 @@ describe("the steps", () => {
     expect(markup).toContain("Sign in to Claude, under AI harness below");
     expect(markup).toContain('placeholder="ANTHROPIC_API_KEY"');
   });
+
+  test("the agent step offers no sign-in to a repository with its own container (#1319)", () => {
+    const { install: facts, report } = stopped();
+    const markup = page({
+      report: { ...report, directory: { ...report.directory, ownContainer: true } },
+      install: facts,
+    });
+
+    expect(markup).toContain("which reads its key from <code>ANTHROPIC_API_KEY</code>");
+    expect(markup).not.toContain("Sign in to Claude");
+  });
 });

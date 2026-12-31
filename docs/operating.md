@@ -262,8 +262,10 @@ The filters are `--tenant <owner/repo>`, `--pipeline <name>`, `--cell <id>`
 run ended without throwing but left its issue claimed with no PR; Phoebe
 re-arms the issue and counts the run toward quarantine. A `lost` unit is one
 that was cut off because [its tenant's own container went
-away](#when-a-tenants-own-container-goes-down). A unit whose run
-quarantined it reads `(quarantined)` after its outcome. They combine with AND. A page holds 50 units by default;
+away](#when-a-tenants-own-container-goes-down), or because [memory ran out
+there](#when-memory-runs-out-in-a-tenants-own-container) and its agent was killed. A unit whose run
+quarantined it reads `(quarantined)` after its outcome. One that was running while memory ran out
+reads `(memory ran out)`. They combine with AND. A page holds 50 units by default;
 `--limit` raises that to at most 200, and a larger number is cut to 200. When
 more units match, the footer prints the `--before <cursor>` that fetches the
 next page.
@@ -1567,6 +1569,10 @@ uses the same facts:
 - **not on its network.** The container runs, but it or the deployment's container is not on the
   network that links them. The message says which one, and how to connect it.
 
+[The companion](console.md#the-companion) shows the same reason and fix on the tenant's page and on
+the deployment's Overview. It raises one alert for the tenant after five minutes, and clears it
+when the container is back.
+
 A unit that was running is recorded as `lost`. Phoebe removes `processingLabel` right away, so
 the ticket is back in the queue, and the unit starts from scratch. A unit that had resumed after
 an answer starts again from its pause and keeps the answer. Phoebe deletes what the cut-off run
@@ -1578,5 +1584,29 @@ by using all its memory. The comment says that the container went down each time
 always three, whatever `maxUnproductiveRuns` is. The count survives a restart of the engine,
 and any other outcome in between resets it. The two ways out of quarantine above work here
 too.
+
+### When memory runs out in a tenant's own container
+
+The kernel kills a process when the container reaches its
+[memory limit](configuration.md#limits-for-tenants-containers-containers), or when the machine has
+no memory left. What Phoebe does depends on which process that was:
+
+- **The agent.** The unit is recorded as `lost` and starts again from scratch. It counts together
+  with the losses above, so the third loss in a row quarantines the unit. The record and the
+  comment name the container's memory limit.
+- **A command the agent ran.** The run goes on, because the agent sees the command fail. The
+  unit's record in `units.jsonl` has the number of killed processes in `memoryKills`, and
+  `phoebe history` shows `(memory ran out)` after the outcome.
+- **The agent of a pre-review, or of the run that answers one.** The unit goes on without it and
+  gets the same note.
+- **The container's main process.** The container goes down, as described above.
+
+All units in a container share its memory. `memoryKills` counts every process killed while the unit
+was running, so another unit's command can be among them. A process that Phoebe stops is never
+counted.
+
+To correct it, raise the tenant's limit in the root config and run `phoebe start`, or lower
+`concurrency` for the tenant's pipelines. The limit is the tenant's own `memory` under
+`deployment.containers.tenants` if it has one, and `deployment.containers.memory` otherwise.
 
 </content>

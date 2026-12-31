@@ -18,7 +18,7 @@ import {
   tokenPageUrl,
 } from "./github-token.ts";
 import { providerOf } from "./harness.ts";
-import { secretSetRequest } from "./local-install.ts";
+import { hasOwnContainer, secretSetRequest } from "./local-install.ts";
 
 export const GH_TOKEN_KEY = "GH_TOKEN";
 export const GH_APP_ID_KEY = "GH_APP_ID";
@@ -168,6 +168,7 @@ export function SetupSteps({
           initialised={initialised}
           running={running}
           saved={providerKey !== null && saved.has(providerKey)}
+          needsKey={hasOwnContainer(install, report, null)}
           onStart={onStart}
         />
       ),
@@ -418,6 +419,7 @@ function ProviderStep({
   initialised,
   running,
   saved,
+  needsKey,
   onStart,
 }: {
   install: LocalInstall;
@@ -426,6 +428,7 @@ function ProviderStep({
   initialised: boolean;
   running: boolean;
   saved: boolean;
+  needsKey: boolean;
   onStart: (request: VerbRunRequest) => void;
 }) {
   const [value, setValue] = useState("");
@@ -456,7 +459,7 @@ function ProviderStep({
       ) : (
         <p className="muted">
           The config runs {name}, which reads its key from <code>{providerKey}</code>.
-          {provider === "claude" ? (
+          {needsKey ? null : provider === "claude" ? (
             " A Claude subscription works too: Sign in to Claude, under AI harness below, takes a token instead of a key."
           ) : provider === "grok" ? (
             <>

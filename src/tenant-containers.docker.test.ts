@@ -28,6 +28,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 RUN echo "a tool" > /tool.txt && groupadd shared-tools
 `;
 
+const USES_ALL_MEMORY =
+  "for i in $(seq 200); do (head -c 20m /dev/zero; sleep 60) | tail -n 1 >/dev/null & done; wait";
+
 const docker = (...args: string[]): string =>
   execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
 
@@ -236,6 +239,12 @@ describe.runIf(HAS_DOCKER)("tenants' containers, run by Docker", () => {
       expect(await d.start(first, second)).toEqual({ kind: "already-running" });
       docker("container", "stop", d.containerOf(second));
       expect(await seen()).toEqual(["running", "stopped"]);
+      expect(await d.start(first, second)).toEqual({ kind: "already-running" });
+      expect(await seen()).toEqual(["running", "running"]);
+
+      docker("container", "update", "--restart", "no", d.containerOf(first));
+      docker("exec", "--detach", d.containerOf(first), "sh", "-c", USES_ALL_MEMORY);
+      await expect.poll(seen, { timeout: 60_000 }).toEqual(["out of memory", "running"]);
       expect(await d.start(first, second)).toEqual({ kind: "already-running" });
       expect(await seen()).toEqual(["running", "running"]);
 

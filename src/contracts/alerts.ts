@@ -1,3 +1,5 @@
+import type { ContainerOutage } from "./container-outage.ts";
+
 type RelayConnectionState = "connected" | "disconnected" | "dark" | "unseen";
 
 /** The `schema` integer every alert body carries. Versioned like the report. */
@@ -17,8 +19,16 @@ export const ALERT_SCHEMA = 1;
 export const ALERT_DARK_AFTER_MS = 5 * 60_000;
 
 /**
- * The eight conditions: the five #515 §3 lists, in its order, then the two
- * spend conditions (#991, decision #978), then `needs-input` (#1142). Two are
+ * How long a tenant's own container has to be unavailable before that becomes
+ * an alert (#1319). A container that is replaced or restarted is usually back
+ * before then.
+ */
+export const ALERT_CONTAINER_AFTER_MS = 5 * 60_000;
+
+/**
+ * The nine conditions: the five #515 §3 lists, in its order, then the two
+ * spend conditions (#991, decision #978), then `needs-input` (#1142) and
+ * `container-down` (#1319). Two are
  * the relay's own — `dark` and `replaced` are read off connection facts — and
  * the rest come off a pushed report, which is why a companion watching a local
  * install raises only those.
@@ -31,6 +41,9 @@ export const ALERT_DARK_AFTER_MS = 5 * 60_000;
  * `needs-input` is informational: nothing is wrong, a unit asked a person a
  * question and waits for the answer. It is raised when a unit on the pipeline
  * pauses, raised again each time another one does, and cleared when none waits.
+ *
+ * `container-down` is per tenant: its own container has been unavailable for
+ * {@link ALERT_CONTAINER_AFTER_MS}. A new reason does not raise it again.
  */
 export const ALERT_CONDITIONS = [
   "dark",
@@ -41,6 +54,7 @@ export const ALERT_CONDITIONS = [
   "spend-warning",
   "spend-ceiling",
   "needs-input",
+  "container-down",
 ] as const;
 
 /** The conditions that report something to act on rather than something wrong. */
@@ -85,6 +99,17 @@ export type PipelineAlertFacts = {
   paused?: { count: number; newestAskedAt: string | null };
 };
 
+/** What the report says about one tenant's own container (#1319). */
+export type ContainerAlertFacts = {
+  /** The tenant's `owner/repo`, or its folder when it has none. */
+  tenant: string;
+  /**
+   * Why the container cannot be used, null when it can be, or when the tenant
+   * has none, and `unknown` when nobody has said, which neither raises nor clears.
+   */
+  outage: ContainerOutage | null | "unknown";
+};
+
 /**
  * The last report a reader holds, projected onto what the rule reads. A
  * projection rather than the `DeploymentReport` itself, so this file stays
@@ -100,6 +125,8 @@ export type ReportAlertFacts = {
   doctorDetail: string;
   /** Every pipeline the report describes. One absent from it is not wedged. */
   pipelines: PipelineAlertFacts[];
+  /** Every tenant the report describes. One absent from it has no container to be down. */
+  containers: ContainerAlertFacts[];
 };
 
 /** The connection half of one deployment's facts: the relay's two clocks. */
@@ -149,12 +176,13 @@ export type NotifiedAlerts = Record<string, NotifiedAlert>;
 
 /**
  * The key a notified state is recorded under. `wedged`, `crash-looping` and
- * the two spend conditions are per pipeline and so carry one; the other three
- * are per deployment and do not.
+ * the two spend conditions are per pipeline and so carry one, and
+ * `container-down` carries its tenant; the other three are per deployment and
+ * carry neither.
  * A colon is safe as the separator because no condition contains one.
  */
-export function alertKeyOf(condition: AlertCondition, pipeline?: string | null): string {
-  return pipeline === undefined || pipeline === null ? condition : `${condition}:${pipeline}`;
+export function alertKeyOf(condition: AlertCondition, subject?: string | null): string {
+  return subject === undefined || subject === null ? condition : `${condition}:${subject}`;
 }
 
 /** One edge the caller should send, and record after attempting. */
@@ -165,6 +193,8 @@ export type AlertEdge = {
   state: AlertState;
   /** Set on the per-pipeline conditions only (#515 §9). */
   pipeline: string | null;
+  /** Set on `container-down` only. */
+  tenant: string | null;
   since: string;
   detail: string;
 };
@@ -183,6 +213,11 @@ const PIPELINE_CONDITIONS = [
   "spend-ceiling",
   "needs-input",
 ] as const;
+
+const TENANT_CONDITIONS = ["container-down"] as const;
+
+const isAboutTenant = (condition: AlertCondition): boolean =>
+  TENANT_CONDITIONS.some((candidate) => candidate === condition);
 
 /**
  * **The edge rule.** Everything that has crossed a condition boundary since the
@@ -206,11 +241,11 @@ export function alertEdges(input: {
 
   const consider = (
     condition: AlertCondition,
-    pipeline: string | null,
+    subject: string | null,
     observation: Observation,
   ): void => {
     if (observation.state === "silent") return;
-    const key = alertKeyOf(condition, pipeline);
+    const key = alertKeyOf(condition, subject);
     const last = notified[key];
     if (
       last !== undefined &&
@@ -224,7 +259,8 @@ export function alertEdges(input: {
       key,
       condition,
       state: observation.state,
-      pipeline,
+      pipeline: isAboutTenant(condition) ? null : subject,
+      tenant: isAboutTenant(condition) ? subject : null,
       since: observation.state === "raised" ? observation.since : input.now,
       detail: observation.detail,
     });
@@ -245,13 +281,26 @@ export function alertEdges(input: {
     consider("spend-ceiling", pipeline.pipeline, spendCeiling(pipeline, report.at));
     consider("needs-input", pipeline.pipeline, needsInput(pipeline));
   }
+  for (const { tenant, outage } of report.containers) {
+    consider("container-down", tenant, containerDown(outage, input.now));
+  }
+  const pipelines = report.pipelines.map(({ pipeline }) => pipeline);
+  const tenants = report.containers.map(({ tenant }) => tenant);
   for (const key of Object.keys(notified)) {
-    const gone = departed(key, report.pipelines);
-    if (gone === null) continue;
-    consider(gone.condition, gone.pipeline, {
-      state: "cleared",
-      detail: "the pipeline is no longer in the report",
-    });
+    const gone = departed(key, PIPELINE_CONDITIONS, pipelines);
+    if (gone !== null) {
+      consider(gone.condition, gone.subject, {
+        state: "cleared",
+        detail: "the pipeline is no longer in the report",
+      });
+    }
+    const left = departed(key, TENANT_CONDITIONS, tenants);
+    if (left !== null) {
+      consider(left.condition, left.subject, {
+        state: "cleared",
+        detail: "the tenant is no longer in the report",
+      });
+    }
   }
 
   return edges;
@@ -327,6 +376,28 @@ function needsInput(pipeline: PipelineAlertFacts): Observation {
   };
 }
 
+function containerDown(outage: ContainerAlertFacts["outage"], now: string): Observation {
+  if (outage === "unknown") return SILENT;
+  if (outage === null) return { state: "cleared", detail: "" };
+  const downForMs = Date.parse(now) - Date.parse(outage.since);
+  if (!(downForMs >= ALERT_CONTAINER_AFTER_MS)) return SILENT;
+  return { state: "raised", since: outage.since, detail: `${outage.problem} ${outage.fix}` };
+}
+
+/**
+ * When the next container that is down now becomes an alert, in ms since the
+ * epoch, or null when none will. For a reader that hears nothing in between.
+ */
+export function nextContainerAlertAt(report: ReportAlertFacts | null, now: string): number | null {
+  const due = (report?.containers ?? []).flatMap(({ outage }) =>
+    outage === null || outage === "unknown"
+      ? []
+      : [Date.parse(outage.since) + ALERT_CONTAINER_AFTER_MS],
+  );
+  const ahead = due.filter((at) => at > Date.parse(now));
+  return ahead.length === 0 ? null : Math.min(...ahead);
+}
+
 function anotherUnitPaused(last: NotifiedAlert, observation: Observation): boolean {
   return (
     observation.state === "raised" &&
@@ -337,14 +408,14 @@ function anotherUnitPaused(last: NotifiedAlert, observation: Observation): boole
 
 function departed(
   key: string,
-  pipelines: readonly PipelineAlertFacts[],
-): { condition: AlertCondition; pipeline: string } | null {
-  for (const condition of PIPELINE_CONDITIONS) {
+  conditions: readonly AlertCondition[],
+  present: readonly string[],
+): { condition: AlertCondition; subject: string } | null {
+  for (const condition of conditions) {
     const prefix = `${condition}:`;
     if (!key.startsWith(prefix)) continue;
-    const pipeline = key.slice(prefix.length);
-    if (pipelines.some((entry) => entry.pipeline === pipeline)) return null;
-    return { condition, pipeline };
+    const subject = key.slice(prefix.length);
+    return present.includes(subject) ? null : { condition, subject };
   }
   return null;
 }
@@ -374,6 +445,8 @@ export type AlertMessage = {
   deployment: { name: string; keyFingerprint: string };
   /** Only on the per-pipeline conditions. */
   pipeline?: string;
+  /** Only on `container-down`: the tenant's `owner/repo`. */
+  tenant?: string;
   since: string;
   detail: string;
   text: string;
@@ -414,6 +487,7 @@ export function alertMessage(input: {
     state: edge.state,
     deployment: { name: deployment.name, keyFingerprint: deployment.fingerprint },
     ...(edge.pipeline !== null ? { pipeline: edge.pipeline } : {}),
+    ...(edge.tenant !== null ? { tenant: edge.tenant } : {}),
     since: edge.since,
     detail: edge.detail,
     text: alertText({ name: deployment.name, edge }),
@@ -445,7 +519,12 @@ export function alertTestMessage(input: {
  */
 export function alertText(input: { name: string; edge: AlertEdge }): string {
   const { edge } = input;
-  const subject = edge.pipeline === null ? "" : `pipeline ${leafOf(edge.pipeline)} `;
+  const subject =
+    edge.tenant !== null
+      ? `tenant ${edge.tenant} `
+      : edge.pipeline !== null
+        ? `pipeline ${leafOf(edge.pipeline)} `
+        : "";
   const word = CONDITION_WORD[edge.condition];
   const verdict = edge.state === "raised" ? word : `no longer ${word}`;
   const why = edge.detail === "" ? "" : ` (${edge.detail})`;
@@ -466,6 +545,7 @@ const CONDITION_WORD: Record<AlertCondition, string> = {
   "spend-warning": "past a spend warning limit",
   "spend-ceiling": "held by a spend ceiling",
   "needs-input": "waiting for an answer",
+  "container-down": "waiting for its container",
 };
 
 function leafOf(pipeline: string): string {

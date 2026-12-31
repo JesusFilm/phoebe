@@ -255,7 +255,11 @@ function refOf(record: HistoryRecord): string {
 }
 
 function outcomeOf(record: HistoryRecord): string {
-  return record.quarantined ? `${record.outcome} (quarantined)` : record.outcome;
+  const notes = [
+    ...(record.quarantined ? ["quarantined"] : []),
+    ...((record.memoryKills ?? 0) > 0 ? ["memory ran out"] : []),
+  ];
+  return notes.length === 0 ? record.outcome : `${record.outcome} (${notes.join(", ")})`;
 }
 
 /** One line of totals: counts by outcome, then cost by basis. */

@@ -124,6 +124,7 @@ type StartDeps = {
   remote?: ResolvedRemote;
   serve?: (opts: { port: number; httpsPort: number }) => Promise<ServeOutcome>;
   containerTenants?: () => Promise<ContainerTenants>;
+  packageRoot?: string;
   env?: NodeJS.ProcessEnv;
   io?: Partial<VerbIo>;
 };
@@ -242,15 +243,7 @@ async function bringTenantsUp(opts: {
   deps?: StartDeps;
 }): Promise<TenantsOutcome> {
   const { prepared, deployment, service, build, io, deps } = opts;
-  if (prepared === null) {
-    if (existsSync(join(deployment.deploymentDir, TENANTS_COMPOSE_REL_PATH))) {
-      io.stderr(
-        "[phoebe] Tenants with a container of their own were not started. Run `phoebe start` in a " +
-          "terminal to start their containers.",
-      );
-    }
-    return {};
-  }
+  if (prepared === null) return {};
   const { compose } = prepared;
   const { tenants, refused, skipped, unknownLimits } = prepared.found;
   if (unknownLimits !== undefined) io.stderr(`[phoebe] ${describeUnknownNames(unknownLimits)}`);
@@ -266,6 +259,7 @@ async function bringTenantsUp(opts: {
     runner: deps?.runner ?? defaultCommandRunner,
     io,
     ...(deps?.env !== undefined ? { env: deps.env } : {}),
+    ...(deps?.packageRoot !== undefined ? { packageRoot: deps.packageRoot } : {}),
   });
   const failedImages = [...refused, ...failed];
   for (const { tenant, reason } of failedImages) {

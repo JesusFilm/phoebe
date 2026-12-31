@@ -47,7 +47,7 @@ import {
   type PhoebeVersions,
 } from "./harness.ts";
 import { ConfigFieldRow, saveRequest } from "./config-form.tsx";
-import { receiptReading, secretSetRequest } from "./local-install.ts";
+import { hasOwnContainer, receiptReading, secretSetRequest } from "./local-install.ts";
 import { receiptOfRun, refusalText } from "./verb-run.ts";
 
 export function HarnessSection({
@@ -174,6 +174,8 @@ export function HarnessSection({
       .finally(() => setRemoving(null));
   };
 
+  const pageSlug = event?.directory.tenants?.find(({ dir }) => dir === tenant)?.slug ?? null;
+  const pageIsOwnContainers = tenant !== undefined && hasOwnContainer(install, event, pageSlug);
   const users = harnessUsers(install, event);
   const only =
     tenant === undefined ? null : (users.find((user) => user.dir === tenant)?.harness ?? null);
@@ -187,7 +189,9 @@ export function HarnessSection({
 
   const root = rootReading(install, event, report);
   const volumes = volumesReading(report);
-  const auth = claudeAuthReading(report);
+  const auth = claudeAuthReading(report, (slug) => hasOwnContainer(install, event, slug)).filter(
+    ({ slug }) => !pageIsOwnContainers || slug === pageSlug,
+  );
   const tools = toolsReading(install, event, report);
   const addTool = (tool: string): void => {
     setAddingTool(tool);
@@ -972,13 +976,22 @@ export function ClaudeSignIn({
   const [token, setToken] = useState("");
   const [refused, setRefused] = useState<string | null>(null);
   const signIn = readings.some((reading) => reading.signIn);
+  const lapsed = readings.some(
+    (reading) => reading.state === "subscription-lapsed" && !reading.ownContainer,
+  );
   const tenants = readings
+    .filter((reading) => !reading.ownContainer)
     .map((reading) =>
       install.workspace === undefined
         ? null
         : (event?.directory.tenants?.find((tenant) => tenant.slug === reading.slug)?.dir ?? null),
     )
     .filter((dir): dir is string => dir !== null);
+  const heading = signIn
+    ? "Claude Code is not signed in"
+    : lapsed
+      ? "Claude Code's subscription has lapsed"
+      : "Claude Code needs a key";
   const open = (): void => {
     setOpening(true);
     bridge.harness
@@ -1008,8 +1021,8 @@ export function ClaudeSignIn({
   };
 
   return (
-    <section className="fixable" aria-label="Claude Code is not signed in">
-      <h2>{signIn ? "Claude Code is not signed in" : "Claude Code's subscription has lapsed"}</h2>
+    <section className="fixable" aria-label={heading}>
+      <h2>{heading}</h2>
       {readings.map((reading) => (
         <p key={reading.slug}>
           {reading.text} <span className="muted mono">{reading.said}</span>

@@ -1,6 +1,10 @@
 #!/bin/sh
 set -e
-cat > /dev/null
+prompt=$(cat)
+case "$prompt" in
+  *"AGENT USES ALL MEMORY"*) exec tail /dev/zero ;;
+  *"COMMAND USES ALL MEMORY"*) tail /dev/zero || true ;;
+esac
 echo "made by $(id -un) with $(cat /tool.txt)" > made.txt
 git add made.txt
 git -c user.name=t -c user.email=t@example.com commit --quiet --message "work"

@@ -98,6 +98,83 @@ function stopped(dir = DIR): LocalReportEvent {
   };
 }
 
+describe("a tenant's own container (#1319)", () => {
+  const at = (minute: number): string =>
+    new Date(Date.parse("2026-09-18T10:00:00.000Z") + minute * 60_000).toISOString();
+  const OUTAGE = {
+    reason: "not-answering",
+    problem: "Its container does not answer.",
+    fix: "Run `phoebe start`.",
+    since: at(0),
+  };
+
+  function withTenant(container?: unknown, overrides: object = {}): LocalReportEvent {
+    const event = read([]);
+    const body = event.report!.report as object;
+    const failing = { id: "container-state", state: "fail", detail: "not running" };
+    const tenant = { id: "/w", path: "/w", slug: "acme/widget" };
+    return {
+      ...event,
+      report: {
+        ...event.report!,
+        report: {
+          ...body,
+          fleet: {
+            cells: [],
+            tenants: [{ ...tenant, ...(container === undefined ? {} : { container }) }],
+          },
+          doctor: {
+            report: { ok: false, checks: [], tenants: [{ ...tenant, checks: [failing] }] },
+            at: at(0),
+          },
+          ...overrides,
+        },
+      },
+    };
+  }
+
+  function companion() {
+    let now = at(0);
+    const alerts = createCompanionAlerts({ clock: () => new Date(now) });
+    return {
+      alerts,
+      read: (minute: number, event: LocalReportEvent) => {
+        now = at(minute);
+        return alerts.local(event).map(({ alert }) => [alert.condition, alert.state, alert.tenant]);
+      },
+    };
+  }
+
+  test("is one alert after 5 minutes, also with doctor's check failing, and one clear", () => {
+    const { alerts, read: hear } = companion();
+    expect(hear(0, withTenant(null))).toEqual([]);
+    expect(hear(4, withTenant(OUTAGE))).toEqual([]);
+    expect(hear(5, withTenant(OUTAGE))).toEqual([["container-down", "raised", "acme/widget"]]);
+    expect(hear(9, withTenant({ ...OUTAGE, reason: "key" }))).toEqual([]);
+    expect(alerts.badge()).toBe(1);
+    expect(hear(10, withTenant(null))).toEqual([["container-down", "cleared", "acme/widget"]]);
+    expect(alerts.badge()).toBe(0);
+  });
+
+  test("stays while no engine has said, and clears once the config sets no container", () => {
+    const { read: hear } = companion();
+    hear(0, withTenant(null));
+    hear(5, withTenant(OUTAGE));
+    const configured = (value: string | null) => ({
+      config: {
+        tenants: [
+          { tenant: "acme/widget", fields: { container: { dockerfile: { value, source: "x" } } } },
+        ],
+      },
+    });
+    expect(hear(6, withTenant(undefined))).toEqual([]);
+    expect(hear(7, withTenant(undefined, configured("Dockerfile")))).toEqual([]);
+    expect(hear(8, withTenant(undefined, configured(null)))).toEqual([
+      ["container-down", "cleared", "acme/widget"],
+    ]);
+  });
+});
+
 describe("the local arm's edges", () => {
   test("the first read of an install seeds and raises nothing (#524 §3)", () => {
     const alerts = createCompanionAlerts();

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { memoryLimitSentence, type MemoryLosses } from "./container-memory.ts";
 import type { ProviderSelection } from "./provider-selection.ts";
 import { envNames, readNumber, settingAt } from "./settings-catalogue.ts";
 
@@ -146,12 +147,49 @@ export function latestQuarantineNote(
 }
 
 /**
+ * What cut off each of a unit's last `k` runs, as the start of a sentence, and
+ * what to do about it. `outOfMemory` has the runs whose agent was killed because
+ * memory ran out. In the others, the tenant's container went down.
+ */
+export function describeLosses(opts: {
+  work: string;
+  k: number;
+  outOfMemory: MemoryLosses | undefined;
+}): { what: string; advice: string } {
+  const { work, k, outOfMemory } = opts;
+  if (outOfMemory === undefined) {
+    return {
+      what: `the tenant's container went down each of the last ${k} times it ran ${work}`,
+      advice:
+        `The work itself may be what takes the container down, for example by using up its ` +
+        `memory. If something else did, fix that first.`,
+    };
+  }
+  const { count, limitBytes } = outOfMemory;
+  return {
+    what:
+      count >= k
+        ? `memory ran out and the agent was killed each of the last ${k} times the tenant's ` +
+          `container ran ${work}`
+        : `the last ${k} runs of ${work} were cut off. Memory ran out and the agent was killed ` +
+          `in ${count} of them, and the tenant's container went down in the rest`,
+    advice:
+      `${memoryLimitSentence(limitBytes)} Before a retry, ` +
+      (limitBytes === null
+        ? ""
+        : "raise `deployment.containers.memory` in the root config (or this tenant's `memory` " +
+          "under `deployment.containers.tenants`, if it has one), or ") +
+      "lower `concurrency` for this tenant's pipelines so that fewer units share the memory.",
+  };
+}
+
+/**
  * The one escalation comment posted at threshold. `cause` selects the
  * description: `"timeout"` (default, for PR-shaped units) says the work timed
  * out K times; `"failed"` says it failed K times after its agent ran;
  * `"unproductive"` (for issue-shaped units counted by the stranded-unit sweep)
- * says K runs produced no PR; `"lost"` says the tenant's container went down
- * under each of K runs. All record the baseline so the auto-un-stick
+ * says K runs produced no PR; `"lost"` says what {@link describeLosses} does
+ * about K runs that were cut off. All record the baseline so the auto-un-stick
  * sweep can tell when someone has actually changed the thing.
  */
 export function buildQuarantineComment(opts: {
@@ -160,27 +198,25 @@ export function buildQuarantineComment(opts: {
   k: number;
   baseline: string;
   cause?: QuarantineCause | "lost";
+  outOfMemory?: MemoryLosses | undefined;
 }): string {
   const work = `the \`${opts.kind}\` work on #${opts.id}`;
+  const losses =
+    opts.cause === "lost"
+      ? describeLosses({ work, k: opts.k, outOfMemory: opts.outOfMemory })
+      : null;
   const detail =
-    opts.cause === "unproductive"
+    losses?.what ??
+    (opts.cause === "unproductive"
       ? `${opts.k} consecutive runs of ${work} produced no PR`
       : opts.cause === "failed"
         ? `${work} failed ${opts.k} times in a row without completing`
-        : opts.cause === "lost"
-          ? `the tenant's container went down each of the last ${opts.k} times it ran ${work}`
-          : `${work} timed out ${opts.k} times in a row without completing`;
+        : `${work} timed out ${opts.k} times in a row without completing`);
   return [
     `⚠️ Phoebe quarantined this unit: ${detail}. It has been labelled ` +
       `\`${PHOEBE_QUARANTINE_LABEL}\` and skipped so it stops burning the run budget. ` +
       `A human should take a look.`,
-    ...(opts.cause === "lost"
-      ? [
-          "",
-          `The work itself may be what takes the container down, for example by using up its ` +
-            `memory. If something else did, fix that first.`,
-        ]
-      : []),
+    ...(losses === null ? [] : ["", losses.advice]),
     "",
     `Remove the \`${PHOEBE_QUARANTINE_LABEL}\` label to retry, or push a fix / edit the ` +
       `issue — Phoebe auto-clears the label when the content advances past the baseline below.`,
