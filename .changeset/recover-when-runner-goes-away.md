@@ -2,7 +2,7 @@
 "phoebe-agent": minor
 ---
 
-When a tenant's own container goes down, the engine now reconnects by itself and puts the units that were cut off back in the queue. Nothing starts such a container yet, and a tenant that sets `container` still starts no units.
+When a tenant's own container goes down, the engine now reconnects by itself and puts the units that were cut off back in the queue. This applies only to a tenant that sets `container`, which is not ready for general use yet.
 
 While the container is down:
 

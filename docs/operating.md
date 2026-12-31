@@ -1510,13 +1510,14 @@ after Phoebe has posted its comment, the next cycle tries the removal again.
 
 This applies to a tenant with a
 [`container` block](configuration.md#a-container-for-one-tenant-container), which is not
-ready for use yet.
+ready for general use yet.
 
 While the container is down, the tenant starts no units and holds no slots, so other tenants
 can use them. Its units never move to the shared container. Work that needs no container,
 such as clearing stale labels, goes on. The engine tries to connect again at least every 30
-seconds, and units start again once it succeeds. A paused unit whose question was answered
-waits for the container too.
+seconds, and units start again once it succeeds. If the container does not come up by itself,
+run `phoebe start` on the host. A paused unit whose question was answered waits for the
+container too.
 
 A unit that was running is recorded as `lost`. Phoebe removes `processingLabel` right away, so
 the ticket is back in the queue, and the unit starts from scratch. A unit that had resumed after

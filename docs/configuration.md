@@ -598,10 +598,11 @@ only ([`work-kinds.md`](work-kinds.md#declared-keys-requiredenv-and-agentenv)).
 
 ## A container for one tenant (`container`)
 
-> **Not ready for use.** Phoebe accepts and checks this block and builds the image. Nothing
-> can run units in a tenant's own container yet. A tenant that sets it starts no units. The
-> engine logs that when it starts, and `phoebe doctor` warns about it. Leave the block
-> out until a release says it is ready.
+> **Not ready for general use.** Phoebe builds the image, starts the container and runs the
+> tenant's units in it. Parts are still missing. Some
+> [catalog kinds](work-kinds.md#commands-and-files-ctxexecution) fail there, and the
+> container has no memory or CPU limit. `phoebe doctor` warns about a tenant that sets the
+> block. Leave it out until a release says it is ready.
 
 ```ts
 container: { dockerfile: "docker/dev.Dockerfile", target: "dev", group: "node" },
@@ -646,7 +647,44 @@ A later `phoebe start` builds the image again in these cases:
 
 Each tenant's image is built by itself. When one fails, the deployment and the other
 tenants' images are not affected. `phoebe start` names the tenant and the reason, and exits
-with 1. The companion does not build these images yet.
+with 1. If that tenant has an image from before, its container starts from that one.
+
+**`phoebe start` then starts the tenant's container.** This needs Docker Engine 28.0 or newer
+and Docker Compose 5.6.0 or newer. `phoebe start` refuses an older one before it starts
+anything.
+
+- The first tenant that gets a container makes a running deployment restart once. `phoebe
+  start` says so and exits with 1. Run `phoebe stop` and then `phoebe start`. If the
+  deployment is stopped when you add the block, one `phoebe start` is enough.
+- To add a later tenant, run `phoebe start` while the deployment runs. It starts that
+  tenant's container and restarts nothing else.
+- `phoebe start` leaves a tenant's container that already runs as it is, even when its image
+  or its settings changed. It says that the container is out of date. `phoebe stop` and then
+  `phoebe start` replaces it.
+- `phoebe stop` stops the deployment first, so that units can finish, and then the tenants'
+  containers.
+- When you remove the block, the next `phoebe start` removes the container, with any unit
+  still in it. It keeps the volume. To delete that too, use `docker volume rm`.
+
+Use `phoebe start` and `phoebe stop` for such a deployment. A plain `docker compose up -d` leaves
+out what the tenants' containers need, so their tenants start no units. An engine that
+`docker compose run` starts cannot reach them either. The companion does not build these images
+or start these containers yet. Run `phoebe start` in a terminal on the host.
+
+`phoebe start` writes two things to the deployment directory, and `.gitignore` covers both:
+
+- `container/compose.tenants.yml`, the Compose file for the tenants' containers. It is
+  written again at each start and holds no secret values. Phoebe never changes your
+  `compose.yml`.
+- `PHOEBE_CONTAINER_SECRET` in the deployment's `.env`, once. Phoebe works out each tenant's
+  key to its container from it. If you delete the line, the next start makes a new secret,
+  and the deployment has to stop and start once more.
+
+Each tenant's container has a volume of its own, which holds its copy of the repository and
+its units' home folders. It is on two networks that no other tenant is on. One reaches the
+internet. The other links it to the deployment's container, or to the Tailscale
+[sidecar](remote.md) if there is one, and cannot reach the host. `/dev/shm` there may
+hold 1 GB, where Docker's default is 64 MB.
 
 **Upgrade the installed Phoebe before you set it.** The installed `phoebe boot` asks the
 engine whether it supports `container`, and it does not start the tenant on an engine that

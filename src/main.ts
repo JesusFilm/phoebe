@@ -48,8 +48,9 @@ import { createUnitClones, type UnitClone, type UnitClones } from "./unit-clones
 import { createCloneHub, FETCH_TIMEOUT_MS, type CloneHub } from "./clone-hub.ts";
 import { createCloneLeases } from "./clone-lease.ts";
 import { acrossCheckouts, envInContainer, inTenantContainer } from "./container-execution.ts";
+import { connectToRunner, type CloneExecution, type RunnerConnection } from "./runner/connect.ts";
+import { takeRunnerAddress } from "./runner-session.ts";
 import { packSession, SESSION_COPY_MS, unpackSession } from "./container-session.ts";
-import type { CloneExecution, RunnerConnection } from "./runner/connect.ts";
 import { keepConnected, type KeptConnection, type RunnerSource } from "./runner/keep-connected.ts";
 import {
   LOSSES_BEFORE_QUARANTINE,
@@ -233,7 +234,7 @@ import { prefixedWriter, runCommandPrefixed } from "./prefixed-output.ts";
 import { withCloneLock } from "./clone-lock.ts";
 import { CHECKOUT_WORKTREES_SEGMENT, READONLY_WORKTREES_SEGMENT } from "./paths.ts";
 import { sweepScope, type SweepScope } from "./sweep-scope.ts";
-import { CONTAINER_NOT_READY } from "./tenant-container.ts";
+import { CONTAINER_HAS_NO_KEY } from "./tenant-container.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 import { resolveIssueCoAuthorTrailer } from "./co-author.ts";
 import { McpSetupError } from "./providers/run-agent.ts";
@@ -802,7 +803,10 @@ export function createEngine(options: EngineOptions): Engine {
         const refusal = errorText(why);
         if (refusal === lastRefusal) return;
         lastRefusal = refusal;
-        log.warn(`${refusal} Starting no units, and trying again until it answers.`);
+        log.warn(
+          `${refusal} Starting no units, and trying again until it answers. ` +
+            `If it does not come up, run \`phoebe start\` on the host.`,
+        );
       },
     });
   }
@@ -5239,17 +5243,17 @@ export function createEngine(options: EngineOptions): Engine {
 
       const paused = syncPausedUnits();
 
-      if (config.container !== undefined && runner === null) {
-        if (!containerHoldSaid) log.warn(CONTAINER_NOT_READY);
+      if (config.container !== undefined && runner === null && !dryRun) {
+        if (!containerHoldSaid) log.warn(CONTAINER_HAS_NO_KEY);
         containerHoldSaid = true;
-        if (runOnce || dryRun) break;
+        if (runOnce) break;
         await waitForNextPass();
         continue;
       }
       if (ownContainer && inContainer && !dryRun) {
         if (container !== null && reclaimDue) await reclaimClones(container);
         if (container === null) {
-          if (runOnce) break;
+          if (runOnce) throw new Error("There is no connection to the tenant's container.");
           await waitForNextPass();
           continue;
         }
@@ -5396,6 +5400,7 @@ export async function runEngine(
   argv: readonly string[] = process.argv.slice(2),
   registry: WorkKindRegistry = buildRegistry(config),
 ): Promise<void> {
+  const runnerAddress = takeRunnerAddress(process.env);
   const workOrder = validateWorkOrder(config.workOrder, [...registry.keys()]);
   assertPromptFilesExist({
     repoSlug: config.repoSlug,
@@ -5520,6 +5525,10 @@ export async function runEngine(
   });
 
   const drain = installDrainSignal();
+  const runner: RunnerSource | null =
+    config.container === undefined || runnerAddress === null
+      ? null
+      : { connect: () => connectToRunner(runnerAddress) };
   try {
     const engine = createEngine({
       config,
@@ -5528,6 +5537,7 @@ export async function runEngine(
       registry,
       env: process.env,
       drain,
+      runner,
       slotClient,
       credentialClient,
       proxyClient,

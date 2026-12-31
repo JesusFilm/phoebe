@@ -210,7 +210,11 @@ function failingOnceLost(child: AgentChild, lost: Promise<Error>): AgentChild {
 
 type IsBroken = (command: UnitCommand) => boolean;
 
-function scriptedAgents(agent: SpawnAgent, units: OpenedUnit[], isBroken: IsBroken): Scripted {
+function scriptedAgents(
+  agent: SpawnAgent | null,
+  units: OpenedUnit[],
+  isBroken: IsBroken,
+): Scripted {
   return (place, execution, lost) => {
     const unit: OpenedUnit = { place, commands: [], closed: false };
     units.push(unit);
@@ -218,7 +222,7 @@ function scriptedAgents(agent: SpawnAgent, units: OpenedUnit[], isBroken: IsBrok
       ...execution,
       start: (command: UnitCommand) => {
         if (isBroken(command)) throw new Error(`${command.file} is broken`);
-        if (unit.closed || !agentFiles.has(command.file)) {
+        if (agent === null || unit.closed || !agentFiles.has(command.file)) {
           const child = execution.start(command);
           unit.commands.push(command);
           return child;
@@ -370,6 +374,7 @@ export async function work(
     custom?: AnyWorkKindDefinition;
     builtIn?: "checks" | "conflicts" | "reviews";
     backend?: HarnessBackend;
+    runner?: RunnerConnection;
     issueBody?: string;
     github?: GitHubStubOverrides;
     badRuns?: number;
@@ -390,6 +395,7 @@ export async function work(
   const records: UnitRecordInput[] = [];
   const writes: string[] = [];
   const lines: string[] = [];
+  const hasRunner = opts.backend === "runner" || opts.runner !== undefined;
   const name =
     opts.custom?.name ?? opts.builtIn ?? (opts.dependencies === true ? "dependencies" : "issues");
   const config = resolveConfig(
@@ -410,7 +416,7 @@ export async function work(
           ...opts.kind,
         },
       },
-      ...(opts.backend === "runner" ? { container: { dockerfile: "Dockerfile" } } : {}),
+      ...(hasRunner ? { container: { dockerfile: "Dockerfile" } } : {}),
       ...opts.config,
     },
     { dataBase: w.root },
@@ -428,7 +434,7 @@ export async function work(
         ? [{ name, options: undefined, definition: opts.custom }]
         : [];
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 1));
-  const giveUpAt = Date.now() + 10_000;
+  const giveUpAt = Date.now() + (opts.runner === undefined ? 10_000 : 60_000);
   let offered = true;
   let claimed = false;
   const issue: Issue = {
@@ -522,11 +528,16 @@ export async function work(
       branch === w.pr.head && w.pr.body !== null ? [gradeFacts()] : [],
     ...opts.github,
   };
-  const script = scriptedAgents(scripted(turns, runs), units, opts.isBroken ?? (() => false));
-  const hasRunner = opts.backend === "runner";
+  const { runner } = opts;
+  const agent = runner === undefined ? scripted(turns, runs) : null;
+  const script = scriptedAgents(agent, units, opts.isBroken ?? (() => false));
+  const connectOnce =
+    runner === undefined
+      ? (opts.connect ?? (() => connectRunnerOf(w)))
+      : () => Promise.resolve({ ...runner, close: () => Promise.resolve() });
   const connections: RunnerConnection[] = [];
   const connect = async (): Promise<RunnerConnection> => {
-    const connection = await (opts.connect ?? (() => connectRunnerOf(w)))();
+    const connection = await connectOnce();
     connections.push(connection);
     return runnerWith(script, connection);
   };

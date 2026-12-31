@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import { buildEngineChildEnv, envReconcileDigest, parseDotenv } from "./engine-child-env.ts";
+import { runnerKeyOf } from "../src/tenant-keys.ts";
 import { GH_APP_CREDENTIAL_PREFIX } from "./github-app.ts";
 
 describe("parseDotenv", () => {
@@ -45,6 +46,17 @@ describe("buildEngineChildEnv", () => {
     expect(env.HOME).toBe("/home/phoebe");
     expect(env.GIT_AUTHOR_NAME).toBe("Phoebe");
     expect(env.PHOEBE_POLL_INTERVAL_MS).toBe("300000");
+  });
+
+  test("gives a child its own tenant's runner key, and never the secret (#1315)", () => {
+    const secret = "a".repeat(64);
+    const env = buildEngineChildEnv({
+      base: { ...base, PHOEBE_CONTAINER_SECRET: secret },
+      tenantEnv: { PHOEBE_RUNNER_KEY: "one the tenant made up" },
+      runner: { secret, slug: "acme/widget" },
+    });
+    expect(env.PHOEBE_RUNNER_KEY).toBe(runnerKeyOf(secret, "acme/widget"));
+    expect(Object.values(env)).not.toContain(secret);
   });
 
   test("never copies the supervisor's OTLP variables to a child (#993)", () => {

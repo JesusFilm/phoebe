@@ -116,7 +116,7 @@ describe.skipIf(process.platform !== "linux")("a tenant whose runner goes away (
     const container = containerOf(w, 20);
     const whenDown = { sweeps: 0 };
     const slots: number[] = [];
-    const { record } = await work(w, [commit], {
+    const { record, log } = await work(w, [commit], {
       backend: "runner",
       connect: container.connect,
       github: {
@@ -136,6 +136,7 @@ describe.skipIf(process.platform !== "linux")("a tenant whose runner goes away (
     expect(record.outcome).toBe("completed");
     expect(whenDown.sweeps).toBeGreaterThan(1);
     expect(slots).toEqual([21]);
+    expect(log.match(/run `phoebe start` on the host/g)).toHaveLength(1);
   });
 
   test("a slot that is granted once the runner has gone is given back", async () => {

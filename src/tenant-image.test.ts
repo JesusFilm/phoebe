@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import type { ContainerTenant } from "./container-tenants.ts";
-import type { FailedTenantImage } from "./contracts/start-outcome.ts";
+import type { FailedTenant } from "./contracts/start-outcome.ts";
 import { defaultCommandRunner, type CommandRunner } from "./deployment-compose.ts";
 import { gitHubAuthEnv } from "./git-auth.ts";
 import { buildTenantImages, tenantImageName } from "./tenant-image.ts";
@@ -100,7 +100,7 @@ function realGitAndFakeDocker(opts: { failing?: readonly string[] } = {}) {
     tenants: readonly ContainerTenant[],
     rebuild = false,
     env?: NodeJS.ProcessEnv,
-  ): Promise<{ failed: FailedTenantImage[]; built: string[] }> => {
+  ): Promise<{ failed: FailedTenant[]; built: string[] }> => {
     const before = builds.length;
     const failed = await buildTenantImages({
       tenants,
