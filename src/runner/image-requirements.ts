@@ -30,6 +30,6 @@ export function imageProblem(opts: { path: string; root?: string }): string | nu
   if (missing.length === 0) return null;
   return (
     `This image lacks something that units need. Install ${missing.join(", ")} in the ` +
-    `Dockerfile it is built from.`
+    `Dockerfile or devcontainer.json it is built from.`
   );
 }

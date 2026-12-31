@@ -34,6 +34,7 @@ import type { AgentChild, SpawnAgent } from "./providers/types.ts";
 import { buildUnitTimeoutMarker } from "./quarantine.ts";
 import { openCloneStore } from "./runner/clone-store.ts";
 import { connectToRunner, type CloneExecution, type RunnerConnection } from "./runner/connect.ts";
+import type { SlotClient } from "./slot-client.ts";
 import { startRunner } from "./runner/serve.ts";
 import type { UnitRecordInput } from "./unit-record.ts";
 import type { AnyWorkKindDefinition } from "./work-kinds/definition.ts";
@@ -190,26 +191,46 @@ const agentFiles = new Set<string>(
 
 type OpenRelay = NonNullable<UnitExecution["openRelay"]>;
 
-type Scripted = <E extends UnitExecution>(place: UnitPlace, execution: E) => E;
+type Scripted = <E extends UnitExecution>(
+  place: UnitPlace,
+  execution: E,
+  lost?: Promise<Error>,
+) => E;
+
+function failingOnceLost(child: AgentChild, lost: Promise<Error>): AgentChild {
+  const on = child.on as (event: string, listener: (value: unknown) => void) => unknown;
+  return {
+    ...child,
+    on: ((event: string, listener: (value: unknown) => void) => {
+      if (event === "error") void lost.then(listener);
+      return on(event, listener);
+    }) as AgentChild["on"],
+  };
+}
 
 type IsBroken = (command: UnitCommand) => boolean;
 
-function scriptedAgents(agent: SpawnAgent, units: OpenedUnit[], isBroken: IsBroken): Scripted {
-  return (place, execution) => {
+function scriptedAgents(
+  agent: SpawnAgent | null,
+  units: OpenedUnit[],
+  isBroken: IsBroken,
+): Scripted {
+  return (place, execution, lost) => {
     const unit: OpenedUnit = { place, commands: [], closed: false };
     units.push(unit);
     return {
       ...execution,
       start: (command: UnitCommand) => {
         if (isBroken(command)) throw new Error(`${command.file} is broken`);
-        if (unit.closed || !agentFiles.has(command.file)) {
+        if (agent === null || unit.closed || !agentFiles.has(command.file)) {
           const child = execution.start(command);
           unit.commands.push(command);
           return child;
         }
         unit.commands.push(command);
         const env = command.env as Record<string, string>;
-        return agent(command.file, command.args, { cwd: command.cwd, env }) as UnitProcess;
+        const child = agent(command.file, command.args, { cwd: command.cwd, env });
+        return (lost === undefined ? child : failingOnceLost(child, lost)) as UnitProcess;
       },
       close: () => {
         unit.closed = true;
@@ -241,11 +262,14 @@ function giveUnitsAHome(w: World): void {
   onTestFinished(() => void vi.unstubAllEnvs());
 }
 
+/** A runner that {@link startRunnerOf} started. */
+export type StartedRunner = { connect(): Promise<RunnerConnection>; stop(): Promise<void> };
+
 /**
- * Connect to a runner with no users of its own, which keeps its clones in `w`
+ * Start a runner with no users of its own, which keeps its clones in `w`
  * between runs. Its units have a home in `w` too.
  */
-export async function connectRunnerOf(w: World): Promise<RunnerConnection> {
+export async function startRunnerOf(w: World): Promise<StartedRunner> {
   giveUnitsAHome(w);
   const key = randomBytes(32);
   const runner = await startRunner({
@@ -254,12 +278,21 @@ export async function connectRunnerOf(w: World): Promise<RunnerConnection> {
     log: () => {},
     clones: openCloneStore(runnerVolume(w)),
   });
-  const connection = await connectToRunner({ host: "127.0.0.1", port: runner.port, key });
+  return {
+    connect: () => connectToRunner({ host: "127.0.0.1", port: runner.port, key }),
+    stop: () => runner.close(),
+  };
+}
+
+/** Connect to a runner of `w` that lasts as long as the connection. */
+export async function connectRunnerOf(w: World): Promise<RunnerConnection> {
+  const runner = await startRunnerOf(w);
+  const connection = await runner.connect();
   return {
     ...connection,
     close: async () => {
       await connection.close();
-      await runner.close();
+      await runner.stop();
     },
   };
 }
@@ -267,11 +300,11 @@ export async function connectRunnerOf(w: World): Promise<RunnerConnection> {
 function runnerWith(script: Scripted, connection: RunnerConnection): RunnerConnection {
   const inClone = (place: UnitPlace, clone: CloneExecution): CloneExecution => ({
     ...clone,
-    execution: script(place, clone.execution),
+    execution: script(place, clone.execution, connection.lost),
   });
   return {
     ...connection,
-    openUnit: async (place) => script(place, await connection.openUnit(place)),
+    openUnit: async (place) => script(place, await connection.openUnit(place), connection.lost),
     openNewClone: async (place, id) => inClone(place, await connection.openNewClone(place, id)),
     openKeptClone: async (place, id) => inClone(place, await connection.openKeptClone(place, id)),
   };
@@ -353,7 +386,10 @@ export function leakedIntoClones({ units, runs }: { units: OpenedUnit[]; runs: R
   return [...tokens, ...paths];
 }
 
-/** Run the engine over `w` until one unit settles, with `turns` as its agents, in order. */
+/**
+ * Run the engine over `w` until one unit settles, or `until` says so, with
+ * `turns` as its agents, in order.
+ */
 export async function work(
   w: World,
   turns: readonly Turn[],
@@ -364,10 +400,14 @@ export async function work(
     custom?: AnyWorkKindDefinition;
     builtIn?: "checks" | "conflicts" | "reviews";
     backend?: HarnessBackend;
+    runner?: RunnerConnection;
     issueBody?: string;
     github?: GitHubStubOverrides;
     badRuns?: number;
     isBroken?: IsBroken;
+    connect?: () => Promise<RunnerConnection>;
+    until?: (records: readonly UnitRecordInput[]) => boolean;
+    slotClient?: SlotClient;
     onTimer?: (fire: () => void, ms: number) => void;
     env?: NodeJS.ProcessEnv;
     openRelay?: OpenRelay;
@@ -381,6 +421,7 @@ export async function work(
   const records: UnitRecordInput[] = [];
   const writes: string[] = [];
   const lines: string[] = [];
+  const hasRunner = opts.backend === "runner" || opts.runner !== undefined;
   const name =
     opts.custom?.name ?? opts.builtIn ?? (opts.dependencies === true ? "dependencies" : "issues");
   const config = resolveConfig(
@@ -401,7 +442,7 @@ export async function work(
           ...opts.kind,
         },
       },
-      ...(opts.backend === "runner" ? { container: { dockerfile: "Dockerfile" } } : {}),
+      ...(hasRunner ? { container: { dockerfile: "Dockerfile" } } : {}),
       ...opts.config,
     },
     { dataBase: w.root },
@@ -419,7 +460,7 @@ export async function work(
         ? [{ name, options: undefined, definition: opts.custom }]
         : [];
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 1));
-  const giveUpAt = Date.now() + 10_000;
+  const giveUpAt = Date.now() + (opts.runner === undefined ? 10_000 : 60_000);
   let offered = true;
   let claimed = false;
   const issue: Issue = {
@@ -429,6 +470,8 @@ export async function work(
     labels: [],
     createdAt: "2026-01-01T00:00:00Z",
   };
+  const requeues = opts.until !== undefined;
+  const claimedLabels = [...(requeues ? [CONFIG_DEFAULTS.readyLabel] : []), "processing"];
   const list = (): Issue[] => (offered ? [issue] : []);
   const open = (pr: { head: string; base: string; body: string }) => {
     writes.push("open");
@@ -448,7 +491,7 @@ export async function work(
     listQuarantinedIssues: () => [],
     listNativelyStackedPrs: () => [],
     listFeatureIntegrationPrs: () => [],
-    issueLabels: () => (claimed ? ["processing"] : []),
+    issueLabels: () => (claimed ? claimedLabels : []),
     issueState: () => ({ state: "open", stateReason: null, closedAt: null }),
     blockerPrState: () => ({ hasOpenPr: w.pr.body !== null, hasMergedPr: false }),
     issueTimeoutInputs: () => ({
@@ -469,7 +512,11 @@ export async function work(
       claimed = true;
       offered = false;
     },
-    removeIssueLabel: () => {},
+    removeIssueLabel: (_issue, label) => {
+      writes.push(`unlabel ${label}`);
+      claimed = false;
+      offered = requeues;
+    },
     createLabel: () => {},
     resolveLogin: () => LOGIN,
     newestUnitMarkerAuthor: () => LOGIN,
@@ -507,15 +554,27 @@ export async function work(
       branch === w.pr.head && w.pr.body !== null ? [gradeFacts()] : [],
     ...opts.github,
   };
-  const script = scriptedAgents(scripted(turns, runs), units, opts.isBroken ?? (() => false));
-  const connection = opts.backend === "runner" ? await connectRunnerOf(w) : null;
+  const { runner } = opts;
+  const agent = runner === undefined ? scripted(turns, runs) : null;
+  const script = scriptedAgents(agent, units, opts.isBroken ?? (() => false));
+  const connectOnce =
+    runner === undefined
+      ? (opts.connect ?? (() => connectRunnerOf(w)))
+      : () => Promise.resolve({ ...runner, close: () => Promise.resolve() });
+  const connections: RunnerConnection[] = [];
+  const connect = async (): Promise<RunnerConnection> => {
+    const connection = await connectOnce();
+    connections.push(connection);
+    return runnerWith(script, connection);
+  };
+  const until = opts.until ?? ((settled: readonly UnitRecordInput[]) => settled.length > 0);
   const engine = createEngine({
     config,
     registry: buildRegistry(config, customs),
     env: {
       GH_TOKEN: "t",
       PATH: process.env["PATH"],
-      ...(connection !== null ? { ANTHROPIC_API_KEY: PROVIDER_KEY } : {}),
+      ...(hasRunner ? { ANTHROPIC_API_KEY: PROVIDER_KEY } : {}),
       ...opts.env,
     },
     inContainer: true,
@@ -524,12 +583,12 @@ export async function work(
     clock: { sleep: tick, now: () => new Date("2026-08-19T00:00:00Z") },
     drain: {
       get requested() {
-        return records.length > 0 || Date.now() > giveUpAt;
+        return until(records) || Date.now() > giveUpAt;
       },
       wait: tick,
       dispose: () => {},
     },
-    slotClient: null,
+    slotClient: opts.slotClient ?? null,
     credentialClient: null,
     ...(opts.onTimer !== undefined
       ? {
@@ -544,8 +603,8 @@ export async function work(
       return defaultGit(args, gitOpts);
     },
     executionBackend: localWith(script, opts.openRelay),
-    runner: connection === null ? null : runnerWith(script, connection),
-    proxyClient: opts.proxyClient ?? (connection === null ? null : grantingProxy),
+    runner: hasRunner ? { connect, reconnectMs: 5 } : null,
+    proxyClient: opts.proxyClient ?? (hasRunner ? grantingProxy : null),
     emitUnitEvent: () => {},
     recordUnit: (record) => void records.push(record),
     run: { runOnce: false, dryRun: false, pollIntervalMs: 1 },
@@ -557,13 +616,13 @@ export async function work(
     await engine.runLoop();
   } finally {
     Object.assign(console, original);
-    if (connection !== null) {
+    if (hasRunner) {
       while (units.some(({ closed }) => !closed) && Date.now() < giveUpAt) await tick();
-      await connection.close();
+      for (const connection of connections) await connection.close();
     }
   }
   if (records[0] === undefined) throw new Error(`no unit was recorded:\n${lines.join("\n")}`);
-  return { runs, units, engineGit, record: records[0], writes, log: lines.join("\n") };
+  return { runs, units, engineGit, records, record: records[0], writes, log: lines.join("\n") };
 }
 
 /** The clones that are left on the runner of `w`. */

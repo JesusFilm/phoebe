@@ -334,6 +334,13 @@ describe("the container block (#1307)", () => {
     });
     expect(leafAt(fields, "container.target")).toMatchObject({ value: "dev" });
     expect(leafAt(fields, "container.group").value).toBeNull();
+    expect(leafAt(fields, "container.devcontainer").value).toBeNull();
+  });
+
+  test("a devcontainer.json is shown by its path", () => {
+    const { fields } = compute({ user: { container: { devcontainer: ".devcontainer.json" } } });
+    expect(leafAt(fields, "container.devcontainer")).toMatchObject({ value: ".devcontainer.json" });
+    expect(leafAt(fields, "container.dockerfile").value).toBeNull();
   });
 });
 

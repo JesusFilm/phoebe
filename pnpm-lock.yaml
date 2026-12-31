@@ -197,6 +197,9 @@ importers:
       '@changesets/cli':
         specifier: ^3.2.0
         version: 3.2.0
+      '@devcontainers/cli':
+        specifier: 0.93.0
+        version: 0.93.0
       '@types/node':
         specifier: ^26.6.12
         version: 26.6.12
@@ -419,6 +422,11 @@ packages:
   '@clack/prompts@1.8.1':
     resolution: {integrity: sha512-dlT1m5e/0yUL0kRNcQn7yGLVThkgbB0Ga/1AmfDDC/8ik6AIiSf2QLQO2zPYvefsHP0aFgxO93cVLCCfDp7kzQ==}
     engines: {node: '>= 20.12.0'}
+
+  '@devcontainers/cli@0.93.0':
+    resolution: {integrity: sha512-6oaKr3HakQSU33REqORLQukMPS80HHIYiVnBmrSPZbeUlWQgQkF0vOehL1txiB3I84gv7asJ0Vt3jb8rmmmhsA==}
+    engines: {node: '>=22.12.0'}
+    hasBin: true
 
   '@electron-internal/extract-zip@1.0.5':
     resolution: {integrity: sha512-+bqFCP98pLI0Tt0XQo1TmlXtwjWchISndDOxCkEcIuUgXWpBnLyRI+2DU+mesvnMMX6L1XDqYNA0lXNDHd/yiA==}
@@ -3119,6 +3127,8 @@ snapshots:
       fast-string-width: 3.0.2
       fast-wrap-ansi: 0.2.2
       sisteransi: 1.0.5
+
+  '@devcontainers/cli@0.93.0': {}
 
   '@electron-internal/extract-zip@1.0.5': {}
 

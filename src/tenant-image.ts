@@ -3,9 +3,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import type { ContainerTenant } from "./container-tenants.ts";
-import type { FailedTenantImage } from "./contracts/start-outcome.ts";
+import type { FailedTenant } from "./contracts/start-outcome.ts";
 import type { VerbIo } from "./contracts/verb-io.ts";
 import type { CommandRunner } from "./deployment-compose.ts";
+import { buildDevcontainer, withVariables } from "./devcontainer-build.ts";
+import { lockFileOf, readDevcontainerFile } from "./devcontainer-file.ts";
 import { gitHubAuthEnv, stripUrlCredentials } from "./git-auth.ts";
 import { moduleDirOf, resolvePackageResource } from "./package-resource.ts";
 
@@ -30,12 +32,22 @@ type Tools = {
     args: readonly string[],
     env?: NodeJS.ProcessEnv,
   ) => Promise<string>;
+  readonly localBuilder: () => Promise<string>;
   readonly buildImage: (what: string, args: readonly string[]) => Promise<void>;
 };
 
 type Download = {
-  readonly dockerfileBlob: string;
+  readonly blobAt: (path: string, namedBy: string) => Promise<string | null>;
+  readonly requiredBlobAt: (path: string, namedBy: string) => Promise<string>;
+  readonly textOf: (blob: string) => Promise<string>;
   readonly exportFiles: () => Promise<string>;
+};
+
+type TenantsOwnImage = {
+  readonly madeFrom: readonly unknown[];
+  readonly variables: Readonly<Record<string, string>>;
+  readonly ignored: readonly string[];
+  readonly build: (files: string, tag: string) => Promise<void>;
 };
 
 type OrchestratorImage = { readonly name: string; readonly id: string };
@@ -56,13 +68,14 @@ function toolsOf({ runner, env }: TenantImageBuild): Tools {
     if (code === 0) return stdout.trim();
     throw new Error(stderr.trim() || stdout.trim() || `\`${file} ${args[0]}\` exited ${code}.`);
   };
+  const localBuilder = (): Promise<string> => outputOf("docker", ["context", "show"]);
   return {
     outputOf,
+    localBuilder,
     buildImage: async (what, args) => {
-      const builder = await outputOf("docker", ["context", "show"]);
       const { code } = await runner({
         file: "docker",
-        args: ["buildx", "build", "--builder", builder, ...args],
+        args: ["buildx", "build", "--builder", await localBuilder(), ...args],
         inheritStdio: true,
         ...withEnv(env),
       });
@@ -78,7 +91,6 @@ async function downloadDefaultBranch(
   baseEnv: NodeJS.ProcessEnv,
 ): Promise<Download> {
   const { slug, defaultBranch, token } = tenant;
-  const dockerfile = posix.normalize(tenant.container.dockerfile);
   const gitDir = join(folder, "repository.git");
   const env = {
     ...baseEnv,
@@ -113,16 +125,24 @@ async function downloadDefaultBranch(
     "origin",
     `refs/heads/${defaultBranch}`,
   );
-  const entry = await git("ls-tree", "FETCH_HEAD", "--", dockerfile);
-  const dockerfileBlob = REGULAR_FILE.exec(entry)?.[1];
-  if (dockerfileBlob === undefined) {
-    throw new Error(
-      `${dockerfile} is not a file on ${slug}'s default branch, ${defaultBranch}. ` +
-        `\`container.dockerfile\` has to name a file that is there, and not a link to one.`,
-    );
-  }
+  const blobAt: Download["blobAt"] = async (path, namedBy) => {
+    const entry = await git("ls-tree", "FETCH_HEAD", "--", posix.normalize(path));
+    if (entry === "") return null;
+    const blob = REGULAR_FILE.exec(entry)?.[1];
+    if (blob !== undefined) return blob;
+    throw new Error(notAFile(path, namedBy));
+  };
+  const notAFile = (path: string, namedBy: string): string =>
+    `${posix.normalize(path)} is not a file on ${slug}'s default branch, ${defaultBranch}. ` +
+    `${namedBy} has to name a file that is there, and not a link to one.`;
   return {
-    dockerfileBlob,
+    blobAt,
+    requiredBlobAt: async (path, namedBy) => {
+      const blob = await blobAt(path, namedBy);
+      if (blob === null) throw new Error(notAFile(path, namedBy));
+      return blob;
+    },
+    textOf: (blob) => git("cat-file", "blob", blob),
     exportFiles: async () => {
       const files = join(folder, "files");
       mkdirSync(files);
@@ -151,20 +171,57 @@ async function finishedOrchestratorImage(
   return { name, id: await inspect("image", "{{.Id}}", name) };
 }
 
-function madeFrom(
-  { container }: ContainerTenant,
-  { dockerfileBlob }: Download,
-  orchestrator: OrchestratorImage,
-  packageJson: string,
-): string {
-  const parts = [
-    container.dockerfile,
-    dockerfileBlob,
-    container.target ?? null,
-    orchestrator.id,
-    readFileSync(packageJson, "utf8"),
-  ];
-  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+async function fromDockerfile(
+  { buildImage }: Tools,
+  download: Download,
+  { dockerfile, target }: { readonly dockerfile: string; readonly target?: string },
+): Promise<TenantsOwnImage> {
+  const blob = await download.requiredBlobAt(dockerfile, "`container.dockerfile`");
+  return {
+    madeFrom: [dockerfile, blob, target ?? null],
+    variables: {},
+    ignored: [],
+    build: async (files, tag) =>
+      await buildImage(dockerfile, [
+        ...["--tag", tag, "--file", join(files, dockerfile)],
+        ...(target === undefined ? [] : ["--target", target]),
+        files,
+      ]),
+  };
+}
+
+async function fromDevcontainer(
+  tools: Tools,
+  download: Download,
+  devcontainer: string,
+  opts: Pick<TenantImageBuild, "runner" | "env"> & { readonly scratch: string },
+): Promise<TenantsOwnImage> {
+  const path = posix.normalize(devcontainer);
+  const blob = await download.requiredBlobAt(path, "`container.devcontainer`");
+  const file = readDevcontainerFile(await download.textOf(blob), path);
+  const { dockerfile, containerEnv, ignored } = file;
+  const lockFile = lockFileOf(path);
+  return {
+    madeFrom: [
+      path,
+      blob,
+      dockerfile && (await download.requiredBlobAt(dockerfile, "`build.dockerfile`")),
+      await download.blobAt(lockFile, "The lock file's path"),
+    ],
+    variables: containerEnv,
+    ignored,
+    build: async (files, tag) =>
+      await buildDevcontainer({
+        file,
+        path,
+        files,
+        tag,
+        scratch: opts.scratch,
+        builder: await tools.localBuilder(),
+        runner: opts.runner,
+        env: opts.env ?? process.env,
+      }),
+  };
 }
 
 async function reasonToBuild(
@@ -198,25 +255,39 @@ async function bringUpToDate(
   const orchestrator = await finishedOrchestratorImage(tools, opts.orchestratorContainer);
   const download = await downloadDefaultBranch(tools, tenant, folder, opts.env ?? process.env);
   const image = tenantImageName(slug);
-  const wanted = madeFrom(tenant, download, orchestrator, packageJson);
+  const own =
+    container.devcontainer === undefined
+      ? await fromDockerfile(tools, download, container)
+      : await fromDevcontainer(tools, download, container.devcontainer, {
+          ...opts,
+          scratch: join(folder, "scratch"),
+        });
+  const parts = [...own.madeFrom, orchestrator.id, readFileSync(packageJson, "utf8")];
+  const wanted = createHash("sha256").update(JSON.stringify(parts)).digest("hex");
   const reason = await reasonToBuild(tools, image, wanted, opts.rebuild);
   if (reason === null) {
     io.stdout(`[phoebe] The image of ${slug} is up to date.`);
     return;
   }
 
+  if (own.ignored.length > 0) {
+    io.stdout(
+      `[phoebe] These fields in ${container.devcontainer} have no effect for ${slug}: ` +
+        `${own.ignored.join(", ")}.`,
+    );
+  }
   io.stdout(`[phoebe] Building the image of ${slug}, because ${reason}. Docker's output follows:`);
   const base = `phoebe-tenant-base:${tagOf(slug)}`;
   const files = await download.exportFiles();
   try {
-    await tools.buildImage(container.dockerfile, [
-      ...["--tag", base, "--file", join(files, container.dockerfile)],
-      ...(container.target === undefined ? [] : ["--target", container.target]),
-      files,
-    ]);
+    await own.build(files, base);
     await tools.buildImage("What Phoebe adds to the image", [
       ...["--tag", image, "--label", `${MADE_FROM_LABEL}=${wanted}`],
-      ...["--file", join(packageRoot, "src", "runner", "image", "Dockerfile")],
+      ...withVariables(
+        join(packageRoot, "src", "runner", "image", "Dockerfile"),
+        own.variables,
+        folder,
+      ),
       ...["--build-context", `tenant=docker-image://${base}`],
       ...["--build-context", `orchestrator=docker-image://${orchestrator.name}`],
       packageRoot,
@@ -229,12 +300,12 @@ async function bringUpToDate(
 
 /**
  * Bring the image of each tenant with a container of its own up to date: the
- * tenant's Dockerfile, built from its default branch on GitHub, with the runner
- * and the provider CLIs on top. Each is built by itself, so one that fails does
- * not stop the next. Returns those that failed.
+ * tenant's Dockerfile or `devcontainer.json`, built from its default branch on
+ * GitHub, with the runner and the provider CLIs on top. Each is built by itself,
+ * so one that fails does not stop the next. Returns those that failed.
  */
-export async function buildTenantImages(opts: TenantImageBuild): Promise<FailedTenantImage[]> {
-  const failed: FailedTenantImage[] = [];
+export async function buildTenantImages(opts: TenantImageBuild): Promise<FailedTenant[]> {
+  const failed: FailedTenant[] = [];
   for (const tenant of opts.tenants) {
     const folder = mkdtempSync(join(tmpdir(), "phoebe-tenant-image-"));
     try {

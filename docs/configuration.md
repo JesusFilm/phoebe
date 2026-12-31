@@ -598,20 +598,28 @@ only ([`work-kinds.md`](work-kinds.md#declared-keys-requiredenv-and-agentenv)).
 
 ## A container for one tenant (`container`)
 
-> **Not ready for use.** Phoebe accepts and checks this block and builds the image. Nothing
-> can run units in a tenant's own container yet. A tenant that sets it starts no units. The
-> engine logs that when it starts, and `phoebe doctor` warns about it. Leave the block
-> out until a release says it is ready.
+> **Not ready for general use.** Phoebe builds the image, starts the container and runs the
+> tenant's units in it. Parts are still missing. The `bench`
+> [catalog kind](work-kinds.md#commands-and-files-ctxexecution) cannot run there, and the
+> container has no memory or CPU limit. `phoebe doctor` warns about a tenant that sets the
+> block. Leave it out until a release says it is ready.
 
 ```ts
 container: { dockerfile: "docker/dev.Dockerfile", target: "dev", group: "node" },
 ```
 
-| Field        | Default        | Meaning                                                                                  |
-| ------------ | -------------- | ---------------------------------------------------------------------------------------- |
-| `dockerfile` | required       | The Dockerfile to build, relative to the repository root. It cannot contain `..`.        |
-| `target`     | the last stage | The build stage to use.                                                                  |
-| `group`      | none           | A group in the image that each unit's user joins, for files that only the group can use. |
+or
+
+```ts
+container: { devcontainer: ".devcontainer/devcontainer.json" },
+```
+
+| Field          | Default        | Meaning                                                                                                                      |
+| -------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `dockerfile`   | none           | The Dockerfile to build, relative to the repository root. It cannot contain `..`. Set this or `devcontainer`.                |
+| `devcontainer` | none           | The [`devcontainer.json`](#build-from-devcontainerjson) to build, relative to the repository root. Set this or `dockerfile`. |
+| `target`       | the last stage | The build stage of `dockerfile` to use. For a `devcontainer.json`, set `build.target` in that file.                          |
+| `group`        | none           | A group in the image that each unit's user joins, for files that only the group can use.                                     |
 
 The block goes in the tenant's own config, for a workspace tenant and for a tenant that
 runs alone. A workspace root cannot declare it, and it has no environment variable.
@@ -629,7 +637,8 @@ Phoebe then adds the runner, a Node of its own and the provider CLIs under `/opt
 It copies the CLIs from the deployment's image, out of the folders where the scaffolded
 Dockerfile installs them, so `container/Dockerfile` stays the one place that pins their
 versions. Phoebe replaces the image's `ENTRYPOINT` and clears its health check.
-Move any setup the entrypoint did to the Dockerfile or to `installCommand`.
+Move any setup the entrypoint did to the Dockerfile or to `installCommand`. The variables that
+the image sets with `ENV` reach every command a unit runs, unless Phoebe sets the same one.
 
 The tenant's image needs glibc 2.28 or newer on x64 or arm64, and git, `bash` and CA
 certificates. Alpine and distroless images do not work. The runner checks this when it
@@ -639,14 +648,53 @@ Docker reports that `/bin/sh` is missing.
 A later `phoebe start` builds the image again in these cases:
 
 - There is no image yet.
-- The Dockerfile changed on the default branch, or `dockerfile` or `target` in this block
-  did.
+- The Dockerfile changed on the default branch, or `dockerfile`, `devcontainer` or `target` in
+  this block did. For a `devcontainer.json`, a change to the file, the Dockerfile it names or
+  its lock file counts.
 - The deployment's image changed, or the installed Phoebe did.
-- You pass `--build`. Do that when only a file that the Dockerfile copies has changed.
+- You pass `--build`. Do that when only a file that the Dockerfile copies, or a Feature kept in
+  the repository, has changed.
 
 Each tenant's image is built by itself. When one fails, the deployment and the other
 tenants' images are not affected. `phoebe start` names the tenant and the reason, and exits
-with 1. The companion does not build these images yet.
+with 1. If that tenant has an image from before, its container starts from that one.
+
+**`phoebe start` then starts the tenant's container.** This needs Docker Engine 28.0 or newer
+and Docker Compose 5.6.0 or newer. `phoebe start` refuses an older one before it starts
+anything.
+
+- The first tenant that gets a container makes a running deployment restart once. `phoebe
+  start` says so and exits with 1. Run `phoebe stop` and then `phoebe start`. If the
+  deployment is stopped when you add the block, one `phoebe start` is enough.
+- To add a later tenant, run `phoebe start` while the deployment runs. It starts that
+  tenant's container and restarts nothing else.
+- `phoebe start` leaves a tenant's container that already runs as it is, even when its image
+  or its settings changed. It says that the container is out of date. `phoebe stop` and then
+  `phoebe start` replaces it.
+- `phoebe stop` stops the deployment first, so that units can finish, and then the tenants'
+  containers.
+- When you remove the block, the next `phoebe start` removes the container, with any unit
+  still in it. It keeps the volume. To delete that too, use `docker volume rm`.
+
+Use `phoebe start` and `phoebe stop` for such a deployment. A plain `docker compose up -d` leaves
+out what the tenants' containers need, so their tenants start no units. An engine that
+`docker compose run` starts cannot reach them either. The companion does not build these images
+or start these containers yet. Run `phoebe start` in a terminal on the host.
+
+`phoebe start` writes two things to the deployment directory, and `.gitignore` covers both:
+
+- `container/compose.tenants.yml`, the Compose file for the tenants' containers. It is
+  written again at each start and holds no secret values. Phoebe never changes your
+  `compose.yml`.
+- `PHOEBE_CONTAINER_SECRET` in the deployment's `.env`, once. Phoebe works out each tenant's
+  key to its container from it. If you delete the line, the next start makes a new secret,
+  and the deployment has to stop and start once more.
+
+Each tenant's container has a volume of its own, which holds its copy of the repository and
+its units' home folders. It is on two networks that no other tenant is on. One reaches the
+internet. The other links it to the deployment's container, or to the Tailscale
+[sidecar](remote.md) if there is one, and cannot reach the host. `/dev/shm` there may
+hold 1 GB, where Docker's default is 64 MB.
 
 **Upgrade the installed Phoebe before you set it.** The installed `phoebe boot` asks the
 engine whether it supports `container`, and it does not start the tenant on an engine that
@@ -692,9 +740,45 @@ A unit there can [pause on a question](#questions-for-a-person-paused-units) and
 after its container was rebuilt. Resuming the agent's session needs `tar` in the image.
 Without it, a fresh run takes over the paused work.
 
+When the container goes down, the tenant waits for it and Phoebe reconnects by itself.
+[When a tenant's own container goes down](operating.md#when-a-tenants-own-container-goes-down)
+says what happens to the units that were running.
+
 The setting does not isolate a custom kind. A custom kind's own code runs in the engine
 process, beside the engine's secrets, whether or not the tenant sets `container` and
 whatever the kind declares.
+
+### Build from `devcontainer.json`
+
+Phoebe builds the file with the official
+[Dev Containers CLI](https://github.com/devcontainers/cli), at a version that each Phoebe release
+pins. It runs the CLI with `npx`, so the host also needs npm and access to the npm registry. The
+build uses these fields:
+
+- `image`
+- `build`, with `dockerfile`, `context`, `args`, `target` and `cacheFrom`. The older top-level
+  `dockerFile` and `context` work too.
+- `features` and `overrideFeatureInstallOrder`. The versions in `devcontainer-lock.json` are used
+  when the repository has that file.
+- `containerEnv`. Units get these variables.
+
+Nothing else in the file has an effect. Phoebe runs none of its commands, such as
+`postCreateCommand`, so put what they do in the Dockerfile or in `installCommand`. Each build
+prints the ignored fields it found, apart from those that only an editor reads, such as
+`customizations`.
+
+`${localEnv:NAME}` reads as empty, or as the default the file gives. The CLI gets only the
+variables that Docker needs, so a repository cannot copy your tokens into an image. A
+`containerEnv` value that refers to the workspace folder, to `${containerEnv:NAME}` or to
+`${devcontainerId}` is left out and listed with the ignored fields, because it has no fixed value
+in the image.
+
+Phoebe refuses a file with any of these, and the message names the field and the fix:
+
+- `dockerComposeFile`. A tenant has one container.
+- `build.options`. They can give the build access to the host.
+- A path that leads outside the repository, in `build.dockerfile`, `build.context` or a local
+  Feature. A link that leads there counts as well.
 
 ## Pipelines
 

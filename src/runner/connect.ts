@@ -93,6 +93,8 @@ export type RunnerConnection = {
   fetchFromClone(id: string): Promise<Duplex>;
   /** Resolves once the connection is gone, with why. */
   readonly lost: Promise<RunnerError>;
+  /** Ask the runner for a sign of life. False once the connection is gone. */
+  isThere(): Promise<boolean>;
   /** Drop the connection. The runner stops everything that was started over it. */
   close(): Promise<void>;
 };
@@ -104,7 +106,12 @@ export type RunnerAddress = {
   /** The oldest runner this engine works with. */
   readonly oldestRunner?: number;
   readonly silenceMs?: number;
+  /** The longest that connecting may take. Defaults to {@link CONNECT_MS}. */
+  readonly connectMs?: number;
 };
+
+/** The longest one try to connect may take. */
+export const CONNECT_MS = 10_000;
 
 const NO_KEY = "The runner showed a certificate instead of proving it has the key.";
 
@@ -452,7 +459,8 @@ export function openSession({
  * with a {@link RunnerError} when it cannot be used.
  */
 export async function connectToRunner(address: RunnerAddress): Promise<RunnerConnection> {
-  const { host, port, key, oldestRunner = RUNNER_VERSION, silenceMs = SILENCE_MS } = address;
+  const { host, port, key, oldestRunner = RUNNER_VERSION } = address;
+  const { silenceMs = SILENCE_MS, connectMs = CONNECT_MS } = address;
   const where = `${host}:${port}`;
   let cause: Error | null = null;
   let connected = false;
@@ -464,6 +472,11 @@ export async function connectToRunner(address: RunnerAddress): Promise<RunnerCon
     cause = new Error(`nothing was heard from it for ${silenceMs / 1000} seconds`);
     session.destroy();
   });
+  const tooSlow = setTimeout(() => {
+    cause ??= new Error(`it took longer than ${connectMs / 1000} seconds`);
+    session.destroy();
+  }, connectMs);
+  session.on("close", () => clearTimeout(tooSlow));
   const lost = new Promise<RunnerError>((resolve) => {
     session.on("close", () => {
       if (!connected) return resolve(whyNotConnected(where, cause));
@@ -500,6 +513,7 @@ export async function connectToRunner(address: RunnerAddress): Promise<RunnerCon
     session.destroy();
     throw error;
   }
+  clearTimeout(tooSlow);
   return {
     openUnit: async (place) => (await openUnit(session, place)).execution,
     openNewClone: (place, id) => openClone(session, place, { [NEW_CLONE_HEADER]: id }),
@@ -509,6 +523,12 @@ export async function connectToRunner(address: RunnerAddress): Promise<RunnerCon
     pushToRepository: () => openGitStream(session, REPOSITORY_PATH),
     fetchFromClone: (id) => openGitStream(session, clonePath(id)),
     lost,
+    isThere: () =>
+      new Promise((resolve) => {
+        if (session.closed || session.destroyed) return resolve(false);
+        void lost.then(() => resolve(false));
+        session.ping((error) => resolve(error === null));
+      }),
     close: async () => {
       session.destroy();
       await keepAliveStopped;

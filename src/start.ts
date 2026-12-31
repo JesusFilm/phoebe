@@ -1,6 +1,8 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { DeploymentCommands, ResolvedRemote } from "./config-schema.ts";
 import { readContainerTenants, type ContainerTenants } from "./container-tenants.ts";
-import type { FailedTenantImage, ServeOutcome, StartOutcome } from "./contracts/start-outcome.ts";
+import type { ServeOutcome, StartOutcome, TenantsOutcome } from "./contracts/start-outcome.ts";
 import type { VerbIo } from "./contracts/verb-io.ts";
 import {
   readHostRemote,
@@ -10,6 +12,7 @@ import {
 import {
   assertHostLifecycle,
   composeFailureError,
+  DEPLOYMENT_ENV_REL_PATH,
   dockerOnPath,
   findPhoebeService,
   formatResolveFailure,
@@ -25,6 +28,12 @@ import {
 import { PHOEBE_SERVICE } from "./status.ts";
 import { defaultCommandRunner } from "./deployment-compose.ts";
 import { reconcileServe, type ServeDeps } from "./tailscale-serve.ts";
+import {
+  TENANTS_COMPOSE_REL_PATH,
+  writeTenantsCompose,
+  type TenantsCompose,
+} from "./tenant-compose.ts";
+import { assertDockerFitsTenants, startTenantContainers } from "./tenant-containers.ts";
 import { buildTenantImages } from "./tenant-image.ts";
 import { PROCESS_IO, SILENT_IO } from "./verb-io.ts";
 
@@ -73,12 +82,18 @@ start — a boot that exits immediately is reported as a failure. Returns to the
 prompt; follow logs with docker compose rather than tailing from this command.
 Refuses inside the container — run this on the host.
 
-A tenant whose config has a "container" block gets an image of its own, built
-once the deployment is up. It is made from the Dockerfile on the tenant's
-default branch, which Phoebe downloads for the build. A later start builds it
-again when that Dockerfile, the deployment's image or the installed Phoebe
-changed. --build always does. If one fails, Phoebe still builds the others,
-names the one that failed and exits with 1.
+A tenant whose config has a "container" block gets an image and a container of
+its own, once the deployment is up. The image is made from the Dockerfile or
+devcontainer.json on the tenant's default branch, which Phoebe downloads for the
+build. A later start builds it again when that file, the deployment's image or
+the installed Phoebe changed. --build always does. If one tenant fails, Phoebe still goes on
+with the others, names the one that failed and exits with 1. This needs Docker
+Engine 28.0 and Docker Compose 5.6.0.
+
+The first time a tenant gets a container, a deployment that is running has to
+restart once, and Phoebe says so. To add a later tenant, run phoebe start again
+while the deployment runs. When a tenant drops the block, the next start removes
+its container, with any unit still in it, and keeps its volume.
 
 With a "remote" block in phoebe.config.ts the arm's overlay joins the Compose
 argv (container/compose.tailscale-<arm>.yml), and on the host arm Serve is
@@ -189,16 +204,47 @@ function logsHint(deployment: DeploymentCompose): string {
   return `docker compose -f ${COMPOSE_HINT}${envPart} logs -f`;
 }
 
-async function bringTenantImagesUpToDate(opts: {
+type PreparedTenants = { found: ContainerTenants; compose: TenantsCompose | null };
+
+async function prepareTenants(
+  deployment: DeploymentCompose,
+  io: VerbIo,
+  deps: StartDeps | undefined,
+): Promise<PreparedTenants | null> {
+  const found = await deps?.containerTenants?.();
+  if (found === undefined) return null;
+  const { tenants } = found;
+  if (tenants.length > 0) {
+    await assertDockerFitsTenants({
+      ...(deps?.runner !== undefined ? { runner: deps.runner } : {}),
+      ...(deps?.env !== undefined ? { env: deps.env } : {}),
+    });
+  }
+  const { deploymentDir } = deployment;
+  return { found, compose: writeTenantsCompose({ deploymentDir, tenants, io }) };
+}
+
+async function bringTenantsUp(opts: {
+  prepared: PreparedTenants | null;
+  deployment: DeploymentCompose;
   service: ComposePsRow;
   build: boolean;
   io: VerbIo;
+  settle: () => Promise<void>;
   deps?: StartDeps;
-}): Promise<{ failedImages?: FailedTenantImage[] }> {
-  const { service, build, io, deps } = opts;
-  const found = await deps?.containerTenants?.();
-  if (found === undefined) return {};
-  const { tenants, refused, skipped } = found;
+}): Promise<TenantsOutcome> {
+  const { prepared, deployment, service, build, io, deps } = opts;
+  if (prepared === null) {
+    if (existsSync(join(deployment.deploymentDir, TENANTS_COMPOSE_REL_PATH))) {
+      io.stderr(
+        "[phoebe] Tenants with a container of their own were not started. Run `phoebe start` in a " +
+          "terminal to start their containers.",
+      );
+    }
+    return {};
+  }
+  const { compose } = prepared;
+  const { tenants, refused, skipped } = prepared.found;
   for (const { dir, reason } of skipped) {
     io.stderr(
       `[phoebe] Skipped ${dir}: ${reason}. If this tenant sets \`container\`, its image was not checked.`,
@@ -216,7 +262,35 @@ async function bringTenantImagesUpToDate(opts: {
   for (const { tenant, reason } of failedImages) {
     io.stderr(`[phoebe] ${tenant} has no up-to-date image of its own: ${reason}`);
   }
-  return failedImages.length > 0 ? { failedImages } : {};
+  const outcome: TenantsOutcome = failedImages.length > 0 ? { failedImages } : {};
+  if (compose === null) return outcome;
+
+  const { needsRestart, failed: failedContainers } = await startTenantContainers({
+    deployment,
+    remote: deps?.remote,
+    io,
+    service,
+    compose,
+    tenants,
+    knowsAll: refused.length === 0 && skipped.length === 0,
+    settle: opts.settle,
+    ...(deps?.runner !== undefined ? { runner: deps.runner } : {}),
+    ...(deps?.env !== undefined ? { env: deps.env } : {}),
+  });
+  for (const { tenant, reason } of failedContainers) {
+    io.stderr(`[phoebe] The container of ${tenant} is not in order: ${reason}`);
+  }
+  if (needsRestart) {
+    io.stderr(
+      "[phoebe] The deployment has to restart once before tenants can have containers of their " +
+        "own. Run `phoebe stop` and then `phoebe start`. Units that are running finish first.",
+    );
+  }
+  return {
+    ...outcome,
+    ...(failedContainers.length > 0 ? { failedContainers: [...failedContainers] } : {}),
+    ...(needsRestart ? { needsRestart } : {}),
+  };
 }
 
 /**
@@ -258,8 +332,23 @@ export async function runStart(opts: { build: boolean; deps?: StartDeps }): Prom
   if ("kind" in resolved) {
     throw new Error(formatResolveFailure(resolved));
   }
-  const deployment = resolved;
   const remote = opts.deps?.remote;
+  const prepared = await prepareTenants(resolved, io, opts.deps);
+  const tenantsFile = join(resolved.deploymentDir, TENANTS_COMPOSE_REL_PATH);
+  const overlays = existsSync(tenantsFile) ? [tenantsFile] : [];
+  const deployment: DeploymentCompose =
+    prepared === null || prepared.compose === null
+      ? resolved
+      : { ...resolved, envFile: join(resolved.deploymentDir, DEPLOYMENT_ENV_REL_PATH) };
+  const tenantsUp = (service: ComposePsRow): Promise<TenantsOutcome> =>
+    bringTenantsUp({
+      ...opts,
+      prepared,
+      deployment,
+      service,
+      io,
+      settle: () => waitMs(START_SETTLE_MS),
+    });
   const serveDeps = {
     deployment,
     remote,
@@ -274,8 +363,8 @@ export async function runStart(opts: { build: boolean; deps?: StartDeps }): Prom
   if (before !== undefined && isContainerRunning(before)) {
     io.stdout("[phoebe] Already running.");
     const serve = await serveAfterStart(serveDeps);
-    const images = await bringTenantImagesUpToDate({ ...opts, service: before, io });
-    return { kind: "already-running", ...(serve !== undefined ? { serve } : {}), ...images };
+    const tenants = await tenantsUp(before);
+    return { kind: "already-running", ...(serve !== undefined ? { serve } : {}), ...tenants };
   }
 
   const upArgs = opts.build
@@ -294,6 +383,7 @@ export async function runStart(opts: { build: boolean; deps?: StartDeps }): Prom
   const upResult = await runCompose({
     deployment,
     args: upArgs,
+    overlays,
     inheritStdio: true,
     ...(opts.deps?.runner !== undefined ? { runner: opts.deps.runner } : {}),
     ...(remote !== undefined ? { remote } : {}),
@@ -318,8 +408,8 @@ export async function runStart(opts: { build: boolean; deps?: StartDeps }): Prom
 
   io.stdout(`[phoebe] Started. Follow logs with: ${logsHint(deployment)}`);
   const serve = await serveAfterStart(serveDeps);
-  const images = await bringTenantImagesUpToDate({ ...opts, service: after, io });
-  return { kind: "started", ...(serve !== undefined ? { serve } : {}), ...images };
+  const tenants = await tenantsUp(after);
+  return { kind: "started", ...(serve !== undefined ? { serve } : {}), ...tenants };
 }
 
 /** `phoebe start` entry. */
@@ -350,7 +440,9 @@ export async function runStartCli(argv: readonly string[], deps?: StartDeps): Pr
   if (
     outcome.kind === "exited-immediately" ||
     outcome.serve?.state === "refused" ||
-    outcome.failedImages !== undefined
+    outcome.failedImages !== undefined ||
+    outcome.failedContainers !== undefined ||
+    outcome.needsRestart === true
   ) {
     process.exitCode = 1;
   }

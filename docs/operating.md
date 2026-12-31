@@ -257,10 +257,12 @@ phoebe history --tenant acme/widget --pipeline work --kind issues --json
 
 The filters are `--tenant <owner/repo>`, `--pipeline <name>`, `--cell <id>`
 (the deployment report's `<tenantId>#<pipeline>`), `--kind`, `--outcome`
-(`completed`, `unproductive`, `failed`, `timed-out` or `abandoned`),
+(`completed`, `unproductive`, `failed`, `timed-out`, `abandoned` or `lost`),
 `--provider`, `--model` and `--since <date>`. An `unproductive` unit is one whose
 run ended without throwing but left its issue claimed with no PR; Phoebe
-re-arms the issue and counts the run toward quarantine. A unit whose run
+re-arms the issue and counts the run toward quarantine. A `lost` unit is one
+that was cut off because [its tenant's own container went
+away](#when-a-tenants-own-container-goes-down). A unit whose run
 quarantined it reads `(quarantined)` after its outcome. They combine with AND. A page holds 50 units by default;
 `--limit` raises that to at most 200, and a larger number is cut to 200. When
 more units match, the footer prints the `--before <cursor>` that fetches the
@@ -352,7 +354,7 @@ reported for the run. Each trace has these spans:
 
 `gen_ai.usage.input_tokens` counts uncached input, cache reads and cache writes
 together, as the convention asks. A count the provider did not report is left
-out rather than sent as 0. A failed, timed-out or abandoned unit has ERROR
+out rather than sent as 0. A failed, timed-out, abandoned or lost unit has ERROR
 status, with `error.type` set to the outcome. So does an agent run that exited
 non-zero or never exited. A unit's `detail` and `branch` are never sent,
 because they can hold free text and issue titles.
@@ -1503,5 +1505,30 @@ Phoebe only ever auto-removes a label it applied itself. It looks for its own
 escalation comment, posted after the label went on, so a `phoebe:quarantined` you
 add by hand stays until you take it off. If GitHub fails the label's removal
 after Phoebe has posted its comment, the next cycle tries the removal again.
+
+### When a tenant's own container goes down
+
+This applies to a tenant with a
+[`container` block](configuration.md#a-container-for-one-tenant-container), which is not
+ready for general use yet.
+
+While the container is down, the tenant starts no units and holds no slots, so other tenants
+can use them. Its units never move to the shared container. Work that needs no container,
+such as clearing stale labels, goes on. The engine tries to connect again at least every 30
+seconds, and units start again once it succeeds. If the container does not come up by itself,
+run `phoebe start` on the host. A paused unit whose question was answered waits for the
+container too.
+
+A unit that was running is recorded as `lost`. Phoebe removes `processingLabel` right away, so
+the ticket is back in the queue, and the unit starts from scratch. A unit that had resumed after
+an answer starts again from its pause and keeps the answer. Phoebe deletes what the cut-off run
+left in the container once it is back.
+
+The first two losses in a row count toward nothing and post no comment. The third in a row
+quarantines the unit, because the unit itself may be what takes the container down, for example
+by using all its memory. The comment says that the container went down each time. The limit is
+always three, whatever `maxUnproductiveRuns` is. The count survives a restart of the engine,
+and any other outcome in between resets it. The two ways out of quarantine above work here
+too.
 
 </content>

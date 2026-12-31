@@ -431,7 +431,7 @@ END
         commit,
         branch: WORK_BRANCH,
       });
-      expect(await clones.reclaim(PIPELINES)).toEqual({ removed: [clone.id], kept: [] });
+      expect(await clones.reclaim(PIPELINES)).toMatchObject({ removed: [clone.id], kept: [] });
       expect(clonesIn(dir)).toEqual([]);
     });
 
@@ -486,16 +486,39 @@ END
     test("a sweep leaves clones that are held or in use, and takes those of a pipeline that is gone", async () => {
       const { clones, connection, leases, dir } = await setUp();
       const held = await clones.open(REQUEST);
-      expect(await clones.reclaim(PIPELINES)).toEqual({ removed: [], kept: [] });
-      expect(await clones.reclaim(new Set())).toEqual({ removed: [], kept: [] });
+      expect(await clones.reclaim(PIPELINES)).toEqual({ removed: [], kept: [], busy: [] });
+      expect(await clones.reclaim(new Set())).toEqual({ removed: [], kept: [], busy: [held.id] });
       await expect(connection.removeClone(held.id)).rejects.toThrow("in use");
 
       const place = REQUEST.place;
       const { execution } = await connection.openNewClone(place, "clone-half-made");
       await execution.close();
       leases.take({ id: "clone-half-made", branch: null, owner: "retired#issues:1" });
-      expect(await clones.reclaim(PIPELINES)).toEqual({ removed: ["clone-half-made"], kept: [] });
+      expect(await clones.reclaim(PIPELINES)).toMatchObject({
+        removed: ["clone-half-made"],
+        kept: [],
+      });
       expect(clonesIn(dir)).toEqual([held.id]);
+    });
+
+    test("one that its lease says to discard goes, whatever it holds", async () => {
+      const { clones, dir, leases, reports } = await setUp();
+      const clone = await clones.open(REQUEST);
+      await inClone(clone, `${COMMIT_WORK}; echo half > half.txt`);
+      await clone.finish();
+      expect(reports).toHaveLength(1);
+      leases.discard(clone.id);
+      expect(await clones.reclaim(PIPELINES)).toEqual({ removed: [clone.id], kept: [], busy: [] });
+      expect(clonesIn(dir)).toEqual([]);
+      expect(leases.list()).toEqual([]);
+    });
+
+    test("one that was to be discarded when the connection went is not looked into later", async () => {
+      const { clones, connection, leases } = await setUp();
+      const clone = await clones.open(REQUEST);
+      await connection.close();
+      expect((await clone.finish({ discard: true }))?.why).toContain("lost");
+      expect(leases.list()).toMatchObject([{ id: clone.id, reason: null, discard: true }]);
     });
 
     test("a clone no record names is checked like any other", async () => {

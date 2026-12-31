@@ -15,14 +15,21 @@ export type ServeOutcome =
   | { state: "pending"; url: string }
   | { state: "refused"; detail: string };
 
-/** A tenant whose own image `phoebe start` could not build, and why. */
-export type FailedTenantImage = { tenant: string; reason: string };
+/** A tenant that `phoebe start` could not do something for, and why. */
+export type FailedTenant = { tenant: string; reason: string };
 
-/**
- * The state `phoebe start` left the deployment container in. `failedImages` is
- * there only when a tenant's own image could not be built.
- */
+/** What went wrong with tenants that have a container of their own. Each field is absent when nothing did. */
+export type TenantsOutcome = {
+  /** Tenants whose image could not be built. */
+  failedImages?: FailedTenant[];
+  /** Tenants whose container could not be started, or did not stay up. */
+  failedContainers?: FailedTenant[];
+  /** The deployment has to stop and start once before any tenant's container can be used. */
+  needsRestart?: true;
+};
+
+/** The state `phoebe start` left the deployment container in. */
 export type StartOutcome =
-  | { kind: "started"; serve?: ServeOutcome; failedImages?: FailedTenantImage[] }
-  | { kind: "already-running"; serve?: ServeOutcome; failedImages?: FailedTenantImage[] }
+  | ({ kind: "started"; serve?: ServeOutcome } & TenantsOutcome)
+  | ({ kind: "already-running"; serve?: ServeOutcome } & TenantsOutcome)
   | { kind: "exited-immediately"; exitCode: number | null };

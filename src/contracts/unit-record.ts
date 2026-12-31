@@ -25,6 +25,10 @@ export const OTHER_TOOL_CALLS = "other";
  * unit waits with its slot released and resumes once answered, so the same
  * unit writes another record later. It is neither a success nor a failure:
  * quarantine, failure holds and the observer pass over it.
+ *
+ * `lost` is a run that was cut off because the connection to its tenant's own
+ * container was lost (#1317). The unit starts again from scratch. Failure holds
+ * pass over it, and only the third in a row quarantines the unit.
  */
 export type UnitRecordOutcome =
   | "completed"
@@ -32,7 +36,8 @@ export type UnitRecordOutcome =
   | "failed"
   | "timed-out"
   | "abandoned"
-  | "paused";
+  | "paused"
+  | "lost";
 
 /**
  * What a cost figure is. `api` is money a key was billed; `subscription-estimate`
