@@ -30,6 +30,7 @@ import {
 import { derivePaths } from "./paths.ts";
 import type { ProxyClient } from "./credential-proxy-client.ts";
 import { COMMITLINT_TIMEOUT_MS } from "./pr-title.ts";
+import { AGENT_STOP_MAX_MS } from "./providers/agent-process.ts";
 import { openCloneStore } from "./runner/clone-store.ts";
 import { connectToRunner } from "./runner/connect.ts";
 import { runnerDir } from "./runner/runner-test-kit.ts";
@@ -846,6 +847,42 @@ describe("a checkout a kind asks for (#1347)", () => {
       expect(log).not.toContain("Could not remove the checkout");
     },
   );
+
+  test("one that a stopped unit still holds is not the one its next run gets", async () => {
+    const w = world();
+    const timers: Array<() => void> = [];
+    const made: string[][] = [];
+    const kept: boolean[][] = [];
+    let endGrace = (): void => {};
+    const grace = new Promise<void>((resolve) => (endGrace = resolve));
+    const onDisk = (paths: string[]): boolean[] => paths.map((path) => existsSync(path));
+    const custom = kindWorking((ctx) =>
+      ctx.agent.withCheckout(async ({ dir, scratch }) => {
+        made.push([dir, scratch]);
+        if (made.length === 1) {
+          timers[0]!();
+          return await new Promise<void>(() => {});
+        }
+        kept.push(onDisk(made[0]!));
+        endGrace();
+        await expect.poll(() => onDisk(made[0]!)).toEqual([false, false]);
+        kept.push(onDisk(made[1]!));
+      }),
+    );
+    const { records } = await work(w, [], {
+      custom,
+      onTimer: (fire) => void timers.push(fire),
+      sleep: (ms) =>
+        ms === AGENT_STOP_MAX_MS ? grace : new Promise((resolve) => setTimeout(resolve, 1)),
+      until: (settled) => settled.length === 2,
+    });
+    expect(records).toMatchObject([{ outcome: "timed-out" }, { outcome: "completed" }]);
+    expect(kept).toEqual([
+      [true, true],
+      [true, true],
+    ]);
+    expect(onDisk(made.flat())).toEqual([false, false, false, false]);
+  });
 
   test("one that a killed run left behind is replaced", async () => {
     const w = world();

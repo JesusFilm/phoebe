@@ -418,6 +418,7 @@ export async function work(
     slotClient?: SlotClient;
     reportClient?: ReportClient;
     onTimer?: (fire: () => void, ms: number) => void;
+    sleep?: (ms: number) => Promise<void>;
     noteContainer?: (outOfDate: string | null) => void;
     concurrency?: number;
     env?: NodeJS.ProcessEnv;
@@ -591,7 +592,7 @@ export async function work(
     inContainer: true,
     github: stubGitHub(github),
     unitToolGitHub,
-    clock: { sleep: tick, now: () => new Date("2026-08-19T00:00:00Z") },
+    clock: { sleep: opts.sleep ?? tick, now: () => new Date("2026-08-19T00:00:00Z") },
     drain: {
       get requested() {
         return until(records) || Date.now() > giveUpAt;

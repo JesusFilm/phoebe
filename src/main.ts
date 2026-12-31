@@ -784,6 +784,7 @@ export function createEngine(options: EngineOptions): Engine {
     now: () => clock.now().getTime(),
   });
   const stoppedUnits = new Set<Promise<void>>();
+  const heldCheckouts = new Set<string>();
 
   function containerOver(runnerConnection: RunnerConnection): TenantContainer {
     const connection = inContainerOf(runnerConnection);
@@ -3502,13 +3503,22 @@ export function createEngine(options: EngineOptions): Engine {
     signal,
     branch,
   }: KindCheckoutRequest): OpenedKindCheckout {
-    scope.checkoutsMade += 1;
-    const dir = kindCheckoutDir(readonlyDirOf(scope), scope.checkoutsMade);
+    const nextDir = (): string => {
+      scope.checkoutsMade += 1;
+      return kindCheckoutDir(readonlyDirOf(scope), scope.checkoutsMade);
+    };
+    let dir = nextDir();
+    while (heldCheckouts.has(dir)) dir = nextDir();
+    heldCheckouts.add(dir);
     const scratch = kindCheckoutDir(scratchDirOf(scope), scope.checkoutsMade);
     const remove = (): void => {
-      scope.folders.delete(scratch);
-      rmSync(scratch, { recursive: true, force: true });
-      releaseWorktree(dir, scope);
+      try {
+        scope.folders.delete(scratch);
+        rmSync(scratch, { recursive: true, force: true });
+        releaseWorktree(dir, scope);
+      } finally {
+        heldCheckouts.delete(dir);
+      }
     };
     try {
       prepareDetachedWorktree(scope, dir, branch);
