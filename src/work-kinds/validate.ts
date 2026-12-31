@@ -51,11 +51,10 @@ export function validateWorkKindDefinition(
   if (typeof def["oneShotEligible"] !== "boolean") {
     fail(at, "the definition's `oneShotEligible` must be a boolean.");
   }
-  if (
-    def["legacyAgentGitHubToken"] !== undefined &&
-    typeof def["legacyAgentGitHubToken"] !== "boolean"
-  ) {
-    fail(at, "the definition's `legacyAgentGitHubToken` must be a boolean when set.");
+  for (const flag of ["legacyAgentGitHubToken", "usesExecutionBackend"] as const) {
+    if (def[flag] !== undefined && typeof def[flag] !== "boolean") {
+      fail(at, `the definition's \`${flag}\` must be a boolean when set.`);
+    }
   }
   if (typeof def["promptFile"] !== "string" || def["promptFile"].trim().length === 0) {
     fail(at, "the definition's `promptFile` must be a non-empty path string.");

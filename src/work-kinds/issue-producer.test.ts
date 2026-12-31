@@ -7,6 +7,7 @@ import { issueProducerKind, type IssueProducerUnit } from "./issue-producer.ts";
 import type { WorkKindCtx, WorkKindRunCtx } from "./definition.ts";
 import { issueBranch, type Issue } from "../orchestrator.ts";
 import { CONVENTIONAL_TYPES, FREE_TITLES, type TitleConvention } from "../pr-title.ts";
+import { stubExecution } from "../execution-stub.ts";
 
 const BASE_CONFIG = resolveConfig({
   repoSlug: "acme/widget",
@@ -72,6 +73,7 @@ function makeCtx(overrides: {
       commitsBehind: () => 0,
       titleConvention: () => FREE_TITLES,
     },
+    execution: stubExecution(),
     workspace: {
       mode: "worktree",
       dir: "/tmp/test-worktree",
@@ -480,6 +482,7 @@ describe("issueProducerKind.run — feature branch and draft PR creation", () =>
         commitsBehind: () => 0,
         titleConvention: () => opts.titles ?? FREE_TITLES,
       },
+      execution: stubExecution(),
       workspace: { mode: "worktree", dir: "/tmp/test-worktree", scratch: "/tmp/test-scratch" },
       signal: new AbortController().signal,
       agent: {

@@ -2065,6 +2065,7 @@ export default {
   unitLabel: "my-queue",        // with unitKey "issue" only: the queue label its tickets wear
   requiredEnv: ["SLACK_BOT_TOKEN"],  // env keys this kind's code reads
   agentEnv: ["SLACK_BOT_TOKEN"],     // the subset its agent children may see
+  usesExecutionBackend: true,   // its commands and files go through ctx.execution (see below)
   mcpTools: [/* … */],          // unit tools its agent runs get (see Unit tools below)
   pausable: true,               // may its units pause on a question for a person?
   wakeEvents: ["issues"],       // GitHub events that wake its pipeline early (see below)
@@ -2275,11 +2276,8 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   with `dir` and `scratch` the same directory. The mode is not renamed, so
   nothing you have declared changes.
 
-- `ctx.execution` is where this unit's processes run and its files are.
-  `start(command)` starts a process there. `files` reads, writes, lists and
-  removes files inside the folders you opened with `openFolder`, and refuses a
-  link that leads out of them. Use it to run the tenant's own tools and to read
-  what an agent could have written. Absent outside the engine loop.
+- `ctx.execution` runs commands and uses files where the unit's work runs. See
+  [Commands and files](#commands-and-files-ctxexecution).
 - `ctx.engineWorkspace` is a second `{ mode, dir, scratch }` that belongs to the
   engine: a detached checkout of the default branch and an empty directory. Use
   it for a tool that runs in the engine, beside its secrets. No unit process is
@@ -2321,6 +2319,88 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   new diff. Call it after your kind pushes to an open pull request with git of its
   own. The helpers here regrade after their own pushes, and `ctx.github` grades a
   pull request as it opens it. It does nothing on a tenant with no `risk` block.
+
+### Commands and files: `ctx.execution`
+
+`run` gets `ctx.execution`, which runs a command and uses files in the place the
+unit's work runs. Today that is always the engine's own container. For a tenant with a
+[`container` block](configuration.md#a-container-for-one-tenant-container) it will be
+the tenant's container, where `node:child_process` and `node:fs` cannot reach.
+
+```ts
+async run(unit, ctx) {
+  const { code, stdout, stderr } = await ctx.execution.run({
+    file: "npm",
+    args: ["audit", "--json"],
+    timeoutMs: 60_000,
+  });
+  if (code === null || code > 1) throw new Error(`npm audit failed: ${stderr}`);
+  const report = `${ctx.workspace.scratch}/audit.json`;
+  await ctx.execution.files.write(report, stdout);
+  await ctx.agent.run({ promptArgs: { REPORT: report } });
+},
+```
+
+`ctx.execution.run(command)` waits until the command has ended and resolves with
+`{ code, stdout, stderr }`.
+
+- A non-zero exit does not reject, so check `code`. It is `null` when a signal ended
+  the command.
+- The call rejects when the command cannot start, runs past `timeoutMs`, or is still
+  running when `signal` or the unit's budget stops it. Phoebe then kills the command and
+  what it started.
+- `cwd` defaults to `ctx.workspace.dir`. `input` is everything the command reads on its
+  stdin.
+- There is no shell. For a pipe or a glob, run `/bin/sh` with `["-c", "…"]`.
+- The command gets the environment the install command gets. That leaves out
+  `GH_TOKEN`, the provider keys and every key a kind declares. To hand one over, name it
+  in `env`: `env: { SLACK_BOT_TOKEN: ctx.env.SLACK_BOT_TOKEN }`.
+
+`ctx.execution.files` has four calls, and each returns a promise:
+
+| Call                | What it does                                                                                                                                                                                       |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read(path)`        | Resolves with the file as a `Buffer`, or `null` when it is not there.                                                                                                                              |
+| `write(path, data)` | Replaces the file with a string or bytes, and creates the folders it needs.                                                                                                                        |
+| `list(path)`        | Resolves with a `{ name, kind }` for each thing in a folder, sorted by name. `kind` is `"file"`, `"folder"` or `"other"`, and a link is `"other"`. The list is empty when the folder is not there. |
+| `remove(path)`      | Removes a file, a link or a whole folder. It is not an error when there is nothing to remove.                                                                                                      |
+
+Paths are absolute. They have to be inside `ctx.workspace.dir`, `ctx.workspace.scratch`
+or a worktree that `prWorkflow` hands to `beforeAgent` or `onResult`. Any other path is
+refused unless you opened it with `openFolder`. A link that leads out of those folders is
+refused too. Once the unit's budget runs out, `read`, `write` and `list` reject, and
+`remove` still works. `beforeAgent` may return a promise, so it can write files before the
+agent starts.
+
+Two more calls cover what those do not:
+
+- `ctx.execution.start(command)` starts a process and returns it while it runs, so you can
+  stream its output or stop it yourself. It gets exactly the `cwd` and `env` you give it.
+  The unit's budget does not stop it at once. Phoebe ends it with the unit.
+- `ctx.execution.openFolder({ temporary: "prefix-" })` makes a new folder that `files` can
+  then use, and resolves with its path. Remove it when you are done. `{ dir }` adds a
+  folder by its path instead.
+
+`files` refuses `ctx.engineWorkspace`, because that belongs to the engine. Do not pass
+its paths to `openFolder` or to a command.
+
+**Declare it with `usesExecutionBackend: true`.** The setting says that every command
+`run` starts, and every file of the unit it touches, goes through `ctx.execution` or
+`ctx.agent`. Phoebe does not check that it is true. If the tenant has no `container`
+block, a kind without the setting runs as it always has. If the tenant has one, the
+engine refuses to start while such a kind is scheduled, and `phoebe doctor` reports it
+as `container-kinds`. The same goes for a module that replaces a built-in kind.
+
+A kind that sets `legacyAgentGitHubToken` is refused there as well, because agents in a
+tenant's own container get no GitHub token. Of the kinds Phoebe ships, `dependencies`,
+`sentry` and `observer` set it. No other catalog kind declares `usesExecutionBackend`
+yet, so a tenant with a `container` block cannot schedule any catalog kind.
+
+**A tenant's container does not isolate a custom kind.** The kind's own code runs in the
+engine's process, beside the engine's secrets, with or without `usesExecutionBackend`.
+Only its agents and the commands it starts through `ctx.execution` will run in the
+tenant's container. `fetch`, `select`, `onAnswer` and the handlers in `mcpTools` have no
+`ctx.execution`.
 
 ### The don't-push contract
 

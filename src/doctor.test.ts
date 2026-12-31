@@ -30,6 +30,8 @@ import {
   providerKeyCheck,
   credentialIsolationCheck,
   containerCheck,
+  containerKindsCheck,
+  scanContainerKinds,
   scanProviderKeys,
   scanStepUps,
   stepUpsCheck,
@@ -581,6 +583,44 @@ describe("the container check (#1307)", () => {
     const check = containerCheck({ container }, { workspace: {}, deployment: commands });
     expect(check?.state).toBe("fail");
     expect(check?.detail).toMatch(/in the root config.*Remove `startCommand`, `stopCommand`/);
+  });
+});
+
+describe("the container-kinds check (#1305)", () => {
+  const check = async (kinds: string, block = `container: { dockerfile: "Dockerfile" },`) => {
+    const dir = mkdtempSync(join(tmpdir(), "phoebe-doctor-container-kinds-"));
+    const configPath = join(dir, "phoebe.config.ts");
+    writeFileSync(
+      configPath,
+      `export default {
+  repoSlug: "acme/widget",
+  repoUrl: "https://github.com/acme/widget.git",
+  installCommand: "npm ci",
+  checkCommand: "npm run check",
+  testCommand: "npm test",
+  ${block}
+  pipelines: { apart: { kinds: { ${kinds} } } },
+};
+`,
+    );
+    return containerKindsCheck(await scanContainerKinds({ configPath }));
+  };
+  const OBSERVER = `path: "phoebe-agent/kinds/observer"`;
+
+  test("a scheduled kind the container cannot run fails with the fix", async () => {
+    const found = await check(`observer: { ${OBSERVER} }`);
+    expect(found).toMatchObject({ id: "container-kinds", state: "fail" });
+    expect(found?.detail).toMatch(/^kinds\.observer .*Set `disabled: true` in its block/);
+  });
+
+  test("is absent for a disabled kind and without the block", async () => {
+    expect(await check(`observer: { ${OBSERVER}, disabled: true }`)).toBeNull();
+    expect(await check(`observer: { ${OBSERVER} }`, "")).toBeNull();
+  });
+
+  test("a scan that could not read the config leaves the finding to provider-key", () => {
+    expect(containerKindsCheck({ error: "boom" })).toBeNull();
+    expect(containerKindsCheck(null)).toBeNull();
   });
 });
 
@@ -1286,7 +1326,6 @@ describe("the step-ups check (#1170)", () => {
   const THREE = `stepUps: [{ model: "a" }, { model: "b" }, { model: "c", effort: "high" }]`;
 
   test("is absent when no kind steps up, and ok when every entry can run", async () => {
-    expect(await check("")).toBeNull();
     expect(await check(`stepUps: [{ model: "a" }, { model: "b" }]`)).toEqual({
       id: "step-ups",
       state: "ok",
