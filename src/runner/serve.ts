@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import {
   createSecureServer,
+  type Http2SecureServer,
   type IncomingHttpHeaders,
   type ServerHttp2Session,
   type ServerHttp2Stream,
@@ -197,6 +199,66 @@ function answerOnceDone(stream: ServerHttp2Stream, work: Promise<void>): void {
   );
 }
 
+function serverWithKey({ key, log }: Pick<RunnerOptions, "key" | "log">): Http2SecureServer {
+  const server = createSecureServer({
+    ...CONNECTION_OPTIONS,
+    ...NO_LIMIT_ON_CUT_CALLS,
+    pskCallback: () => key,
+  });
+  server.on("tlsClientError", (error: NodeJS.ErrnoException) => {
+    log(`Refused a connection that did not prove it has the key (${error.code ?? error.name}).`);
+  });
+  return server;
+}
+
+async function listenOn(
+  server: Http2SecureServer,
+  options: Pick<RunnerOptions, "port" | "log">,
+): Promise<number> {
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const { port } = server.address() as AddressInfo;
+  options.log(`Listening on port ${port}.`);
+  return port;
+}
+
+/**
+ * Listen only to tell the engine what the image is missing. A runner that
+ * stopped instead would start over and over, and the engine could not say why.
+ */
+export async function startRunnerWithoutUnits(
+  options: Pick<RunnerOptions, "key" | "port" | "log"> & { readonly missing: readonly string[] },
+): Promise<Runner> {
+  const server = serverWithKey(options);
+  const sessions = new Set<ServerHttp2Session>();
+  const start = randomUUID();
+  server.on("session", (session) => {
+    sessions.add(session);
+    watchForSilence(session, SILENCE_MS, () => session.destroy());
+    session.on("error", () => {});
+    session.on("close", () => sessions.delete(session));
+    session.on("stream", (stream, { ":path": path }) => {
+      stream.on("error", () => {});
+      if (path !== HELLO_PATH) return answer(stream, 404, {});
+      const { missing } = options;
+      return answer(stream, 200, { version: RUNNER_VERSION, start, missing } satisfies Hello);
+    });
+  });
+  const port = await listenOn(server, options);
+  return {
+    port,
+    close: async () => {
+      server.close();
+      for (const session of sessions) session.destroy();
+    },
+  };
+}
+
 /**
  * Listen for the engine and carry out unit work for it. A unit belongs to the
  * connection that opened it, and is stopped when that connection is gone.
@@ -208,6 +270,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
   const sessions = new Set<ServerHttp2Session>();
   const units = new Set<CarriedUnit>();
   const keepAlives = new Map<string, ServerHttp2Session>();
+  const start = randomUUID();
 
   const openUnit = (stream: ServerHttp2Stream, headers: IncomingHttpHeaders): void => {
     let unit: CarriedUnit;
@@ -224,14 +287,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     void unit.allEnded.then(() => units.delete(unit));
   };
 
-  const server = createSecureServer({
-    ...CONNECTION_OPTIONS,
-    ...NO_LIMIT_ON_CUT_CALLS,
-    pskCallback: () => key,
-  });
-  server.on("tlsClientError", (error: NodeJS.ErrnoException) => {
-    log(`Refused a connection that did not prove it has the key (${error.code ?? error.name}).`);
-  });
+  const server = serverWithKey({ key, log });
   server.on("session", (session) => {
     sessions.add(session);
     let engine: string | null = null;
@@ -268,7 +324,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
         case HELLO_PATH:
           engine = String(headers[ENGINE_HEADER]);
           log("The engine connected.");
-          return answer(stream, 200, { version: RUNNER_VERSION } satisfies Hello);
+          return answer(stream, 200, { version: RUNNER_VERSION, start } satisfies Hello);
         case KEEP_ALIVE_PATH:
           engine = String(headers[ENGINE_HEADER]);
           onlyKeepsAlive = true;
@@ -303,15 +359,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     });
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(options.port, () => {
-      server.off("error", reject);
-      resolve();
-    });
-  });
-  const { port } = server.address() as AddressInfo;
-  log(`Listening on port ${port}.`);
+  const port = await listenOn(server, options);
 
   return {
     port,

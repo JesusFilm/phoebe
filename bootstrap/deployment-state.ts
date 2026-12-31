@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { HEALTHY_RUN_MS } from "./crash-loop.ts";
 import type { EngineExit } from "./reconcile.ts";
 import { pipelineId, type SupervisedPipeline } from "./pipelines.ts";
+import type { ContainerOutage } from "../src/contracts/container-outage.ts";
 import type { CredentialArm } from "../src/contracts/credential-arm.ts";
 import type {
   ChildExit,
@@ -82,7 +83,8 @@ export const HISTORY_REFRESH_MS = 60 * 60 * 1000;
 export type EngineReport =
   | { kind: "pass"; pollIntervalMs: number | null }
   | { kind: "status"; snapshot: StatusSnapshot }
-  | { kind: "record" };
+  | { kind: "record" }
+  | { kind: "container"; outage: ContainerOutage | null };
 
 /**
  * The remote section as the listener reports it (map #690) — everything but
@@ -265,6 +267,7 @@ type ChildRecord = {
   lastPassAt: number | null;
   pollIntervalMs: number;
   snapshot: StatusSnapshot | null;
+  container: ContainerOutage | null | undefined;
 };
 
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -348,6 +351,16 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
     config = boundConfigRows(rows.map((entry) => entry.row));
   };
 
+  const containerOf = (tenantId: string): Pick<TenantFacts, "container"> => {
+    const reported = [...children.values()].flatMap(({ pipeline, container }) =>
+      pipeline.tenant.id === tenantId && container !== undefined ? [container] : [],
+    );
+    if (reported.length === 0) return {};
+    const outages = reported.filter((outage) => outage !== null);
+    outages.sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
+    return { container: outages[0] ?? null };
+  };
+
   const factsFor = (
     tenant: { id: string; dir: string; envPath: string; slug: string | null },
     held: HeldTenant | undefined,
@@ -361,6 +374,7 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
     envPresent: exists(tenant.envPath),
     retainedData: tenant.slug !== null && exists(join(deps.dataBase, tenant.slug)),
     arm: deps.armOf(tenant),
+    ...containerOf(tenant.id),
   });
 
   const cellFor = (opts: {
@@ -677,6 +691,7 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
         lastPassAt: null,
         pollIntervalMs: previous?.pollIntervalMs ?? PIPELINE_DEFAULTS.pollIntervalMs,
         snapshot: previous?.snapshot ?? null,
+        container: undefined,
       });
       if (reconcile.phase === "reconciling") reconcile = { phase: "idle", since: iso(at) };
       publish();
@@ -699,6 +714,7 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
       record.lastExit = { code: exit.code, signal: exit.signal, at: iso(at) };
       record.state = "exited";
       record.since = at;
+      record.container = undefined;
       if (!expected) {
         record.restarts += 1;
         record.crashLooping = at - record.spawnedAt < healthyRunMs;
@@ -721,7 +737,8 @@ export function createDeploymentState(deps: DeploymentStateDeps): DeploymentStat
         }
         return;
       }
-      record.snapshot = report.snapshot;
+      if (report.kind === "container") record.container = report.outage;
+      else record.snapshot = report.snapshot;
       publish();
     },
 

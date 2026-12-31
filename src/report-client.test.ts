@@ -1,5 +1,11 @@
 import { describe, expect, test } from "vite-plus/test";
-import { createReportClient, REPORT_PASS, REPORT_RECORD, REPORT_STATUS } from "./report-client.ts";
+import {
+  createReportClient,
+  REPORT_CONTAINER,
+  REPORT_PASS,
+  REPORT_RECORD,
+  REPORT_STATUS,
+} from "./report-client.ts";
 import type { StatusSnapshot } from "./contracts/status-snapshot.ts";
 import type { UnitRecord } from "./contracts/unit-record.ts";
 
@@ -45,6 +51,13 @@ describe("createReportClient", () => {
     const client = createReportClient({ send: (message) => sent.push(message) })!;
     client.record(record);
     expect(sent).toEqual([{ type: REPORT_RECORD, record }]);
+  });
+
+  test("a container that can be used again is reported too, as null", () => {
+    const sent: unknown[] = [];
+    const client = createReportClient({ send: (message) => sent.push(message) })!;
+    client.container(null);
+    expect(sent).toEqual([{ type: REPORT_CONTAINER, outage: null }]);
   });
 
   test("every send carries an error-first callback, so a closed channel is handled", () => {

@@ -19,6 +19,7 @@ import {
   tenantSettings,
   type TenantsCompose,
 } from "./tenant-compose.ts";
+import { imageProblemIn } from "./runner/image-requirements.ts";
 import { tenantImageName } from "./tenant-image.ts";
 import { containerSecretId, tenantServiceName } from "./tenant-keys.ts";
 
@@ -26,11 +27,19 @@ const OLDEST_ENGINE = "28.0.0";
 const OLDEST_COMPOSE = "5.6.0";
 const SHARES_NETWORK_OF = /^container:(.+)$/;
 
-type Host = { readonly runner?: CommandRunner; readonly env?: NodeJS.ProcessEnv };
+/** The container whose networks the orchestrator is on, by the orchestrator's network mode. */
+export function networkHolder(orchestrator: string, networkMode: string): string {
+  return SHARES_NETWORK_OF.exec(networkMode)?.[1] ?? orchestrator;
+}
 
-type Docker = (...args: string[]) => Promise<string>;
+/** Where Docker is asked. */
+export type Host = { readonly runner?: CommandRunner; readonly env?: NodeJS.ProcessEnv };
 
-function dockerOn({ runner = defaultCommandRunner, env }: Host): Docker {
+/** Runs one Docker command and returns what it printed. Rejects when it fails. */
+export type Docker = (...args: string[]) => Promise<string>;
+
+/** Docker on `host`. */
+export function dockerOn({ runner = defaultCommandRunner, env }: Host): Docker {
   return async (...args) => {
     const { code, stdout, stderr } = await runner({
       file: "docker",
@@ -75,14 +84,19 @@ export async function assertDockerFitsTenants(host: Host): Promise<void> {
   );
 }
 
-type TenantContainer = {
+/** One tenant's own container, as Docker lists it. */
+export type TenantContainer = {
   readonly name: string;
   readonly isRunning: boolean;
   readonly settings: string;
   readonly slug: string;
 };
 
-async function tenantContainers(docker: Docker, project: string): Promise<TenantContainer[]> {
+/** The containers of the tenants of `project`, whatever state they are in. */
+export async function tenantContainers(
+  docker: Docker,
+  project: string,
+): Promise<TenantContainer[]> {
   const listed = await docker(
     "container",
     "ls",
@@ -100,7 +114,8 @@ async function tenantContainers(docker: Docker, project: string): Promise<Tenant
   });
 }
 
-async function networksOf(docker: Docker, container: string): Promise<Set<string>> {
+/** The names of the networks that `container` is on. */
+export async function networksOf(docker: Docker, container: string): Promise<Set<string>> {
   const format = "{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}";
   return new Set(linesOf(await docker("container", "inspect", "--format", format, container)));
 }
@@ -225,7 +240,7 @@ export async function startTenantContainers(opts: TenantsStart): Promise<Tenants
       orchestrator,
     )
   ).split("|");
-  const onNetworks = SHARES_NETWORK_OF.exec(networkMode)?.[1] ?? orchestrator;
+  const onNetworks = networkHolder(orchestrator, networkMode);
 
   const failed: FailedTenant[] = [];
   if (opts.knowsAll) {
@@ -276,7 +291,11 @@ export async function startTenantContainers(opts: TenantsStart): Promise<Tenants
     if (failed.some(({ tenant }) => tenant === slug)) continue;
     const container = after.find((held) => held.slug === slug);
     if (container?.isRunning === true) {
-      io.stdout(`[phoebe] Started the container of ${slug}.`);
+      const problem = imageProblemIn(
+        await docker("container", "logs", "--tail", "50", container.name),
+      );
+      if (problem === null) io.stdout(`[phoebe] Started the container of ${slug}.`);
+      else failed.push({ tenant: slug, reason: problem });
       continue;
     }
     const seeLogs = container === undefined ? "" : ` \`docker logs ${container.name}\` says why.`;

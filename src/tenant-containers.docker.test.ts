@@ -7,6 +7,7 @@ import { DEFAULT_RUNNER_PORT } from "./runner/protocol.ts";
 import { tempDir } from "./runner/runner-test-kit.ts";
 import { runStart } from "./start.ts";
 import { runStop } from "./stop.ts";
+import { lookAtTenantContainers } from "./tenant-container-state.ts";
 import { tenantImageName } from "./tenant-image.ts";
 import { tenantServiceName } from "./tenant-keys.ts";
 import { PROCESS_IO } from "./verb-io.ts";
@@ -78,6 +79,13 @@ function deployment(project: string, services: Record<string, unknown>) {
         },
       }),
     stop: () => runStop({ now: false, deps }),
+    seen: async (...all: ContainerTenant[]) => {
+      const service = { Name: nameOf("phoebe"), Project: project };
+      const slugs = all.map(({ slug }) => slug);
+      return [...(await lookAtTenantContainers({ service, slugs })).values()].map(
+        ({ state }) => state,
+      );
+    },
     orchestrator: nameOf("phoebe"),
     containerOf: ({ slug }: ContainerTenant) => nameOf(tenantServiceName(slug)),
   };
@@ -186,6 +194,20 @@ describe.runIf(HAS_DOCKER)("tenants' containers, run by Docker", () => {
       const sharedMemory = docker("exec", d.containerOf(first), "stat", "-fc", "%b %S", "/dev/shm");
       const [blocks, size] = sharedMemory.split(" ").map(Number) as [number, number];
       expect(blocks * size).toBe(1024 ** 3);
+
+      const seen = () => d.seen(first, second);
+      expect(await seen()).toEqual(["running", "running"]);
+      docker("container", "pause", d.containerOf(first));
+      expect(await seen()).toEqual(["frozen", "running"]);
+      docker("container", "unpause", d.containerOf(first));
+      const link = `${project}_${tenantServiceName(first.slug)}-link`;
+      docker("network", "disconnect", link, d.orchestrator);
+      expect(await seen()).toEqual(["not on its network", "running"]);
+      expect(await d.start(first, second)).toEqual({ kind: "already-running" });
+      docker("container", "stop", d.containerOf(second));
+      expect(await seen()).toEqual(["running", "stopped"]);
+      expect(await d.start(first, second)).toEqual({ kind: "already-running" });
+      expect(await seen()).toEqual(["running", "running"]);
 
       expect(await d.stop()).toEqual({ kind: "stopped" });
       const finished = [d.orchestrator, d.containerOf(first), d.containerOf(second)].map((name) => {

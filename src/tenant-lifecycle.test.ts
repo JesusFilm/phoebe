@@ -5,6 +5,7 @@ import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import { parseDotenv } from "../bootstrap/engine-child-env.ts";
 import type { ContainerTenant, ContainerTenants } from "./container-tenants.ts";
 import type { CommandResult, CommandRunner } from "./deployment-compose.ts";
+import { imageProblem } from "./runner/image-requirements.ts";
 import { runStart, runStartCli } from "./start.ts";
 import { runStop } from "./stop.ts";
 import { tenantImageName } from "./tenant-image.ts";
@@ -57,6 +58,7 @@ function deployment() {
     networkMode: "phoebe_default",
     unbuildable: new Set<string>(),
     crashing: new Set<string>(),
+    logs: "",
   };
   let built = 0;
 
@@ -147,6 +149,8 @@ function deployment() {
           .join("\n");
       case "container inspect":
         return inspect(args[3]!, name);
+      case "container logs":
+        return machine.logs;
       case "container stop":
         containers.get(name)!.state = "exited";
         return "";
@@ -364,6 +368,15 @@ describe("phoebe start with tenants that have a container of their own", () => {
         { tenant: ONE.slug, reason: expect.stringContaining(`docker logs ${containerOf(ONE)}`) },
       ],
     });
+  });
+
+  test("a container whose image lacks something is reported with what to add", async () => {
+    const d = deployment();
+    d.machine.logs = `[phoebe-runner] ${imageProblem(["git"])}\n[phoebe-runner] Listening on port 1.`;
+    expect(await d.start([ONE])).toMatchObject({
+      failedContainers: [{ tenant: ONE.slug, reason: imageProblem(["git"]) }],
+    });
+    expect(d.said.join("\n")).not.toContain("Started the container");
   });
 
   test.each([

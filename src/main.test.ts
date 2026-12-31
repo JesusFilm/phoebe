@@ -4327,6 +4327,7 @@ describe("the deployment report's rail", () => {
         pass: (pollIntervalMs) => passes.push(pollIntervalMs),
         snapshot: () => {},
         record: () => {},
+        container: () => {},
       },
     });
     const loop = engine.loop();
@@ -4699,6 +4700,7 @@ describe("a snapshot inherited from a child that is gone", () => {
         pass: () => {},
         snapshot: (snapshot) => reported.push(snapshot),
         record: () => {},
+        container: () => {},
       },
     });
     const loop = engine.loop();

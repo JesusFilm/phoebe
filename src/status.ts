@@ -15,6 +15,8 @@ import {
   type SpendHold,
 } from "./contracts/spend.ts";
 import { spendLimitKey, spendLimitPath } from "./spend.ts";
+import { REASON_NAMES } from "./container-outage.ts";
+import { readContainerTenants, type ContainerTenants } from "./container-tenants.ts";
 import { deploymentReportPath } from "../bootstrap/deployment-report.ts";
 import type { DeploymentField } from "./config-schema.ts";
 import { readDeploymentCommands } from "./deployment-command.ts";
@@ -25,18 +27,20 @@ import {
   formatResolveFailure,
   isContainerRunning,
   noDockerMessage,
+  PHOEBE_SERVICE,
   parseComposePsJson,
   resolveDeploymentCompose,
   runCompose,
   type CommandRunner,
+  type ComposePsRow,
   type DeploymentCompose,
 } from "./deployment-compose.ts";
 import { bootIsMainProcess, isInsideContainer } from "./execution-gate.ts";
 import { resolveDataBase } from "./paths.ts";
+import { lookAtTenantContainers, type SeenContainer } from "./tenant-container-state.ts";
 import { formatAge } from "./pipeline-listing.ts";
 
-/** The Compose service the container runs under — the one `stop`/`start` probe. */
-export const PHOEBE_SERVICE = "phoebe";
+export { PHOEBE_SERVICE };
 
 /** Which verb the operator typed. `list` is the deprecated alias (#508 §3). */
 export type StatusVerb = "status" | "list";
@@ -85,10 +89,13 @@ there so that this command, the console and the companion cannot disagree.
 Run it either side of the container wall. Inside, it reads the file. On the
 host it drives the deployment's container/compose.yml and execs itself in the
 container, passing flags and exit code through; a container that is not running
-is reported before any exec.
+is reported before any exec. For tenants with a container of their own it also
+asks Docker, and says whether each one is missing, stopped, frozen or out of
+memory. --json leaves that out.
 
 --check exits 1 on: a wedged or crash-looping pipeline, a failing doctor check
-in the report, a held tenant, a spend ceiling holding a pipeline, no
+in the report, a held tenant, a tenant whose own container cannot be used, a
+spend ceiling holding a pipeline, no
 bootstrapper, or no report. Doctor warnings, spend warning limits and stale
 pipeline directories do not trip it.
 `;
@@ -212,6 +219,16 @@ function formatTenantRow(tenant: TenantFacts): string {
       ? `${held}  ${formatHealthColumns(tenant)}`
       : held;
   return `  ${tenant.path}${slugSuffix}\n      ${detail}`;
+}
+
+/** Why a tenant's own container cannot be used, and the fix (#1318). None when it can be. */
+export function formatContainerLines({ container }: TenantFacts, now: number): string[] {
+  if (container === undefined || container === null) return [];
+  const { reason, problem, fix, since } = container;
+  return [
+    `container: ${REASON_NAMES[reason]} for ${sinceOf(since, now)}. ${problem}`,
+    `fix: ${fix}`,
+  ];
 }
 
 function formatCellMark(cell: FleetCell): string {
@@ -401,6 +418,7 @@ export function formatFleetSection(
   }
   for (const tenant of fleet.tenants) {
     lines.push(formatTenantRow(tenant));
+    for (const line of formatContainerLines(tenant, now)) lines.push(`      ${line}`);
     const cells = fleet.cells.filter((cell) => cell.tenant.id === tenant.id);
     const width = Math.max(0, ...cells.map((cell) => cell.pipeline.length));
     for (const cell of cells) {
@@ -504,7 +522,8 @@ export function formatStatusReport(view: StatusView): string {
 /**
  * Everything `--check` exits 1 for, named (#508 §5). One list, so a host cron
  * and the console agree on "needs a look": a wedged pipeline, a crash-looping
- * one, a failing doctor check in the cached report, a held tenant, a
+ * one, a failing doctor check in the cached report, a held tenant, a tenant
+ * whose own container cannot be used (#1318), a
  * spend ceiling holding a pipeline (#991), a bootstrapper that is not running,
  * or no report at all. Doctor *warnings*, spend warning limits and stale
  * pipeline directories are deliberately not here — neither is a thing to
@@ -527,6 +546,9 @@ export function statusFindings(opts: {
   if (doctor?.report != null && !doctor.report.ok) findings.push("doctor: failing check(s)");
   for (const tenant of opts.report.fleet.tenants) {
     if (tenant.held) findings.push(`held tenant: ${tenant.path}`);
+    if (tenant.container) {
+      findings.push(`container of ${tenant.path}: ${REASON_NAMES[tenant.container.reason]}`);
+    }
   }
   for (const cell of opts.report.fleet.cells) {
     const hold = cell.spend?.hold ?? null;
@@ -555,6 +577,8 @@ export type StatusDeps = {
   exists?: (path: string) => boolean;
   /** The `deployment` block, when the config carries one (#261). */
   deploymentCommands?: DeploymentField;
+  /** The tenants with a container of their own. Without it, Docker is not asked about any. */
+  containerTenants?: () => Promise<ContainerTenants>;
   now?: number;
   io?: Partial<StatusIo>;
 };
@@ -633,7 +657,8 @@ export function statusExecArgv(verb: StatusVerb, parsed: ParsedStatusArgs): stri
   return argv;
 }
 
-async function composePs(
+/** What Compose says about the deployment's containers. */
+export async function composePs(
   deployment: DeploymentCompose,
   runner: CommandRunner | undefined,
 ): Promise<ReturnType<typeof parseComposePsJson>> {
@@ -655,12 +680,49 @@ export function deploymentBlockMessage(verb: StatusVerb): string {
   );
 }
 
+/** One tenant's own container as Docker has it, with the fix when it does not run (#1318). */
+export function formatSeenContainer(slug: string, seen: SeenContainer): string {
+  const line = `[phoebe] docker        ${slug}: ${seen.state}`;
+  return seen.state === "running" ? line : `${line}. ${seen.problem}\n      fix: ${seen.fix}`;
+}
+
+async function showTenantContainers(
+  service: ComposePsRow,
+  opts: { readonly deps: StatusDeps | undefined; readonly check: boolean },
+): Promise<number> {
+  const { deps, check } = opts;
+  const io = statusIo(deps);
+  try {
+    const { tenants } = (await deps?.containerTenants?.()) ?? { tenants: [] };
+    if (tenants.length === 0) return 0;
+    const seen = await lookAtTenantContainers({
+      service,
+      slugs: tenants.map(({ slug }) => slug),
+      ...(deps?.runner !== undefined ? { runner: deps.runner } : {}),
+      ...(deps?.now !== undefined ? { now: deps.now } : {}),
+    });
+    for (const [slug, container] of seen) io.stdout(`${formatSeenContainer(slug, container)}\n`);
+    const down = [...seen].filter(([, { state }]) => state !== "running");
+    if (!check || down.length === 0) return 0;
+    const findings = down.map(([slug, { state }]) => `container of ${slug}: ${state}`);
+    io.stderr(`[phoebe] needs a look: ${findings.join("; ")}`);
+    return 1;
+  } catch (error) {
+    io.stderr(
+      `[phoebe] Docker could not be asked about tenants' containers: ${(error as Error).message}`,
+    );
+    return 0;
+  }
+}
+
 /**
  * The host arm (#508 §1): a thin exec, never a second reader. Compose answers
  * "is the container running" before any exec, because a stopped container is a
  * fact about the deployment and not a failure of this command to parse
  * something. The exec inherits stdio, so `--json` reaches the operator's pipe
- * unchanged and the in-container exit code is the one that comes back.
+ * unchanged and the in-container exit code is the one that comes back. Only what
+ * Docker knows of tenants' own containers is added here, because nothing inside
+ * the container can ask it (#1318).
  */
 export async function runStatusOnHost(opts: {
   parsed: ParsedStatusArgs;
@@ -692,7 +754,9 @@ export async function runStatusOnHost(opts: {
     inheritStdio: true,
     ...(deps?.runner !== undefined ? { runner: deps.runner } : {}),
   });
-  return result.code;
+  if (opts.verb !== "status" || opts.parsed.json) return result.code;
+  const shown = await showTenantContainers(service, { deps, check: opts.parsed.check });
+  return result.code || shown;
 }
 
 /**
@@ -720,6 +784,7 @@ export async function runStatusCli(
         parsed,
         verb,
         deps: {
+          containerTenants: () => readContainerTenants(deps?.cwd ?? process.cwd()),
           ...deps,
           ...(deps?.deploymentCommands === undefined
             ? await hostDeploymentCommands(deps?.cwd ?? process.cwd())
