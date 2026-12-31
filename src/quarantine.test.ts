@@ -141,6 +141,21 @@ describe("markers", () => {
     expect(comment).not.toContain("timed out");
     expect(parseQuarantineBaseline(comment)).toBe("b7d6b34");
   });
+
+  test("the comment on a lost unit says the container went down each time", () => {
+    const comment = buildQuarantineComment({
+      kind: "issues",
+      id: 7,
+      k: 3,
+      baseline: "body:aabbcc",
+      cause: "lost",
+    });
+    expect(comment).toContain(
+      "the tenant's container went down each of the last 3 times it ran the `issues` work on #7",
+    );
+    expect(comment).not.toContain("timed out");
+    expect(parseQuarantineBaseline(comment)).toBe("body:aabbcc");
+  });
 });
 
 describe("count + quarantine decisions", () => {

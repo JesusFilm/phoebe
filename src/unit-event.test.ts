@@ -157,9 +157,9 @@ describe("applyUnitEvent", () => {
     expect(s.lastErrorAt).toBe("2026-07-31T15:00:00.000Z");
   });
 
-  test("skipped drops the unit without blaming this pipeline for it", () => {
+  test.each(["skipped", "lost"] as const)("%s drops the unit and leaves the last error", (name) => {
     const failed = applyUnitEvent(base, event({ event: "failed", detail: "push rejected" }));
-    const s = applyUnitEvent(failed, event({ event: "skipped", detail: "leased by intake" }));
+    const s = applyUnitEvent(failed, event({ event: name, detail: "no error of its own" }));
     expect(s.currentUnits).toEqual([]);
     expect(s.lastError).toBe("push rejected");
   });

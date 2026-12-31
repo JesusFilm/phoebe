@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { MCP_SERVER_NAME } from "./mcp/protocol.ts";
 import {
   MCP_TOKEN_ENV,
@@ -49,6 +50,13 @@ import { createCloneLeases } from "./clone-lease.ts";
 import { acrossCheckouts, envInContainer, inTenantContainer } from "./container-execution.ts";
 import { packSession, SESSION_COPY_MS, unpackSession } from "./container-session.ts";
 import type { CloneExecution, RunnerConnection } from "./runner/connect.ts";
+import { keepConnected, type KeptConnection, type RunnerSource } from "./runner/keep-connected.ts";
+import {
+  LOSSES_BEFORE_QUARANTINE,
+  lostUnitsPathFor,
+  openLostUnits,
+  type LostUnit,
+} from "./lost-units.ts";
 import { restoreWorktree, snapshotWorktree, type WorktreeSnapshot } from "./worktree-snapshot.ts";
 import {
   ASK_HUMAN_STOP_GRACE_MS,
@@ -478,6 +486,20 @@ type ImplementerRun = {
   renderPrompt: (signal: AbortSignal) => Promise<string>;
 };
 
+type MergeArguments = [
+  execution: AgentExecution,
+  branch: BranchRef,
+  mergedBlockerPrNumbers: readonly PrNumber[],
+  baseBranch?: string,
+];
+
+type TenantContainer = {
+  readonly connection: RunnerConnection;
+  readonly clones: UnitClones;
+};
+
+const STOPPED_UNIT_MAX_MS = 5 * 60_000;
+
 type PreReviewDuty = { role: AgentRunRole; tool: ServedUnitTool };
 
 const SESSION_DIR_IN_CLONE = join(".git", "phoebe-session");
@@ -607,11 +629,12 @@ export type EngineOptions = {
    */
   executionBackend?: ExecutionBackend;
   /**
-   * The connection to the runner in this tenant's own container. With one, every
-   * unit of a tenant with a `container` block runs through it. Without one,
-   * such a tenant starts no units.
+   * How to reach the runner in this tenant's own container. With it, every unit
+   * of a tenant with a `container` block runs there, and the engine connects
+   * again by itself when the runner goes away. Such a tenant starts no units
+   * while there is no connection, or when this is not given.
    */
-  runner?: RunnerConnection | null;
+  runner?: RunnerSource | null;
   /**
    * How an agent child is spawned. Defaults to the unit's execution. A cycle
    * test hands in a fake so what the engine puts on an agent's lines — its
@@ -744,17 +767,50 @@ export function createEngine(options: EngineOptions): Engine {
   const cloneHub = (runGit: GitRunner): CloneHub =>
     createCloneHub({ repoDir: hubRepoDir, token: gitHubToken, git: runGit });
   const cloneLeases = createCloneLeases(config.paths.stateDir);
-  const container = runner === null ? null : inContainerOf(runner);
-  const clones =
-    container === null
-      ? null
-      : createUnitClones({
-          connection: container,
-          hub: cloneHub(git),
-          leases: cloneLeases,
-          repoUrl: config.repoUrl,
-          report: (line) => log.warn(line),
-        });
+  const ownContainer = runner !== null;
+  let container: TenantContainer | null = null;
+  let reclaimDue = false;
+  const stoppedUnits = new Set<Promise<void>>();
+
+  function containerOver(runnerConnection: RunnerConnection): TenantContainer {
+    const connection = inContainerOf(runnerConnection);
+    const clones = createUnitClones({
+      connection,
+      hub: cloneHub(git),
+      leases: cloneLeases,
+      repoUrl: config.repoUrl,
+      report: (line) => log.warn(line),
+    });
+    return { connection, clones };
+  }
+
+  function stayConnected(source: RunnerSource) {
+    let lastRefusal: string | null = null;
+    return keepConnected(source, {
+      onConnected: (connection) => {
+        container = containerOver(connection);
+        lastRefusal = null;
+        reclaimDue = usesRepoWorkspace;
+        log.say("Connected to the runner in this tenant's container.");
+        announceSettled();
+      },
+      onLost: (why) => {
+        container = null;
+        log.warn(`${why.message} Starting no units until it is back.`);
+      },
+      onRefused: (why) => {
+        const refusal = errorText(why);
+        if (refusal === lastRefusal) return;
+        lastRefusal = refusal;
+        log.warn(`${refusal} Starting no units, and trying again until it answers.`);
+      },
+    });
+  }
+
+  async function runnerIsGone(scope: UnitScope): Promise<boolean> {
+    if (!ownContainer) return false;
+    return scope.container === null || !(await scope.container.connection.isThere());
+  }
 
   function inContainerOf(connection: RunnerConnection): RunnerConnection {
     const fit = <E extends AgentExecution>(execution: E): E => inTenantContainer(execution, env);
@@ -786,6 +842,7 @@ export function createEngine(options: EngineOptions): Engine {
     hub: OriginHub;
     folders: Set<string>;
     place: UnitPlace;
+    container: TenantContainer | null;
     checkouts: Map<string, AgentExecution>;
     clones: Map<string, UnitClone>;
     sessionDir: string | null;
@@ -828,6 +885,7 @@ export function createEngine(options: EngineOptions): Engine {
       hub: unitHub,
       folders: new Set(),
       place: { unit: ref, workspace: opts.workspace },
+      container,
       checkouts: new Map(),
       clones: new Map(),
       sessionDir: null,
@@ -853,7 +911,7 @@ export function createEngine(options: EngineOptions): Engine {
 
   const pausingAllowed = !runOnce && !dryRun;
   const pauseOvertimeMs =
-    PAUSE_OVERTIME_MS + (clones === null ? 0 : FETCH_TIMEOUT_MS + SESSION_COPY_MS);
+    PAUSE_OVERTIME_MS + (ownContainer ? FETCH_TIMEOUT_MS + SESSION_COPY_MS : 0);
   const maxPauseAgeMs = parseDurationMs(config.maxPauseAge) ?? DEFAULT_MAX_PAUSE_AGE_MS;
   const pausedUnits = new Map<string, { unit: UnitRef; targets: WorkUnitGitHubTarget[] }>();
 
@@ -1187,7 +1245,7 @@ export function createEngine(options: EngineOptions): Engine {
       uncounted = error;
     }
     if (!quarantine && uncounted === null) return "counted";
-    addUnitLabelCreatingIfMissing(github, target, quarantineLabelOf(), (line) => log.say(line));
+    labelQuarantined(target);
     if (uncounted !== null && isCommentRefusedError(uncounted)) {
       log.warn(
         `Labelled ${describeUnitTarget(target)} ${PHOEBE_QUARANTINE_LABEL} without a comment, ` +
@@ -1203,9 +1261,18 @@ export function createEngine(options: EngineOptions): Engine {
       });
       return "uncountable";
     }
+    explainQuarantine(ref, target, opts.escalation);
+    return "quarantined";
+  }
+
+  function labelQuarantined(target: UnitTarget): void {
+    addUnitLabelCreatingIfMissing(github, target, quarantineLabelOf(), (line) => log.say(line));
+  }
+
+  function explainQuarantine(ref: UnitRef, target: UnitTarget, escalation: string): void {
     let commentUrl: string | undefined;
     try {
-      commentUrl = github.postUnitComment(target, opts.escalation);
+      commentUrl = github.postUnitComment(target, escalation);
     } catch (error) {
       log.warn(
         `Labelled ${describeUnitTarget(target)} ${PHOEBE_QUARANTINE_LABEL}, but could not post ` +
@@ -1215,9 +1282,8 @@ export function createEngine(options: EngineOptions): Engine {
     }
     sendNotice(ref, target, commentUrl, {
       event: "quarantined",
-      reason: noticeReason(opts.escalation),
+      reason: noticeReason(escalation),
     });
-    return "quarantined";
   }
 
   function describeUnitTarget(target: UnitTarget): string {
@@ -1586,9 +1652,16 @@ export function createEngine(options: EngineOptions): Engine {
       if (owner === null) continue;
       if (targetInFlight({ objectType: "issue", id: issue.number })) continue;
       if (targetPaused({ objectType: "issue", id: issue.number })) continue;
+      if (lostAndUnsettled(issue.number)) continue;
       if (isLandedMember(issue, config.mergedLabel)) continue;
       settleStrandedClaim(issue.number, owner.kind, "the stranded-unit sweep");
     }
+  }
+
+  function lostAndUnsettled(issueNumber: number): boolean {
+    return lostUnits
+      .unsettled()
+      .some(({ target }) => target?.objectType === "issue" && target.id === issueNumber);
   }
 
   function stillClaimed(issueNumber: number): boolean {
@@ -1699,13 +1772,21 @@ export function createEngine(options: EngineOptions): Engine {
     return settled;
   }
 
+  function claimOf(kind: string, target: WorkUnitGitHubTarget | null): number | null {
+    const unitKey = registry.get(kind)?.definition.unitKey;
+    if (unitKey !== "issue" || target?.objectType !== "issue") return null;
+    if (github.issueState(target.id).state !== "open") return null;
+    const labels = github.issueLabels(target.id);
+    if (!labels.includes(config.processingLabel)) return null;
+    if (isLandedMember({ labels }, config.mergedLabel)) return null;
+    return scope.issueOwner(labels)?.kind === kind ? target.id : null;
+  }
+
   function claimedIssueNumber(picked: PickedWorkUnit): number | null {
     const target = picked.unit.github;
-    if (picked.definition.unitKey !== "issue" || target?.objectType !== "issue") return null;
-    let labels: string[];
+    if (target === undefined) return null;
     try {
-      if (github.issueState(target.id).state !== "open") return null;
-      labels = github.issueLabels(target.id);
+      return claimOf(picked.kind, target);
     } catch (error) {
       log.warn(
         `Could not read issue #${target.id} to settle its claim — ` +
@@ -1714,10 +1795,89 @@ export function createEngine(options: EngineOptions): Engine {
       );
       return null;
     }
-    if (!labels.includes(config.processingLabel)) return null;
-    if (isLandedMember({ labels }, config.mergedLabel)) return null;
-    if (scope.issueOwner(labels)?.kind !== picked.kind) return null;
-    return target.id;
+  }
+
+  const lostUnits = openLostUnits(lostUnitsPathFor(config.paths.stateDir, pipeline), (line) =>
+    log.warn(line),
+  );
+
+  function settleLostUnit(lost: LostUnit, revision?: string): boolean {
+    const { unit, target, count } = lost;
+    const name = `${unit.kind} ${unit.id}`;
+    const isQuarantined = count >= LOSSES_BEFORE_QUARANTINE;
+    try {
+      const claimed = claimOf(unit.kind, target);
+      if (claimed !== null) github.removeIssueLabel(claimed, config.processingLabel);
+      if (!isQuarantined) {
+        lostUnits.settle(unit);
+        return false;
+      }
+      quarantineLostUnit(lost, revision);
+      lostUnits.forget(unit);
+      emitUnitEvent({
+        unit,
+        event: "quarantined",
+        detail: `its container went down ${count}× in a row`,
+      });
+      return true;
+    } catch (error) {
+      log.fail(
+        `Could not ${isQuarantined ? "quarantine" : "requeue"} ${name} after its runner went ` +
+          `away — ${errorText(error)}; trying again next pass.`,
+      );
+      return false;
+    }
+  }
+
+  function quarantineLostUnit({ unit, target, count }: LostUnit, revision?: string): void {
+    const name = `${unit.kind} ${unit.id}`;
+    if (target === null) {
+      memoryTimeoutsFor(unit.kind).set(unit.id, { count: maxUnproductiveRuns(), revision });
+      const reason =
+        `The tenant's container went down each of the last ${count} times it ran the ` +
+        `\`${unit.kind}\` work on ${unit.id}. Phoebe quarantined it in memory and will not retry ` +
+        `it until this process restarts or the unit changes.`;
+      log.warn(`${name}: ${reason}`);
+      return sendNotice(unit, null, null, { event: "quarantined", reason });
+    }
+    const { baseline } =
+      target.objectType === "pr"
+        ? github.prTimeoutInputs(asPrNumber(target.id))
+        : github.issueTimeoutInputs(target.id);
+    labelQuarantined(target);
+    explainQuarantine(
+      unit,
+      target,
+      buildQuarantineComment({ kind: unit.kind, id: target.id, k: count, baseline, cause: "lost" }),
+    );
+    log.warn(
+      `The container went down ${count}× in a row under ${name}, so ` +
+        `${describeUnitTarget(target)} is labelled ${PHOEBE_QUARANTINE_LABEL}.`,
+    );
+  }
+
+  function sweepLostUnits(): void {
+    for (const lost of lostUnits.unsettled()) {
+      const { unit } = lost;
+      if (refsInFlight(unit.kind).has(unit.id) || !settleLostUnit(lost)) continue;
+      const paused = readPausedState(config.paths.stateDir, pipeline, unit);
+      if (paused !== null) dropPausedUnit(unit, paused.checkpoint);
+    }
+  }
+
+  function loseUnit(picked: PickedWorkUnit, scope: UnitScope): boolean {
+    for (const { id } of scope.clones.values()) cloneLeases.discard(id);
+    reclaimDue = usesRepoWorkspace;
+    const lost = lostUnits.add(scope.ref, picked.unit.github ?? null);
+    const isQuarantined = settleLostUnit(lost, picked.unit.revision);
+    if (!isQuarantined) {
+      log.warn(
+        `Lost ${describeUnit(picked)}, because the connection to its runner is gone ` +
+          `(${lost.count} of ${LOSSES_BEFORE_QUARANTINE} in a row before quarantine). It starts ` +
+          `again once the runner is back.`,
+      );
+    }
+    return isQuarantined;
   }
 
   function settleUnitClaim(
@@ -1875,9 +2035,9 @@ export function createEngine(options: EngineOptions): Engine {
   ): Promise<UnitCheckout> {
     const { scope, execution, ...request } = opts;
     const checkout =
-      clones === null
+      scope.container === null
         ? worktreeCheckout(request, scope, execution)
-        : await cloneCheckout(clones, request, scope);
+        : await cloneCheckout(scope.container.clones, request, scope);
     try {
       await restorePausedWork(scope, checkout, opts.branch);
     } catch (error) {
@@ -2145,7 +2305,7 @@ export function createEngine(options: EngineOptions): Engine {
       costBasis: costBasisFor(
         provider.name,
         opts.agentEnv,
-        clones === null && loginFileProbe(opts.agentEnv["HOME"])(provider.name) === true,
+        !ownContainer && loginFileProbe(opts.agentEnv["HOME"])(provider.name) === true,
       ),
       meter: provider.meterUsage(),
       endedAt: null,
@@ -2228,7 +2388,7 @@ export function createEngine(options: EngineOptions): Engine {
     if (resume.provider !== provider.name || !provider.capabilities.sessionResume) {
       return `The paused session belongs to ${resume.provider}, and this run is on ${provider.name}`;
     }
-    if ((resume.container !== undefined) !== (clones !== null)) {
+    if ((resume.container !== undefined) !== ownContainer) {
       return resume.container !== undefined
         ? "The unit paused in the tenant's own container, and this run is in the engine's"
         : "The unit paused in the engine's container, and this run is in the tenant's own";
@@ -2418,7 +2578,7 @@ export function createEngine(options: EngineOptions): Engine {
     }
     const baseBranch = opts.baseBranch ?? resume?.baseBranch ?? config.defaultBranch;
     let checkpoint: PausedCheckpoint | null = null;
-    if ((clones === null || clone !== undefined) && (await isGitWorktree(git))) {
+    if ((!ownContainer || clone !== undefined) && (await isGitWorktree(git))) {
       try {
         checkpoint = await checkpointWorktree(git, checkpointRefFor(pipeline, scope.ref));
         await clone?.saveCheckpoint(checkpoint);
@@ -2674,6 +2834,17 @@ export function createEngine(options: EngineOptions): Engine {
 
   function agentHoldsToken(picked: PickedWorkUnit): boolean {
     return config.legacyAgentGitHubToken || picked.definition.legacyAgentGitHubToken === true;
+  }
+
+  async function cleanMerge(
+    scope: UnitScope,
+    ...merge: MergeArguments
+  ): Promise<CleanMergeOutcome> {
+    const outcome = await tryCleanMerge(scope, ...merge);
+    if (outcome === "failed" && (await runnerIsGone(scope))) {
+      throw new Error("The merge was cut off, because the connection to the runner was lost.");
+    }
+    return outcome;
   }
 
   async function tryCleanMerge(
@@ -3230,7 +3401,7 @@ export function createEngine(options: EngineOptions): Engine {
           signal,
         }),
       cleanMerge: (branch, blockerPrNumbers = [], baseBranch) =>
-        tryCleanMerge(scope, execution, branch, blockerPrNumbers, baseBranch),
+        cleanMerge(scope, execution, branch, blockerPrNumbers, baseBranch),
       withCheckout: (work, opts) => withKindCheckout({ scope, signal, work, ...opts }),
       regradePr: (prNumber) => scope.risk?.regrade(prNumber),
     };
@@ -3258,7 +3429,7 @@ export function createEngine(options: EngineOptions): Engine {
     branch?: string;
   }): Promise<T> {
     const { scope, signal, work } = opts;
-    if (clones !== null) throw notInContainer("ctx.agent.withCheckout");
+    if (ownContainer) throw notInContainer("ctx.agent.withCheckout");
     signal.throwIfAborted();
     scope.checkoutsMade += 1;
     const dir = kindCheckoutDir(readonlyDirOf(scope), scope.checkoutsMade);
@@ -3310,14 +3481,13 @@ export function createEngine(options: EngineOptions): Engine {
 
   async function openInContainer(
     scope: UnitScope,
-    connection: RunnerConnection,
-    unitClones: UnitClones,
+    { connection, clones }: TenantContainer,
   ): Promise<ContainerWorkspace> {
     const { place } = scope;
     const openReadonly = async (): Promise<{ execution: UnitExecution; dir: string }> => {
       scope.hub.fetch();
       const base = asBranchRef(config.defaultBranch);
-      const clone = await unitClones.open({
+      const clone = await clones.open({
         place,
         owner: scope.owner,
         branch: null,
@@ -3489,6 +3659,7 @@ export function createEngine(options: EngineOptions): Engine {
   }
 
   async function closeOnceWorkSettles(
+    scope: UnitScope,
     execution: UnitExecution,
     running: Promise<unknown>,
     stoppedByDeadline: boolean,
@@ -3498,9 +3669,14 @@ export function createEngine(options: EngineOptions): Engine {
       () => execution.close(),
     );
     if (!stoppedByDeadline) return await closed;
-    closed.catch((error: unknown) => {
+    const settled = closed.catch((error: unknown) => {
       log.warn(`Could not close a stopped unit's execution — ${errorText(error)}`);
     });
+    const reclaimed = settled.then(async () => {
+      if (await runnerIsGone(scope)) reclaimDue = usesRepoWorkspace;
+    });
+    stoppedUnits.add(reclaimed);
+    void reclaimed.then(() => stoppedUnits.delete(reclaimed));
   }
 
   async function runPickedUnit(
@@ -3508,12 +3684,12 @@ export function createEngine(options: EngineOptions): Engine {
     ctx: WorkKindCtx,
     scope: UnitScope,
   ): Promise<void | WorkKindRunResult> {
-    const inPlace =
-      container === null || clones === null
-        ? null
-        : await handingBackOnFailure(scope, scope.resume !== null, () =>
-            openInContainer(scope, container, clones),
-          );
+    const inPlace = !ownContainer
+      ? null
+      : await handingBackOnFailure(scope, scope.resume !== null, () => {
+          if (scope.container === null) throw new Error("There is no connection to the runner.");
+          return openInContainer(scope, scope.container);
+        });
     const execution = inPlace?.execution ?? (await backend.openUnit(scope.place));
     const workspace = lazyWorkspace(picked, scope, execution, inPlace);
     let running: Promise<unknown> = Promise.resolve();
@@ -3582,7 +3758,7 @@ export function createEngine(options: EngineOptions): Engine {
     } finally {
       await workspace.inspect();
       try {
-        await closeOnceWorkSettles(execution, running, stoppedByDeadline);
+        await closeOnceWorkSettles(scope, execution, running, stoppedByDeadline);
       } finally {
         workspace.remove();
       }
@@ -3683,6 +3859,7 @@ export function createEngine(options: EngineOptions): Engine {
     detail: string | null;
     quarantined?: boolean;
   }): void {
+    if (opts.outcome !== "lost") lostUnits.forget(opts.scope.ref);
     const { recordUnit } = options;
     if (recordUnit === undefined) return;
     const { picked, scope } = opts;
@@ -3893,7 +4070,7 @@ export function createEngine(options: EngineOptions): Engine {
       return true;
     };
     let outcome: UnitOutcome = "worked";
-    let skipped = false;
+    let startsOver = false;
     try {
       const result = await runPickedUnit(picked, ctx, scope);
       if (settlePause()) return outcome;
@@ -3908,10 +4085,20 @@ export function createEngine(options: EngineOptions): Engine {
     } catch (error) {
       if (settlePause()) return outcome;
       if (error instanceof WorktreeLeasedError) {
-        skipped = true;
+        startsOver = true;
         emitUnitEvent({ unit: ref, event: "skipped", detail: error.message });
         log.say(`Skipped ${describeUnit(picked)} — ${error.message}.`);
         return "skipped";
+      }
+      if (scope.toolOutcome.blocked === null && (await runnerIsGone(scope))) {
+        const detail = `The runner went away: ${errorText(error)}`;
+        emitUnitEvent({ unit: ref, event: "lost", detail });
+        const quarantined = loseUnit(picked, scope);
+        startsOver = !quarantined;
+        scope.restoreFailed = false;
+        record("lost", detail, quarantined);
+        if (runOnce) throw error;
+        return outcome;
       }
       parkBlockedPr(picked, scope);
       if (error instanceof RunTimeoutError) {
@@ -3945,7 +4132,7 @@ export function createEngine(options: EngineOptions): Engine {
       );
     } finally {
       if (resume !== null && scope.pause === null) {
-        if (skipped || scope.restoreFailed) handBackPausedUnit(resume);
+        if (startsOver || scope.restoreFailed) handBackPausedUnit(resume);
         else dropPausedUnit(ref, unrecordedCheckpoint ? null : resume.checkpoint);
       }
       slotClient?.release();
@@ -4175,7 +4362,7 @@ export function createEngine(options: EngineOptions): Engine {
       return "drain";
     }
 
-    if (spendHold?.current() != null || failureHeld()) {
+    if (spendHold?.current() != null || failureHeld() || (ownContainer && container === null)) {
       slotClient?.release();
       return "refused";
     }
@@ -4852,12 +5039,26 @@ export function createEngine(options: EngineOptions): Engine {
   }
 
   async function runLoop(): Promise<void> {
+    const runnerLink = runner !== null && inContainer && !dryRun ? stayConnected(runner) : null;
     try {
+      await runnerLink?.tried;
       await runPasses();
     } finally {
+      void closeRunnerLink(runnerLink);
       await closeMcpHost();
       await notices?.close();
     }
+  }
+
+  async function closeRunnerLink(link: KeptConnection | null): Promise<void> {
+    if (stoppedUnits.size > 0) {
+      const waited = new AbortController();
+      const longEnough = sleep(STOPPED_UNIT_MAX_MS, undefined, { signal: waited.signal });
+      await Promise.race([Promise.all(stoppedUnits), longEnough]);
+      waited.abort();
+      await longEnough.catch(() => {});
+    }
+    await link?.close();
   }
 
   async function gatherAndSelect(kinds: readonly string[], limit: number) {
@@ -4885,12 +5086,11 @@ export function createEngine(options: EngineOptions): Engine {
     return { cycle, ...selection };
   }
 
-  async function reclaimClones(unitClones: UnitClones): Promise<void> {
+  async function reclaimClones({ clones }: TenantContainer): Promise<void> {
+    reclaimDue = false;
     try {
-      for (const id of cloneLeases.breakOwn(pipeline)) {
-        log.say(`Broke a stale lease on unit clone ${id} — it was this pipeline's own.`);
-      }
-      const { removed } = await unitClones.reclaim(new Set(Object.keys(config.pipelines)));
+      const { removed, busy } = await clones.reclaim(new Set(Object.keys(config.pipelines)));
+      reclaimDue ||= busy.length > 0;
       for (const id of removed) log.say(`Removed unit clone ${id}, which an earlier run left.`);
     } catch (error) {
       log.warn(`Could not go through the unit clones earlier runs left — ${errorText(error)}`);
@@ -4919,8 +5119,14 @@ export function createEngine(options: EngineOptions): Engine {
       }
     }
 
-    if (clones !== null && inContainer && !dryRun && usesRepoWorkspace) {
-      await reclaimClones(clones);
+    if (ownContainer && inContainer && !dryRun) {
+      try {
+        for (const id of cloneLeases.breakOwn(pipeline)) {
+          log.say(`Broke a stale lease on unit clone ${id} — it was this pipeline's own.`);
+        }
+      } catch (error) {
+        log.warn(`Could not read the leases on unit clones — ${errorText(error)}`);
+      }
     }
 
     if (inContainer && !dryRun && !runOnce) options.forgetInherited?.();
@@ -5023,6 +5229,7 @@ export function createEngine(options: EngineOptions): Engine {
       }
 
       if (!dryRun) {
+        sweepLostUnits();
         sweepStrandedUnits();
         sweepQuarantine("content-advanced");
         sweepStaleNativeStacks();
@@ -5038,6 +5245,14 @@ export function createEngine(options: EngineOptions): Engine {
         if (runOnce || dryRun) break;
         await waitForNextPass();
         continue;
+      }
+      if (ownContainer && inContainer && !dryRun) {
+        if (container !== null && reclaimDue) await reclaimClones(container);
+        if (container === null) {
+          if (runOnce) break;
+          await waitForNextPass();
+          continue;
+        }
       }
 
       const held = spendHold?.current() ?? null;

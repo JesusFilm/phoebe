@@ -41,7 +41,7 @@ Filters (all optional, combined with AND):
   --pipeline <name>       One pipeline, in every tenant that has it
   --cell <id>             One cell, by the report's <tenantId>#<pipeline>
   --kind <kind>           issues, reviews, checks, ...
-  --outcome <outcome>     completed, unproductive, failed, timed-out or abandoned
+  --outcome <outcome>     completed, unproductive, failed, timed-out, abandoned or lost
   --provider <name>       ${orList(AGENT_PROVIDER_NAMES)}
   --model <model>         The model the unit was configured to run on
   --since <date>          Units that started at or after a date or ISO timestamp
@@ -270,6 +270,7 @@ export function formatHistoryTotals(totals: HistoryTotals): string {
         ["timed-out", "timed out"],
         ["abandoned", "abandoned"],
         ["paused", "paused"],
+        ["lost", "lost"],
       ] as const
     )
       .filter(([key]) => totals.byOutcome[key] > 0)

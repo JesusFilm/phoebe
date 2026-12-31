@@ -116,10 +116,13 @@ describe("a failure streak", () => {
     expect(failAll(streak, ["#1", "#2", "#3"])[2]?.lengthMs).toBe(5 * MINUTE);
   });
 
-  test("an abandoned unit neither counts nor resets", () => {
-    const streak = createFailureStreak();
-    failAll(streak, ["#1", "#2"]);
-    expect(streak.settle(settled("#3", "abandoned"), START)).toBeNull();
-    expect(streak.settle(settled("#4"), START)).not.toBeNull();
-  });
+  test.each(["abandoned", "lost"] as const)(
+    "a unit that is %s neither counts nor resets",
+    (how) => {
+      const streak = createFailureStreak();
+      failAll(streak, ["#1", "#2"]);
+      expect(streak.settle(settled("#3", how), START)).toBeNull();
+      expect(streak.settle(settled("#4"), START)).not.toBeNull();
+    },
+  );
 });

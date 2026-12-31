@@ -82,6 +82,7 @@ function withHistory(overrides: Partial<DeploymentReport["fleet"]> = {}): Deploy
             "timed-out": 1,
             abandoned: 1,
             paused: 0,
+            lost: 0,
           },
           costUsd: { api: 4.2, subscriptionEstimate: 12.5 },
           unitsWithoutCost: 3,

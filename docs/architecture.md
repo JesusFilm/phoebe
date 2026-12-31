@@ -216,9 +216,21 @@ The engine writes one lease record per clone in `state/clone.leases/`
 (`src/clone-lease.ts`). It deletes a clone when its unit ends. It reports a clone with
 uncommitted files, or with commits that are not on GitHub, and keeps it. No other unit gets
 that clone's user while the clone is there, so no other unit can read it. When a pipeline
-starts, it gives up the leases it still held and goes through the clones that no pipeline
-holds, by the same rule. A readonly workspace and a merge that failed are deleted whatever
-they hold.
+starts, it gives up the leases it still held. Each time it connects to the runner, it goes
+through the clones that no pipeline holds, by the same rule. A readonly workspace, a merge that
+failed and the clone of a lost unit are deleted whatever they hold.
+
+The engine opens the connection itself and keeps it open (`src/runner/keep-connected.ts`).
+When the connection is lost or refused, the engine tries again five seconds later, and it
+gives each try ten seconds. While there is no connection, the pipeline takes no slot and
+starts no unit. Its sweeps, such as the one that clears stale labels, still run on every pass.
+
+When a unit's run throws, the engine sends the runner a ping. If no answer comes, the
+run was cut off, and its record says `lost`. The engine removes the processing label at once,
+and marks the clone's lease so that the clone is deleted when the runner is back. It counts
+the losses of each unit in `state/<pipeline>/lost-units.json` (`src/lost-units.ts`). The count
+is not in the comments, because the first two losses post none. If GitHub refuses to release the label,
+the entry stays open and the next pass tries again.
 
 When a unit pauses there, the engine fetches its checkpoint into the hub, under the ref the
 checkpoint has in the clone, and then deletes the clone. If the fetch fails, the unit fails and
