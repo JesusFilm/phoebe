@@ -348,10 +348,18 @@ from reading its key from its own environment or a sibling's
 `/etc/phoebe/<child>/.env` or `state/secrets.json` off disk, as the section
 above says. Every tenant's agent runs as uid 10001, and the files that hold
 the keys are readable by that uid. To keep one tenant's `.env` from another
-tenant's agent, run each tenant in its own container, or as its own OS user
-once separate execution backends land
-([#1089](https://github.com/JesusFilm/phoebe/issues/1089)). One container per
-tenant also means the agent can reach only its own tenant's keys on disk.
+tenant's agent, run each tenant in its own container. A
+[`container` block](configuration.md#a-container-for-one-tenant-container) does
+that for one tenant, and is not ready for general use yet. No `.env` and no
+secret store is mounted there, so a unit's processes cannot read them.
+
+**Each such container has a key.** An engine and its tenant's container prove who
+they are to each other with that key. It comes from `PHOEBE_CONTAINER_SECRET` in
+the deployment's `.env`, and whoever has that secret can work out every tenant's
+key. `phoebe boot` removes the secret from its environment before it starts an
+engine, and an empty file hides `/etc/phoebe/.env` in its container. An engine gets
+only its own tenant's key. The tenants' containers share no network, so one cannot
+reach another.
 
 ## The config is code
 

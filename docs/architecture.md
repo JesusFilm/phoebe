@@ -147,13 +147,13 @@ up. When the unit ends, Phoebe kills whatever its install, prompt blocks and age
 left running. A process that starts its own session, for example with `setsid`, has
 left the group and keeps running.
 
-A second way to run a unit's processes is being built, for tenants with a container of
-their own ([ADR 0009](adr/0009-unit-work-runs-behind-an-execution-backend.md)). A runner
+There is a second way to run a unit's processes, for tenants with a container of their
+own ([ADR 0009](adr/0009-unit-work-runs-behind-an-execution-backend.md)). A runner
 (`src/runner/main.ts`) listens in that container. The engine opens one HTTP/2 connection
 to it (`src/runner/connect.ts`), over TLS 1.3 with a key both sides share, and starts and
 stops processes over it. When either side hears nothing for 30 seconds it drops the
 connection, and the runner stops everything that connection started. The runner logs
-connections and runs that have too many calls open, never what a unit runs or prints. Nothing starts a runner yet.
+connections and runs that have too many calls open, never what a unit runs or prints.
 
 The engine runs git in the hub synchronously, so its main thread says nothing while a fetch
 runs. A thread of its own therefore holds a second connection to the runner
@@ -240,11 +240,35 @@ its full path, and Codex and Pi with Phoebe's Node, which is not on `PATH`. The 
 starts `src/runner/image/start.sh`, which reports a system that cannot run that Node. The
 runner itself reports a missing git, `bash` or CA certificates.
 
+`phoebe start` then starts the containers (`src/tenant-containers.ts`). It writes
+`container/compose.tenants.yml` first (`src/tenant-compose.ts`) and passes it to Compose
+after `compose.yml`. The tenants' services are behind a Compose profile, so the `up` that
+starts the orchestrator does not start them. Phoebe starts each with an `up --no-deps` of its
+own. A tenant has two networks. The first is internal, in Docker's `isolated` gateway mode,
+and holds only the tenant's container and the orchestrator. The second gives the container
+the internet. The orchestrator's service does not list the first one, because Compose
+would then replace the orchestrator for every new tenant. `phoebe start` attaches it with
+`docker network connect` instead. With the Tailscale sidecar, the orchestrator uses the
+sidecar's network, so the sidecar is attached.
+
+Each tenant has a key of its own, which is an HMAC of its slug under the deployment's
+`PHOEBE_CONTAINER_SECRET` (`src/tenant-keys.ts`). `phoebe start` works it out for the
+container. `phoebe boot` takes the secret out of its own environment, works out the same key
+and gives each engine only the one of its tenant. A label on the orchestrator holds a hash of
+the secret, and `phoebe start` compares it to see whether the orchestrator has to restart.
+
+An engine whose tenant has a container waits until the runner answers
+(`src/runner-session.ts`). When it loses the connection, it stops picking up units, lets the open
+ones fail, connects again and goes on. It does not exit, because a tenant that runs alone
+would take the whole deployment down with it.
+
 Only root can show most of this, so `src/runner/container.test.ts` runs in a container of
 its own, in the `runner-container` workflow. With Docker, run it after `vp install` with
 `scripts/runner-container/test.sh`. The same workflow builds a tenant's image from a small
 repository and runs a command in it. The command for that is
-`PHOEBE_DOCKER_TEST=1 vp test src/tenant-image.docker.test.ts`.
+`PHOEBE_DOCKER_TEST=1 vp test src/tenant-image.docker.test.ts`. A third job starts two tenants
+with `phoebe start`, works a unit with a scripted agent in one, and checks that they cannot reach
+each other. Run it with `PHOEBE_DOCKER_TEST=1 vp test src/tenant-containers.docker.test.ts`.
 
 The child sees a **deliberately narrow env allowlist** (`src/agent-env.ts`):
 `PATH`, `HOME`, the git identity vars, `CI=true`, and **only the active

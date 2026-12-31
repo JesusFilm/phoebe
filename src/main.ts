@@ -47,8 +47,9 @@ import { createUnitClones, type UnitClone, type UnitClones } from "./unit-clones
 import { createCloneHub, FETCH_TIMEOUT_MS, type CloneHub } from "./clone-hub.ts";
 import { createCloneLeases } from "./clone-lease.ts";
 import { acrossCheckouts, envInContainer, inTenantContainer } from "./container-execution.ts";
+import { connectToRunner, type CloneExecution, type RunnerConnection } from "./runner/connect.ts";
+import { runOverRunner, takeRunnerAddress } from "./runner-session.ts";
 import { packSession, SESSION_COPY_MS, unpackSession } from "./container-session.ts";
-import type { CloneExecution, RunnerConnection } from "./runner/connect.ts";
 import { restoreWorktree, snapshotWorktree, type WorktreeSnapshot } from "./worktree-snapshot.ts";
 import {
   ASK_HUMAN_STOP_GRACE_MS,
@@ -225,7 +226,7 @@ import { prefixedWriter, runCommandPrefixed } from "./prefixed-output.ts";
 import { withCloneLock } from "./clone-lock.ts";
 import { CHECKOUT_WORKTREES_SEGMENT, READONLY_WORKTREES_SEGMENT } from "./paths.ts";
 import { sweepScope, type SweepScope } from "./sweep-scope.ts";
-import { CONTAINER_NOT_READY } from "./tenant-container.ts";
+import { CONTAINER_HAS_NO_KEY } from "./tenant-container.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 import { resolveIssueCoAuthorTrailer } from "./co-author.ts";
 import { McpSetupError } from "./providers/run-agent.ts";
@@ -5032,10 +5033,10 @@ export function createEngine(options: EngineOptions): Engine {
 
       const paused = syncPausedUnits();
 
-      if (config.container !== undefined && runner === null) {
-        if (!containerHoldSaid) log.warn(CONTAINER_NOT_READY);
+      if (config.container !== undefined && runner === null && !dryRun) {
+        if (!containerHoldSaid) log.warn(CONTAINER_HAS_NO_KEY);
         containerHoldSaid = true;
-        if (runOnce || dryRun) break;
+        if (runOnce) break;
         await waitForNextPass();
         continue;
       }
@@ -5181,6 +5182,7 @@ export async function runEngine(
   argv: readonly string[] = process.argv.slice(2),
   registry: WorkKindRegistry = buildRegistry(config),
 ): Promise<void> {
+  const runnerAddress = takeRunnerAddress(process.env);
   const workOrder = validateWorkOrder(config.workOrder, [...registry.keys()]);
   assertPromptFilesExist({
     repoSlug: config.repoSlug,
@@ -5305,14 +5307,18 @@ export async function runEngine(
   });
 
   const drain = installDrainSignal();
-  try {
+  const runLoop = async (
+    runner: RunnerConnection | null,
+    engineDrain: DrainSignal,
+  ): Promise<void> => {
     const engine = createEngine({
       config,
       pipeline: pipelineName,
       deployment,
       registry,
       env: process.env,
-      drain,
+      drain: engineDrain,
+      runner,
       slotClient,
       credentialClient,
       proxyClient,
@@ -5331,6 +5337,20 @@ export async function runEngine(
       run: { runOnce, dryRun, pollIntervalMs, concurrency },
     });
     await engine.runLoop();
+  };
+  try {
+    if (config.container === undefined || runnerAddress === null || dryRun) {
+      await runLoop(null, drain);
+    } else if (runOnce) {
+      const runner = await connectToRunner(runnerAddress);
+      try {
+        await runLoop(runner, drain);
+      } finally {
+        await runner.close();
+      }
+    } else {
+      await runOverRunner({ address: runnerAddress, drain, log, runLoop });
+    }
   } finally {
     drain.dispose();
     ipc.dispose();

@@ -236,6 +236,9 @@ export type ComposePsRow = {
   State?: string;
   ExitCode?: number | string;
   Name?: string;
+  Project?: string;
+  /** `name=value` pairs, joined by commas. */
+  Labels?: string;
 };
 
 /**
@@ -258,7 +261,7 @@ export function parseComposePsJson(output: string): ComposePsRow[] {
   return rows;
 }
 
-export function findPhoebeService(rows: ComposePsRow[]): ComposePsRow | undefined {
+export function findPhoebeService(rows: readonly ComposePsRow[]): ComposePsRow | undefined {
   return rows.find((row) => row.Service === "phoebe");
 }
 
@@ -305,6 +308,7 @@ export async function runCompose(opts: {
   runner?: CommandRunner;
   inheritStdio?: boolean;
   remote?: ResolvedRemote;
+  overlays?: readonly string[];
   env?: NodeJS.ProcessEnv;
 }): Promise<CommandResult> {
   const runner = opts.runner ?? defaultCommandRunner;
@@ -312,7 +316,7 @@ export async function runCompose(opts: {
   const argv = buildComposeArgv({
     composeFile: opts.deployment.composeFile,
     envFile: opts.deployment.envFile,
-    overlays: inputs.overlays,
+    overlays: [...inputs.overlays, ...(opts.overlays ?? [])],
     args: opts.args,
   });
   const extra = Object.keys(inputs.env).length > 0 || opts.env !== undefined;
