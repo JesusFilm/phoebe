@@ -430,6 +430,11 @@ _Avoid_: sandbox, executor, environment
 The Phoebe process in a tenant's own container that carries out unit work for the engine.
 _Avoid_: agent, worker, daemon
 
+**Agent relay**:
+The loopback ports one agent run gets in a tenant's own container to call the credential
+proxy and the MCP server, which the engine joins to them over its connection to the runner.
+_Avoid_: tunnel, forwarder, webhook relay (that brings GitHub's deliveries in)
+
 **Unit user**:
 The Linux user that a work unit's processes run as in a tenant's own container. No two open
 units have the same one.

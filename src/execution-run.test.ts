@@ -1,6 +1,7 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { describe, expect, test, vi } from "vite-plus/test";
+import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
 import { CANDIDATES_FILE } from "../kinds/dependencies/sources/agent.ts";
 import { realSources } from "../kinds/dependencies/sources/assemble.ts";
 import { runSources, type SourcesOutcome } from "../kinds/dependencies/sources/run.ts";
@@ -9,7 +10,12 @@ import { inShell, OutsideUnitError } from "./execution-backend.ts";
 import { gitSubcommand } from "./git-auth.ts";
 import { BRANCH, git, pushedLog, work, world, type Turn, type World } from "./issue-run-harness.ts";
 import { derivePaths } from "./paths.ts";
+import type { ProxyClient } from "./credential-proxy-client.ts";
 import { COMMITLINT_TIMEOUT_MS } from "./pr-title.ts";
+import { openCloneStore } from "./runner/clone-store.ts";
+import { connectToRunner } from "./runner/connect.ts";
+import { runnerDir } from "./runner/runner-test-kit.ts";
+import { startRunner } from "./runner/serve.ts";
 import {
   defineWorkKind,
   type AnyWorkKindDefinition,
@@ -127,6 +133,87 @@ describe("a unit's execution (#1299)", () => {
     await vi.waitFor(() => expect(w.pr.body).not.toBeNull());
     expect(pushedLog(w)).toEqual(["work"]);
     await vi.waitFor(() => expect(units[0]!.closed).toBe(true));
+  });
+});
+
+describe("a unit whose agents call the engine through a relay (#1311)", () => {
+  const KEY = "a-real-provider-key";
+  const proxyThat = (answer: "grants" | "refuses"): ProxyClient => ({
+    mint: () =>
+      Promise.resolve(
+        answer === "grants" ? { token: "run-token", baseUrl: "http://127.0.0.1:4100" } : null,
+      ),
+    revoke: () => {},
+  });
+
+  async function runnerRelay() {
+    const key = randomBytes(32);
+    const runner = await startRunner({
+      key,
+      port: 0,
+      log: () => {},
+      clones: openCloneStore(runnerDir()),
+    });
+    onTestFinished(() => runner.close());
+    const connection = await connectToRunner({ host: "127.0.0.1", port: runner.port, key });
+    onTestFinished(() => connection.close());
+    const place = { unit: { kind: "issues", id: "issue:7" }, workspace: "worktree" } as const;
+    const { openRelay } = await connection.openUnit(place);
+    const opened: Record<string, number>[] = [];
+    return {
+      opened,
+      openRelay: async (targets: Parameters<typeof openRelay>[0]) => {
+        const relay = await openRelay(targets);
+        opened.push(relay.ports);
+        return relay;
+      },
+    };
+  }
+
+  test("gives each agent run its own addresses, and the install and shell blocks none", async () => {
+    const w = world();
+    writeFileSync(join(w.root, "issue.md"), "IMPLEMENT !`echo the issue`");
+    const { opened, openRelay } = await runnerRelay();
+    const { units, runs, record } = await work(w, [commit, noObjections], {
+      kind: { preReview: { provider: "claude" } },
+      env: { ANTHROPIC_API_KEY: KEY },
+      proxyClient: proxyThat("grants"),
+      openRelay,
+    });
+    expect(record.outcome).toBe("completed");
+    expect(opened).toHaveLength(2);
+    const ports = opened.flatMap(({ model, mcp }) => [model, mcp]);
+    expect(new Set(ports).size).toBe(4);
+    expect(runs.map(({ tools }) => tools.length > 0)).toEqual([true, true]);
+    expect(runs.map(({ env }) => env["ANTHROPIC_BASE_URL"])).toEqual(
+      opened.map(({ model }) => `http://127.0.0.1:${model}/anthropic`),
+    );
+    expect(JSON.stringify(runs.map(({ env }) => env))).not.toContain(KEY);
+
+    const others = units[0]!.commands.filter(({ file }) => file !== runs[0]!.file);
+    expect(others.map(({ args }) => args.at(-1))).toEqual(
+      expect.arrayContaining(["true", "echo the issue"]),
+    );
+    const said = JSON.stringify(others.map(({ args, env }) => [args, env]));
+    for (const port of ports) expect(said).not.toContain(`:${port}`);
+    for (const port of ports) {
+      await expect(fetch(`http://127.0.0.1:${port}`)).rejects.toThrow("fetch failed");
+    }
+  });
+
+  test("fails, without starting the agent, when the proxy issues no token", async () => {
+    const { opened, openRelay } = await runnerRelay();
+    const { runs, record } = await work(world(), [], {
+      env: { ANTHROPIC_API_KEY: KEY },
+      proxyClient: proxyThat("refuses"),
+      openRelay,
+    });
+    expect(record).toMatchObject({
+      outcome: "failed",
+      detail: expect.stringContaining("did not issue a token for claude"),
+    });
+    expect(runs).toEqual([]);
+    expect(opened).toEqual([]);
   });
 });
 

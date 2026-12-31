@@ -9,7 +9,9 @@ import { text } from "node:stream/consumers";
 import { STOP_GRACE_MS } from "../execution-backend.ts";
 import { cleanUpAs } from "./clean-up-process.ts";
 import type { CloneStore } from "./clone-store.ts";
+import { createWaitingCalls, serveCall, serveRelay } from "./serve-relay.ts";
 import {
+  CALL_PATH,
   CLONES_PATH,
   CONNECTION_OPTIONS,
   HELLO_PATH,
@@ -17,6 +19,7 @@ import {
   LEFTOVER_PATH,
   NEW_CLONE_HEADER,
   OPENED_UNIT_HEADER,
+  RELAY_PATH,
   REPOSITORY_PATH,
   RUNNER_VERSION,
   sendFrame,
@@ -34,6 +37,18 @@ import { REFUSED_EXIT_CODE, startUnitHost, type UnitHost } from "./unit-host-pro
 import type { UnitUser, UnitUsers } from "./unit-users.ts";
 
 const HOST_EXIT_MAX_MS = STOP_GRACE_MS + 5_000;
+
+const RESETS_NEVER_REACHED = 1_000_000_000;
+
+/**
+ * Node drops a client that cuts many streams in a short time. The only client
+ * here is the engine, and an agent whose calls keep failing must not cost it
+ * the connection: https://nodejs.org/api/http2.html#http2createsecureserveroptions-onrequesthandler
+ */
+const NO_LIMIT_ON_CUT_CALLS = {
+  streamResetBurst: RESETS_NEVER_REACHED,
+  streamResetRate: RESETS_NEVER_REACHED,
+};
 
 export type RunnerOptions = {
   readonly key: Buffer;
@@ -204,7 +219,11 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     void unit.allEnded.then(() => units.delete(unit));
   };
 
-  const server = createSecureServer({ ...CONNECTION_OPTIONS, pskCallback: () => key });
+  const server = createSecureServer({
+    ...CONNECTION_OPTIONS,
+    ...NO_LIMIT_ON_CUT_CALLS,
+    pskCallback: () => key,
+  });
   server.on("tlsClientError", (error: NodeJS.ErrnoException) => {
     log(`Refused a connection that did not prove it has the key (${error.code ?? error.name}).`);
   });
@@ -220,6 +239,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
       sessions.delete(session);
       log("The engine's connection is gone. Stopping what it started.");
     });
+    const waiting = createWaitingCalls();
     session.on("stream", (stream, headers) => {
       stream.on("error", () => {});
       const { ":path": path = "", ":method": method } = headers;
@@ -228,6 +248,11 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
           return answer(stream, 200, { version: RUNNER_VERSION } satisfies Hello);
         case UNIT_PATH:
           return openUnit(stream, headers);
+        case RELAY_PATH:
+          stream.respond({ ":status": 200 });
+          return serveRelay(stream, waiting, log);
+        case CALL_PATH:
+          return serveCall(stream, headers, waiting);
         case CLONES_PATH:
           return answer(stream, 200, clones.list());
         case LEFTOVER_PATH:
