@@ -587,7 +587,7 @@ describe("the container check (#1307)", () => {
 });
 
 describe("the container-kinds check (#1305)", () => {
-  const check = async (kinds: string, block = `container: { dockerfile: "Dockerfile" },`) => {
+  const scan = (kinds: string, block = `container: { dockerfile: "Dockerfile" },`) => {
     const dir = mkdtempSync(join(tmpdir(), "phoebe-doctor-container-kinds-"));
     const configPath = join(dir, "phoebe.config.ts");
     writeFileSync(
@@ -603,24 +603,32 @@ describe("the container-kinds check (#1305)", () => {
 };
 `,
     );
-    return containerKindsCheck(await scanContainerKinds({ configPath }));
+    return scanContainerKinds({ configPath });
   };
-  const OBSERVER = `path: "phoebe-agent/kinds/observer"`;
+  const check = async (kinds: string, block?: string) =>
+    containerKindsCheck(await scan(kinds, block));
+  const SENTRY = `path: "phoebe-agent/kinds/sentry", org: "acme", project: 123`;
 
   test("a scheduled kind the container cannot run fails with the fix", async () => {
-    const found = await check(`observer: { ${OBSERVER} }`);
+    const found = await check(`sentry: { ${SENTRY} }`);
     expect(found).toMatchObject({ id: "container-kinds", state: "fail" });
-    expect(found?.detail).toMatch(/^kinds\.observer .*Set `disabled: true` in its block/);
+    expect(found?.detail).toMatch(/^kinds\.sentry .*Set `disabled: true` in its block/);
   });
 
-  test("is absent for the dependencies kind", async () => {
-    const kinds = `dependencies: { path: "phoebe-agent/kinds/dependencies-work" }`;
-    expect(await check(kinds)).toBeNull();
+  test.each([
+    ["observer", "kinds/observer"],
+    ["dependency-updates", "kinds/dependency-updates"],
+    ["dependency-security", "kinds/dependency-security"],
+    ["dependencies", "kinds/dependencies-work"],
+    ["plan", "kinds/plan"],
+    ["flaky-tests", "kinds/flaky-tests"],
+  ])("is absent for %s", async (name, path) => {
+    expect(await scan(`"${name}": { path: "phoebe-agent/${path}" }`)).toEqual([]);
   });
 
   test("is absent for a disabled kind and without the block", async () => {
-    expect(await check(`observer: { ${OBSERVER}, disabled: true }`)).toBeNull();
-    expect(await check(`observer: { ${OBSERVER} }`, "")).toBeNull();
+    expect(await check(`sentry: { ${SENTRY}, disabled: true }`)).toBeNull();
+    expect(await check(`sentry: { ${SENTRY} }`, "")).toBeNull();
   });
 
   test("a scan that could not read the config leaves the finding to provider-key", () => {

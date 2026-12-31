@@ -1,14 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { posix, join } from "node:path";
 import { redactSecretShapes } from "../../bootstrap/redact-output.ts";
 import type { PhoebeConfig } from "../../src/config-schema.ts";
-import { defaultGit } from "../../src/git-model.ts";
 import type { NamingIssue } from "../../src/github-client.ts";
 import { addLabelCreatingIfMissing, type PhoebeLabel } from "../../src/labels.ts";
 import {
   defineWorkKind,
   type WorkKindCtx,
   type WorkKindDefinition,
+  type WorkKindExecution,
   type WorkKindRunCtx,
   type WorkKindRunResult,
 } from "../../src/work-kinds/definition.ts";
@@ -20,7 +19,7 @@ import {
   resolveFlakyTestsOptions,
   type FlakyTestsOptions,
 } from "./options.ts";
-import { filedTickets, readFailedJobs, readNewLogs } from "./scan.ts";
+import { filedTickets, readFailedJobs, readNewLogs, writeUnitJson } from "./scan.ts";
 import { openStore, type FlakyTestsStore, type ScanState } from "./state.ts";
 import {
   compareEvidence,
@@ -32,6 +31,7 @@ import {
   passedOnRerun,
   type Decision,
   type Suspect,
+  type TestFailure,
 } from "./suspects.ts";
 import { fileResolver } from "./test-names.ts";
 
@@ -102,41 +102,47 @@ function issuesAbout(ctx: WorkKindCtx, file: string): NamingIssue[] {
     .slice(0, MAX_ISSUES);
 }
 
-function writeFailures(suspect: Suspect, store: FlakyTestsStore, scratch: string): string {
-  const dir = join(scratch, "excerpts");
-  mkdirSync(dir, { recursive: true });
+async function writeFailures(
+  suspect: Suspect,
+  store: FlakyTestsStore,
+  ctx: WorkKindRunCtx,
+): Promise<string> {
+  const { scratch } = ctx.workspace;
   const newestFirst = [...suspect.failures].sort(compareEvidence);
-  const rows = newestFirst.map((failure, index) => {
+  const rows: Array<TestFailure & { excerpt: string | null }> = [];
+  for (const [index, failure] of newestFirst.entries()) {
     const logged = store
       .tests(failure.jobId)
       ?.find((named) => named.test === failure.test && named.file === failure.printedFile);
     let excerpt: string | null = null;
     if (logged !== undefined && index < MAX_EXCERPTS) {
-      excerpt = join(dir, `${index + 1}.txt`);
-      writeFileSync(excerpt, logged.excerpt);
+      excerpt = join(scratch, "excerpts", `${index + 1}.txt`);
+      await ctx.execution.files.write(excerpt, logged.excerpt);
     }
-    return { ...failure, excerpt };
-  });
+    rows.push({ ...failure, excerpt });
+  }
   const path = join(scratch, "failures.json");
-  writeFileSync(path, `${JSON.stringify(rows, null, 2)}\n`);
+  await writeUnitJson(ctx, path, rows);
   return path;
 }
 
-function writeIssues(issues: readonly NamingIssue[], scratch: string): string {
-  const path = join(scratch, "issues.json");
+async function writeIssues(issues: readonly NamingIssue[], ctx: WorkKindRunCtx): Promise<string> {
+  const path = join(ctx.workspace.scratch, "issues.json");
   const rows = issues.map(({ number, title, body }) => ({
     number,
     title,
     body: body.slice(0, MAX_ISSUE_BODY),
   }));
-  writeFileSync(path, `${JSON.stringify(rows, null, 2)}\n`);
+  await writeUnitJson(ctx, path, rows);
   return path;
 }
 
-function trackedFiles(dir: string): string[] {
-  return defaultGit(["-C", dir, "ls-files", "-z"])
-    .split("\0")
-    .filter((path) => path !== "");
+async function trackedFiles(execution: WorkKindExecution): Promise<string[]> {
+  const { code, stdout, stderr } = await execution.run({ file: "git", args: ["ls-files", "-z"] });
+  if (code !== 0) {
+    throw new Error(`could not list the checkout's files. git exited ${code}: ${stderr.trim()}`);
+  }
+  return stdout.split("\0").filter((path) => path !== "");
 }
 
 export function createFlakyTestsKind(
@@ -177,7 +183,7 @@ export function createFlakyTestsKind(
     const byFile = failuresByFile(
       jobs,
       (jobId) => store.tests(jobId) ?? [],
-      fileResolver(trackedFiles(ctx.workspace.dir)),
+      fileResolver(await trackedFiles(ctx.execution)),
     );
     const tickets = filedTickets(ctx);
     const { decisions, unfinished } = store.read();
@@ -276,8 +282,8 @@ export function createFlakyTestsKind(
       promptArgs: {
         TEST_FILE: suspect.file,
         LOOKBACK: options.lookback,
-        FAILURES_JSON: writeFailures(decided.suspect, store, scratch),
-        ISSUES_JSON: writeIssues(issues, scratch),
+        FAILURES_JSON: await writeFailures(decided.suspect, store, ctx),
+        ISSUES_JSON: await writeIssues(issues, ctx),
         RESULT_JSON: resultPath,
         SCRATCH_DIR: scratch,
         RERUN_NOTE: rerunPassed
@@ -294,10 +300,11 @@ export function createFlakyTestsKind(
       },
     });
 
-    if (!existsSync(resultPath)) {
+    const result = await ctx.execution.files.read(resultPath);
+    if (result === null) {
       throw new Error(`the investigation of ${suspect.file} left no result, so nothing is filed.`);
     }
-    const parsed = parseInvestigation(readFileSync(resultPath, "utf8"), {
+    const parsed = parseInvestigation(result.toString("utf8"), {
       rerunPassed,
       issues: new Set(issues.map((issue) => issue.number)),
     });
@@ -340,6 +347,7 @@ export function createFlakyTestsKind(
     wakeEvents: [],
     promptFile: FLAKY_TESTS_PROMPT_FILE,
     workspace: "readonly",
+    usesExecutionBackend: true,
     report: {
       noun: "flaky-tests unit(s)",
       describe: (unit) =>

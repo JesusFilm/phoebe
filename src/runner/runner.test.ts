@@ -1,48 +1,47 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createSecureServer } from "node:http2";
 import { connect as connectTcp, createServer, type AddressInfo, type Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { connect as connectTls } from "node:tls";
 import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
-import { describeUnitProcesses } from "../execution-backend-suite.ts";
-import { inShell, type UnitCommand, type UnitProcess } from "../execution-backend.ts";
-import {
-  connectToRunner,
-  type RunnerAddress,
-  type RunnerConnection,
-  type RunnerExecution,
-} from "./connect.ts";
+import { describeExecutionBackend } from "../execution-backend-suite.ts";
+import { openCloneStore } from "./clone-store.ts";
+import { connectToRunner } from "./connect.ts";
 import { parseRunnerKey, RUNNER_VERSION } from "./protocol.ts";
+import {
+  closed,
+  connected,
+  expectGone,
+  failure,
+  firstOutput,
+  HOST,
+  isRunning,
+  LEAVES_A_CHILD,
+  MAIN,
+  PLACE,
+  runMain,
+  runnerDir,
+  startIn,
+  tempDir,
+} from "./runner-test-kit.ts";
 import { startRunner, type Runner, type RunnerOptions } from "./serve.ts";
-
-const HOST = "127.0.0.1";
-const PLACE = { unit: { kind: "issues", id: "issue:7" }, workspace: "scratch" } as const;
-const PATH = "/usr/local/bin:/usr/bin:/bin";
-const LEAVES_A_CHILD = "sleep 60 >/dev/null 2>&1 & echo $!; wait";
-
-function tempDir(): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "phoebe-runner-")));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 async function runnerFor(
   key: Buffer,
   opts: Partial<RunnerOptions> = {},
 ): Promise<Runner & { readonly log: string[] }> {
   const log: string[] = [];
-  const runner = await startRunner({ key, port: 0, log: (line) => log.push(line), ...opts });
+  const runner = await startRunner({
+    key,
+    port: 0,
+    log: (line) => log.push(line),
+    clones: openCloneStore(runnerDir()),
+    ...opts,
+  });
   onTestFinished(() => runner.close());
   return { ...runner, log };
-}
-
-async function connected(address: Omit<RunnerAddress, "host">): Promise<RunnerConnection> {
-  const connection = await connectToRunner({ host: HOST, ...address });
-  onTestFinished(() => connection.close());
-  return connection;
 }
 
 type Relay = { readonly port: number; readonly connections: () => number; goSilent(): void };
@@ -80,37 +79,8 @@ async function relayTo(port: number): Promise<Relay> {
   };
 }
 
-function isRunning(pid: number): boolean {
-  try {
-    return process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-}
-
-const expectGone = (pid: number): Promise<void> =>
-  expect.poll(() => isRunning(pid), { timeout: 5_000 }).toBe(false);
-
-function startIn(
-  execution: RunnerExecution,
-  script: string,
-  opts: Partial<UnitCommand> = {},
-): UnitProcess {
-  return execution.start({ ...inShell(script), cwd: tmpdir(), env: { PATH }, ...opts });
-}
-
-async function firstOutput(child: UnitProcess): Promise<string> {
-  return await new Promise((done) => child.stdout.on("data", (chunk) => done(chunk.toString())));
-}
-
-const failure = (child: UnitProcess): Promise<Error> =>
-  new Promise((done) => child.on("error", done));
-
-const closed = (child: UnitProcess): Promise<number | null> =>
-  new Promise((done) => child.on("close", done));
-
 describe.skipIf(process.platform !== "linux")("on Linux, where a runner runs", () => {
-  describeUnitProcesses("runner", { childInOwnSession: "escapes" }, async () => {
+  describeExecutionBackend("runner", { childInOwnSession: "escapes" }, async () => {
     const key = randomBytes(32);
     const { port } = await runnerFor(key);
     return { backend: await connected({ port, key }), cwd: tempDir() };
@@ -302,93 +272,19 @@ test("a process asked to stop just before its unit closes gets to finish", async
   expect(output).toBe("up\nsaved\n");
 });
 
-const MAIN = join(import.meta.dirname, "main.ts");
-
 describe("the runner process", () => {
-  function runMain(env: Record<string, string>) {
-    const child = spawn(process.execPath, [MAIN], {
-      cwd: env["TMPDIR"],
-      env: { PATH, PHOEBE_RUNNER_PORT: "0", ...env },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    onTestFinished(() => void child.kill("SIGKILL"));
-    let log = "";
-    const port = new Promise<number>((done) => {
-      const read = (chunk: Buffer): void => {
-        log += chunk.toString();
-        const listening = /Listening on port (\d+)/.exec(log);
-        if (listening) done(Number(listening[1]));
-      };
-      child.stdout.on("data", read);
-      child.stderr.on("data", read);
-    });
-    const exit = new Promise<number | null>((done) => child.on("close", done));
-    return { child, port, exit, log: () => log };
-  }
-
-  test.skipIf(process.platform !== "linux")(
-    "writes nothing a unit runs, reads or prints to its log or to disk",
-    async () => {
-      const dir = tempDir();
-      const key = randomBytes(32);
-      const runner = runMain({ PHOEBE_RUNNER_KEY: key.toString("hex"), TMPDIR: dir, HOME: dir });
-      const connection = await connected({ port: await runner.port, key });
-      const execution = await connection.openUnit(PLACE);
-      const script =
-        'read line; echo "out $line $SECRET $1"; echo "err $line $SECRET" >&2; read hold; exit 1';
-      const run = async (opts: Partial<UnitCommand>): Promise<string> => {
-        const child = startIn(execution, script, {
-          args: ["-c", script, "sh", "private-argument"],
-          env: { PATH, SECRET: "private-variable" },
-          ...opts,
-        });
-        let output = "";
-        child.stdout.on("data", (chunk) => (output += chunk.toString()));
-        const said = new Promise((done) => child.stderr.on("data", done));
-        const end = closed(child);
-        child.stdin.write("private-input\n");
-        await said;
-        expect(readdirSync(dir)).toEqual([]);
-        child.stdin.end();
-        expect(await end).toBe(1);
-        return output;
-      };
-      const expected = "out private-input private-variable private-argument\n";
-      expect(await run({})).toBe(expected);
-      expect(await run({ stdout: "file" })).toBe(expected);
-      const missing = startIn(execution, "", { file: "private-command" });
-      expect((await failure(missing)).message).toContain("ENOENT");
-      const invalid = startIn(execution, "", { args: ["private-\0argument"] });
-      expect((await failure(invalid)).message).toContain("null bytes");
-      await execution.close();
-      expect(readdirSync(dir)).toEqual([]);
-
-      runner.child.kill("SIGTERM");
-      expect(await runner.exit).toBe(0);
-      expect(runner.log()).toContain("The engine connected.");
-      expect(runner.log()).not.toContain("private");
-      expect(runner.log()).not.toContain(key.toString("hex"));
-    },
-  );
-
-  test("stops what it started when it is asked to stop", async () => {
-    const key = randomBytes(32);
-    const runner = runMain({ PHOEBE_RUNNER_KEY: key.toString("hex"), TMPDIR: tempDir() });
-    const connection = await connected({ port: await runner.port, key });
-    const child = startIn(await connection.openUnit(PLACE), LEAVES_A_CHILD);
-    child.on("error", () => {});
-    const left = Number.parseInt(await firstOutput(child), 10);
-    runner.child.kill("SIGTERM");
-    expect(await runner.exit).toBe(0);
-    await expectGone(left);
-    expect(await connection.lost).toMatchObject({ problem: "lost" });
-  });
-
   test("does not start with a malformed key, and does not repeat it", async () => {
     const runner = runMain({ PHOEBE_RUNNER_KEY: "not-a-real-key", TMPDIR: tempDir() });
     expect(await runner.exit).toBe(1);
     expect(runner.log()).toContain("must be 64 hexadecimal digits");
     expect(runner.log()).not.toContain("not-a-real-key");
+  });
+
+  test.skipIf(process.getuid?.() === 0)("does not start without root", async () => {
+    const key = randomBytes(32).toString("hex");
+    const runner = runMain({ PHOEBE_RUNNER_KEY: key, TMPDIR: tempDir() });
+    expect(await runner.exit).toBe(1);
+    expect(runner.log()).toContain("has to start as root");
   });
 
   test("needs nothing but Node and Phoebe's own files", () => {
@@ -406,6 +302,8 @@ describe("the runner process", () => {
       }
     };
     visit(MAIN);
+    visit(join(dirname(MAIN), "unit-host.ts"));
+    visit(join(dirname(MAIN), "clean-up.ts"));
     expect([...packages]).toEqual([]);
     expect(seen.size).toBeGreaterThan(3);
   });

@@ -26,6 +26,11 @@ export type AgentCredentialInput = {
   /** Every var that can carry a provider key (`providerKeyNames`). */
   providerKeys: readonly string[];
   client: ProxyClient | null;
+  /**
+   * The agent runs in a tenant's own container, which a key that the proxy can
+   * stand in for never enters. Without a token the run fails.
+   */
+  ownContainer: boolean;
   unit: string;
   log: (line: string) => void;
 };
@@ -39,7 +44,9 @@ export type AgentCredentialInput = {
  *
  * Anything else runs the way it always has, with the credential in the env
  * or a login file in `HOME`. A mint the bootstrapper refuses falls back the
- * same way, with a line in the log.
+ * same way, with a line in the log. In a tenant's own container there is no
+ * falling back: a provider that declares `credentialProxy` gets a token or
+ * this throws.
  */
 export async function agentCredential(opts: AgentCredentialInput): Promise<AgentCredential> {
   const { provider, agentEnv } = opts;
@@ -51,7 +58,20 @@ export async function agentCredential(opts: AgentCredentialInput): Promise<Agent
     env: agentEnv,
     release: () => {},
   };
-  if (credential === null || opts.client === null) return direct;
+  const keyStaysOut = opts.ownContainer && wiring !== undefined;
+  const noToken = (why: string): Error =>
+    new Error(
+      `The credential proxy did not issue a token for ${provider.name}: ${why}. The agent was ` +
+        `not started, because in a tenant's own container it never gets the real key.`,
+    );
+  if (credential === null) {
+    if (keyStaysOut) throw noToken(`${opts.key} holds no key that the proxy can carry`);
+    return direct;
+  }
+  if (opts.client === null) {
+    if (keyStaysOut) throw noToken("nothing is running the proxy");
+    return direct;
+  }
 
   const grant = await opts.client.mint({
     provider: provider.name,
@@ -62,6 +82,7 @@ export async function agentCredential(opts: AgentCredentialInput): Promise<Agent
     upstream: credential.upstream,
   });
   if (grant === null) {
+    if (keyStaysOut) throw noToken("it refused or did not answer in time");
     opts.log(
       `The credential proxy did not mint a token — running ${provider.name} with its key in its env.`,
     );

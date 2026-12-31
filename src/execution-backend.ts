@@ -75,9 +75,12 @@ export type StartProcess = (command: UnitCommand) => UnitProcess;
 
 /** Thrown for a path that is outside the unit's folders, or that a link takes there. */
 export class OutsideUnitError extends Error {
+  readonly path: string;
+
   constructor(path: string) {
     super(`${path} is outside the unit's own folders.`);
     this.name = "OutsideUnitError";
+    this.path = path;
   }
 }
 
@@ -107,6 +110,22 @@ export type UnitFiles = {
 /** A folder to make the unit's own: `dir` by its path, or a new one whose name starts with `temporary`. */
 export type UnitFolder = { readonly dir: string } | { readonly temporary: string };
 
+/** The engine's listeners an agent may call: the credential proxy and the MCP server. */
+export const RELAY_TARGETS = ["model", "mcp"] as const;
+
+export type RelayTarget = (typeof RELAY_TARGETS)[number];
+
+/** A loopback port for each target that one agent run may call. */
+export type RelayPorts = Readonly<Partial<Record<RelayTarget, number>>>;
+
+/** One agent run's way to the engine's listeners from where the unit runs. */
+export type UnitRelay = {
+  /** The port that stands for each target, on loopback where the unit runs. */
+  readonly ports: RelayPorts;
+  /** Close the ports and cut every call in flight. Safe to call more than once. */
+  close(): Promise<void>;
+};
+
 /** Where one work unit's processes run and its files are, open until all the unit's work has settled. */
 export type UnitExecution = {
   /** Throws once the execution is closed. */
@@ -115,6 +134,11 @@ export type UnitExecution = {
   /** Make a folder the unit's own, creating it when it is not there, and answer with its path. */
   openFolder(folder: UnitFolder): Promise<string>;
   /**
+   * Let one agent run call `targets`, ports on the engine's own loopback. Only
+   * on a backend whose units cannot reach that loopback themselves.
+   */
+  openRelay?(targets: RelayPorts): Promise<UnitRelay>;
+  /**
    * Refuse every later start and every later use of a file but its removal, and
    * end whatever is still running. A process that was already asked to stop
    * first gets up to {@link STOP_GRACE_MS} to finish. Safe to call more than once.
@@ -122,8 +146,11 @@ export type UnitExecution = {
   close(): Promise<void>;
 };
 
-/** An execution as those who work in it see it. Closing it is up to whoever opened it. */
-export type OpenExecution = Omit<UnitExecution, "close">;
+/**
+ * An execution as those who work in it see it. Closing it is up to whoever
+ * opened it, and a relay is only ever opened for an agent run.
+ */
+export type OpenExecution = Omit<UnitExecution, "close" | "openRelay">;
 
 /** The place a tenant's unit work runs (ADR 0009). */
 export type ExecutionBackend = {

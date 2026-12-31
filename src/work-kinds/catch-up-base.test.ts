@@ -74,6 +74,7 @@ function makeCtx(cleanMergeOutcome: Awaited<ReturnType<AgentHelpers["cleanMerge"
         recorded.cleanMerge.push({ branch, base });
         return Promise.resolve(cleanMergeOutcome);
       },
+      withCheckout: () => Promise.reject(new Error("unused")),
       regradePr: () => {},
     },
   } as unknown as WorkKindRunCtx;

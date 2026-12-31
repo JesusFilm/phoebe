@@ -82,9 +82,9 @@ export class WorktreeLeasedError extends Error {
   readonly worktreeDir: string;
   readonly holder: string | null;
 
-  constructor(worktreeDir: string, holder: string | null) {
+  constructor(worktreeDir: string, holder: string | null, what = "worktree") {
     super(
-      `worktree ${worktreeDir} is leased by ` +
+      `${what} ${worktreeDir} is leased by ` +
         `${holder === null ? "another writer (lock reason is not Phoebe's)" : holder}`,
     );
     this.name = "WorktreeLeasedError";

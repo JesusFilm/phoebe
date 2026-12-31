@@ -11,8 +11,7 @@ import {
 
 type ProcessExecution = Pick<UnitExecution, "start" | "close">;
 
-/** A backend to test, and a directory its processes can run in. */
-export type BackendUnderTest<E extends ProcessExecution = UnitExecution> = {
+type BackendUnderTest<E extends ProcessExecution = UnitExecution> = {
   readonly backend: { openUnit(place: UnitPlace): Promise<E> };
   readonly cwd: string;
 };
@@ -92,8 +91,7 @@ function opener<E extends ProcessExecution>(setup: Setup<E>) {
   };
 }
 
-/** How every backend runs a unit's processes, run against the one `setup` makes. */
-export function describeUnitProcesses(
+function describeUnitProcesses(
   name: string,
   traits: BackendTraits,
   setup: Setup<ProcessExecution>,

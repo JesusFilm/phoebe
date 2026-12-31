@@ -394,3 +394,30 @@ export function pushBranchWithLease(
 ): void {
   git(["push", "--force-with-lease", "origin", branch], { cwd: worktreeDir, stdio: "inherit" });
 }
+
+/**
+ * Push the commit `worktreeDir` is at to `branch` on origin, whatever the
+ * branch holds as of the hub's last fetch. A push that landed there since is
+ * not overwritten: git refuses.
+ */
+export function pushHead(
+  opts: { repoDir: string; worktreeDir: string; branch: BranchRef },
+  git: GitRunner = defaultGit,
+): void {
+  const { repoDir, worktreeDir, branch } = opts;
+  let expected = "";
+  try {
+    expected = originBranchSha(repoDir, branch, git);
+  } catch (error) {
+    if (!(error instanceof BranchNotOnOriginError)) throw error;
+  }
+  git(
+    [
+      "push",
+      `--force-with-lease=refs/heads/${branch}:${expected}`,
+      "origin",
+      `HEAD:refs/heads/${branch}`,
+    ],
+    { cwd: worktreeDir, stdio: "inherit" },
+  );
+}

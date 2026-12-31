@@ -430,9 +430,29 @@ _Avoid_: sandbox, executor, environment
 The Phoebe process in a tenant's own container that carries out unit work for the engine.
 _Avoid_: agent, worker, daemon
 
+**Tenant image**:
+The image a tenant's own container runs: the tenant's Dockerfile, built from its default
+branch, with the runner and the provider CLIs added.
+_Avoid_: runtime image (that is the orchestrator's), base image, dev image
+
+**Agent relay**:
+The loopback ports one agent run gets in a tenant's own container to call the credential
+proxy and the MCP server, which the engine joins to them over its connection to the runner.
+_Avoid_: tunnel, forwarder, webhook relay (that brings GitHub's deliveries in)
+
+**Unit user**:
+The Linux user that a work unit's processes run as in a tenant's own container. No two open
+units have the same one.
+_Avoid_: agent user, slot user, sandbox user
+
+**Repository copy**:
+The one copy of the target repository that a runner keeps, updated from the origin hub. Unit
+clones borrow from it and no unit can write to it.
+_Avoid_: hub (that is the engine's), mirror, cache
+
 **Unit clone**:
-A work unit's own copy of the target repository in a tenant's own container, separate from
-the origin hub.
+A work unit's own clone of the target repository in a tenant's own container. It borrows from
+the repository copy and belongs to the unit user.
 _Avoid_: worktree (that is the local execution backend's), checkout, workspace
 
 **Provider**:
@@ -506,6 +526,11 @@ _Avoid_: reserve, guarantee, boost
 A `git worktree lock` whose reason names the unit holding the tree (`pipeline=<name>#<kind>:<ref>`).
 Broken only by its own pipeline at that pipeline's next boot, or by the stale-state sweep.
 _Avoid_: worktree lock (that is the git verb), reservation
+
+**Clone lease**:
+The engine's record of one unit clone, which names the unit that holds it. A clone that holds
+work GitHub does not have keeps its record after its unit has let go.
+_Avoid_: worktree lease (that is the local execution backend's), clone lock
 
 **Declared key**:
 An environment-variable name a work kind names in `requiredEnv`, and optionally in

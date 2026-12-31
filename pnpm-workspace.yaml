@@ -30,7 +30,7 @@ overrides:
   js-yaml: ^4.3.3
   "undici@6": 6.29.2
   "undici@7": 7.30.5
-  "vite@>=8.0.0 <8.1.6": 8.3.8
+  "vite@>=8.0.0 <8.1.6": 8.4.6
 
 # pnpm runs no dependency's install script unless it is named here. Electron's
 # postinstall fetches the platform binary the desktop app runs on, which is the

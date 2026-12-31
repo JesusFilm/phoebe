@@ -46,12 +46,7 @@ const problemsWith = async (overrides: Partial<PhoebeUserConfig>): Promise<strin
   return problems(config, await createWorkKindRegistry(config, import.meta.dirname));
 };
 
-const catalogProblems = async (
-  name: string,
-  path: string,
-  options: Record<string, unknown> = {},
-): Promise<string[]> => {
-  const block = { path: `${CATALOG_KIND_PREFIX}${path}`, ...options };
+const shippedProblems = async (name: string, block: { path: string }): Promise<string[]> => {
   const config = tenant({ container, pipelines: { apart: { kinds: { [name]: block } } } });
   const scheduled = await enumerateScheduledKinds(config, import.meta.dirname);
   expect(scheduled.map(({ kind: scheduledName }) => scheduledName)).toContain(name);
@@ -82,17 +77,22 @@ describe("kinds of a tenant with a container of its own (#1305)", () => {
   });
 
   test.each([
-    ["observer", "kinds/observer", {}],
-    ["sentry", "kinds/sentry", { org: "acme", project: 123 }],
-  ])("the shipped %s kind is refused for its token", async (name, path, options) => {
-    const [problem, ...others] = await catalogProblems(name, path, options);
-    expect(others).toEqual([]);
-    expect(problem).toContain(`kinds.${name} sets \`legacyAgentGitHubToken\``);
-    expect(problem).toContain("Set `disabled: true` in its block, or remove `container`.");
+    ["observer", "kinds/observer"],
+    ["dependency-updates", "kinds/dependency-updates"],
+    ["dependency-security", "kinds/dependency-security"],
+    ["dependencies", "kinds/dependencies-work"],
+    ["plan", "kinds/plan"],
+    ["flaky-tests", "kinds/flaky-tests"],
+  ])("the shipped %s kind may run there", async (name, path) => {
+    expect(await shippedProblems(name, { path: `${CATALOG_KIND_PREFIX}${path}` })).toEqual([]);
   });
 
-  test("the shipped dependencies kind may run there", async () => {
-    expect(await catalogProblems("dependencies", "kinds/dependencies-work")).toEqual([]);
+  test("the shipped sentry kind is refused for its token", async () => {
+    const block = { path: `${CATALOG_KIND_PREFIX}kinds/sentry`, org: "acme", project: 123 };
+    const [problem, ...others] = await shippedProblems("sentry", block);
+    expect(others).toEqual([]);
+    expect(problem).toContain("kinds.sentry sets `legacyAgentGitHubToken`");
+    expect(problem).toContain("Set `disabled: true` in its block, or remove `container`.");
   });
 
   test("a module that replaces a built-in has to declare it too", () => {

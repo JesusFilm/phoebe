@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /opt/phoebe/cli/opencode/bin/opencode.exe "$@"
