@@ -372,7 +372,10 @@ const unused = (): never => {
   throw new Error("not in this test");
 };
 
-const unitToolGitHub = new Proxy({} as UnitToolGitHub, { get: () => unused });
+const unitToolGitHubWith = (stubbed: Partial<UnitToolGitHub>): UnitToolGitHub =>
+  new Proxy(stubbed as UnitToolGitHub, {
+    get: (target, name) => target[name as keyof UnitToolGitHub] ?? unused,
+  });
 
 /**
  * Run the engine over `w` until one unit settles, or `until` says so, with
@@ -391,6 +394,7 @@ export async function work(
     runner?: RunnerConnection;
     issueBody?: string;
     github?: GitHubStubOverrides;
+    unitToolGitHub?: Partial<UnitToolGitHub>;
     badRuns?: number;
     isBroken?: IsBroken;
     connect?: () => Promise<RunnerConnection>;
@@ -570,7 +574,7 @@ export async function work(
     },
     inContainer: true,
     github: stubGitHub(github),
-    unitToolGitHub,
+    unitToolGitHub: unitToolGitHubWith(opts.unitToolGitHub ?? {}),
     clock: { sleep: tick, now: () => new Date("2026-08-19T00:00:00Z") },
     drain: {
       get requested() {

@@ -175,7 +175,10 @@ export function describeLosses(opts: {
           `in ${count} of them, and the tenant's container went down in the rest`,
     advice:
       `${memoryLimitSentence(limitBytes)} Before a retry, ` +
-      (limitBytes === null ? "" : "raise `deployment.containers.memory` in the root config, or ") +
+      (limitBytes === null
+        ? ""
+        : "raise `deployment.containers.memory` in the root config (or this tenant's `memory` " +
+          "under `deployment.containers.tenants`, if it has one), or ") +
       "lower `concurrency` for this tenant's pipelines so that fewer units share the memory.",
   };
 }

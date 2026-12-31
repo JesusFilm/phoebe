@@ -1601,7 +1601,8 @@ All units in a container share its memory. `memoryKills` counts every process ki
 was running, so another unit's command can be among them. A process that Phoebe stops is never
 counted.
 
-To correct it, raise `deployment.containers.memory` in the root config and run `phoebe start`, or
-lower `concurrency` for the tenant's pipelines.
+To correct it, raise the tenant's limit in the root config and run `phoebe start`, or lower
+`concurrency` for the tenant's pipelines. The limit is the tenant's own `memory` under
+`deployment.containers.tenants` if it has one, and `deployment.containers.memory` otherwise.
 
 </content>

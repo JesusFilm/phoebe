@@ -50,7 +50,7 @@ import { createCloneLeases } from "./clone-lease.ts";
 import { acrossCheckouts, envInContainer, inTenantContainer } from "./container-execution.ts";
 import { connectToRunner, type CloneExecution, type RunnerConnection } from "./runner/connect.ts";
 import {
-  agentKilledMessage,
+  AgentOutOfMemoryError,
   killsBetween,
   memoryKillsOf,
   memoryLimitSentence,
@@ -930,7 +930,6 @@ export function createEngine(options: EngineOptions): Engine {
     budgetSpent: boolean;
     checkingTitle: boolean;
     risk: UnitRisk | null;
-    agentOutOfMemory: Pick<MemoryLosses, "limitBytes"> | null;
     memoryKills: number;
   };
 
@@ -975,7 +974,6 @@ export function createEngine(options: EngineOptions): Engine {
       budgetSpent: false,
       checkingTitle: false,
       risk: riskGrader?.forUnit({ hub: unitHub, log: echo }) ?? null,
-      agentOutOfMemory: null,
       memoryKills: 0,
     };
   }
@@ -1950,10 +1948,13 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
-  function loseUnit(picked: PickedWorkUnit, scope: UnitScope): boolean {
+  function loseUnit(
+    picked: PickedWorkUnit,
+    scope: UnitScope,
+    memory: AgentOutOfMemoryError | null,
+  ): boolean {
     for (const { id } of scope.clones.values()) cloneLeases.discard(id);
     reclaimDue = usesRepoWorkspace;
-    const memory = scope.agentOutOfMemory;
     const lost = lostUnits.add(scope.ref, picked.unit.github ?? null, memory);
     const isQuarantined = settleLostUnit(lost, picked.unit.revision);
     if (!isQuarantined) {
@@ -2116,7 +2117,7 @@ export function createEngine(options: EngineOptions): Engine {
       ...checkout,
       release: async (how) => {
         scope.checkouts.delete(checkout.dir);
-        await checkout.release(scope.agentOutOfMemory === null ? how : { discard: true });
+        await checkout.release(how);
       },
     };
   }
@@ -2336,13 +2337,12 @@ export function createEngine(options: EngineOptions): Engine {
       readonly duty: PreReviewDuty | undefined;
     },
   ): Promise<void> {
-    const { paused, blocked } = scope.toolOutcome;
-    if (!agent.wasKilled || agent.duty !== undefined || paused !== null || blocked !== null) return;
+    if (!agent.wasKilled || agent.duty !== undefined) return;
     const after = await memoryKillsOf(scope.container?.connection);
     if (after === null || killsBetween(agent.before, after) === 0) return;
-    const { limitBytes } = after;
-    scope.agentOutOfMemory = { limitBytes };
-    throw new Error(agentKilledMessage(limitBytes));
+    const { paused, blocked } = scope.toolOutcome;
+    if (paused !== null || blocked !== null) return;
+    throw new AgentOutOfMemoryError(after.limitBytes);
   }
 
   async function runAgentPass(opts: {
@@ -2423,7 +2423,6 @@ export function createEngine(options: EngineOptions): Engine {
         : {}),
     };
     scope.agentRuns.push(track);
-    scope.agentOutOfMemory = null;
     const spawnAgent = options.spawnAgent ?? spawnThrough(relay.start);
     const agent = watchAgent(spawnAgent);
     const memoryBefore = await memoryKillsOf(scope.container?.connection);
@@ -2479,7 +2478,7 @@ export function createEngine(options: EngineOptions): Engine {
       await checkMemory();
       return { result, track };
     } catch (error) {
-      if (scope.agentOutOfMemory === null) await checkMemory();
+      if (!(error instanceof AgentOutOfMemoryError)) await checkMemory();
       if (error instanceof McpSetupError) {
         scope.agentRuns.splice(scope.agentRuns.indexOf(track), 1);
       }
@@ -4227,14 +4226,12 @@ export function createEngine(options: EngineOptions): Engine {
         log.say(`Skipped ${describeUnit(picked)} — ${error.message}.`);
         return "skipped";
       }
-      const memory = scope.agentOutOfMemory;
+      const memory = error instanceof AgentOutOfMemoryError ? error : null;
       if (memory !== null || (scope.toolOutcome.blocked === null && (await runnerIsGone(scope)))) {
         const detail =
-          memory === null
-            ? `The runner went away: ${errorText(error)}`
-            : agentKilledMessage(memory.limitBytes);
+          memory === null ? `The runner went away: ${errorText(error)}` : memory.message;
         emitUnitEvent({ unit: ref, event: "lost", detail });
-        const quarantined = loseUnit(picked, scope);
+        const quarantined = loseUnit(picked, scope, memory);
         startsOver = !quarantined;
         scope.restoreFailed = false;
         record("lost", detail, quarantined);

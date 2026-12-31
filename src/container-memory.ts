@@ -46,6 +46,17 @@ export function memoryLimitSentence(limitBytes: number | null): string {
 export const agentKilledMessage = (limitBytes: number | null): string =>
   `The agent was killed, because memory ran out. ${memoryLimitSentence(limitBytes)}`;
 
+/** Thrown out of an agent's run when the agent was killed because memory ran out. */
+export class AgentOutOfMemoryError extends Error {
+  readonly limitBytes: number | null;
+
+  constructor(limitBytes: number | null) {
+    super(agentKilledMessage(limitBytes));
+    this.name = "AgentOutOfMemoryError";
+    this.limitBytes = limitBytes;
+  }
+}
+
 /** An agent's process under watch, see {@link watchAgent}. */
 export type WatchedAgent = {
   readonly spawn: SpawnAgent;

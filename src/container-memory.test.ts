@@ -9,6 +9,7 @@ import {
   type World,
 } from "./issue-run-harness.ts";
 import { describeMemoryLimit, watchAgent } from "./container-memory.ts";
+import { defineWorkKind } from "./work-kinds/definition.ts";
 import type { AgentChild } from "./providers/types.ts";
 import { PHOEBE_QUARANTINE_LABEL } from "./quarantine.ts";
 import { RunnerError } from "./runner/connect.ts";
@@ -74,7 +75,7 @@ describe.skipIf(process.platform !== "linux")("an agent that was killed for memo
     expect(writes[0]).toBe("unlabel processing");
     expect(writes.filter((write) => write.startsWith("comment"))).toEqual([]);
     expect(log).toContain("1 of 3 in a row before quarantine");
-    expect(log).not.toContain("not on GitHub");
+    expect(log).toContain("Removed unit clone");
     expect(pushedLog(w)).toEqual(["work"]);
   });
 
@@ -113,6 +114,30 @@ describe.skipIf(process.platform !== "linux")("an agent that was killed for memo
     expect(outcomes(records)).toEqual(["lost", "lost", "lost"]);
     expect(records[2]!.quarantined).toBe(true);
     expect(writes.at(-1)).toContain("the agent was killed in 2 of them");
+  });
+
+  test("that the kind caught does not make a later failure a loss", async () => {
+    const w = world();
+    const container = containerOf(w);
+    const custom = defineWorkKind({
+      name: "mine",
+      oneShotEligible: true,
+      promptFile: "issue.md",
+      workspace: "scratch",
+      usesExecutionBackend: true,
+      report: { noun: "unit(s)", describe: () => "a unit" },
+      fetch: () => Promise.resolve({}),
+      select: () => ({ unit: { ref: "u" }, skipped: [], total: 1 }),
+      run: async (_unit, ctx) => {
+        await ctx.agent.run().catch(() => {});
+        throw new Error("publishing failed");
+      },
+    });
+    const { record } = await work(w, [killedForMemory(container)], {
+      ...inContainer(container),
+      custom,
+    });
+    expect(record).toMatchObject({ outcome: "failed", detail: "publishing failed" });
   });
 
   test("a container without a limit is said to have none", async () => {
@@ -168,6 +193,41 @@ describe.skipIf(process.platform !== "linux")("what is not an agent killed for m
     });
     expect(record.outcome).toBe("unproductive");
     expect(record).not.toHaveProperty("memoryKills");
+  });
+
+  test("an agent that marked its unit blocked while the count was read is not lost", async () => {
+    const w = world();
+    const container = containerOf(w);
+    let duringQuery: (() => Promise<unknown>) | undefined;
+    const turn: Turn = (run) => {
+      container.kill();
+      duringQuery = () => run.call("mark_blocked", { reason: "needs a key" });
+      return "SIGKILL" as const;
+    };
+    const comments: string[] = [];
+    const { record } = await work(w, [turn], {
+      backend: "runner",
+      unitToolGitHub: {
+        postComment: async (_number, body) => {
+          comments.push(body);
+          return undefined;
+        },
+      },
+      connect: async () => {
+        const connection = await container.connect();
+        return {
+          ...connection,
+          memoryKills: async () => {
+            const call = duringQuery;
+            duringQuery = undefined;
+            await call?.();
+            return await connection.memoryKills();
+          },
+        };
+      },
+    });
+    expect(comments.join("\n")).toContain("needs a key");
+    expect(record.outcome).not.toBe("lost");
   });
 
   test("a runner that cannot tell reports none", async () => {
