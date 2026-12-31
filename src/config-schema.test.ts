@@ -505,6 +505,37 @@ describe("validateUserConfig", () => {
     expect(readDeploymentField({ deployment: { slotCap: 2 } })).toBeUndefined();
   });
 
+  test("accepts limits for tenants' containers, on their own or beside the knobs (#1320)", () => {
+    const containers = { memory: "8g", cpus: 4, tenants: { "service-a": { memory: "1.5GB" } } };
+    for (const deployment of [{ containers }, { slotCap: 2, containers }]) {
+      expect(() => validateUserConfig(minimalUserConfig({ deployment }))).not.toThrow();
+      expect(readDeploymentField({ deployment })).toBeUndefined();
+    }
+  });
+
+  test.each([
+    ["8g", /`deployment\.containers` must be an object/],
+    [{ memory: "8" }, /containers\.memory` must be a number with `m` or `g`.*got "8"/],
+    [{ memory: 8 }, /containers\.memory` must be a number with `m` or `g`/],
+    [{ memory: "5m" }, /at least 6m/],
+    [{ cpus: 0 }, /containers\.cpus` must be a number of CPUs, at least 0\.01/],
+    [{ cpus: "4" }, /containers\.cpus` must be a number of CPUs/],
+    [{ swap: "1g" }, /names unknown field "swap".*`memory`, `cpus`, `tenants`/],
+    [{ tenants: ["service-a"] }, /containers\.tenants` must be an object/],
+    [{ tenants: { "service-a": { memory: "lots" } } }, /tenants\.service-a\.memory`/],
+    [{ tenants: { "service-a": { tenants: {} } } }, /unknown field "tenants"/],
+  ])("rejects limits outside their shape: %j (#1320)", (containers, message) => {
+    const deployment = { containers } as unknown as { slotCap: number };
+    expect(() => validateUserConfig(minimalUserConfig({ deployment }))).toThrow(message);
+  });
+
+  test("a tenant's own container block cannot name a limit (#1320)", () => {
+    const container = { dockerfile: "Dockerfile", memory: "64g" };
+    expect(() => validateUserConfig(minimalUserConfig({ container }))).toThrow(
+      /`container\.memory` cannot be set.*`deployment\.containers` of the root config/,
+    );
+  });
+
   test("rejects a host knob outside its shape (#530)", () => {
     expect(() => validateUserConfig(minimalUserConfig({ deployment: { slotCap: 0 } }))).toThrow(
       /deployment\.slotCap.*must be an integer ≥ 1/,

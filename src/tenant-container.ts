@@ -80,6 +80,13 @@ function shapeProblem(container: unknown): string | null {
       `(got ${JSON.stringify(container)}).`
     );
   }
+  const limit = Object.keys(container).find((key) => key === "memory" || key === "cpus");
+  if (limit !== undefined) {
+    return (
+      `phoebe.config.ts \`container.${limit}\` cannot be set. The limits of a tenant's container ` +
+      `belong to the operator, in \`deployment.containers\` of the root config.`
+    );
+  }
   const unknownField = Object.keys(container).find((key) => !CONTAINER_FIELDS.includes(key));
   if (unknownField !== undefined) {
     return (

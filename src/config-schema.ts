@@ -10,6 +10,7 @@ import { AGENT_PROVIDER_NAMES, perProvider } from "./contracts/agent-providers.t
 import type { HarnessName } from "./contracts/harness.ts";
 import type { SpendField } from "./contracts/spend.ts";
 import type { RiskRules } from "./risk-grade.ts";
+import { containersProblem, type ContainersField } from "./container-limits.ts";
 import { containerProblem, type ContainerField } from "./tenant-container.ts";
 import type { AnyWorkKindDefinition } from "./work-kinds/definition.ts";
 
@@ -690,6 +691,12 @@ export type DeploymentField = {
   slotFloorBudget?: number;
   /** How often `phoebe boot` polls the config and the tracked ref. Absent ⇒ 60s. */
   reconcileIntervalMs?: number;
+  /**
+   * Memory and CPU limits for the containers of tenants that set `container`.
+   * `phoebe start` reads them from the root config only, so a workspace tenant
+   * cannot change its own. Absent ⇒ no limits.
+   */
+  containers?: ContainersField;
 };
 
 /**
@@ -2317,12 +2324,18 @@ function validateDeploymentField(deployment: DeploymentField): void {
       );
     }
   }
+  if (deployment.containers !== undefined) {
+    const problem = containersProblem(deployment.containers);
+    if (problem !== null) throw new Error(problem);
+  }
   const isBlank = (value: unknown): boolean =>
     typeof value !== "string" || value.trim().length === 0;
   const declaresLifecycle = (["startCommand", "stopCommand", "stopNowCommand"] as const).some(
     (key) => deployment[key] !== undefined,
   );
-  const declaresKnob = HOST_KNOB_SHAPES.some(({ key }) => deployment[key] !== undefined);
+  const declaresKnob =
+    deployment.containers !== undefined ||
+    HOST_KNOB_SHAPES.some(({ key }) => deployment[key] !== undefined);
   if (!declaresLifecycle && declaresKnob) return;
   const missing = (["startCommand", "stopCommand"] as const).filter((key) =>
     isBlank(deployment[key]),

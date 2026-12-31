@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { DeploymentCommands, ResolvedRemote } from "./config-schema.ts";
+import { describeUnknownNames } from "./container-limits.ts";
 import { readContainerTenants, type ContainerTenants } from "./container-tenants.ts";
 import type { ServeOutcome, StartOutcome, TenantsOutcome } from "./contracts/start-outcome.ts";
 import type { VerbIo } from "./contracts/verb-io.ts";
@@ -89,6 +90,10 @@ build. A later start builds it again when that file, the deployment's image or
 the installed Phoebe changed. --build always does. If one tenant fails, Phoebe still goes on
 with the others, names the one that failed and exits with 1. This needs Docker
 Engine 28.0 and Docker Compose 5.6.0.
+
+Memory and CPU limits for these containers come from "deployment.containers" in
+the root config. New limits count as changed settings, so they replace a container
+that runs, as described below.
 
 The first time a tenant gets a container, a deployment that is running has to
 restart once, and Phoebe says so. To add a later tenant, run phoebe start again
@@ -247,7 +252,8 @@ async function bringTenantsUp(opts: {
     return {};
   }
   const { compose } = prepared;
-  const { tenants, refused, skipped } = prepared.found;
+  const { tenants, refused, skipped, unknownLimits } = prepared.found;
+  if (unknownLimits !== undefined) io.stderr(`[phoebe] ${describeUnknownNames(unknownLimits)}`);
   for (const { dir, reason } of skipped) {
     io.stderr(
       `[phoebe] Skipped ${dir}: ${reason}. If this tenant sets \`container\`, its image was not checked.`,
