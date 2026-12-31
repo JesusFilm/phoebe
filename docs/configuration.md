@@ -585,8 +585,6 @@ in the repo, so remove the setting once the override is fixed.
 A custom kind whose own prompt still runs `gh` can set `legacyAgentGitHubToken:
 true` on its definition instead, which hands `GH_TOKEN` to that kind's agents
 only ([`work-kinds.md`](work-kinds.md#declared-keys-requiredenv-and-agentenv)).
-The `sentry` catalog kind sets it for now, because its prompt still reads GitHub
-with `gh`.
 
 ## A container for one tenant (`container`)
 

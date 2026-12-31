@@ -668,6 +668,16 @@ adds the agent's sections, stamps the marker, sets the labels and creates the
 issue as `Sentry: <title> (<culprit>)`. The `issues` kind's priority inference
 reads crash and error wording, so these sort as bugs for free.
 
+To look for an issue a human already filed, the agent calls `search_open_issues`, a
+[unit tool](#unit-tools-mcptools) this kind adds. The engine runs the search, so the
+agent holds no GitHub token. The tool returns up to 30 open issues that contain every
+word the agent gave. If you copied the prompt before this tool existed, your copy still
+runs `gh issue list`, which now fails for lack of a token. Change that step to call
+the tool.
+
+A tenant with [a container of its own](configuration.md#a-container-for-one-tenant-container)
+can schedule this kind.
+
 Two outcomes, never none: every successful run files an issue, because without
 one there is no watermark. A ready verdict wears `label` plus `triagedLabel`, or
 plus `readyLabel` when `applyReadyLabel` is on. A not-ready verdict wears
@@ -2436,7 +2446,8 @@ engine refuses to start while such a kind is scheduled, and `phoebe doctor` repo
 as `container-kinds`. The same goes for a module that replaces a built-in kind.
 
 A kind that sets `legacyAgentGitHubToken` is refused there as well, because agents in a
-tenant's own container get no GitHub token. Of the kinds Phoebe ships, only `sentry` sets it.
+tenant's own container get no GitHub token. None of the kinds Phoebe ships
+sets it.
 
 A tenant with a `container` block can schedule these catalog kinds:
 
@@ -2447,6 +2458,7 @@ A tenant with a `container` block can schedule these catalog kinds:
 - [`flaky-tests`](#flaky-tests-find-tests-that-fail-on-and-off-opt-in)
 - `dependencies`, which works the tickets that `dependency-updates` and
   `dependency-security` file
+- [`sentry`](#sentry-triage-production-errors-opt-in)
 
 The others do not declare `usesExecutionBackend` yet, so Phoebe refuses them there.
 

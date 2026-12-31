@@ -607,12 +607,12 @@ describe("the container-kinds check (#1305)", () => {
   };
   const check = async (kinds: string, block?: string) =>
     containerKindsCheck(await scan(kinds, block));
-  const SENTRY = `path: "phoebe-agent/kinds/sentry", org: "acme", project: 123`;
+  const BENCH = `path: "phoebe-agent/kinds/bench", suite: "bench.json"`;
 
   test("a scheduled kind the container cannot run fails with the fix", async () => {
-    const found = await check(`sentry: { ${SENTRY} }`);
+    const found = await check(`bench: { ${BENCH} }`);
     expect(found).toMatchObject({ id: "container-kinds", state: "fail" });
-    expect(found?.detail).toMatch(/^kinds\.sentry .*Set `disabled: true` in its block/);
+    expect(found?.detail).toMatch(/^kinds\.bench .*Set `disabled: true` in its block/);
   });
 
   test.each([
@@ -622,13 +622,14 @@ describe("the container-kinds check (#1305)", () => {
     ["dependencies", "kinds/dependencies-work"],
     ["plan", "kinds/plan"],
     ["flaky-tests", "kinds/flaky-tests"],
-  ])("is absent for %s", async (name, path) => {
-    expect(await scan(`"${name}": { path: "phoebe-agent/${path}" }`)).toEqual([]);
+    ["sentry", "kinds/sentry", `org: "acme", project: 123`],
+  ])("is absent for %s", async (name, path, options = "") => {
+    expect(await scan(`"${name}": { path: "phoebe-agent/${path}", ${options} }`)).toEqual([]);
   });
 
   test("is absent for a disabled kind and without the block", async () => {
-    expect(await check(`sentry: { ${SENTRY}, disabled: true }`)).toBeNull();
-    expect(await check(`sentry: { ${SENTRY} }`, "")).toBeNull();
+    expect(await check(`bench: { ${BENCH}, disabled: true }`)).toBeNull();
+    expect(await check(`bench: { ${BENCH} }`, "")).toBeNull();
   });
 
   test("a scan that could not read the config leaves the finding to provider-key", () => {

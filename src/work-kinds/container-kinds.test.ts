@@ -83,15 +83,27 @@ describe("kinds of a tenant with a container of its own (#1305)", () => {
     ["dependencies", "kinds/dependencies-work"],
     ["plan", "kinds/plan"],
     ["flaky-tests", "kinds/flaky-tests"],
-  ])("the shipped %s kind may run there", async (name, path) => {
-    expect(await shippedProblems(name, { path: `${CATALOG_KIND_PREFIX}${path}` })).toEqual([]);
+    ["sentry", "kinds/sentry", { org: "acme", project: 123 }],
+  ])("the shipped %s kind may run there", async (name, path, options?: object) => {
+    const block = { path: `${CATALOG_KIND_PREFIX}${path}`, ...options };
+    expect(await shippedProblems(name, block)).toEqual([]);
   });
 
-  test("the shipped sentry kind is refused for its token", async () => {
-    const block = { path: `${CATALOG_KIND_PREFIX}kinds/sentry`, org: "acme", project: 123 };
-    const [problem, ...others] = await shippedProblems("sentry", block);
+  test("the shipped bench kind is refused, and the fix is to turn it off", async () => {
+    const block = { path: `${CATALOG_KIND_PREFIX}kinds/bench`, suite: "bench.json" };
+    const [problem, ...others] = await shippedProblems("bench", block);
     expect(others).toEqual([]);
-    expect(problem).toContain("kinds.sentry sets `legacyAgentGitHubToken`");
+    expect(problem).toContain("kinds.bench does not set `usesExecutionBackend`");
+    expect(problem).toContain("Set `disabled: true` in its block, or remove `container`.");
+  });
+
+  test("a shipped kind whose agents hold a GitHub token is refused the same way", () => {
+    const path = `${CATALOG_KIND_PREFIX}kinds/mine`;
+    const config = tenant({ container, workKinds: { mine: { path } } });
+    const definition = kind({ usesExecutionBackend: true, legacyAgentGitHubToken: true });
+    const [problem, ...others] = containerKindProblems([{ name: "mine", definition, config }]);
+    expect(others).toEqual([]);
+    expect(problem).toContain("kinds.mine sets `legacyAgentGitHubToken`");
     expect(problem).toContain("Set `disabled: true` in its block, or remove `container`.");
   });
 
