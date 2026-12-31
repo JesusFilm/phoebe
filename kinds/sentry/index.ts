@@ -1,4 +1,3 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { redactSecretShapes } from "../../bootstrap/redact-output.ts";
 import type { PhoebeConfig, ProviderName } from "../../src/config-schema.ts";
@@ -16,6 +15,7 @@ import {
   type SentryGroup,
   type SentrySource,
 } from "./adapter.ts";
+import { searchOpenIssuesTool } from "./issue-search.ts";
 import { resolveSentryOptions, type SentryKindOptions } from "./options.ts";
 import {
   labelsFor,
@@ -145,7 +145,8 @@ export function createSentryKind(
     promptFile: SENTRY_PROMPT_FILE,
     workspace: "readonly",
     requiredEnv: [SENTRY_TOKEN_ENV],
-    legacyAgentGitHubToken: true,
+    usesExecutionBackend: true,
+    mcpTools: [searchOpenIssuesTool],
     ...(definitionModel !== undefined ? { model: definitionModel } : {}),
     effort: TRIAGE_EFFORT,
     report: {
@@ -220,12 +221,13 @@ export function createSentryKind(
     },
 
     async run(unit, ctx) {
+      const { files } = ctx.execution;
       const scratch = ctx.workspace.scratch;
       const groupPath = join(scratch, "group.json");
       const eventPath = join(scratch, "event.json");
       const triagePath = join(scratch, TRIAGE_FILE);
-      writeFileSync(groupPath, `${JSON.stringify(unit.group.raw, null, 2)}\n`);
-      writeFileSync(eventPath, `${JSON.stringify(unit.event.raw, null, 2)}\n`);
+      await files.write(groupPath, `${JSON.stringify(unit.group.raw, null, 2)}\n`);
+      await files.write(eventPath, `${JSON.stringify(unit.event.raw, null, 2)}\n`);
 
       await ctx.agent.run({
         promptArgs: {
@@ -249,13 +251,14 @@ export function createSentryKind(
         },
       });
 
-      if (!existsSync(triagePath)) {
+      const written = await files.read(triagePath);
+      if (written === null) {
         throw new Error(
           `the triage agent left no ${TRIAGE_FILE} in ${scratch} — nothing to file; ` +
             `the run counts as failed and the group is retried by the timeout rules.`,
         );
       }
-      const triage: ParsedTriage = parseTriageDraft(readFileSync(triagePath, "utf8"));
+      const triage: ParsedTriage = parseTriageDraft(written.toString("utf8"));
       if (!triage.ok) {
         ctx.log(
           `${unit.ref}: the draft could not be parsed (${triage.problem}) — filing as not ready.`,

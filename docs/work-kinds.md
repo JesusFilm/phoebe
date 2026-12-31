@@ -667,6 +667,16 @@ adds the agent's sections, stamps the marker, sets the labels and creates the
 issue as `Sentry: <title> (<culprit>)`. The `issues` kind's priority inference
 reads crash and error wording, so these sort as bugs for free.
 
+To look for an issue a human already filed, the agent calls `search_open_issues`, a
+[unit tool](#unit-tools-mcptools) this kind adds. The engine runs the search, so the
+agent holds no GitHub token. The tool returns up to 30 open issues that contain every
+word the agent gave. If you copied the prompt before this tool existed, your copy still
+runs `gh issue list`, which now fails for lack of a token. Change that step to call
+the tool.
+
+A tenant with [a container of its own](configuration.md#a-container-for-one-tenant-container)
+can schedule this kind.
+
 Two outcomes, never none: every successful run files an issue, because without
 one there is no watermark. A ready verdict wears `label` plus `triagedLabel`, or
 plus `readyLabel` when `applyReadyLabel` is on. A not-ready verdict wears
@@ -2392,9 +2402,12 @@ engine refuses to start while such a kind is scheduled, and `phoebe doctor` repo
 as `container-kinds`. The same goes for a module that replaces a built-in kind.
 
 A kind that sets `legacyAgentGitHubToken` is refused there as well, because agents in a
-tenant's own container get no GitHub token. Of the kinds Phoebe ships, `dependencies`,
-`sentry` and `observer` set it. No other catalog kind declares `usesExecutionBackend`
-yet, so a tenant with a `container` block cannot schedule any catalog kind.
+tenant's own container get no GitHub token. Of the kinds Phoebe ships, `dependencies`
+and `observer` set it.
+
+A tenant with a `container` block can schedule the five built-in kinds and
+[`sentry`](#sentry-triage-production-errors-opt-in). No other catalog kind declares
+`usesExecutionBackend` yet, so Phoebe refuses the rest there.
 
 **A tenant's container does not isolate a custom kind.** The kind's own code runs in the
 engine's process, beside the engine's secrets, with or without `usesExecutionBackend`.

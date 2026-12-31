@@ -2583,3 +2583,17 @@ test("openIssuesNaming searches titles and bodies of open issues, with their aut
     'q=repo:acme/widget "a .test.ts" in:title,body is:issue is:open&',
   );
 });
+
+test("openIssuesMatching searches open issues for every word, and takes a qualifier as text", () => {
+  const { github, calls } = clientWith([
+    JSON.stringify({ items: [{ number: 4, title: "t", body: null, user: { login: "ada" } }] }),
+  ]);
+  expect(github.openIssuesMatching('TypeError: "cart" — repo:other/private')).toEqual([
+    { number: 4, title: "t", body: "", authorLogin: "ada" },
+  ]);
+  expect(decodeURIComponent(calls[0]!.args[1]!)).toContain(
+    'q=repo:acme/widget "TypeError:" "cart" "repo:other/private" is:issue is:open&',
+  );
+  expect(() => github.openIssuesMatching(' "" — ')).toThrow("at least one word");
+  expect(calls).toHaveLength(1);
+});

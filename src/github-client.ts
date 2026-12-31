@@ -416,7 +416,7 @@ export type WorkflowJob = {
   url: string;
 };
 
-/** An open issue whose title or body names some text. */
+/** An open issue that a text search found. */
 export type NamingIssue = {
   number: number;
   title: string;
@@ -707,6 +707,12 @@ export type GitHubClient = {
   jobLog(jobId: number): string;
   /** Up to 100 open issues whose title or body names `text`, newest first, one search. */
   openIssuesNaming(text: string): NamingIssue[];
+  /**
+   * Up to 30 open issues that contain every word of `words`, in any order, in
+   * the title, body or comments, best match first. Each word is searched for as
+   * text, so a qualifier such as `repo:` cannot widen the search.
+   */
+  openIssuesMatching(words: string): NamingIssue[];
 
   forCycle(): CycleGitHubClient;
 };
@@ -1009,6 +1015,22 @@ export function createGitHubClient({
       if (result.items.length < 100) break;
     }
     return hits;
+  }
+
+  function searchOpenIssues(terms: string, paging: string): NamingIssue[] {
+    type Raw = {
+      number: number;
+      title: string;
+      body: string | null;
+      user: { login: string } | null;
+    };
+    const query = encodeURIComponent(`repo:${config.repoSlug} ${terms} is:issue is:open`);
+    return ghApiJson<{ items: Raw[] }>(`search/issues?q=${query}&${paging}`).items.map((hit) => ({
+      number: hit.number,
+      title: hit.title,
+      body: hit.body ?? "",
+      authorLogin: hit.user?.login ?? null,
+    }));
   }
 
   function ghApiJson<T>(endpoint: string, jq?: string): T {
@@ -2669,24 +2691,19 @@ export function createGitHubClient({
       }
     },
 
-    openIssuesNaming: (text) => {
-      type Raw = {
-        number: number;
-        title: string;
-        body: string | null;
-        user: { login: string } | null;
-      };
-      const query = encodeURIComponent(
-        `repo:${config.repoSlug} "${text.replaceAll('"', " ")}" in:title,body is:issue is:open`,
-      );
-      return ghApiJson<{ items: Raw[] }>(
-        `search/issues?q=${query}&per_page=100&sort=created&order=desc`,
-      ).items.map((hit) => ({
-        number: hit.number,
-        title: hit.title,
-        body: hit.body ?? "",
-        authorLogin: hit.user?.login ?? null,
-      }));
+    openIssuesNaming: (text) =>
+      searchOpenIssues(
+        `"${text.replaceAll('"', " ")}" in:title,body`,
+        "per_page=100&sort=created&order=desc",
+      ),
+
+    openIssuesMatching: (words) => {
+      const quoted = words
+        .split(/[\s"]+/)
+        .filter((word) => /[\p{L}\p{N}]/u.test(word))
+        .map((word) => `"${word}"`);
+      if (quoted.length === 0) throw new Error("the search needs at least one word");
+      return searchOpenIssues(quoted.join(" "), "per_page=30");
     },
 
     forCycle: () => {
