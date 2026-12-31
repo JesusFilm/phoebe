@@ -117,6 +117,36 @@ describe.skipIf(process.platform !== "linux")("a unit's clone on the runner", ()
     });
   });
 
+  test("one whose setup stalls is closed and removed when its unit stops", async () => {
+    const { connection, dir } = await setUp();
+    let stalled = false;
+    const { clones, leases } = tenantOn({
+      ...connection,
+      openNewClone: async (place, id) => {
+        const opened = await connection.openNewClone(place, id);
+        const { execution } = opened;
+        return {
+          ...opened,
+          execution: {
+            ...execution,
+            start: (command) => {
+              if (!command.args.includes("checkout")) return execution.start(command);
+              stalled = true;
+              return execution.start({ ...command, file: "sleep", args: ["600"] });
+            },
+          },
+        };
+      },
+    });
+    const stop = new AbortController();
+    const refused = expect(clones.open(REQUEST, { signal: stop.signal })).rejects.toThrow();
+    await expect.poll(() => stalled).toBe(true);
+    stop.abort();
+    await refused;
+    expect(clonesIn(dir)).toEqual([]);
+    expect(leases.list()).toEqual([]);
+  });
+
   describe("bringing it what the hub has", () => {
     test("refs arrive when it is made and later, and one the hub lacks is not there", async () => {
       const { clones, hub, commitOnGitHub } = await setUp();

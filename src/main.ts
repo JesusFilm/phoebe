@@ -2037,11 +2037,16 @@ export function createEngine(options: EngineOptions): Engine {
     return dir;
   }
 
-  function releaseWorktree(worktreeDir: string, scope: UnitScope): void {
+  function ownWorktreeLease(worktreeDir: string, scope: UnitScope): { locked: boolean } {
     const lease = scope.hub.worktreeLease(worktreeDir);
     if (lease.locked && lease.holder !== scope.owner) {
       throw new WorktreeLeasedError(worktreeDir, lease.holder);
     }
+    return lease;
+  }
+
+  function releaseWorktree(worktreeDir: string, scope: UnitScope): void {
+    const lease = ownWorktreeLease(worktreeDir, scope);
     if (lease.locked) scope.hub.unlockWorktree(worktreeDir);
     if (scope.checkpointFailed) {
       log.say(`Keeping ${worktreeDir}: the pause could not checkpoint its work.`);
@@ -3575,6 +3580,7 @@ export function createEngine(options: EngineOptions): Engine {
     const scratch = kindCheckoutDir(scratchDirOf(scope), scope.checkoutsMade);
     const remove = (): void => {
       try {
+        ownWorktreeLease(dir, scope);
         scope.folders.delete(scratch);
         rmSync(scratch, { recursive: true, force: true });
         releaseWorktree(dir, scope);
@@ -3621,18 +3627,23 @@ export function createEngine(options: EngineOptions): Engine {
     { scope, signal, branch = config.defaultBranch }: KindCheckoutRequest,
   ): Promise<OpenedKindCheckout> {
     const start = `origin/${branch}`;
-    const clone = await unitClones.open({
-      place: scope.place,
-      owner: scope.owner,
-      branch: null,
-      start,
-      base: asBranchRef(config.defaultBranch),
-      refs: [start],
-    });
+    const clone = await unitClones.open(
+      {
+        place: scope.place,
+        owner: scope.owner,
+        branch: null,
+        start,
+        base: asBranchRef(config.defaultBranch),
+        refs: [start],
+      },
+      { signal },
+    );
     const { dir, execution } = clone;
     let scratch: string;
     try {
-      scratch = await execution.openFolder({ temporary: "phoebe-checkout-" });
+      scratch = await clone.closingOnAbort(signal, () =>
+        execution.openFolder({ temporary: "phoebe-checkout-" }),
+      );
     } catch (error) {
       await clone.finish({ discard: true });
       throw error;

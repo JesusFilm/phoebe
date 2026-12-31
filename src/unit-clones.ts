@@ -67,6 +67,11 @@ export type UnitClone = {
    */
   saveCheckpoint(checkpoint: { readonly ref: string; readonly sha: string }): Promise<void>;
   /**
+   * Run `setUp`, closing the unit if `signal` aborts before it is done, which
+   * ends whatever it is waiting for in the clone.
+   */
+  closingOnAbort<T>(signal: AbortSignal, setUp: () => Promise<T>): Promise<T>;
+  /**
    * End the unit, and delete the clone. One that holds uncommitted files, or
    * commits that are not on GitHub, is reported and kept, and comes back.
    * `discard` deletes it whatever it holds, unless a checkpoint of it was lost.
@@ -84,7 +89,7 @@ export type ReclaimedClones = {
 /** The unit clones of one tenant. */
 export type UnitClones = {
   /** Make a clone and open the unit in it. Throws when someone holds a clone of the same branch. */
-  open(request: CloneRequest): Promise<UnitClone>;
+  open(request: CloneRequest, opts?: { readonly signal?: AbortSignal }): Promise<UnitClone>;
   /**
    * Delete the clones that none of `pipelines` holds. What {@link UnitClone.finish}
    * would keep is reported and kept here too, unless its lease says to discard it.
@@ -164,6 +169,21 @@ async function changedBehindFlags(execution: AgentExecution, dir: string): Promi
 /** One line for an operator about a clone that was kept. */
 export function describeKeptClone({ id, branch, why }: KeptClone): string {
   return `Kept unit clone ${id}${branch === null ? "" : ` of ${branch}`}: ${why}.`;
+}
+
+async function closingOnAbort<T>(
+  execution: CloneExecution["execution"],
+  signal: AbortSignal | undefined,
+  setUp: () => Promise<T>,
+): Promise<T> {
+  const close = (): void => void execution.close().catch(() => {});
+  signal?.addEventListener("abort", close, { once: true });
+  try {
+    signal?.throwIfAborted();
+    return await setUp();
+  } finally {
+    signal?.removeEventListener("abort", close);
+  }
 }
 
 /**
@@ -287,7 +307,7 @@ export function createUnitClones(opts: {
   };
 
   return {
-    open: async (request) => {
+    open: async (request, { signal } = {}) => {
       const { place, owner, branch, base } = request;
       const there = request.id === undefined ? [] : await connection.listClones();
       const id = idFor(request, there);
@@ -300,8 +320,9 @@ export function createUnitClones(opts: {
         const refs = inHub([...ownBranch, ...(request.refs ?? [])]);
         refs.set(`${REMOTE_REFS}origin/${base}`, baseHead);
         await send(id, [start, ...refs.values()], [[LATEST_BASE_REF, baseHead]]);
-        opened = await connection.openNewClone(place, id);
-        await checkOut(opened, { branch, start, refs });
+        const made = await connection.openNewClone(place, id);
+        opened = made;
+        await closingOnAbort(made.execution, signal, () => checkOut(made, { branch, start, refs }));
         leases.markBuilt(id);
       } catch (error) {
         await opened?.execution.close();
@@ -338,6 +359,7 @@ export function createUnitClones(opts: {
           await send(id, refs.values());
           await setRefs(git, refs);
         },
+        closingOnAbort: (stop, setUp) => closingOnAbort(execution, stop, setUp),
         finish: async ({ discard = false } = {}) => {
           await execution.close();
           if (checkpoint === "lost") {

@@ -1,3 +1,4 @@
+import { WorktreeLeasedError } from "./worktree-lease.ts";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -882,6 +883,29 @@ describe("a checkout a kind asks for (#1347)", () => {
       [true, true],
     ]);
     expect(onDisk(made.flat())).toEqual([false, false, false, false]);
+  });
+
+  test("one that another writer holds keeps its scratch files", async () => {
+    const w = world();
+    const { repoDir } = derivePaths("acme/widget", w.root);
+    const made: string[] = [];
+    const refused: unknown[] = [];
+    const custom = kindWorking((ctx) =>
+      ctx.agent
+        .withCheckout(async ({ dir, scratch }) => {
+          made.push(dir, scratch);
+        })
+        .catch((error: unknown) => void refused.push(error)),
+    );
+    await work(w, [], { custom });
+    const [dir, scratch] = made as [string, string];
+    git(repoDir, "worktree", "add", "--quiet", "--detach", dir);
+    git(repoDir, "worktree", "lock", "--reason", "pipeline=other#issues:issue%3A9 pid=1", dir);
+    mkdirSync(scratch, { recursive: true });
+    writeFileSync(join(scratch, "theirs.md"), "theirs");
+    await work(w, [], { custom });
+    expect(refused).toEqual([expect.any(WorktreeLeasedError)]);
+    expect(existsSync(join(scratch, "theirs.md"))).toBe(true);
   });
 
   test("one that a killed run left behind is replaced", async () => {
