@@ -607,23 +607,24 @@ describe("the container-kinds check (#1305)", () => {
   };
   const check = async (kinds: string, block?: string) =>
     containerKindsCheck(await scan(kinds, block));
-  const OBSERVER = `path: "phoebe-agent/kinds/observer"`;
+  const SENTRY = `path: "phoebe-agent/kinds/sentry", org: "acme", project: 123`;
 
   test("a scheduled kind the container cannot run fails with the fix", async () => {
-    const found = await check(`observer: { ${OBSERVER} }`);
+    const found = await check(`sentry: { ${SENTRY} }`);
     expect(found).toMatchObject({ id: "container-kinds", state: "fail" });
-    expect(found?.detail).toMatch(/^kinds\.observer .*Set `disabled: true` in its block/);
+    expect(found?.detail).toMatch(/^kinds\.sentry .*Set `disabled: true` in its block/);
   });
 
-  test("is absent for a catalog kind the container can run", async () => {
-    const found = await scan(`"flaky-tests": { path: "phoebe-agent/kinds/flaky-tests" }`);
-    expect(found).toEqual([]);
-    expect(containerKindsCheck(found)).toBeNull();
-  });
+  test.each(["observer", "dependency-updates", "dependency-security", "plan", "flaky-tests"])(
+    "is absent for %s",
+    async (name) => {
+      expect(await scan(`"${name}": { path: "phoebe-agent/kinds/${name}" }`)).toEqual([]);
+    },
+  );
 
   test("is absent for a disabled kind and without the block", async () => {
-    expect(await check(`observer: { ${OBSERVER}, disabled: true }`)).toBeNull();
-    expect(await check(`observer: { ${OBSERVER} }`, "")).toBeNull();
+    expect(await check(`sentry: { ${SENTRY}, disabled: true }`)).toBeNull();
+    expect(await check(`sentry: { ${SENTRY} }`, "")).toBeNull();
   });
 
   test("a scan that could not read the config leaves the finding to provider-key", () => {

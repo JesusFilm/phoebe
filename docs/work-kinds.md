@@ -1283,6 +1283,17 @@ knobs and `PHOEBE_OBSERVER_*` apply as for any kind. The prompt is
 `kinds/observer/prompt.md` in the engine checkout. It needs no credential beyond
 the container's `gh` one.
 
+**What its agents can read.** Neither the grouping run nor an edit run gets a GitHub
+token. Both get a unit tool, `read_issue_or_pr`, which reads any issue or pull request
+of the repository by its number and writes nothing. It returns the title, state, labels,
+body and comments, and for a pull request also the commits, reviews and review threads.
+It returns at most the newest 100 of each. A long answer comes in pages.
+
+**A tenant with its own container.** A tenant with a
+[`container` block](configuration.md#a-container-for-one-tenant-container) can schedule
+the observer. The kind's git, its files and its agents go through the unit's execution,
+and the engine pushes each proposal.
+
 **The model.** The observer has no model default of its own. Its grouping run
 and its edit runs use the tenant's default provider, model and effort unless
 the block names its own:
@@ -1385,7 +1396,7 @@ with more units file first, and the rest past `maxProposals` are skipped.
 
 **PR mode**, the default, files a `convention` or `factory` finding as a PR.
 `ticket` and `engine` findings are always issues. For each PR proposal one
-agent run edits a fresh worktree of the default branch, with the prompt
+agent run edits a fresh checkout of the default branch, with the prompt
 `kinds/observer/edit-prompt.md`. Code then reads every path the edit changed and
 checks it against the allowlist:
 
@@ -1404,7 +1415,7 @@ checks it against the allowlist:
 
 When the repository does not track the governing config or a prompt at those
 paths, as in a workspace whose config lives elsewhere, the kind copies the live
-files from the runtime root into the worktree first. The edit run then changes
+files from the runtime root into the checkout first. The edit run then changes
 the real files, and the diff in the issue applies where they live.
 
 A PR carries one commit with the edit alone, based on the default branch. It
@@ -1807,6 +1818,9 @@ needs a provider that can resume one: `claude`, `codex`, `pi`, `opencode` or `gr
 on its first run or on a step-up, `phoebe pipelines` and the pipeline's boot fail with a
 message that names the provider. `pausable: false` fails them too. The kind never runs under
 `--run-once`, which cannot pause.
+
+A tenant with a [`container` block](configuration.md#a-container-for-one-tenant-container)
+can schedule `plan`.
 
 Do not leave the `readyLabel` on a spec. The `issues` kind would work the spec itself.
 
@@ -2297,8 +2311,8 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   the [variables that read GitHub](configuration.md#prompt-variables-that-read-github)), `recordRun` (below), the two skeletons the
   built-ins share — `prWorkflow` (the PR-fix shape) and `issueWorkflow` (the
   issue-producer shape; a prompt-only producer is a kind whose `run` is one
-  call to it) — `cleanMerge` (the no-agent catch-up merge; `await` its outcome), and `regradePr`
-  (below). Both merge
+  call to it) — `cleanMerge` (the no-agent catch-up merge; `await` its outcome), `withCheckout`
+  (below), and `regradePr` (below). Both merge
   helpers take the branch to catch up _with_: `cleanMerge`'s third argument and
   `prWorkflow`'s `baseBranch`, each defaulting to `defaultBranch`. Pass the
   PR's own base. Each helper passes `ctx.signal` to the agent subprocess
@@ -2314,6 +2328,28 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   holds the issue's claim: the issue is open and carries `processingLabel`, and
   this kind owns it. Without that claim the failure is recorded and nothing is
   counted.
+
+  `withCheckout(work)` is for a kind that commits a change itself. It makes a fresh
+  checkout of the default branch, on no branch, hands it to `work`, and removes it when
+  `work` is done. It resolves with what `work` returned. The checkout has its folder,
+  `dir`, and `push(branch)`, which has the engine push the checkout's current commit to a
+  branch on GitHub and replaces what that branch held. Run git in it with
+  `ctx.execution.run({ file: "git", args, cwd: dir })`, which gets no GitHub token, and an
+  agent with `ctx.agent.run({ worktreeDir: dir })`. `push` opens no pull request:
+
+  ```ts
+  await ctx.agent.withCheckout(async ({ dir, push }) => {
+    const git = async (...args: string[]) => {
+      const { code, stderr } = await ctx.execution.run({ file: "git", args, cwd: dir });
+      if (code !== 0) throw new Error(`git ${args[0]} failed: ${stderr}`);
+    };
+    await ctx.execution.files.write(`${dir}/NOTES.md`, notes);
+    await git("add", "NOTES.md");
+    await git("commit", "-m", title);
+    await push(branch);
+    ctx.github.createPullRequest({ head: branch, base: ctx.config.defaultBranch, title, body });
+  });
+  ```
 
   `regradePr(prNumber)` puts a pull request's [risk grade](#risk-grades) to its
   new diff. Call it after your kind pushes to an open pull request with git of its
@@ -2365,8 +2401,9 @@ async run(unit, ctx) {
 | `list(path)`        | Resolves with a `{ name, kind }` for each thing in a folder, sorted by name. `kind` is `"file"`, `"folder"` or `"other"`, and a link is `"other"`. The list is empty when the folder is not there. |
 | `remove(path)`      | Removes a file, a link or a whole folder. It is not an error when there is nothing to remove.                                                                                                      |
 
-Paths are absolute. They have to be inside `ctx.workspace.dir`, `ctx.workspace.scratch`
-or a worktree that `prWorkflow` hands to `beforeAgent` or `onResult`. Any other path is
+Paths are absolute. They have to be inside `ctx.workspace.dir`, `ctx.workspace.scratch`,
+a worktree that `prWorkflow` hands to `beforeAgent` or `onResult`, or a checkout from
+`withCheckout`. Any other path is
 refused unless you opened it with `openFolder`. A link that leads out of those folders is
 refused too. Once the unit's budget runs out, `read`, `write` and `list` reject, and
 `remove` still works. `beforeAgent` may return a promise, so it can write files before the
@@ -2392,12 +2429,18 @@ engine refuses to start while such a kind is scheduled, and `phoebe doctor` repo
 as `container-kinds`. The same goes for a module that replaces a built-in kind.
 
 A kind that sets `legacyAgentGitHubToken` is refused there as well, because agents in a
-tenant's own container get no GitHub token. Of the kinds Phoebe ships, `dependencies`,
-`sentry` and `observer` set it.
+tenant's own container get no GitHub token. Of the kinds Phoebe ships, `dependencies` and
+`sentry` set it.
 
-A tenant with a `container` block can schedule one catalog kind,
-[`flaky-tests`](#flaky-tests-find-tests-that-fail-on-and-off-opt-in). The others do not
-declare `usesExecutionBackend` yet.
+A tenant with a `container` block can schedule these catalog kinds:
+
+- [`observer`](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in)
+- `dependency-updates` and `dependency-security`. Renovate still runs in the engine's
+  container, in `ctx.engineWorkspace`.
+- [`plan`](#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in)
+- [`flaky-tests`](#flaky-tests-find-tests-that-fail-on-and-off-opt-in)
+
+The others do not declare `usesExecutionBackend` yet, so Phoebe refuses them there.
 
 **A tenant's container does not isolate a custom kind.** The kind's own code runs in the
 engine's process, beside the engine's secrets, with or without `usesExecutionBackend`.

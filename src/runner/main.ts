@@ -1,5 +1,8 @@
-import { DEFAULT_RUNNER_PORT, parseRunnerKey } from "./protocol.ts";
+import { openCloneStore } from "./clone-store.ts";
+import { imageProblem } from "./image-requirements.ts";
+import { DEFAULT_RUNNER_DIR, DEFAULT_RUNNER_PORT, parseRunnerKey } from "./protocol.ts";
 import { startRunner } from "./serve.ts";
+import { createUnitUsers } from "./unit-users.ts";
 
 const log = (line: string): void => console.log(`[phoebe-runner] ${line}`);
 
@@ -24,7 +27,26 @@ const port = setting(() => {
   throw new Error("PHOEBE_RUNNER_PORT must be a port number.");
 });
 
-const runner = await startRunner({ key, port, log });
+const users = setting(() => {
+  if (process.getuid?.() !== 0) {
+    throw new Error("The runner has to start as root, so that it can give each unit its own user.");
+  }
+  const problem = imageProblem({ path: process.env["PATH"] ?? "" });
+  if (problem !== null) throw new Error(problem);
+  return createUnitUsers({ group: process.env["PHOEBE_RUNNER_GROUP"] || undefined, log });
+});
+
+const dir = process.env["PHOEBE_RUNNER_DIR"] || DEFAULT_RUNNER_DIR;
+const clones = setting(() => {
+  try {
+    return openCloneStore(dir);
+  } catch (error) {
+    const why = (error as Error).message;
+    throw new Error(`The runner cannot keep the repository in ${dir}: ${why}`, { cause: error });
+  }
+});
+
+const runner = await startRunner({ key, port, log, users, clones });
 const stop = (): void => void runner.close().then(() => process.exit(0));
 process.once("SIGTERM", stop);
 process.once("SIGINT", stop);

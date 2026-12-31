@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { matchConfigFlag } from "./cli-flags.ts";
+import { CLONE_LEASES_DIR } from "./clone-lease.ts";
 import { CLONE_LOCK_DIR } from "./clone-lock.ts";
 import { resolveConfig, type PathsConfig, type PhoebeConfig } from "./config-schema.ts";
 import {
@@ -259,7 +260,8 @@ export function scanStaleState(deps: {
   const items: StaleItem[] = [];
 
   for (const name of childDirectories(paths.stateDir)) {
-    if (name === CLONE_LOCK_DIR || ownership.pipelines.has(name)) continue;
+    if ([CLONE_LOCK_DIR, CLONE_LEASES_DIR].includes(name) || ownership.pipelines.has(name))
+      continue;
     const dir = join(paths.stateDir, name);
     items.push({
       tier: "state",

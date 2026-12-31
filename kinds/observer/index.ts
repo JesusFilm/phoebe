@@ -1,8 +1,6 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { UnitRecord } from "../../src/contracts/unit-record.ts";
 import type { PhoebeConfig } from "../../src/config-schema.ts";
-import { defaultGit, type GitRunner } from "../../src/git-model.ts";
 import { readUnitHistory } from "../../src/history.ts";
 import { asPrNumber } from "../../src/branded.ts";
 import {
@@ -10,6 +8,7 @@ import {
   addUnitLabelCreatingIfMissing,
   type PhoebeLabel,
 } from "../../src/labels.ts";
+import { readIssueOrPrTool } from "../../src/mcp/read-issue-or-pr.ts";
 import { pipelineOwnedKinds } from "../../src/pipeline.ts";
 import {
   defineWorkKind,
@@ -63,6 +62,7 @@ import {
   type Proposal,
 } from "./proposals.ts";
 import { proposeByPr } from "./pr-proposal.ts";
+import { unitGit } from "./unit-git.ts";
 
 export const OBSERVER_KIND_NAME = "observer";
 
@@ -92,13 +92,9 @@ export type ObserverUnit = {
 
 export type ObserverGathered = { unit: ObserverUnit | null };
 
-/**
- * Test seams: where unit history is read from, the git that reads revert
- * commits, and the runtime root.
- */
+/** Test seams: where unit history is read from, and the runtime root. */
 export type ObserverKindDeps = {
   readHistory?: (dir: string) => UnitRecord[];
-  git?: GitRunner;
   /**
    * Where the governing config and `prompts/` live: the process cwd, as for
    * every prompt the engine loads.
@@ -183,7 +179,6 @@ export function createObserverKind(
   const at = `kinds.${OBSERVER_KIND_NAME}`;
   const ownPipeline = observerPipelineOf(config, at);
   const readHistory = deps.readHistory ?? ((dir: string) => readUnitHistory(dir));
-  const git = deps.git ?? defaultGit;
   const runtimeRoot = deps.runtimeRoot ?? process.cwd();
   const historyDir = (pipeline: string): string => join(config.paths.stateDir, pipeline);
 
@@ -195,7 +190,11 @@ export function createObserverKind(
       .map((pipeline) => ({ pipeline, records: readHistory(historyDir(pipeline)) }));
   }
 
-  function writeFlagged(path: string, flagged: readonly FlaggedUnit[]): Map<string, FlaggedUnit> {
+  async function writeFlagged(
+    ctx: WorkKindRunCtx,
+    path: string,
+    flagged: readonly FlaggedUnit[],
+  ): Promise<Map<string, FlaggedUnit>> {
     const byId = new Map<string, FlaggedUnit>();
     const rows = flagged.map((unit, index) => {
       const id = `u${index + 1}`;
@@ -216,23 +215,21 @@ export function createObserverKind(
         pr: unit.pr,
       };
     });
-    writeFileSync(path, `${JSON.stringify(rows, null, 2)}\n`);
+    await ctx.execution.files.write(path, `${JSON.stringify(rows, null, 2)}\n`);
     return byId;
   }
 
-  function revertCommitsSince(ctx: WorkKindRunCtx, since: Date): RevertCommit[] {
+  async function revertCommitsSince(ctx: WorkKindRunCtx, since: Date): Promise<RevertCommit[]> {
     try {
-      const output = git(
-        [
-          "-C",
-          ctx.workspace.dir,
-          "log",
-          `--since=${since.toISOString()}`,
-          "--grep=This reverts commit",
-          "--format=%H%x1f%B%x1e",
-        ],
-        { stdio: "pipe" },
-      );
+      const output = await unitGit(
+        ctx.execution,
+        ctx.workspace.dir,
+      )([
+        "log",
+        `--since=${since.toISOString()}`,
+        "--grep=This reverts commit",
+        "--format=%H%x1f%B%x1e",
+      ]);
       return parseRevertLog(output);
     } catch (error) {
       ctx.log(
@@ -242,7 +239,11 @@ export function createObserverKind(
     }
   }
 
-  function writeProposals(path: string, proposals: readonly Proposal[]): void {
+  async function writeProposals(
+    ctx: WorkKindRunCtx,
+    path: string,
+    proposals: readonly Proposal[],
+  ): Promise<void> {
     const rows = proposals.map(
       ({ number, pr, key, title, body, state, stateReason, closedAt }) => ({
         number,
@@ -255,7 +256,7 @@ export function createObserverKind(
         problem: problemParagraph(body),
       }),
     );
-    writeFileSync(path, `${JSON.stringify(rows, null, 2)}\n`);
+    await ctx.execution.files.write(path, `${JSON.stringify(rows, null, 2)}\n`);
   }
 
   function label(ctx: WorkKindCtx, finding: Finding, number: number, pr: boolean): void {
@@ -364,7 +365,8 @@ export function createObserverKind(
     oneShotEligible: true,
     wakeEvents: [],
     promptFile: OBSERVER_PROMPT_FILE,
-    legacyAgentGitHubToken: true,
+    usesExecutionBackend: true,
+    mcpTools: [readIssueOrPrTool()],
     workspace: "readonly",
     report: {
       noun: "observer run(s)",
@@ -434,7 +436,7 @@ export function createObserverKind(
 
       const proposals = proposalsOf(ctx);
       const proposalIssues = new Set(proposals.map((proposal) => proposal.number));
-      const outcomes = gatherPrOutcomes({
+      const outcomes = await gatherPrOutcomes({
         units,
         github: ctx.github,
         revertCommits: (since) => revertCommitsSince(ctx, since),
@@ -453,8 +455,8 @@ export function createObserverKind(
       const flaggedPath = join(scratch, "flagged.json");
       const proposalsPath = join(scratch, "proposals.json");
       const findingsPath = join(scratch, FINDINGS_FILE);
-      const byId = writeFlagged(flaggedPath, flagged);
-      writeProposals(proposalsPath, proposals);
+      const byId = await writeFlagged(ctx, flaggedPath, flagged);
+      await writeProposals(ctx, proposalsPath, proposals);
 
       await ctx.agent.run({
         promptArgs: {
@@ -468,12 +470,13 @@ export function createObserverKind(
         },
       });
 
-      if (!existsSync(findingsPath)) {
+      const written = await ctx.execution.files.read(findingsPath);
+      if (written === null) {
         throw new Error(
           `the grouping run left no ${FINDINGS_FILE} in ${scratch}, so there is nothing to file.`,
         );
       }
-      const parsed = parseFindings(readFileSync(findingsPath, "utf8"), new Set(byId.keys()));
+      const parsed = parseFindings(written.toString("utf8"), new Set(byId.keys()));
       for (const line of parsed.dropped) ctx.log(`dropped ${line}.`);
       for (const omission of parsed.omitted) {
         ctx.log(

@@ -1,0 +1,276 @@
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import type { BranchRef, Sha } from "./branded.ts";
+import { checkoutGit, type CheckoutGit } from "./checkout-git.ts";
+import type { CloneHub } from "./clone-hub.ts";
+import type { CloneLeases } from "./clone-lease.ts";
+import type { OpenExecution, UnitExecution, UnitPlace } from "./execution-backend.ts";
+import { stripUrlCredentials } from "./git-auth.ts";
+import type { CloneExecution, RunnerConnection } from "./runner/connect.ts";
+import { clonePins } from "./runner/protocol.ts";
+import { leasePipeline } from "./worktree-lease.ts";
+
+const GIT_ENV = { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" };
+const INSPECT_TIMEOUT_MS = 120_000;
+const INSPECT_INDEX = ".git/phoebe-inspect-index";
+const ENTRIES_PER_COMMAND = 500;
+const LATEST_BASE_REF = "refs/phoebe/base";
+const MAX_SLUG_LENGTH = 60;
+
+/** What a unit's clone is made from. */
+export type CloneRequest = {
+  readonly place: UnitPlace;
+  /** Who leases the clone, from `unitOwner`. */
+  readonly owner: string;
+  /** The branch to check out, or null for a detached checkout. */
+  readonly branch: BranchRef | null;
+  /** The commit to start from, as the hub names it. */
+  readonly start: string;
+  /** The branch the unit's work is compared against. The clone gets its remote ref. */
+  readonly base: BranchRef;
+};
+
+/** A clone that was not deleted, and what would have been lost. */
+export type KeptClone = {
+  readonly id: string;
+  readonly branch: BranchRef | null;
+  readonly why: string;
+};
+
+/** One unit's clone on the runner, with the unit open in it. */
+export type UnitClone = {
+  readonly id: string;
+  readonly dir: string;
+  readonly execution: OpenExecution;
+  /** Fetch one of the clone's branches into a private ref in the hub, and answer with its commit. */
+  fetchBranch(branch: BranchRef): Promise<Sha>;
+  /**
+   * End the unit, and delete the clone. One that holds uncommitted files, or
+   * commits that are not on GitHub, is reported and kept, and comes back.
+   */
+  finish(): Promise<KeptClone | null>;
+};
+
+/** The unit clones of one tenant. */
+export type UnitClones = {
+  /** Make a clone and open the unit in it. Throws when someone holds a clone of the same branch. */
+  open(request: CloneRequest): Promise<UnitClone>;
+  /**
+   * Delete the clones that none of `pipelines` holds. What {@link UnitClone.finish}
+   * would keep is reported and kept here too.
+   */
+  reclaim(pipelines: ReadonlySet<string>): Promise<{ removed: string[]; kept: KeptClone[] }>;
+};
+
+const privateRef = (id: string): string => `refs/phoebe/clones/${id}`;
+
+function newCloneId({ branch, place }: CloneRequest): string {
+  const slug = (branch ?? `${place.unit.kind}-${place.unit.id}`)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .slice(0, MAX_SLUG_LENGTH);
+  return `clone-${slug}-${randomBytes(4).toString("hex")}`;
+}
+
+const gitIn = (execution: UnitExecution, dir: string): CheckoutGit =>
+  checkoutGit({ start: execution.start, dir, env: () => GIT_ENV });
+
+function lines(output: string): string[] {
+  return output.split("\n").filter((line) => line !== "");
+}
+
+const records = (output: string): string[] => output.split("\0").filter((entry) => entry !== "");
+
+type FlaggedEntry = { readonly path: string; readonly cacheInfo: string; readonly sparse: boolean };
+
+function flaggedEntries(listing: string): FlaggedEntry[] {
+  return records(listing).flatMap((record) => {
+    const tab = record.indexOf("\t");
+    const [tag, mode, object] = record.slice(0, tab).split(" ") as [string, string, string];
+    const sparse = tag.toUpperCase() === "S";
+    if (!sparse && tag === tag.toUpperCase()) return [];
+    const path = record.slice(tab + 1);
+    return [{ path, cacheInfo: `${mode},${object},${path}`, sparse }];
+  });
+}
+
+async function changedBehindFlags(execution: UnitExecution, dir: string): Promise<string[]> {
+  const git = gitIn(execution, dir);
+  const limit = { timeoutMs: INSPECT_TIMEOUT_MS };
+  const flagged = flaggedEntries(await git(["ls-files", "-v", "--stage", "-z"], limit));
+  if (flagged.length === 0) return [];
+  const index = join(dir, INSPECT_INDEX);
+  const inScratchIndex = { ...limit, env: { GIT_INDEX_FILE: index } };
+  await execution.openFolder({ dir });
+  await execution.files.remove(index);
+  try {
+    for (let from = 0; from < flagged.length; from += ENTRIES_PER_COMMAND) {
+      const entries = flagged
+        .slice(from, from + ENTRIES_PER_COMMAND)
+        .flatMap(({ cacheInfo }) => ["--cacheinfo", cacheInfo]);
+      await git(["update-index", "--add", ...entries], inScratchIndex);
+    }
+    const diff = ["diff", "--name-status", "--no-renames", "--no-ext-diff", "-z"];
+    const found = records(await git(diff, inScratchIndex));
+    const sparse = new Set(flagged.filter((entry) => entry.sparse).map(({ path }) => path));
+    return found.flatMap((status, at) => {
+      if (at % 2 !== 0) return [];
+      const path = found[at + 1]!;
+      return status === "D" && sparse.has(path) ? [] : [path];
+    });
+  } finally {
+    await execution.files.remove(index);
+  }
+}
+
+/** One line for an operator about a clone that was kept. */
+export function describeKeptClone({ id, branch, why }: KeptClone): string {
+  return `Kept unit clone ${id}${branch === null ? "" : ` of ${branch}`}: ${why}.`;
+}
+
+/**
+ * Unit clones on the runner behind `connection`, made from `hub`. `report` gets
+ * a line for each clone that is kept.
+ */
+export function createUnitClones(opts: {
+  readonly connection: RunnerConnection;
+  readonly hub: CloneHub;
+  readonly leases: CloneLeases;
+  readonly repoUrl: string;
+  readonly report: (line: string) => void;
+}): UnitClones {
+  const { connection, hub, leases, report } = opts;
+  const repoUrl = stripUrlCredentials(opts.repoUrl);
+
+  const remove = async (id: string): Promise<void> => {
+    await connection.removeClone(id);
+    hub.dropRef(privateRef(id));
+    leases.forget(id);
+  };
+
+  const checkOut = async (
+    { execution, dir, borrowFrom }: CloneExecution,
+    from: { branch: BranchRef | null; start: Sha; remotes: ReadonlyMap<BranchRef, Sha> },
+  ): Promise<void> => {
+    const git = gitIn(execution, dir);
+    await execution.openFolder({ dir });
+    await git(["init", "--quiet"]);
+    await execution.files.write(join(dir, ".git/objects/info/alternates"), `${borrowFrom}\n`);
+    await git(["remote", "add", "origin", repoUrl]);
+    for (const [branch, commit] of from.remotes) {
+      await git(["update-ref", `refs/remotes/origin/${branch}`, commit]);
+    }
+    const onto = from.branch === null ? ["--detach"] : ["-B", from.branch];
+    await git(["checkout", "--quiet", ...onto, from.start]);
+  };
+
+  const whatWouldBeLost = async (id: string): Promise<string | null> => {
+    const place = { unit: { kind: "clone", id }, workspace: "worktree" } as const;
+    const { execution, dir } = await connection.openKeptClone(place, id);
+    try {
+      const git = gitIn(execution, dir);
+      const limit = { timeoutMs: INSPECT_TIMEOUT_MS };
+      const status = ["status", "--porcelain", "--untracked-files=normal", "--no-renames", "-z"];
+      const shown = records(await git(status, limit)).map((entry) => entry.slice(3));
+      const changed = new Set([...shown, ...(await changedBehindFlags(execution, dir))]).size;
+      const refs = lines(await git(["for-each-ref", "--format=%(objectname) %(refname)"], limit))
+        .map((line) => line.split(" "))
+        .filter(([, name]) => name?.startsWith("refs/remotes/") !== true)
+        .map(([commit]) => commit!);
+      const head = (await git(["rev-parse", "--verify", "HEAD"], limit)).trim();
+      const unpublished = hub.countUnpublished([...new Set([head, ...refs])]);
+      if (changed === 0 && unpublished === 0) return null;
+      const commits =
+        unpublished === null ? "commits the hub does not have" : `${unpublished} commit(s)`;
+      return `${changed} uncommitted file(s), ${commits} not on GitHub`;
+    } catch (error) {
+      return `git could not say what it holds (${(error as Error).message})`;
+    } finally {
+      await execution.close();
+    }
+  };
+
+  const settle = async (
+    id: string,
+    { branch, built }: { branch: BranchRef | null; built: boolean },
+  ): Promise<KeptClone | null> => {
+    let why: string | null;
+    try {
+      why = built ? await whatWouldBeLost(id) : null;
+      if (why === null) await remove(id);
+    } catch (error) {
+      why = `it could not be checked and deleted (${(error as Error).message})`;
+    }
+    if (why === null) return null;
+    leases.release(id);
+    const kept = { id, branch, why };
+    report(describeKeptClone(kept));
+    return kept;
+  };
+
+  return {
+    open: async (request) => {
+      const { place, owner, branch, base } = request;
+      const id = newCloneId(request);
+      leases.take({ id, branch, owner });
+      let opened: CloneExecution | null = null;
+      try {
+        const start = hub.commitAt(request.start);
+        const baseHead = hub.commitAt(`refs/remotes/origin/${base}`);
+        const branchHead = branch === null ? null : hub.originHead(branch);
+        const remotes = new Map([[base, baseHead]]);
+        if (branch !== null && branchHead !== null) remotes.set(branch, branchHead);
+        const pinned = [...new Set([start, ...remotes.values()])];
+        await hub.sendCommits(
+          await connection.pushToRepository(),
+          new Map([
+            [LATEST_BASE_REF, baseHead],
+            ...pinned.map((commit) => [`${clonePins(id)}${commit}`, commit] as const),
+          ]),
+        );
+        opened = await connection.openNewClone(place, id);
+        await checkOut(opened, { branch, start, remotes });
+        leases.markBuilt(id);
+      } catch (error) {
+        await opened?.execution.close();
+        await settle(id, { branch, built: false });
+        throw error;
+      }
+
+      const { execution, dir } = opened;
+      return {
+        id,
+        dir,
+        execution,
+        fetchBranch: async (wanted) =>
+          await hub.fetchBranch(await connection.fetchFromClone(id), {
+            branch: wanted,
+            into: privateRef(id),
+          }),
+        finish: async () => {
+          await execution.close();
+          return await settle(id, { branch, built: true });
+        },
+      };
+    },
+    reclaim: async (pipelines) => {
+      const clones = await connection.listClones();
+      const records = new Map(leases.list().map((lease) => [lease.id, lease]));
+      const isHeld = (id: string): boolean => {
+        const holder = leasePipeline(records.get(id)?.reason ?? null);
+        return holder !== null && pipelines.has(holder);
+      };
+      const removed: string[] = [];
+      const kept: KeptClone[] = [];
+      for (const { id, open } of clones) {
+        if (open || isHeld(id)) continue;
+        const left = await settle(id, records.get(id) ?? { branch: null, built: true });
+        if (left === null) removed.push(id);
+        else kept.push(left);
+      }
+      const there = new Set(clones.map(({ id }) => id));
+      for (const id of records.keys()) if (!there.has(id) && !isHeld(id)) leases.forget(id);
+      return { removed, kept };
+    },
+  };
+}

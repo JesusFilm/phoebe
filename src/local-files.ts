@@ -73,16 +73,32 @@ async function withFile<T>(
   }
 }
 
+/** A folder as it was when it was first opened: where its path led, and the link its path was, if any. */
+export type OpenedFolder = {
+  readonly path: string;
+  readonly real: string;
+  readonly link?: string;
+};
+
+/** A unit's folders on this machine, and which of them were opened. */
+export type LocalFiles = Pick<UnitExecution, "files" | "openFolder"> & {
+  openedFolders(): OpenedFolder[];
+};
+
 /**
  * One unit's folders on this machine. `assertOpen` throws once the unit is
  * over, and is told what is being refused. A folder is the one its path led to
- * when it was first opened, so a unit cannot swap it for a link later.
+ * when it was first opened, so a unit cannot swap it for a link later. `opened`
+ * are folders that were opened before, by a process that has ended since.
  */
 export function createLocalFiles(
   assertOpen: (refused: string) => void,
-): Pick<UnitExecution, "files" | "openFolder"> {
-  const folders = new Map<string, string>();
-  const openedLinks = new Map<string, string>();
+  opened: readonly OpenedFolder[] = [],
+): LocalFiles {
+  const folders = new Map(opened.map(({ path, real }) => [path, real]));
+  const openedLinks = new Map(
+    opened.flatMap(({ path, link }) => (link === undefined ? [] : [[path, link] as const])),
+  );
 
   const inside = (path: string, real: string): string => {
     for (const folder of folders.values()) {
@@ -94,6 +110,11 @@ export function createLocalFiles(
     inside(path, await followLinksEvenIfMissing(resolve(path)));
 
   return {
+    openedFolders: () =>
+      [...folders].map(([path, real]) => {
+        const link = openedLinks.get(path);
+        return { path, real, ...(link !== undefined ? { link } : {}) };
+      }),
     openFolder: async (folder) => {
       if ("temporary" in folder) {
         assertOpen(`making a folder for ${folder.temporary}`);
