@@ -42,6 +42,12 @@ function removeAll(path: string): void {
   rmSync(path, { recursive: true, force: true });
 }
 
+/** Remove all that is in a folder of this process's user, also what that user closed to itself. */
+export function emptyFolder(folder: string): void {
+  letOwnerIn(folder);
+  for (const name of readdirSync(folder)) rmSync(join(folder, name), { recursive: true });
+}
+
 function ownEntries(folder: string, uid: number): string[] {
   let names: string[];
   try {

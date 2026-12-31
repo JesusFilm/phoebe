@@ -49,6 +49,11 @@ export function engineOwned(unitDir: string): string {
   return `${unitDir}~engine`;
 }
 
+/** The `n`th checkout a unit's kind asked for, beside its {@link unitDir}. No ref encodes to it. */
+export function kindCheckoutDir(unitDir: string, n: number): string {
+  return `${unitDir}~checkout-${n}`;
+}
+
 /**
  * Who a worktree lease belongs to: `<pipeline>#<kind>:<encoded ref>`.
  *

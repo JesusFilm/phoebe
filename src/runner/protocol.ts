@@ -1,11 +1,16 @@
 import type { SecureServerOptions } from "node:http2";
 import type { Duplex } from "node:stream";
+import { OutsideUnitError, type UnitEntry, type UnitFolder } from "../execution-backend.ts";
+import type { OpenedFolder } from "../local-files.ts";
 
 /** The version a runner says it has. It goes up with each addition to the protocol, and nothing is ever taken out. */
-export const RUNNER_VERSION = 2;
+export const RUNNER_VERSION = 3;
 
 /** The port a runner listens on unless it is told another. */
 export const DEFAULT_RUNNER_PORT = 7464;
+
+/** Where a runner keeps the repository and the clones unless it is told another folder. */
+export const DEFAULT_RUNNER_DIR = "/data";
 
 /** How long either side of a connection hears nothing before it treats the connection as lost. */
 export const SILENCE_MS = 30_000;
@@ -21,6 +26,58 @@ export const HELLO_PATH = "/hello";
  * follows it. The engine ends its side to close the unit.
  */
 export const UNIT_PATH = "/unit";
+
+/** Names the clone to make for the unit that is opened. */
+export const NEW_CLONE_HEADER = "phoebe-new-clone";
+
+/** Names a clone that an earlier unit left, for the unit that is opened to work in. */
+export const KEPT_CLONE_HEADER = "phoebe-kept-clone";
+
+/** Carries what the runner says about a unit it opens, a {@link OpenedUnit} as JSON in a URI component. */
+export const OPENED_UNIT_HEADER = "phoebe-opened-unit";
+
+/** What the runner says about a unit it opens. */
+export type OpenedUnit = {
+  /** The user the unit runs as, for a later {@link Leftover}. Null when units have the runner's own. */
+  readonly user: number | null;
+  /** The unit's clone, when it has one. */
+  readonly clone: ClonePlace | null;
+};
+
+/** Where a clone is, and the folder of objects in the runner's copy that it borrows from. */
+export type ClonePlace = { readonly dir: string; readonly borrowFrom: string };
+
+/** A push into the runner's copy of the repository. The stream carries git's own protocol. */
+export const REPOSITORY_PATH = "/repository";
+
+/** The clones there are. A DELETE of one, by its name, removes it. */
+export const CLONES_PATH = "/clones";
+
+/** A fetch from one clone. The stream carries git's own protocol. */
+export const clonePath = (id: string): string => `${CLONES_PATH}/${id}`;
+
+/** One clone on the runner. */
+export type ListedClone = { readonly id: string; readonly open: boolean };
+
+/** Removes one of the files a unit left, once that unit is closed. */
+export const LEFTOVER_PATH = "/leftover";
+
+/** What to remove, the user it belongs to, and the folders that were the unit's. */
+export type Leftover = {
+  readonly user: number | null;
+  readonly path: string;
+  readonly folders: readonly OpenedFolder[];
+};
+
+/** The refs that keep what a clone started from in the runner's copy. */
+export const clonePins = (id: string): string => `refs/clones/${id}/`;
+
+const CLONE_ID = /^[a-z0-9][a-z0-9-]{0,99}$/;
+
+/** Whether `id` can name a clone, and with it a folder and a ref. */
+export function isCloneId(id: string): boolean {
+  return CLONE_ID.test(id);
+}
 
 /**
  * One stream on this path is one agent run's relay. The runner opens as many
@@ -46,6 +103,7 @@ export const ToRunner = {
   kill: 5,
   drop: 6,
   listen: 7,
+  files: 8,
 } as const;
 
 /** What the runner sends on a unit's or a relay's stream. An engine skips a type it does not know. */
@@ -60,11 +118,26 @@ export const ToEngine = {
   closed: 8,
   listening: 9,
   call: 10,
+  filesDone: 11,
+  filesFailed: 12,
 } as const;
+
+/** A use of the unit's files, as a `files` frame carries it. What to write comes after it. */
+export type FileRequest =
+  | { readonly use: "read" | "write" | "list" | "remove"; readonly path: string }
+  | { readonly use: "openFolder"; readonly folder: UnitFolder };
+
+/** What a `filesDone` frame answers, by the use. What was read comes after it. */
+export type FileAnswer = {
+  readonly found?: boolean;
+  readonly entries?: readonly UnitEntry[];
+  readonly path?: string;
+  readonly folders?: readonly OpenedFolder[];
+};
 
 /**
  * One message on a unit's or a relay's stream. `process` is the engine's number
- * for a process, or 0 for the unit or the relay.
+ * for a process, its number for a use of files, or 0 for the unit or the relay.
  */
 export type Frame = { readonly type: number; readonly process: number; readonly body: Buffer };
 
@@ -80,8 +153,24 @@ export type Listening = { readonly ports: readonly number[] };
 /** A call that arrived, as `call` carries it. `portIndex` counts in {@link Listening.ports}. */
 export type ArrivedCall = { readonly id: string; readonly portIndex: number };
 
-/** An error, as `refused` and `error` carry it. */
-export type SentError = { readonly message: string; readonly code?: string };
+type SentError = { readonly message: string; readonly code?: string; readonly outside?: string };
+
+/** An error as text, for the other side to read with {@link receivedError}. */
+export function sentError(error: unknown): string {
+  const { message, code } = error as NodeJS.ErrnoException;
+  return JSON.stringify({
+    message,
+    ...(code !== undefined ? { code } : {}),
+    ...(error instanceof OutsideUnitError ? { outside: error.path } : {}),
+  } satisfies SentError);
+}
+
+/** The error that {@link sentError} made `text` from. */
+export function receivedError(text: string): Error {
+  const { message, code, outside } = JSON.parse(text) as SentError;
+  if (outside !== undefined) return new OutsideUnitError(outside);
+  return Object.assign(new Error(message), code === undefined ? {} : { code });
+}
 
 const HEADER_BYTES = 9;
 
@@ -133,16 +222,24 @@ export function bodyOf<T>({ body }: Frame): T {
   return JSON.parse(body.toString("utf8")) as T;
 }
 
-/** `error` as a frame's body. */
-export function sentError(error: unknown): string {
-  const { message, code } = error as NodeJS.ErrnoException;
-  return JSON.stringify({ message, ...(code !== undefined ? { code } : {}) } satisfies SentError);
+const NEWLINE = 0x0a;
+
+/** The body of a frame that carries JSON and then bytes. */
+export function withBytes(json: FileRequest | FileAnswer, bytes: Uint8Array | string = ""): Buffer {
+  return Buffer.concat([Buffer.from(`${JSON.stringify(json)}\n`), Buffer.from(bytes)]);
 }
 
-/** The error that a `refused` or `error` frame carries. */
-export function errorOf(frame: Frame): Error {
-  const { message, code } = bodyOf<SentError>(frame);
-  return Object.assign(new Error(message), code === undefined ? {} : { code });
+/** The two parts of a body that {@link withBytes} made. */
+export function partsOf<T extends FileRequest | FileAnswer>({
+  body,
+}: Frame): { json: T; bytes: Buffer } {
+  const end = body.indexOf(NEWLINE);
+  return { json: JSON.parse(body.toString("utf8", 0, end)) as T, bytes: body.subarray(end + 1) };
+}
+
+/** The error that a `refused`, `error` or `filesFailed` frame carries. */
+export function errorOf({ body }: Frame): Error {
+  return receivedError(body.toString("utf8"));
 }
 
 /**

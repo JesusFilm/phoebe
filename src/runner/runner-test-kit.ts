@@ -1,15 +1,15 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished } from "vite-plus/test";
-import { inShell, type UnitCommand, type UnitProcess } from "../execution-backend.ts";
 import {
-  connectToRunner,
-  type RunnerAddress,
-  type RunnerConnection,
-  type RunnerExecution,
-} from "./connect.ts";
+  inShell,
+  type UnitCommand,
+  type UnitExecution,
+  type UnitProcess,
+} from "../execution-backend.ts";
+import { connectToRunner, type RunnerAddress, type RunnerConnection } from "./connect.ts";
 
 export const HOST = "127.0.0.1";
 export const PLACE = { unit: { kind: "issues", id: "issue:7" }, workspace: "scratch" } as const;
@@ -21,6 +21,18 @@ export function tempDir(): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "phoebe-runner-")));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+/** A folder for a runner to keep its copy and the clones in. */
+export function runnerDir(): string {
+  const parent = mkdtempSync(join(tmpdir(), "phoebe-runner-data-"));
+  chmodSync(parent, 0o755);
+  onTestFinished(() => {
+    try {
+      rmSync(parent, { recursive: true, force: true });
+    } catch {}
+  });
+  return join(parent, "data");
 }
 
 export async function connected(address: Omit<RunnerAddress, "host">): Promise<RunnerConnection> {
@@ -41,7 +53,7 @@ export const expectGone = (pid: number): Promise<void> =>
   expect.poll(() => isRunning(pid), { timeout: 5_000 }).toBe(false);
 
 export function startIn(
-  execution: RunnerExecution,
+  execution: UnitExecution,
   script: string,
   opts: Partial<UnitCommand> = {},
 ): UnitProcess {
@@ -69,7 +81,7 @@ export type RunnerProcess = {
 export function runMain(env: Record<string, string>): RunnerProcess {
   const child = spawn(process.execPath, [MAIN], {
     cwd: env["TMPDIR"],
-    env: { PATH, PHOEBE_RUNNER_PORT: "0", ...env },
+    env: { PATH, PHOEBE_RUNNER_PORT: "0", PHOEBE_RUNNER_DIR: runnerDir(), ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let log = "";

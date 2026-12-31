@@ -183,6 +183,24 @@ and temporary folders are emptied first (`src/runner/unit-home.ts`). When memory
 the kernel kills units' commands first, then the process that carries a unit out, and the
 runner last.
 
+The runner also keeps one copy of the repository, in the folder that `PHOEBE_RUNNER_DIR`
+names (`src/runner/clone-store.ts`). The engine pushes commits into it from the hub. Units
+can read the copy and cannot write to it. Each unit works in a clone of its own, which
+borrows its objects from the copy, belongs to the unit's user and has the base branch's
+remote ref (`src/unit-clones.ts`). Nothing is pruned from the copy while there is a clone.
+
+The engine runs git only in the hub, with hooks off (`src/clone-hub.ts`). To bring a unit's
+commits back, it fetches one named branch into `refs/phoebe/clones/<clone>`, with no tags and
+no submodules, with object checks, and for at most two minutes. The runner's end of that
+fetch runs as the clone's user. The engine then pushes to GitHub from the hub. Both transfers
+use git's `fd::` remote helper, which lets the hub's git talk over the engine's connection to
+the runner.
+
+The engine writes one lease record per clone in `state/clone.leases/`
+(`src/clone-lease.ts`). It deletes a clone when its unit ends. It reports a clone with
+uncommitted files, or with commits that are not on GitHub, and keeps it. No other unit gets
+that clone's user while the clone is there, so no other unit can read it.
+
 `phoebe start` builds the image of such a container (`src/tenant-image.ts`). The first
 build is the tenant's own Dockerfile, from a download of its default branch. The second is
 `src/runner/image/Dockerfile`, which copies the runner, Node 24 and the provider CLIs to

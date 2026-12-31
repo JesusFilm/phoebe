@@ -19,8 +19,15 @@ export type UnitUser = {
 
 /** The users that open units get. */
 export type UnitUsers = {
-  /** A user that no open unit has. One is added to the system when all are taken. */
-  take(): UnitUser;
+  /**
+   * A user that no open unit has, and that is not one of `keptFor`, the ids that
+   * own what earlier units left. One is added to the system when there is none.
+   */
+  take(keptFor: ReadonlySet<number>): UnitUser;
+  /** The user with this id, for a unit that works in what that user left. */
+  takeOwner(uid: number): UnitUser;
+  /** The user with this id, when it was given to a unit since the runner started. */
+  known(uid: number): UnitUser | null;
   /**
    * Kill everything the user runs, and let the next unit have it. A user that
    * is not `reusable`, or that something still runs as, is given to no unit again.
@@ -82,17 +89,29 @@ export function createUnitUsers(opts: {
 }): UnitUsers {
   const groups = opts.group === undefined ? [] : [groupId(opts.group)];
   const users: { readonly user: UnitUser; free: boolean }[] = [];
+  const addNext = (): void => {
+    users.push({ user: userOnSystem(`phoebe-unit-${users.length + 1}`, groups), free: true });
+  };
+  const withId = (uid: number) => users.find(({ user }) => user.uid === uid);
   return {
-    take: () => {
-      const known = users.find(({ free }) => free);
-      if (known !== undefined) {
-        known.free = false;
-        return known.user;
+    take: (keptFor) => {
+      for (;;) {
+        const known = users.find(({ user, free }) => free && !keptFor.has(user.uid));
+        if (known !== undefined) {
+          known.free = false;
+          return known.user;
+        }
+        addNext();
       }
-      const user = userOnSystem(`phoebe-unit-${users.length + 1}`, groups);
-      users.push({ user, free: false });
-      return user;
     },
+    takeOwner: (uid) => {
+      while (withId(uid) === undefined && users.length <= uid - FIRST_ID) addNext();
+      const known = withId(uid);
+      if (known === undefined) throw new Error(`User ${uid} is not one that units get.`);
+      known.free = false;
+      return known.user;
+    },
+    known: (uid) => withId(uid)?.user ?? null,
     release: async (user, reusable) => {
       const allEnded = await killAllOfUser(user);
       if (!allEnded)

@@ -76,7 +76,7 @@ describe("kinds of a tenant with a container of its own (#1305)", () => {
     expect(problem).toMatch(/unit tools and remove `legacyAgentGitHubToken` from its definition/);
   });
 
-  test.each(["dependency-updates", "dependency-security"])(
+  test.each(["observer", "dependency-updates", "dependency-security"])(
     "the shipped %s kind may run there",
     async (name) => {
       const block = { path: `${CATALOG_KIND_PREFIX}kinds/${name}` };
@@ -86,7 +86,6 @@ describe("kinds of a tenant with a container of its own (#1305)", () => {
 
   test.each([
     ["dependencies", "kinds/dependencies-work", {}],
-    ["observer", "kinds/observer", {}],
     ["sentry", "kinds/sentry", { org: "acme", project: 123 }],
   ])("the shipped %s kind is refused for its token", async (name, path, options) => {
     const block = { path: `${CATALOG_KIND_PREFIX}${path}`, ...options };
