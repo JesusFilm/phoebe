@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { MCP_SERVER_NAME } from "./mcp/protocol.ts";
 import {
   MCP_TOKEN_ENV,
@@ -43,10 +43,11 @@ import {
   type PreReviewReport,
 } from "./pre-review.ts";
 import { openCloneCheckout, type CheckoutRequest, type UnitCheckout } from "./unit-checkouts.ts";
-import { createUnitClones, type UnitClones } from "./unit-clones.ts";
-import { createCloneHub, type CloneHub } from "./clone-hub.ts";
+import { createUnitClones, type UnitClone, type UnitClones } from "./unit-clones.ts";
+import { createCloneHub, FETCH_TIMEOUT_MS, type CloneHub } from "./clone-hub.ts";
 import { createCloneLeases } from "./clone-lease.ts";
 import { acrossCheckouts, envInContainer, inTenantContainer } from "./container-execution.ts";
+import { packSession, SESSION_COPY_MS, unpackSession } from "./container-session.ts";
 import type { CloneExecution, RunnerConnection } from "./runner/connect.ts";
 import { restoreWorktree, snapshotWorktree, type WorktreeSnapshot } from "./worktree-snapshot.ts";
 import {
@@ -68,6 +69,7 @@ import {
   pauseExpired,
   pauseExpiredComment,
   pausedAnswerText,
+  pausedSessionPath,
   recordPausedAnswer,
   readPausedState,
   restoreCheckpoint,
@@ -79,6 +81,7 @@ import {
   withAnswerFailure,
   withoutAnswerFailures,
   worktreeDiffSummary,
+  writePausedSession,
   writePausedState,
   type AskedQuestion,
   type KindPause,
@@ -454,6 +457,7 @@ type PendingPause = {
   kindPause: KindPause | null;
   sessionId: string | null;
   checkpoint: PausedCheckpoint | null;
+  container: { clone: string | null; session: Buffer | null } | null;
   priorUsageTotals: AgentRunUsage | null;
   provider: Provider["name"];
   model: string;
@@ -475,6 +479,8 @@ type ImplementerRun = {
 };
 
 type PreReviewDuty = { role: AgentRunRole; tool: ServedUnitTool };
+
+const SESSION_DIR_IN_CLONE = join(".git", "phoebe-session");
 
 const DEFAULT_MAX_PAUSE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -781,6 +787,8 @@ export function createEngine(options: EngineOptions): Engine {
     folders: Set<string>;
     place: UnitPlace;
     checkouts: Map<string, AgentExecution>;
+    clones: Map<string, UnitClone>;
+    sessionDir: string | null;
     checkoutsMade: number;
     agentRuns: (AgentRunTrack | AgentRunRecord)[];
     head: { branch: string | null; sha: string | null } | null;
@@ -821,6 +829,8 @@ export function createEngine(options: EngineOptions): Engine {
       folders: new Set(),
       place: { unit: ref, workspace: opts.workspace },
       checkouts: new Map(),
+      clones: new Map(),
+      sessionDir: null,
       checkoutsMade: 0,
       agentRuns: [],
       head: null,
@@ -842,6 +852,8 @@ export function createEngine(options: EngineOptions): Engine {
   }
 
   const pausingAllowed = !runOnce && !dryRun;
+  const pauseOvertimeMs =
+    PAUSE_OVERTIME_MS + (clones === null ? 0 : FETCH_TIMEOUT_MS + SESSION_COPY_MS);
   const maxPauseAgeMs = parseDurationMs(config.maxPauseAge) ?? DEFAULT_MAX_PAUSE_AGE_MS;
   const pausedUnits = new Map<string, { unit: UnitRef; targets: WorkUnitGitHubTarget[] }>();
 
@@ -892,7 +904,6 @@ export function createEngine(options: EngineOptions): Engine {
 
   function whyNoAskHuman(scope: UnitScope, provider: Provider): string | null {
     if (!pausingAllowed) return "a --run-once engine never keeps paused units";
-    if (clones !== null) return "a unit in a tenant's own container cannot pause yet";
     if (!scope.pausable) return `the ${scope.ref.kind} kind is not pausable`;
     if (!provider.capabilities.sessionResume) return `${provider.name} cannot resume a session`;
     if (provider.capabilities.mcpInjection === "none") return `${provider.name} has no unit tools`;
@@ -1835,14 +1846,21 @@ export function createEngine(options: EngineOptions): Engine {
     request: CheckoutRequest,
     scope: UnitScope,
   ): Promise<UnitCheckout> {
-    const checkout = await openCloneCheckout(request, {
-      clones: unitClones,
-      place: scope.place,
-      owner: scope.owner,
-      base: asBranchRef(config.defaultBranch),
-      publish: (push) => cloneHub(withOutputPrefix(git, scope.echo)).publish(push),
-    });
+    const checkout = await handingBackOnFailure(
+      scope,
+      checkpointToRestore(scope, request.branch) !== null,
+      () =>
+        openCloneCheckout(request, {
+          ...cloneToRemake(scope, request.branch),
+          clones: unitClones,
+          place: scope.place,
+          owner: scope.owner,
+          base: asBranchRef(config.defaultBranch),
+          publish: (push) => cloneHub(withOutputPrefix(git, scope.echo)).publish(push),
+        }),
+    );
     scope.checkouts.set(checkout.dir, checkout.execution);
+    if (checkout.clone !== undefined) scope.clones.set(checkout.dir, checkout.clone);
     return {
       ...checkout,
       release: async (how) => {
@@ -1870,23 +1888,43 @@ export function createEngine(options: EngineOptions): Engine {
     return checkout;
   }
 
-  function checkpointToRestore(scope: UnitScope, branch: string): PausedCheckpoint | null {
+  function checkpointToRestore(scope: UnitScope, branch: string | null): PausedCheckpoint | null {
     const checkpoint = scope.resume?.checkpoint ?? null;
     return scope.restored || checkpoint?.branch !== branch ? null : checkpoint;
   }
 
+  async function handingBackOnFailure<T>(
+    scope: UnitScope,
+    isResuming: boolean,
+    open: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await open();
+    } catch (error) {
+      if (isResuming) scope.restoreFailed = true;
+      throw error;
+    }
+  }
+
+  function cloneToRemake(scope: UnitScope, branch: BranchRef | null): { id?: string } {
+    const id = scope.resume?.container?.clone ?? null;
+    return id === null || scope.resume?.checkpoint?.branch !== branch ? {} : { id };
+  }
+
   async function restorePausedWork(
     scope: UnitScope,
-    { dir, execution, bring }: UnitCheckout,
-    branch: string,
+    { dir, execution, bring }: Pick<UnitCheckout, "dir" | "execution" | "bring">,
+    branch: string | null,
   ): Promise<void> {
     const checkpoint = checkpointToRestore(scope, branch);
     if (checkpoint === null) return;
     await bring([checkpoint.ref]);
     await restoreCheckpoint(gitIn(execution, dir), checkpoint);
     scope.restored = true;
+    scope.restoreFailed = false;
     scope.echo(
-      `Restored the paused work on ${branch} from ${checkpoint.ref} (${checkpoint.sha.slice(0, 12)}` +
+      `Restored the paused work on ${branch ?? "a detached checkout"} from ${checkpoint.ref} ` +
+        `(${checkpoint.sha.slice(0, 12)}` +
         `${checkpoint.wip ? ", uncommitted files included" : ""}).`,
     );
   }
@@ -2181,6 +2219,59 @@ export function createEngine(options: EngineOptions): Engine {
     return place === undefined ? built : envInContainer(built, { engine: env, place });
   }
 
+  function whyNoSession(
+    resume: PausedUnitState,
+    provider: Provider,
+    cloneId: string | null,
+  ): string | null {
+    if (resume.sessionId === null) return "The paused run left no session to resume";
+    if (resume.provider !== provider.name || !provider.capabilities.sessionResume) {
+      return `The paused session belongs to ${resume.provider}, and this run is on ${provider.name}`;
+    }
+    if ((resume.container !== undefined) !== (clones !== null)) {
+      return resume.container !== undefined
+        ? "The unit paused in the tenant's own container, and this run is in the engine's"
+        : "The unit paused in the engine's container, and this run is in the tenant's own";
+    }
+    const pausedClone = resume.container?.clone ?? null;
+    if (pausedClone !== null && pausedClone !== cloneId) {
+      return "The paused session's clone could not be made again under its name";
+    }
+    return null;
+  }
+
+  async function bringSessionBack(
+    execution: AgentExecution,
+    dir: string,
+    { pipeline: from, unit }: PausedUnitState,
+  ): Promise<string | null> {
+    try {
+      const packed = readFileSync(pausedSessionPath(config.paths.stateDir, from, unit));
+      await unpackSession(execution, dir, packed);
+      return null;
+    } catch (error) {
+      const why = `Could not copy the paused session into the container (${errorText(error)})`;
+      log.warn(`${unit.kind} ${unit.id}: ${why}.`);
+      return why;
+    }
+  }
+
+  async function copySessionOut(
+    scope: UnitScope,
+    execution: AgentExecution,
+    dir: string,
+  ): Promise<Buffer | null> {
+    try {
+      return await packSession(execution, dir);
+    } catch (error) {
+      log.warn(
+        `Could not copy the session of ${scope.ref.kind} ${scope.ref.id} out of its container ` +
+          `(${errorText(error)}). Once its question is answered, a fresh run takes over its work.`,
+      );
+      return null;
+    }
+  }
+
   async function runAgentInWorktree(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
@@ -2218,15 +2309,22 @@ export function createEngine(options: EngineOptions): Engine {
         ? { agentEnv: opts.picked.definition.agentEnv }
         : {}),
     });
+    const clone = scope.clones.get(worktreeDir);
+    const engineSessions = sessionsDirFor(config.paths.stateDir, pipeline, provider.name);
+    const sessionDir =
+      clone !== undefined ? join(clone.dir, SESSION_DIR_IN_CLONE) : scope.sessionDir;
+    let noSession = resume === null ? null : whyNoSession(resume, provider, clone?.id ?? null);
+    if (resume !== null && noSession === null && sessionDir !== null) {
+      noSession = await bringSessionBack(opts.execution, sessionDir, resume);
+    }
     const agentEnv = {
       ...baseAgentEnv,
-      ...(clones === null &&
-      (askHumanOff === null || resume !== null) &&
-      provider.persistSessions !== undefined
+      ...((askHumanOff === null || resume !== null) && provider.persistSessions !== undefined
         ? await provider.persistSessions(
-            sessionsDirFor(config.paths.stateDir, pipeline, provider.name),
+            sessionDir ?? engineSessions,
             baseAgentEnv,
             opts.execution,
+            sessionDir === null ? engineSessions : join(engineSessions, inFlightKey(scope.ref)),
           )
         : {}),
     };
@@ -2263,12 +2361,7 @@ export function createEngine(options: EngineOptions): Engine {
       );
       if (driftNote) scope.echo(driftNote);
       let resumed: AgentPass | null = null;
-      if (
-        resume.sessionId !== null &&
-        resume.provider === provider.name &&
-        provider.capabilities.sessionResume &&
-        clones === null
-      ) {
+      if (resume.sessionId !== null && noSession === null) {
         scope.echo(`Resuming ${provider.name} session ${resume.sessionId} with the answer.`);
         resumed = await pass({
           prompt: resumePrompt({
@@ -2292,12 +2385,7 @@ export function createEngine(options: EngineOptions): Engine {
           resumed = null;
         }
       } else {
-        scope.echo(
-          resume.sessionId === null || clones !== null
-            ? "The paused run left no session to resume; starting a fresh run with the answer."
-            : `The paused session belongs to ${resume.provider}, and this run is on ` +
-                `${provider.name}; starting a fresh run with the answer.`,
-        );
+        scope.echo(`${noSession}; starting a fresh run with the answer.`);
       }
       last =
         resumed ??
@@ -2330,9 +2418,10 @@ export function createEngine(options: EngineOptions): Engine {
     }
     const baseBranch = opts.baseBranch ?? resume?.baseBranch ?? config.defaultBranch;
     let checkpoint: PausedCheckpoint | null = null;
-    if (await isGitWorktree(git)) {
+    if ((clones === null || clone !== undefined) && (await isGitWorktree(git))) {
       try {
         checkpoint = await checkpointWorktree(git, checkpointRefFor(pipeline, scope.ref));
+        await clone?.saveCheckpoint(checkpoint);
       } catch (error) {
         scope.checkpointFailed = true;
         throw error;
@@ -2343,6 +2432,16 @@ export function createEngine(options: EngineOptions): Engine {
       kindPause: scope.toolOutcome.kindPause,
       sessionId: last.result.sessionId,
       checkpoint,
+      container:
+        sessionDir === null
+          ? null
+          : {
+              clone: clone?.id ?? null,
+              session:
+                last.result.sessionId === null
+                  ? null
+                  : await copySessionOut(scope, opts.execution, sessionDir),
+            },
       priorUsageTotals: sessionTotals(last.track),
       provider: provider.name,
       model,
@@ -3224,8 +3323,17 @@ export function createEngine(options: EngineOptions): Engine {
         branch: null,
         start: `origin/${base}`,
         base,
+        ...cloneToRemake(scope, null),
       });
-      const close = async (): Promise<void> => void (await clone.finish({ discard: true }));
+      try {
+        await restorePausedWork(scope, clone, null);
+      } catch (error) {
+        await clone.finish({ discard: true });
+        throw error;
+      }
+      scope.clones.set(clone.dir, clone);
+      const close = async (): Promise<void> =>
+        void (await clone.finish({ discard: !scope.checkpointFailed }));
       return { dir: clone.dir, execution: { ...clone.execution, close } };
     };
     const { execution, dir } =
@@ -3233,22 +3341,27 @@ export function createEngine(options: EngineOptions): Engine {
         ? await openReadonly()
         : { execution: await connection.openUnit(place), dir: null };
     let scratch: string;
+    let sessions: string;
     try {
       scratch = await execution.openFolder({ temporary: "phoebe-scratch-" });
+      sessions = await execution.openFolder({ temporary: "phoebe-session-" });
     } catch (error) {
       await execution.close();
       throw error;
     }
+    scope.sessionDir = sessions;
     return {
       dir: place.workspace === "scratch" ? scratch : dir,
       scratch,
       execution: {
         ...execution,
         close: async () => {
-          try {
-            await execution.files.remove(scratch);
-          } catch (error) {
-            log.warn(`Could not remove ${scratch} — ${errorText(error)}`);
+          for (const folder of [scratch, sessions]) {
+            try {
+              await execution.files.remove(folder);
+            } catch (error) {
+              log.warn(`Could not remove ${folder} — ${errorText(error)}`);
+            }
           }
           await execution.close();
         },
@@ -3398,7 +3511,9 @@ export function createEngine(options: EngineOptions): Engine {
     const inPlace =
       container === null || clones === null
         ? null
-        : await openInContainer(scope, container, clones);
+        : await handingBackOnFailure(scope, scope.resume !== null, () =>
+            openInContainer(scope, container, clones),
+          );
     const execution = inPlace?.execution ?? (await backend.openUnit(scope.place));
     const workspace = lazyWorkspace(picked, scope, execution, inPlace);
     let running: Promise<unknown> = Promise.resolve();
@@ -3432,9 +3547,9 @@ export function createEngine(options: EngineOptions): Engine {
           }
           log.say(
             `${describeUnit(picked)} ran out of its budget while stopping to ask a person — ` +
-              `waiting up to ${PAUSE_OVERTIME_MS / 1000}s for its pause to be saved.`,
+              `waiting up to ${pauseOvertimeMs / 1000}s for its pause to be saved.`,
           );
-          return PAUSE_OVERTIME_MS;
+          return pauseOvertimeMs;
         },
         work: (signal) => {
           const runCtx: WorkKindRunCtx = {
@@ -3662,6 +3777,22 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
+  function sessionIsKept({ sessionId, container: pausedIn }: PendingPause, unit: UnitRef): boolean {
+    if (sessionId === null) return false;
+    if (pausedIn === null) return true;
+    if (pausedIn.session === null) return false;
+    try {
+      writePausedSession(config.paths.stateDir, pipeline, unit, pausedIn.session);
+      return true;
+    } catch (error) {
+      log.warn(
+        `Could not save the session of ${unit.kind} ${unit.id} (${errorText(error)}). Once its ` +
+          `question is answered, a fresh run takes over its work.`,
+      );
+      return false;
+    }
+  }
+
   function persistPause(picked: PickedWorkUnit, scope: UnitScope): PausedUnitState | null {
     const pause = scope.pause!;
     const target = picked.unit.github ?? null;
@@ -3686,7 +3817,8 @@ export function createEngine(options: EngineOptions): Engine {
       model: pause.model,
       effort: pause.effort,
       ...(pause.stepUp !== undefined ? { stepUp: pause.stepUp } : {}),
-      sessionId: pause.sessionId,
+      sessionId: sessionIsKept(pause, scope.ref) ? pause.sessionId : null,
+      ...(pause.container !== null ? { container: { clone: pause.container.clone } } : {}),
       priorUsageTotals: pause.priorUsageTotals,
       channel: scope.resume?.channel ?? {},
       answer: null,
@@ -3737,10 +3869,12 @@ export function createEngine(options: EngineOptions): Engine {
       });
       if (outcome !== "paused") countTowardFailureHold(picked, outcome);
     };
+    let unrecordedCheckpoint = false;
     const settlePause = (): boolean => {
       if (scope.pause === null) return false;
       const state = persistPause(picked, scope);
       if (state === null) {
+        unrecordedCheckpoint = scope.pause.checkpoint !== null;
         scope.pause = null;
         return false;
       }
@@ -3812,7 +3946,7 @@ export function createEngine(options: EngineOptions): Engine {
     } finally {
       if (resume !== null && scope.pause === null) {
         if (skipped || scope.restoreFailed) handBackPausedUnit(resume);
-        else dropPausedUnit(ref, resume.checkpoint);
+        else dropPausedUnit(ref, unrecordedCheckpoint ? null : resume.checkpoint);
       }
       slotClient?.release();
     }

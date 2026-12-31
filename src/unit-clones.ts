@@ -20,6 +20,12 @@ const MAX_SLUG_LENGTH = 60;
 /** What a unit's clone is made from. */
 export type CloneRequest = {
   readonly place: UnitPlace;
+  /**
+   * The name of an earlier clone to use again, so that a saved session finds the
+   * unit's files at the paths it knows. A clone that still has the name, or one
+   * being made under it, keeps it, and the new one gets a name of its own.
+   */
+  readonly id?: string;
   /** Who leases the clone, from `unitOwner`. */
   readonly owner: string;
   /** The branch to check out, or null for a detached checkout. */
@@ -53,9 +59,15 @@ export type UnitClone = {
   /** Fetch one of the clone's branches into a private ref in the hub, and answer with its commit. */
   fetchBranch(branch: BranchRef): Promise<Sha>;
   /**
+   * Fetch a checkpoint of all the clone's work into the hub, under the ref it has
+   * in the clone. After that {@link finish} deletes the clone whatever it holds.
+   * When the checkpoint does not arrive this throws, and `finish` keeps the clone.
+   */
+  saveCheckpoint(checkpoint: { readonly ref: string; readonly sha: string }): Promise<void>;
+  /**
    * End the unit, and delete the clone. One that holds uncommitted files, or
    * commits that are not on GitHub, is reported and kept, and comes back.
-   * `discard` deletes it whatever it holds.
+   * `discard` deletes it whatever it holds, unless a checkpoint of it was lost.
    */
   finish(opts?: { discard?: boolean }): Promise<KeptClone | null>;
 };
@@ -234,6 +246,12 @@ export function createUnitClones(opts: {
     }
   };
 
+  const keep = (kept: KeptClone): KeptClone => {
+    leases.release(kept.id);
+    report(describeKeptClone(kept));
+    return kept;
+  };
+
   const settle = async (
     id: string,
     { branch, built }: { branch: BranchRef | null; built: boolean },
@@ -245,17 +263,23 @@ export function createUnitClones(opts: {
     } catch (error) {
       why = `it could not be checked and deleted (${(error as Error).message})`;
     }
-    if (why === null) return null;
-    leases.release(id);
-    const kept = { id, branch, why };
-    report(describeKeptClone(kept));
-    return kept;
+    return why === null ? null : keep({ id, branch, why });
+  };
+
+  const idFor = (request: CloneRequest, there: readonly { readonly id: string }[]): string => {
+    const { id: earlier } = request;
+    if (earlier === undefined) return newCloneId(request);
+    const taken =
+      there.some(({ id }) => id === earlier) ||
+      leases.list().some(({ id, reason }) => id === earlier && reason !== null);
+    return taken ? newCloneId(request) : earlier;
   };
 
   return {
     open: async (request) => {
       const { place, owner, branch, base } = request;
-      const id = newCloneId(request);
+      const there = request.id === undefined ? [] : await connection.listClones();
+      const id = idFor(request, there);
       leases.take({ id, branch, owner });
       let opened: CloneExecution | null = null;
       try {
@@ -275,15 +299,26 @@ export function createUnitClones(opts: {
       }
 
       const { execution, dir } = opened;
+      let checkpoint: "none" | "saved" | "lost" = "none";
       return {
         id,
         dir,
         execution,
         fetchBranch: async (wanted) =>
-          await hub.fetchBranch(await connection.fetchFromClone(id), {
-            branch: wanted,
+          await hub.fetchRef(await connection.fetchFromClone(id), {
+            from: `refs/heads/${wanted}`,
             into: privateRef(id),
           }),
+        saveCheckpoint: async ({ ref, sha }) => {
+          checkpoint = "lost";
+          const stream = await connection.fetchFromClone(id);
+          const arrived = await hub.fetchRef(stream, { from: ref, into: ref });
+          if (arrived !== sha) {
+            hub.dropRef(ref);
+            throw new Error(`${ref} moved from ${sha} to ${arrived} before the hub had it.`);
+          }
+          checkpoint = "saved";
+        },
         bring: async (names) => {
           const refs = inHub(names);
           if (refs.size === 0) return;
@@ -292,7 +327,10 @@ export function createUnitClones(opts: {
         },
         finish: async ({ discard = false } = {}) => {
           await execution.close();
-          return await settle(id, { branch, built: !discard });
+          if (checkpoint === "lost") {
+            return keep({ id, branch, why: "the checkpoint of its work did not reach the hub" });
+          }
+          return await settle(id, { branch, built: !discard && checkpoint !== "saved" });
         },
       };
     },

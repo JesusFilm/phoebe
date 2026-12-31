@@ -317,6 +317,16 @@ session, a fresh run gets the original prompt, the question, the answer and a
 summary of the work in the worktree. The ref and the state file go once the
 unit ends any way but another pause.
 
+For a tenant with a [`container` block](#a-container-for-one-tenant-container), the ref is
+still in the engine's clone. The session is in
+`state/<pipeline>/paused/<kind>/<ref>.session.tar`, next to the state file. The unit resumes
+in a new clone with its session copied back in. A fresh run takes over when the session
+cannot be copied out or back, or is larger than 128 MB. The same happens to a unit that
+paused before the tenant added or removed the `container` block. If the ref cannot be saved,
+the unit fails instead of pausing, and its clone stays in the tenant's container. If no new
+clone can be made when the answer arrives, the unit keeps its answer and a later pass tries
+again.
+
 ### Answering on GitHub
 
 When a unit on an issue or PR pauses, the engine labels it `phoebe:paused`
@@ -676,8 +686,11 @@ provider key. `phoebe doctor` reports all of them.
 
 Shell blocks in a tenant's prompts get no `GH_TOKEN` there. A block that calls `gh` fails the
 unit, and the message names the
-[prompt variable](#prompt-variables-that-read-github) to use instead. Units cannot pause to ask
-a person there yet, so agents are not offered `ask_human`.
+[prompt variable](#prompt-variables-that-read-github) to use instead.
+
+A unit there can [pause on a question](#questions-for-a-person-paused-units) and resume, also
+after its container was rebuilt. Resuming the agent's session needs `tar` in the image.
+Without it, a fresh run takes over the paused work.
 
 The setting does not isolate a custom kind. A custom kind's own code runs in the engine
 process, beside the engine's secrets, whether or not the tenant sets `container` and
