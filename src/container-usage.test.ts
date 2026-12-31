@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
-import { usageInside } from "./container-usage.ts";
+import { usageInside, usageOnHost } from "./container-usage.ts";
 import type { DoctorCheck } from "./contracts/doctor.ts";
 import type { CommandRunner } from "./deployment-compose.ts";
 import { runDoctor } from "./doctor.ts";
@@ -142,10 +142,14 @@ describe("the container-limits check", () => {
       },
       "one/phoebe.config.ts": tenant("one", { container }),
     });
-    expect((await refused()).of("acme/one")).toMatchObject({
+    const failure = {
       state: "fail",
       detail: expect.stringContaining("must be a number with `m` or `g`"),
-    });
+    };
+    const report = await refused();
+    expect(report.of("acme/one")).toMatchObject(failure);
+    expect(report.deployment).toMatchObject(failure);
+    expect((await solo("8")()).deployment).toMatchObject(failure);
   });
 
   test("the slot cap in the deployment's .env counts", async () => {
@@ -163,6 +167,25 @@ describe("the container-limits check", () => {
       "disk use not known (Docker is not on the PATH)",
     );
     expect(usageInside(0)).toMatchObject({ volumes: expect.stringContaining("on the host") });
+  });
+
+  test("an aborted question starts no Docker command", async () => {
+    const asked: string[] = [];
+    const root = mkdtempSync(join(tmpdir(), "phoebe-container-usage-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, "container"));
+    writeFileSync(join(root, "container/compose.yml"), "{}");
+    const usage = await usageOnHost({
+      configDir: root,
+      dockerAvailable: true,
+      signal: AbortSignal.abort(),
+      runner: ({ args }) => {
+        asked.push(args.join(" "));
+        return Promise.resolve({ code: 0, stdout: "", stderr: "" });
+      },
+    });
+    expect(asked).toEqual([]);
+    expect(usage.volumes).toContain("Docker did not answer");
   });
 
   test("Docker is not asked when no tenant has a container or runs Renovate", async () => {
@@ -191,6 +214,19 @@ describe("the renovate-memory check", () => {
       "dependency-security": { path: SECURITY, sources: ["native", "renovate"] },
     });
     expect(await checkFor(security, 2 * GIB)).toMatchObject({ state: "warn" });
+  });
+
+  test("knows the kind by any path that loads it", async () => {
+    for (const path of [`${UPDATES}/`, `${UPDATES}/index.ts`]) {
+      expect(await checkFor(updates({ path }), 2 * GIB)).toMatchObject({ state: "warn" });
+    }
+  });
+
+  test("is absent for a tenant or a pipeline that is switched off", async () => {
+    const block = { "dependency-updates": { path: UPDATES } };
+    const off = { pipelines: { work: { kinds: block, disabled: true } } };
+    expect(await checkFor(off, 2 * GIB)).toBeUndefined();
+    expect(await checkFor({ disabled: true, ...updates() }, 2 * GIB)).toBeUndefined();
   });
 
   test("is absent with 4 GiB, with no limit, and without the source", async () => {

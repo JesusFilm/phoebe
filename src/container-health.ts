@@ -74,7 +74,8 @@ export type HostOfContainers = {
   readonly signal?: AbortSignal;
 };
 
-function cancellable(runner: CommandRunner, signal: AbortSignal | undefined): CommandRunner {
+/** `runner`, which `signal` kills and keeps from starting another command. */
+export function cancellable(runner: CommandRunner, signal: AbortSignal | undefined): CommandRunner {
   if (signal === undefined) return runner;
   return async (spec) => {
     signal.throwIfAborted();

@@ -1,8 +1,10 @@
+import { cancellable } from "./container-health.ts";
 import type { ContainerLimits } from "./container-limits.ts";
 import type { DoctorCheck } from "./contracts/doctor.ts";
 import {
   COMPOSE_REL_PATH,
   composeFailureError,
+  defaultCommandRunner,
   dockerOnPath,
   findPhoebeService,
   parseComposePsJson,
@@ -39,9 +41,10 @@ export async function usageOnHost(opts: {
   readonly configDir: string;
   readonly runner?: CommandRunner;
   readonly dockerAvailable?: boolean;
+  readonly signal?: AbortSignal;
 }): Promise<ContainerUsage> {
-  const { configDir, runner, dockerAvailable = dockerOnPath() } = opts;
-  const host = runner === undefined ? {} : { runner };
+  const { configDir, signal, dockerAvailable = dockerOnPath() } = opts;
+  const host = { runner: cancellable(opts.runner ?? defaultCommandRunner, signal) };
   const unseen = (why: string): ContainerUsage => ({ engineMemory: null, volumes: why });
   if (!dockerAvailable) return unseen("Docker is not on the PATH");
   const deployment = resolveDeploymentCompose(configDir);

@@ -1576,7 +1576,12 @@ export async function scanTenantLoad(configPath: string): Promise<TenantLoad | n
     return {
       hasContainer: config.container !== undefined,
       setsLimits: user.deployment?.containers !== undefined,
-      runsRenovate: kinds.some(({ kind, config: rowConfig }) => runsRenovate(kind, rowConfig)),
+      runsRenovate: kinds.some(
+        ({ pipeline, kind, config: rowConfig }) =>
+          !config.disabled &&
+          !config.pipelines[pipeline]?.disabled &&
+          runsRenovate(kind, rowConfig),
+      ),
       pipelines: Object.entries(config.pipelines).map(([name, { concurrency, disabled }]) => ({
         name,
         concurrency,
@@ -1657,12 +1662,16 @@ function limitsOrProblem(
   }
 }
 
-/** The deployment finding for limits that belong to no tenant (#1320). Null when there are none. */
-export function unknownLimitsCheck(
+/**
+ * The deployment finding on the root config's limits (#1320): a refused block, or
+ * limits that belong to no tenant. Null when there is neither.
+ */
+export function rootLimitsCheck(
   limits: DeploymentLimits | string,
   dirs: readonly string[],
 ): DoctorCheck | null {
-  const names = typeof limits === "string" ? [] : limits.namesOutside(dirs);
+  if (typeof limits === "string") return { id: "container-limits", state: "fail", detail: limits };
+  const names = limits.namesOutside(dirs);
   if (names.length === 0) return null;
   return { id: "container-limits", state: "warn", detail: describeUnknownNames(names) };
 }
@@ -2599,10 +2608,13 @@ export async function runDoctor(
       env: { ...readTenantDotenv(join(opts.configDir, DEPLOYMENT_ENV_REL_PATH)), ...env },
       usage: async () => {
         if (inContainer) return usageInside();
+        const cancel = new AbortController();
         const asked = await deadline.race(
-          usageOnHost({ configDir: opts.configDir, ...deps.docker }),
+          usageOnHost({ configDir: opts.configDir, ...deps.docker, signal: cancel.signal }),
         );
-        return asked.done ? asked.value : { engineMemory: null, volumes: DEADLINE_DETAIL };
+        if (asked.done) return asked.value;
+        cancel.abort();
+        return { engineMemory: null, volumes: DEADLINE_DETAIL };
       },
     });
   };
@@ -2610,8 +2622,8 @@ export async function runDoctor(
     ...(enumeration?.tenants ?? [{ dir: opts.configDir }]),
     ...(enumeration?.holds ?? []),
   ].map(({ dir }) => dir);
-  const unknownLimits = unknownLimitsCheck(limits, knownDirs);
-  if (unknownLimits !== null) checks.push(unknownLimits);
+  const rootLimits = rootLimitsCheck(limits, knownDirs);
+  if (rootLimits !== null) checks.push(rootLimits);
   if (enumeration !== null) {
     const dotenvByTenant = new Map<string, Record<string, string>>();
     const storeByTenant = new Map<string, TenantSecretStore>();

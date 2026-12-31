@@ -156,3 +156,18 @@ test("an undefined field in a tenant's entry keeps the limit for every tenant", 
   const limits = readDeploymentLimits({ deployment: { containers } }, "/deploy");
   expect(limits.of("/deploy/one")).toEqual({ memory: "8g", cpus: 2 });
 });
+
+test("a tenant's entry may name its directory with a trailing slash", () => {
+  const containers = { tenants: { "/deploy/one/": { memory: "1g" }, "two/": { memory: "2g" } } };
+  const limits = readDeploymentLimits({ deployment: { containers } }, "/deploy");
+  expect(limits.of("/deploy/one")).toEqual({ memory: "1g" });
+  expect(limits.of("/deploy/two")).toEqual({ memory: "2g" });
+  expect(limits.namesOutside(["/deploy/one", "/deploy/two"])).toEqual([]);
+});
+
+test("a memory limit too large to be a number is refused", () => {
+  const containers = { memory: `${"9".repeat(309)}g` };
+  expect(() => readDeploymentLimits({ deployment: { containers } }, "/deploy")).toThrow(
+    "`deployment.containers.memory` must be a number",
+  );
+});

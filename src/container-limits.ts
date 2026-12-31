@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { resolveDeclaredTenantDir } from "../bootstrap/tenants.ts";
 
 /** What a tenant's own container may use of the machine. A limit left out is not set. */
@@ -29,7 +30,8 @@ export function memoryInMib(memory: unknown): number | null {
   const parts = typeof memory === "string" ? MEMORY.exec(memory) : null;
   if (parts === null) return null;
   const unit = parts[2]!.toLowerCase() === "g" ? MIB_PER_GIB : 1;
-  return Math.round(Number(parts[1]) * unit);
+  const mib = Math.round(Number(parts[1]) * unit);
+  return Number.isFinite(mib) ? mib : null;
 }
 
 function isBlock(value: unknown): value is Record<string, unknown> {
@@ -104,7 +106,7 @@ export function readDeploymentLimits(
   const problem = containers === undefined ? null : containersProblem(containers);
   if (problem !== null) throw new Error(problem);
   const { tenants = {}, ...forAll } = (containers ?? {}) as ContainersField;
-  const dirOf = (name: string): string => resolveDeclaredTenantDir(configDir, name);
+  const dirOf = (name: string): string => resolve(resolveDeclaredTenantDir(configDir, name));
   return {
     of: (dir) => {
       const own = Object.entries(tenants).find(([name]) => dirOf(name) === dirOf(dir));
