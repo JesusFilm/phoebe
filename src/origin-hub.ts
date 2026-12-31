@@ -39,6 +39,8 @@ export type OriginHub = {
   commitsBehind(branch: BranchRef, upstream: string): number;
   /** The files of `ref` (`origin/main`, a sha) in the clone, read through git with no checkout. */
   filesAt(ref: string): RepoFiles;
+  /** The git blob of one file of `ref`, by its path from the repository root. Null when it is not there. */
+  blobAt(ref: string, path: string): string | null;
   /**
    * The paths a pull request of `head` into `base` changes, counted from where
    * the two diverged. A rename lists its old path and its new one.
@@ -127,6 +129,10 @@ export function createOriginHub(
     },
     filesAt(ref) {
       return gitTreeFiles(repo, ref, git);
+    },
+    blobAt(ref, path) {
+      const entry = git(["ls-tree", ref, "--", path], { cwd: repo, stdio: "pipe" });
+      return entry.split(/\s/)[2] ?? null;
     },
     changedFiles(base, head) {
       return git(["diff", "--name-only", "--no-renames", "-z", `${base}...${head}`], {

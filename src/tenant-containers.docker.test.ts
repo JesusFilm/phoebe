@@ -153,7 +153,7 @@ describe.runIf(HAS_DOCKER)("tenants' containers, run by Docker", () => {
   });
 
   test(
-    "two tenants start apart from each other, one works a unit, and one opts out",
+    "two tenants start apart from each other, one is replaced, one works a unit, and one opts out",
     SLOW,
     async () => {
       const project = "phoebe-tenants-test";
@@ -170,6 +170,15 @@ describe.runIf(HAS_DOCKER)("tenants' containers, run by Docker", () => {
       const before = running();
       expect(await d.start(first, second)).toEqual({ kind: "already-running" });
       expect(running()).toEqual(before);
+
+      const startOf = (tenant: ContainerTenant) => stateOf(d.containerOf(tenant)).StartedAt;
+      const [firstStart, secondStart] = [startOf(first), startOf(second)];
+      const changed = { ...second, container: { dockerfile: "Dockerfile" } };
+      expect(await d.start(first, changed)).toEqual({ kind: "already-running" });
+      expect(running()).toEqual(before);
+      expect(startOf(first)).toBe(firstStart);
+      expect(startOf(second)).not.toBe(secondStart);
+      expect(await d.start(first, second)).toEqual({ kind: "already-running" });
 
       testInside(d.orchestrator);
 

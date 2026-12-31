@@ -92,8 +92,11 @@ Engine 28.0 and Docker Compose 5.6.0.
 
 The first time a tenant gets a container, a deployment that is running has to
 restart once, and Phoebe says so. To add a later tenant, run phoebe start again
-while the deployment runs. When a tenant drops the block, the next start removes
-its container, with any unit still in it, and keeps its volume.
+while the deployment runs. When a tenant's image or settings changed, Phoebe
+builds first, waits up to an hour for the units in the old container to finish,
+and then replaces it. Other tenants keep working. When a tenant drops the block,
+the next start removes its container, with any unit still in it, and keeps its
+volume.
 
 With a "remote" block in phoebe.config.ts the arm's overlay joins the Compose
 argv (container/compose.tailscale-<arm>.yml), and on the host arm Serve is

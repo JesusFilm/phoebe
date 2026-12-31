@@ -149,6 +149,7 @@ import {
   type StackedPhoebePr,
   type UnitTarget,
 } from "./github-client.ts";
+import { whyOutOfDate } from "./image-record.ts";
 import { buildAgentEnv, providerKeyNames } from "./agent-env.ts";
 import { buildCheckoutGitEnv, buildInstallCommandEnv, buildPromptShellEnv } from "./shell-env.ts";
 import { installDrainSignal, type DrainSignal } from "./drain.ts";
@@ -182,6 +183,7 @@ import {
   createEmitUnitEvent,
   createEngineLog,
   createForgetInherited,
+  createNoteContainer,
   deploymentNameFrom,
   statusPathFor,
   type EmitUnitEvent,
@@ -234,7 +236,7 @@ import { prefixedWriter, runCommandPrefixed } from "./prefixed-output.ts";
 import { withCloneLock } from "./clone-lock.ts";
 import { CHECKOUT_WORKTREES_SEGMENT, READONLY_WORKTREES_SEGMENT } from "./paths.ts";
 import { sweepScope, type SweepScope } from "./sweep-scope.ts";
-import { CONTAINER_HAS_NO_KEY } from "./tenant-container.ts";
+import { CONTAINER_HAS_NO_KEY, CONTAINER_IS_STOPPING } from "./tenant-container.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 import { resolveIssueCoAuthorTrailer } from "./co-author.ts";
 import { McpSetupError } from "./providers/run-agent.ts";
@@ -660,6 +662,11 @@ export type EngineOptions = {
    */
   forgetInherited?: () => void;
   /**
+   * Told on every pass why the tenant's own container is out of date, or null
+   * when it is not known to be or the tenant has none.
+   */
+  noteContainer?: (outOfDate: string | null) => void;
+  /**
    * The pipeline's unit history (#926): one record per unit that completed,
    * failed or timed out, written after its settling event. Unset writes none.
    */
@@ -770,6 +777,7 @@ export function createEngine(options: EngineOptions): Engine {
   const cloneLeases = createCloneLeases(config.paths.stateDir);
   const ownContainer = runner !== null;
   let container: TenantContainer | null = null;
+  let isLeavingRunner = false;
   let reclaimDue = false;
   const stoppedUnits = new Set<Promise<void>>();
 
@@ -794,10 +802,13 @@ export function createEngine(options: EngineOptions): Engine {
         reclaimDue = usesRepoWorkspace;
         log.say("Connected to the runner in this tenant's container.");
         announceSettled();
+        void connection.stopping.then(() => leaveRunner(connection));
       },
       onLost: (why) => {
         container = null;
-        log.warn(`${why.message} Starting no units until it is back.`);
+        if (isLeavingRunner) log.say("Left the runner. Starting no units until it is back.");
+        else log.warn(`${why.message} Starting no units until it is back.`);
+        isLeavingRunner = false;
       },
       onRefused: (why) => {
         const refusal = errorText(why);
@@ -809,6 +820,41 @@ export function createEngine(options: EngineOptions): Engine {
         );
       },
     });
+  }
+
+  async function leaveRunner(connection: RunnerConnection): Promise<void> {
+    if (container?.connection.lost !== connection.lost) return;
+    container = null;
+    isLeavingRunner = true;
+    log.say(
+      `The runner is stopping. Starting no new units, and leaving it once the ` +
+        `${inFlight.size} in flight are done.`,
+    );
+    noteContainer();
+    await settleInFlight();
+    await stoppedUnitsClosed();
+    await connection.close();
+  }
+
+  function containerOutOfDate(): string | null {
+    if (isLeavingRunner) return CONTAINER_IS_STOPPING;
+    const record = container?.connection.madeFrom ?? null;
+    if (record === null || config.container === undefined) return null;
+    const { container: field, defaultBranch } = config;
+    try {
+      return whyOutOfDate(record, {
+        container: field,
+        defaultBranch,
+        blobAt: (path) => hub.blobAt(`origin/${defaultBranch}`, path),
+      });
+    } catch (error) {
+      log.warn(`Could not tell whether the container is out of date — ${errorText(error)}`);
+      return null;
+    }
+  }
+
+  function noteContainer(): void {
+    if (inContainer && !dryRun) options.noteContainer?.(containerOutOfDate());
   }
 
   async function runnerIsGone(scope: UnitScope): Promise<boolean> {
@@ -5054,14 +5100,17 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
+  async function stoppedUnitsClosed(): Promise<void> {
+    if (stoppedUnits.size === 0) return;
+    const waited = new AbortController();
+    const longEnough = sleep(STOPPED_UNIT_MAX_MS, undefined, { signal: waited.signal });
+    await Promise.race([Promise.all(stoppedUnits), longEnough]);
+    waited.abort();
+    await longEnough.catch(() => {});
+  }
+
   async function closeRunnerLink(link: KeptConnection | null): Promise<void> {
-    if (stoppedUnits.size > 0) {
-      const waited = new AbortController();
-      const longEnough = sleep(STOPPED_UNIT_MAX_MS, undefined, { signal: waited.signal });
-      await Promise.race([Promise.all(stoppedUnits), longEnough]);
-      waited.abort();
-      await longEnough.catch(() => {});
-    }
+    await stoppedUnitsClosed();
     await link?.close();
   }
 
@@ -5242,6 +5291,7 @@ export function createEngine(options: EngineOptions): Engine {
       }
 
       const paused = syncPausedUnits();
+      noteContainer();
 
       if (config.container !== undefined && runner === null && !dryRun) {
         if (!containerHoldSaid) log.warn(CONTAINER_HAS_NO_KEY);
@@ -5552,6 +5602,7 @@ export async function runEngine(
         (abandoned) => recordUnit(abandonedRecord(abandoned)),
         { clearErrors: config.clearErrorsOnStart },
       ),
+      noteContainer: createNoteContainer(snapshotWriter),
       ...(dryRun ? {} : { recordUnit }),
       run: { runOnce, dryRun, pollIntervalMs, concurrency },
     });

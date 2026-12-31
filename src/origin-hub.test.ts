@@ -105,6 +105,15 @@ describe("filesAt", () => {
   });
 });
 
+describe("blobAt", () => {
+  test("names the blob of a file, and nothing for a path that is not there", () => {
+    const [path = ""] = hub().filesAt("origin/main").list("");
+    const blob = hub().blobAt("origin/main", path);
+    expect(blob).toMatch(/^[0-9a-f]{40}$/);
+    expect(hub().blobAt("origin/main", "no-such-file")).toBeNull();
+  });
+});
+
 describe("changedFiles", () => {
   test("lists what the head changed since it diverged, not what the base gained", () => {
     expect(hub().changedFiles(`origin/${FEATURE}`, "origin/main").sort()).toEqual([

@@ -1,3 +1,4 @@
+import { EventEmitter, once } from "node:events";
 import {
   createSecureServer,
   type IncomingHttpHeaders,
@@ -27,6 +28,7 @@ import {
   sendFrame,
   sentError,
   SILENCE_MS,
+  STOPPING_PATH,
   ToEngine,
   UNIT_PATH,
   type ClonePlace,
@@ -39,6 +41,8 @@ import { REFUSED_EXIT_CODE, startUnitHost, type UnitHost } from "./unit-host-pro
 import type { UnitUser, UnitUsers } from "./unit-users.ts";
 
 const HOST_EXIT_MAX_MS = STOP_GRACE_MS + 5_000;
+
+const STOPPING = "stopping";
 
 const RESETS_NEVER_REACHED = 1_000_000_000;
 
@@ -65,11 +69,18 @@ export type RunnerOptions = {
   readonly users?: UnitUsers;
   /** The image's own variables, which units' commands get where they bring no value of their own. */
   readonly variables?: Readonly<Record<string, string>>;
+  /** What to tell an engine about the files this runner was made from. */
+  readonly madeFrom?: string | undefined;
 };
 
 /** A runner that is listening. */
 export type Runner = {
   readonly port: number;
+  /**
+   * Tell the engines that the runner is stopping, let them finish their units,
+   * and then {@link close}. Asking again changes nothing.
+   */
+  finish(): Promise<void>;
   /** Take no more connections, drop those there are, and stop everything they started. */
   close(): Promise<void>;
 };
@@ -204,10 +215,13 @@ function answerOnceDone(stream: ServerHttp2Stream, work: Promise<void>): void {
  * unit's user, reads it and starts the commands.
  */
 export async function startRunner(options: RunnerOptions): Promise<Runner> {
-  const { key, log, clones, users, silenceMs = SILENCE_MS } = options;
+  const { key, log, clones, users, madeFrom, silenceMs = SILENCE_MS } = options;
   const sessions = new Set<ServerHttp2Session>();
   const units = new Set<CarriedUnit>();
   const keepAlives = new Map<string, ServerHttp2Session>();
+  const toldWhenStopping = new Set<ServerHttp2Stream>();
+  const work = new EventEmitter();
+  let finishing: Promise<void> | null = null;
 
   const openUnit = (stream: ServerHttp2Stream, headers: IncomingHttpHeaders): void => {
     let unit: CarriedUnit;
@@ -221,7 +235,10 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
       [OPENED_UNIT_HEADER]: encodeURIComponent(JSON.stringify(unit.opened)),
     });
     units.add(unit);
-    void unit.allEnded.then(() => units.delete(unit));
+    void unit.allEnded.then(() => {
+      units.delete(unit);
+      work.emit("less");
+    });
   };
 
   const server = createSecureServer({
@@ -268,7 +285,20 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
         case HELLO_PATH:
           engine = String(headers[ENGINE_HEADER]);
           log("The engine connected.");
-          return answer(stream, 200, { version: RUNNER_VERSION } satisfies Hello);
+          return answer(stream, 200, {
+            version: RUNNER_VERSION,
+            stopping: finishing !== null,
+            ...(madeFrom === undefined ? {} : { madeFrom }),
+          } satisfies Hello);
+        case STOPPING_PATH:
+          toldWhenStopping.add(stream);
+          stream.on("close", () => {
+            toldWhenStopping.delete(stream);
+            work.emit("less");
+          });
+          stream.respond({ ":status": 200 });
+          if (finishing !== null) stream.write(STOPPING);
+          return;
         case KEEP_ALIVE_PATH:
           engine = String(headers[ENGINE_HEADER]);
           onlyKeepsAlive = true;
@@ -313,13 +343,18 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
   const { port } = server.address() as AddressInfo;
   log(`Listening on port ${port}.`);
 
-  return {
-    port,
-    close: async () => {
-      server.close();
-      for (const session of sessions) session.destroy();
-      for (const unit of units) unit.stop();
-      await Promise.all([...units].map((unit) => unit.allEnded));
-    },
+  const close = async (): Promise<void> => {
+    server.close();
+    for (const session of sessions) session.destroy();
+    for (const unit of units) unit.stop();
+    await Promise.all([...units].map((unit) => unit.allEnded));
   };
+  const finishUnits = async (): Promise<void> => {
+    log("Stopping once the engine's units are done.");
+    for (const stream of toldWhenStopping) stream.write(STOPPING);
+    while (toldWhenStopping.size > 0 || units.size > 0) await once(work, "less");
+    await close();
+  };
+
+  return { port, finish: () => (finishing ??= finishUnits()), close };
 }

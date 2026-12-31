@@ -128,6 +128,7 @@ import {
   type Deadline,
 } from "./doctor-deadline.ts";
 import { DOCTOR_LEASE_ENV, parseDoctorLeases, type DoctorLeases } from "./doctor-lease.ts";
+import { readStatus, statusPathFor } from "./unit-event.ts";
 
 export type { CheckState, DoctorCheck, DoctorReport, MissingDeclaredEnvKey, TenantDoctorRow };
 
@@ -1793,6 +1794,31 @@ async function tenantStaleState(fields: {
 }
 
 /**
+ * The tenant finding while its engines report that the tenant's own container is
+ * out of date. Null, and so no check at all, when none does.
+ */
+export async function containerImageCheck(fields: {
+  configPath: string;
+  dataBase: string;
+  env: NodeJS.ProcessEnv;
+}): Promise<DoctorCheck | null> {
+  const { configPath, dataBase, env } = fields;
+  let config;
+  try {
+    config = resolveConfig(applyEnvOverlay(await loadUserConfig(configPath), env), { dataBase });
+  } catch {
+    return null;
+  }
+  if (config.container === undefined) return null;
+  for (const pipeline of Object.keys(config.pipelines)) {
+    const status = readStatus(statusPathFor(config.paths.stateDir, pipeline));
+    if (status?.containerOutOfDate === undefined) continue;
+    return { id: "container-image", state: "warn", detail: status.containerOutOfDate };
+  }
+  return null;
+}
+
+/**
  * The tenant finding while `legacyAgentGitHubToken` is on (#1140): every agent
  * child holds `GH_TOKEN`, so a prompt-injected agent can reach all of GitHub the
  * token can, not just the unit tools.
@@ -1963,6 +1989,12 @@ export async function tenantRow(fields: {
 
   const containerKinds = containerKindsCheck(fields.containerKinds ?? null);
   if (containerKinds !== null) checks.push(containerKinds);
+
+  if (fields.configPath !== undefined && fields.dataBase !== undefined) {
+    const { configPath, dataBase, env = process.env } = fields;
+    const image = await containerImageCheck({ configPath, dataBase, env });
+    if (image !== null) checks.push(image);
+  }
 
   if (fields.secrets !== undefined && fields.secrets.path !== null) {
     checks.push(

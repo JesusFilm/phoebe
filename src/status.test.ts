@@ -10,6 +10,7 @@ import type { RemoteReport } from "./contracts/remote-protocol.ts";
 import type { DoctorSection } from "./contracts/doctor.ts";
 import type { HistorySummary, HistoryWindow } from "./contracts/unit-record.ts";
 import type { CellSpend } from "./contracts/spend.ts";
+import { emptyStatus } from "./unit-event.ts";
 import { emptyHistoryWindow } from "./unit-history.ts";
 import type { CommandResult, CommandRunner } from "./deployment-compose.ts";
 import { COMPOSE_REL_PATH } from "./deployment-compose.ts";
@@ -621,6 +622,24 @@ describe("the history line (#929)", () => {
     expect(verbose).toContain("history 24h  2 units  tokens only");
     expect(verbose.match(/ history 24h/g)).toHaveLength(1);
     expect(view({ report: report_ })).not.toContain(" history 24h");
+  });
+});
+
+describe("a tenant's own container that is out of date (#1316)", () => {
+  const snapshot = {
+    ...emptyStatus("acme/widget", "work"),
+    containerOutOfDate: "Dockerfile changed on main",
+  };
+
+  test("is named once, under its tenant", () => {
+    const cells = ["work", "merge"].map((pipeline) => cell({ pipeline, snapshot }));
+    const text = view({ report: report({ cells }) });
+    expect(text.match(/container: Dockerfile changed on main/g)).toHaveLength(1);
+  });
+
+  test("is not taken from a pipeline that is gone", () => {
+    const cells = [cell({ pipeline: "old", source: "stale", snapshot })];
+    expect(view({ report: report({ cells }) })).not.toContain("container:");
   });
 });
 

@@ -41,6 +41,7 @@ import {
   RUNNER_VERSION,
   sendFrame,
   SILENCE_MS,
+  STOPPING_PATH,
   ToEngine,
   ToRunner,
   UNIT_PATH,
@@ -57,8 +58,8 @@ import {
 } from "./protocol.ts";
 import { watchForSilence } from "./silence.ts";
 
-/** Why a runner cannot be used: it does not answer, has another key, is too old, or went away. */
-export type RunnerProblem = "unreachable" | "key" | "too-old" | "lost";
+/** Why a runner cannot be used: it does not answer, has another key, is too old, is stopping, or went away. */
+export type RunnerProblem = "unreachable" | "key" | "too-old" | "stopping" | "lost";
 
 /** The runner cannot be used, or can no longer be. */
 export class RunnerError extends Error {
@@ -91,6 +92,13 @@ export type RunnerConnection = {
   pushToRepository(): Promise<Duplex>;
   /** A stream to git's `upload-pack` in one clone, run as the user the clone belongs to. */
   fetchFromClone(id: string): Promise<Duplex>;
+  /** What the runner was told about the files it was made from, or null when it was told nothing. */
+  readonly madeFrom: string | null;
+  /**
+   * Resolves once the runner says that it is stopping. It then waits until the
+   * engine has finished its units and closed the connection.
+   */
+  readonly stopping: Promise<void>;
   /** Resolves once the connection is gone, with why. */
   readonly lost: Promise<RunnerError>;
   /** Ask the runner for a sign of life. False once the connection is gone. */
@@ -504,6 +512,18 @@ export async function connectToRunner(address: RunnerAddress): Promise<RunnerCon
         `${oldestRunner} or newer.`,
     );
   }
+  if (hello.stopping === true) {
+    session.destroy();
+    throw new RunnerError("stopping", `The runner at ${where} is stopping.`);
+  }
+  let notice: ClientHttp2Stream;
+  try {
+    notice = requestOn(session, { ":path": STOPPING_PATH });
+    await headersOf(notice);
+  } catch {
+    session.destroy();
+    throw await lost;
+  }
   connected = true;
   const keepAlive = startKeepAlive({ host, port, key, engine, silenceMs });
   const keepAliveStopped = lost.then(() => keepAlive.stop());
@@ -522,6 +542,8 @@ export async function connectToRunner(address: RunnerAddress): Promise<RunnerCon
     removeClone: async (id) => void (await ask(session, "DELETE", clonePath(id))),
     pushToRepository: () => openGitStream(session, REPOSITORY_PATH),
     fetchFromClone: (id) => openGitStream(session, clonePath(id)),
+    madeFrom: hello.madeFrom ?? null,
+    stopping: new Promise((resolve) => notice.once("data", () => resolve())),
     lost,
     isThere: () =>
       new Promise((resolve) => {

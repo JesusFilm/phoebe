@@ -487,11 +487,28 @@ describe.runIf(IN_THE_TEST_IMAGE)("in a container, with a user for each unit", (
     await execution.close();
     expect(readdirSync(dir)).toEqual([]);
 
+    await connection.close();
     runner.child.kill("SIGTERM");
     expect(await runner.exit).toBe(0);
     expect(runner.log()).toContain("The engine connected.");
     expect(runner.log()).not.toContain("private");
     expect(runner.log()).not.toContain(key.toString("hex"));
+  });
+
+  test("asked to stop, also twice, the runner lets a unit finish first", async () => {
+    const { runner, connection } = await runnerInUse();
+    const unit = await connection.openUnit(PLACE);
+    const child = startIn(unit, "read line; echo $line");
+    const output = firstOutput(child);
+    runner.child.kill("SIGTERM");
+    await connection.stopping;
+    runner.child.kill("SIGTERM");
+    child.stdin.write("still here\n");
+    expect(await output).toBe("still here\n");
+    await unit.close();
+    expect(isRunning(runner.child.pid!)).toBe(true);
+    await connection.close();
+    expect(await runner.exit).toBe(0);
   });
 
   describe("memory", () => {

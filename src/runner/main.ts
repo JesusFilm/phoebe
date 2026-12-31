@@ -1,3 +1,4 @@
+import { IMAGE_RECORD_ENV } from "../image-record.ts";
 import { openCloneStore } from "./clone-store.ts";
 import { imageProblem } from "./image-requirements.ts";
 import { imageVariables } from "./image-variables.ts";
@@ -54,7 +55,8 @@ const runner = await startRunner({
   users,
   clones,
   variables: imageVariables(process.env),
+  madeFrom: process.env[IMAGE_RECORD_ENV],
 });
-const stop = (): void => void runner.close().then(() => process.exit(0));
-process.once("SIGTERM", stop);
-process.once("SIGINT", stop);
+const exit = (): void => process.exit(0);
+process.on("SIGTERM", () => void runner.finish().then(exit));
+process.on("SIGINT", () => void runner.close().then(exit));

@@ -659,6 +659,12 @@ Each tenant's image is built by itself. When one fails, the deployment and the o
 tenants' images are not affected. `phoebe start` names the tenant and the reason, and exits
 with 1. If that tenant has an image from before, its container starts from that one.
 
+Until you run `phoebe start`, units keep using the image they have. When the Dockerfile, the
+`devcontainer.json` or its lock file changes on the default branch, `phoebe status` and
+`phoebe doctor` say that the image is out of date. They say the same while a container finishes its
+units before it is replaced. Run doctor in the deployment's container, because on the host it cannot
+see this. Neither command notices a change to the deployment's image or to the installed Phoebe.
+
 **`phoebe start` then starts the tenant's container.** This needs Docker Engine 28.0 or newer
 and Docker Compose 5.6.0 or newer. `phoebe start` refuses an older one before it starts
 anything.
@@ -668,9 +674,14 @@ anything.
   deployment is stopped when you add the block, one `phoebe start` is enough.
 - To add a later tenant, run `phoebe start` while the deployment runs. It starts that
   tenant's container and restarts nothing else.
-- `phoebe start` leaves a tenant's container that already runs as it is, even when its image
-  or its settings changed. It says that the container is out of date. `phoebe stop` and then
-  `phoebe start` replaces it.
+- When a tenant's image or settings changed and its container runs, `phoebe start` replaces the
+  container without cutting off its units. It builds first. The tenant then starts no new units,
+  and those that run get up to an hour to finish. Units that take longer are cut off and start
+  again from scratch in the new container. Other tenants keep working. `phoebe start` waits for
+  all of this. If you interrupt it, run it again, because the tenant may have no container until
+  you do.
+- If you add the block while Phoebe runs, the units that are running finish in the shared
+  container. The tenant starts no new ones until `phoebe start` has started its container.
 - `phoebe stop` stops the deployment first, so that units can finish, and then the tenants'
   containers.
 - When you remove the block, the next `phoebe start` removes the container, with any unit
