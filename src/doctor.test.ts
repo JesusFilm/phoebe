@@ -615,12 +615,16 @@ describe("the container-kinds check (#1305)", () => {
     expect(found?.detail).toMatch(/^kinds\.sentry .*Set `disabled: true` in its block/);
   });
 
-  test.each(["observer", "dependency-updates", "dependency-security", "plan", "flaky-tests"])(
-    "is absent for %s",
-    async (name) => {
-      expect(await scan(`"${name}": { path: "phoebe-agent/kinds/${name}" }`)).toEqual([]);
-    },
-  );
+  test.each([
+    ["observer", "kinds/observer"],
+    ["dependency-updates", "kinds/dependency-updates"],
+    ["dependency-security", "kinds/dependency-security"],
+    ["dependencies", "kinds/dependencies-work"],
+    ["plan", "kinds/plan"],
+    ["flaky-tests", "kinds/flaky-tests"],
+  ])("is absent for %s", async (name, path) => {
+    expect(await scan(`"${name}": { path: "phoebe-agent/${path}" }`)).toEqual([]);
+  });
 
   test("is absent for a disabled kind and without the block", async () => {
     expect(await check(`sentry: { ${SENTRY}, disabled: true }`)).toBeNull();

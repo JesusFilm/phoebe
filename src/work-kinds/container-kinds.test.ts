@@ -76,22 +76,22 @@ describe("kinds of a tenant with a container of its own (#1305)", () => {
     expect(problem).toMatch(/unit tools and remove `legacyAgentGitHubToken` from its definition/);
   });
 
-  test.each(["observer", "dependency-updates", "dependency-security", "plan", "flaky-tests"])(
-    "the shipped %s kind may run there",
-    async (name) => {
-      const block = { path: `${CATALOG_KIND_PREFIX}kinds/${name}` };
-      expect(await shippedProblems(name, block)).toEqual([]);
-    },
-  );
-
   test.each([
-    ["dependencies", "kinds/dependencies-work", {}],
-    ["sentry", "kinds/sentry", { org: "acme", project: 123 }],
-  ])("the shipped %s kind is refused for its token", async (name, path, options) => {
-    const block = { path: `${CATALOG_KIND_PREFIX}${path}`, ...options };
-    const [problem, ...others] = await shippedProblems(name, block);
+    ["observer", "kinds/observer"],
+    ["dependency-updates", "kinds/dependency-updates"],
+    ["dependency-security", "kinds/dependency-security"],
+    ["dependencies", "kinds/dependencies-work"],
+    ["plan", "kinds/plan"],
+    ["flaky-tests", "kinds/flaky-tests"],
+  ])("the shipped %s kind may run there", async (name, path) => {
+    expect(await shippedProblems(name, { path: `${CATALOG_KIND_PREFIX}${path}` })).toEqual([]);
+  });
+
+  test("the shipped sentry kind is refused for its token", async () => {
+    const block = { path: `${CATALOG_KIND_PREFIX}kinds/sentry`, org: "acme", project: 123 };
+    const [problem, ...others] = await shippedProblems("sentry", block);
     expect(others).toEqual([]);
-    expect(problem).toContain(`kinds.${name} sets \`legacyAgentGitHubToken\``);
+    expect(problem).toContain("kinds.sentry sets `legacyAgentGitHubToken`");
     expect(problem).toContain("Set `disabled: true` in its block, or remove `container`.");
   });
 

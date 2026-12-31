@@ -454,8 +454,8 @@ Two settings put the token back in the agent's environment:
   `git push`. `phoebe doctor` warns while it is on
   ([`configuration.md`](configuration.md#agent-github-access-legacyagentgithubtoken)).
 - `legacyAgentGitHubToken: true` on a work-kind definition does the same for
-  that kind's agents only. The `dependencies` and `sentry` catalog kinds set it
-  until their prompts move to unit tools.
+  that kind's agents only. The `sentry` catalog kind sets it until its prompt
+  moves to unit tools.
 
 This boundary is a process environment, not an OS boundary. The agent runs as
 the same uid as the engine, so the residual described under

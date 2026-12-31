@@ -2793,6 +2793,15 @@ export function createEngine(options: EngineOptions): Engine {
           log.warn(`Could not write the pre-review on PR #${prNumber} — ${errorText(error)}`);
         }
       };
+      const addDescribedLabels = (prNumber: PrNumber): void => {
+        for (const label of described?.labels ?? []) {
+          try {
+            github.addUnitLabel({ objectType: "pr", id: prNumber }, label);
+          } catch (error) {
+            log.warn(`Could not label PR #${prNumber} "${label}": ${errorText(error)}`);
+          }
+        }
+      };
       const describeOpenPr = (prNumber: PrNumber): void => {
         if (described === null) return showPreReview(prNumber);
         const body = github.prBody(prNumber);
@@ -2802,6 +2811,7 @@ export function createEngine(options: EngineOptions): Engine {
           describedBodyAtHead(described, prNumber, section, riskLineOf(body)),
         );
         if (describedTitle !== null) github.retitlePr(prNumber, describedTitle);
+        addDescribedLabels(prNumber);
         log.say(`Updated PR #${prNumber} with the agent's description.`);
       };
 
@@ -2846,6 +2856,7 @@ export function createEngine(options: EngineOptions): Engine {
               body: describedBodyAtHead(described, null, preReview, risk ?? null),
             });
             log.say(`Opened PR #${prNumber} for #${issueNumber} with the agent's description.`);
+            addDescribedLabels(prNumber);
             github.postUnitComment(
               { objectType: "issue", id: issueNumber },
               addressedByPhoebeComment(prNumber),
