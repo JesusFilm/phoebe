@@ -25,6 +25,7 @@ describe("why a tenant's container cannot be used", () => {
     [new RunnerError("key", "x"), "key", "does not have the engine's key", "phoebe stop"],
     [new RunnerError("too-old", "It is version 3."), "too-old", "version 3", "npm install"],
     [new RunnerError("image", "It lacks git."), "image", "lacks git", "Dockerfile"],
+    [new RunnerError("stopping", "x"), "not-answering", "is stopping", "phoebe start"],
   ])("%s has a reason, a message and a fix of its own", (error, reason, problem, fix) => {
     const { watch, told } = watching();
     watch.down(error);

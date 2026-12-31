@@ -1541,7 +1541,8 @@ from the deployment report, where it is `fleet.tenants[].container` with a `reas
 The engine cannot ask Docker. It says that a container keeps restarting only when it
 connected to one that had started again three times in ten minutes. One that stops before
 the engine can connect, as an Alpine image does, is "not answering" there. On the host, both
-commands ask Docker too and tell the difference.
+commands ask Docker too and tell the difference. A container that finishes its units before
+`phoebe start` replaces it is also "not answering" to an engine that has already left it.
 
 On the host, `phoebe status` prints a `docker` line for each such tenant, and `phoebe doctor`
 uses the same facts:

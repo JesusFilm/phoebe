@@ -1,3 +1,4 @@
+import { IMAGE_RECORD_ENV } from "../image-record.ts";
 import { openCloneStore } from "./clone-store.ts";
 import { imageProblem, missingFromImage } from "./image-requirements.ts";
 import { imageVariables } from "./image-variables.ts";
@@ -46,7 +47,8 @@ function startForUnits(): Promise<Runner> {
     }
   });
   const variables = imageVariables(process.env);
-  return startRunner({ key, port, log, users, clones, variables });
+  const madeFrom = process.env[IMAGE_RECORD_ENV];
+  return startRunner({ key, port, log, users, clones, variables, madeFrom });
 }
 
 if (missing.length > 0) {
@@ -58,6 +60,6 @@ if (missing.length > 0) {
 const runner = await (missing.length > 0
   ? startRunnerWithoutUnits({ key, port, log, missing })
   : startForUnits());
-const stop = (): void => void runner.close().then(() => process.exit(0));
-process.once("SIGTERM", stop);
-process.once("SIGINT", stop);
+const exit = (): void => process.exit(0);
+process.on("SIGTERM", () => void runner.finish().then(exit));
+process.on("SIGINT", () => void runner.close().then(exit));

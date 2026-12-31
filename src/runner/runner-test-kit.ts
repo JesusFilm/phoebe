@@ -96,7 +96,7 @@ export function runMain(env: Record<string, string>): RunnerProcess {
   });
   const exit = new Promise<number | null>((done) => child.on("close", done));
   onTestFinished(async () => {
-    child.kill("SIGTERM");
+    child.kill("SIGINT");
     await exit;
   });
   return { child, port, exit, log: () => log };

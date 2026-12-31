@@ -24,6 +24,14 @@ const NOT_ANSWERING: Outage = {
     "`phoebe start` starts it when it is down.",
 };
 
+const STOPPING: Outage = {
+  reason: "not-answering",
+  problem: "The runner in this tenant's container is stopping and takes no new units.",
+  fix:
+    "`phoebe start` on the host starts a new container once the units in this one are done. If " +
+    "that command is no longer running, run it again.",
+};
+
 const RESTARTING: Outage = {
   reason: "restarting",
   problem: "This tenant's container keeps restarting.",
@@ -68,6 +76,8 @@ export function outageBehind(error: unknown): Outage {
           "Add it in the Dockerfile or devcontainer.json that the image is built from. Once that " +
           "is on the default branch, run `phoebe stop` and then `phoebe start` on the host.",
       };
+    case "stopping":
+      return STOPPING;
     case "unreachable":
     case "lost":
       return NOT_ANSWERING;

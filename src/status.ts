@@ -420,6 +420,10 @@ export function formatFleetSection(
     lines.push(formatTenantRow(tenant));
     for (const line of formatContainerLines(tenant, now)) lines.push(`      ${line}`);
     const cells = fleet.cells.filter((cell) => cell.tenant.id === tenant.id);
+    const [outOfDate] = cells.flatMap(({ source, snapshot }) =>
+      source === "stale" ? [] : (snapshot?.containerOutOfDate ?? []),
+    );
+    if (outOfDate !== undefined) lines.push(`      container: ${outOfDate}`);
     const width = Math.max(0, ...cells.map((cell) => cell.pipeline.length));
     for (const cell of cells) {
       lines.push(

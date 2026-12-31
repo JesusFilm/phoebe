@@ -225,6 +225,12 @@ When the connection is lost or refused, the engine tries again five seconds late
 gives each try ten seconds. While there is no connection, the pipeline takes no slot and
 starts no unit. Its sweeps, such as the one that clears stale labels, still run on every pass.
 
+The engine also keeps a stream open on which the runner says that it is stopping, as it does
+on `SIGTERM`. The engine then starts nothing new there, finishes the units it has, and closes
+the connection. The runner exits once every engine has done that. It cannot tell by itself when a
+unit is done, because one unit can be opened there several times. An engine that is not connected
+yet is refused, and tries again until the new container answers.
+
 The engine also works out why the container cannot be used (`src/container-outage.ts`) and tells
 the bootstrapper over IPC, which puts the reason in the deployment report. Each start of the
 runner has an id that it sends when the engine connects, so the engine can count restarts. On the
@@ -252,7 +258,10 @@ come from the finished orchestrator image, which it names with `docker-image://`
 `service:` context would build that image again. Both builds name the builder of the current
 Docker context, because a Buildx builder in a container of its own cannot read local
 images. A label on the image holds a hash of what it was made from, and `phoebe start`
-compares that to decide whether to build. The scripts in `/opt/phoebe/bin` start each CLI by
+compares that to decide whether to build. The image also holds a record of the files it was made
+from and their git blobs (`src/image-record.ts`), which the runner passes to each engine that
+connects. On every pass the engine compares it with the default branch in the hub, and notes in
+its `status.json` why the image is out of date. `phoebe status` and `phoebe doctor` read it there. The scripts in `/opt/phoebe/bin` start each CLI by
 its full path, and Codex and Pi with Phoebe's Node, which is not on `PATH`. The container
 starts `src/runner/image/start.sh`, which reports a system that cannot run that Node. The
 runner itself finds a missing git, `bash`, CA certificates or group. It does not exit then,
@@ -278,6 +287,11 @@ the internet. The orchestrator's service does not list the first one, because Co
 would then replace the orchestrator for every new tenant. `phoebe start` attaches it with
 `docker network connect` instead. With the Tailscale sidecar, the orchestrator uses the
 sidecar's network, so the sidecar is attached.
+
+A container that runs with an old image or old settings is replaced last. `phoebe start` stops it
+with a limit of an hour, and all such containers at the same time, so that one with long units
+does not hold up the others. The hour is not the container's own stop limit, because Docker would
+wait that long for it when the machine shuts down.
 
 Each tenant has a key of its own, which is an HMAC of its slug under the deployment's
 `PHOEBE_CONTAINER_SECRET` (`src/tenant-keys.ts`). `phoebe start` works it out for the

@@ -373,6 +373,62 @@ test("a process asked to stop just before its unit closes gets to finish", async
   expect(output).toBe("up\nsaved\n");
 });
 
+describe("a runner that is stopping", () => {
+  const inUse = async (opts: Partial<RunnerOptions> = {}) => {
+    const key = randomBytes(32);
+    const runner = await runnerFor(key, opts);
+    const join = () => connected({ port: runner.port, key });
+    let isDone = false;
+    const finish = (): Promise<void> => runner.finish().then(() => void (isDone = true));
+    return { runner, join, finish, isDone: () => isDone };
+  };
+
+  test("tells every engine, and waits until the last one has left", async () => {
+    const { join, finish, isDone } = await inUse();
+    const [busy, idle] = [await join(), await join()];
+    const unit = await busy.openUnit(PLACE);
+    const finished = finish();
+    await Promise.all([busy.stopping, idle.stopping]);
+    await idle.close();
+    await unit.close();
+    const next = await busy.openUnit(PLACE);
+    expect(await closed(startIn(next, "exit 3"))).toBe(3);
+    await next.close();
+    expect(isDone()).toBe(false);
+    await busy.close();
+    await finished;
+  });
+
+  test("takes no engine that was not connected", async () => {
+    const { join, finish } = await inUse();
+    const first = await join();
+    const finished = finish();
+    await first.stopping;
+    await expect(join()).rejects.toMatchObject({ problem: "stopping" });
+    await first.close();
+    await finished;
+  });
+
+  test("does not wait when nobody is connected, and can be asked twice", async () => {
+    const { runner } = await inUse();
+    await Promise.all([runner.finish(), runner.finish()]);
+  });
+
+  test("an engine that is lost does not hold it up", async () => {
+    const { join, finish } = await inUse({ silenceMs: 60_000 });
+    const connection = await join();
+    await connection.openUnit(PLACE);
+    const finished = finish();
+    await connection.close();
+    await finished;
+  });
+
+  test("says what it was made from, when it was told", async () => {
+    expect((await (await inUse({ madeFrom: "a record" })).join()).madeFrom).toBe("a record");
+    expect((await (await inUse()).join()).madeFrom).toBeNull();
+  });
+});
+
 describe("the runner process", () => {
   test("does not start with a malformed key, and does not repeat it", async () => {
     const runner = runMain({ PHOEBE_RUNNER_KEY: "not-a-real-key", TMPDIR: tempDir() });

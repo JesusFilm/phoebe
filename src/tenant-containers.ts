@@ -6,6 +6,7 @@ import {
   defaultCommandRunner,
   isContainerRunning,
   runCompose,
+  STOP_GRACE_SEC,
   type CommandRunner,
   type ComposePsRow,
   type DeploymentCompose,
@@ -222,8 +223,9 @@ export type TenantsStarted = {
  * Start the container of each tenant that has an image, and put the
  * orchestrator on its network. When the orchestrator shares the network of
  * another container, as it does with the Tailscale sidecar, Docker attaches only
- * that one. A container that runs is left alone, with the units in it. The
- * containers and networks of tenants that opted out go, and their volumes stay.
+ * that one. A container that is out of date gets an hour to finish its units and
+ * is then replaced, after all others are up. The containers and networks of
+ * tenants that opted out go, and their volumes stay.
  */
 export async function startTenantContainers(opts: TenantsStart): Promise<TenantsStarted> {
   const { service, compose, tenants, io } = opts;
@@ -251,6 +253,7 @@ export async function startTenantContainers(opts: TenantsStart): Promise<Tenants
   if (secretId !== containerSecretId(compose.secret)) return { needsRestart: true, failed };
 
   const started: string[] = [];
+  const outdated: TenantContainer[] = [];
   const alreadyRunning: { readonly slug: string; readonly name: string }[] = [];
   const containers = await tenantContainers(docker, project);
   const joined = await networksOf(docker, onNetworks);
@@ -264,7 +267,6 @@ export async function startTenantContainers(opts: TenantsStart): Promise<Tenants
         await startContainer(opts, compose, slug);
         started.push(slug);
       } else {
-        alreadyRunning.push(running);
         const itsImage = await docker(
           "container",
           "inspect",
@@ -272,12 +274,8 @@ export async function startTenantContainers(opts: TenantsStart): Promise<Tenants
           "{{.Image}}",
           running.name,
         );
-        if (itsImage !== image || running.settings !== tenantSettings(tenant)) {
-          io.stdout(
-            `[phoebe] ${slug} keeps the container it has, which is out of date. ` +
-              `\`phoebe stop\` and then \`phoebe start\` replaces it.`,
-          );
-        }
+        const isOutdated = itsImage !== image || running.settings !== tenantSettings(tenant);
+        (isOutdated ? outdated : alreadyRunning).push(running);
       }
       const link = `${project}_${tenantLinkName(slug)}`;
       if (!joined.has(link)) await docker("network", "connect", link, onNetworks);
@@ -300,22 +298,41 @@ export async function startTenantContainers(opts: TenantsStart): Promise<Tenants
   for (const { slug, name } of alreadyRunning) {
     if (!hasFailed(slug)) await reportImageProblem(slug, name);
   }
-  if (started.length === 0) return { needsRestart: false, failed };
 
-  await opts.settle();
-  const after = await tenantContainers(docker, project);
-  for (const slug of started) {
-    if (hasFailed(slug)) continue;
-    const container = after.find((held) => held.slug === slug);
-    if (container?.isRunning === true) {
-      if (!(await reportImageProblem(slug, container.name))) {
-        io.stdout(`[phoebe] Started the container of ${slug}.`);
+  const confirm = async (slugs: readonly string[], verb: string): Promise<void> => {
+    if (slugs.length === 0) return;
+    await opts.settle();
+    const after = await tenantContainers(docker, project);
+    for (const slug of slugs) {
+      if (hasFailed(slug)) continue;
+      const container = after.find((held) => held.slug === slug);
+      if (container?.isRunning === true) {
+        if (!(await reportImageProblem(slug, container.name))) {
+          io.stdout(`[phoebe] ${verb} the container of ${slug}.`);
+        }
+        continue;
       }
-      continue;
+      const seeLogs = container === undefined ? "" : ` \`docker logs ${container.name}\` says why.`;
+      failed.push({ tenant: slug, reason: `It stopped right after it started.${seeLogs}` });
     }
-    const seeLogs = container === undefined ? "" : ` \`docker logs ${container.name}\` says why.`;
-    failed.push({ tenant: slug, reason: `It stopped right after it started.${seeLogs}` });
-  }
+  };
+  const replace = async ({ name, slug }: TenantContainer): Promise<void> => {
+    io.stdout(
+      `[phoebe] The container of ${slug} is out of date. Waiting up to 1h for its units to ` +
+        `finish, and then replacing it. Other tenants keep working. If you interrupt this, run ` +
+        `\`phoebe start\` again.`,
+    );
+    try {
+      await stopTenantContainers({ ...opts, names: [name], timeoutSec: STOP_GRACE_SEC });
+      await startContainer(opts, compose, slug);
+      await confirm([slug], "Replaced");
+    } catch (error) {
+      failed.push({ tenant: slug, reason: (error as Error).message });
+    }
+  };
+
+  await confirm(started, "Started");
+  await Promise.all(outdated.map(replace));
   return { needsRestart: false, failed };
 }
 

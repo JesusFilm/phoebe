@@ -9,6 +9,7 @@ import type { CommandRunner } from "./deployment-compose.ts";
 import { buildDevcontainer, withVariables } from "./devcontainer-build.ts";
 import { lockFileOf, readDevcontainerFile } from "./devcontainer-file.ts";
 import { gitHubAuthEnv, stripUrlCredentials } from "./git-auth.ts";
+import { IMAGE_RECORD_ENV, type ImageRecord } from "./image-record.ts";
 import { moduleDirOf, resolvePackageResource } from "./package-resource.ts";
 
 const MADE_FROM_LABEL = "phoebe.made-from";
@@ -44,7 +45,7 @@ type Download = {
 };
 
 type TenantsOwnImage = {
-  readonly madeFrom: readonly unknown[];
+  readonly madeFrom: ImageRecord;
   readonly variables: Readonly<Record<string, string>>;
   readonly ignored: readonly string[];
   readonly build: (files: string, tag: string) => Promise<void>;
@@ -176,9 +177,10 @@ async function fromDockerfile(
   download: Download,
   { dockerfile, target }: { readonly dockerfile: string; readonly target?: string },
 ): Promise<TenantsOwnImage> {
-  const blob = await download.requiredBlobAt(dockerfile, "`container.dockerfile`");
+  const path = posix.normalize(dockerfile);
+  const blob = await download.requiredBlobAt(path, "`container.dockerfile`");
   return {
-    madeFrom: [dockerfile, blob, target ?? null],
+    madeFrom: { file: path, target: target ?? null, files: { [path]: blob } },
     variables: {},
     ignored: [],
     build: async (files, tag) =>
@@ -202,12 +204,20 @@ async function fromDevcontainer(
   const { dockerfile, containerEnv, ignored } = file;
   const lockFile = lockFileOf(path);
   return {
-    madeFrom: [
-      path,
-      blob,
-      dockerfile && (await download.requiredBlobAt(dockerfile, "`build.dockerfile`")),
-      await download.blobAt(lockFile, "The lock file's path"),
-    ],
+    madeFrom: {
+      file: path,
+      target: null,
+      files: {
+        [path]: blob,
+        ...(dockerfile && {
+          [posix.normalize(dockerfile)]: await download.requiredBlobAt(
+            dockerfile,
+            "`build.dockerfile`",
+          ),
+        }),
+        [lockFile]: await download.blobAt(lockFile, "The lock file's path"),
+      },
+    },
     variables: containerEnv,
     ignored,
     build: async (files, tag) =>
@@ -262,7 +272,7 @@ async function bringUpToDate(
           ...opts,
           scratch: join(folder, "scratch"),
         });
-  const parts = [...own.madeFrom, orchestrator.id, readFileSync(packageJson, "utf8")];
+  const parts = [own.madeFrom, orchestrator.id, readFileSync(packageJson, "utf8")];
   const wanted = createHash("sha256").update(JSON.stringify(parts)).digest("hex");
   const reason = await reasonToBuild(tools, image, wanted, opts.rebuild);
   if (reason === null) {
@@ -285,7 +295,7 @@ async function bringUpToDate(
       ...["--tag", image, "--label", `${MADE_FROM_LABEL}=${wanted}`],
       ...withVariables(
         join(packageRoot, "src", "runner", "image", "Dockerfile"),
-        own.variables,
+        { ...own.variables, [IMAGE_RECORD_ENV]: JSON.stringify(own.madeFrom) },
         folder,
       ),
       ...["--build-context", `tenant=docker-image://${base}`],
