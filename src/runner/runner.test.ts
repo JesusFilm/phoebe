@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { createSecureServer } from "node:http2";
 import { connect as connectTcp, createServer, type AddressInfo, type Socket } from "node:net";
@@ -42,6 +43,26 @@ async function runnerFor(
   });
   onTestFinished(() => runner.close());
   return { ...runner, log };
+}
+
+async function runnerInOwnProcess(key: Buffer, silenceMs: number): Promise<number> {
+  const script = `
+    const { startRunner } = await import(${JSON.stringify(join(dirname(MAIN), "serve.ts"))});
+    const { openCloneStore } = await import(${JSON.stringify(join(dirname(MAIN), "clone-store.ts"))});
+    const runner = await startRunner({
+      key: Buffer.from("${key.toString("hex")}", "hex"),
+      port: 0,
+      log: () => {},
+      clones: openCloneStore(${JSON.stringify(runnerDir())}),
+      silenceMs: ${silenceMs},
+    });
+    console.log(runner.port);
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  onTestFinished(() => void child.kill("SIGKILL"));
+  return Number((await once(child.stdout, "data"))[0]);
 }
 
 type Relay = { readonly port: number; readonly connections: () => number; goSilent(): void };
@@ -180,15 +201,16 @@ describe("connecting to a runner", () => {
     ).rejects.toMatchObject({ problem: "unreachable" });
   });
 
-  test("every unit uses the one connection", async () => {
+  test("units share one connection, beside the one that keeps the engine heard", async () => {
     const key = randomBytes(32);
     const runner = await runnerFor(key);
     const relay = await relayTo(runner.port);
     const connection = await connected({ port: relay.port, key });
     const units = await Promise.all([connection.openUnit(PLACE), connection.openUnit(PLACE)]);
+    expect(relay.connections()).toBe(2);
     const codes = units.map((unit) => closed(startIn(unit, "exit 0")));
     expect(await Promise.all(codes)).toEqual([0, 0]);
-    expect(relay.connections()).toBe(1);
+    expect(relay.connections()).toBe(2);
   });
 
   test.each(["", "abc", "g".repeat(64)])("%j is not a key", (text) => {
@@ -239,6 +261,29 @@ describe("losing the connection", () => {
     const connection = await connected({ port: runner.port, key, silenceMs: 300 });
     const execution = await connection.openUnit(PLACE);
     expect(await closed(startIn(execution, "sleep 1.2; exit 4"))).toBe(4);
+  });
+
+  test("a runner goes on for an engine whose main thread is held up", async () => {
+    const key = randomBytes(32);
+    const port = await runnerInOwnProcess(key, 300);
+    const connection = await connected({ port, key, silenceMs: 300 });
+    const execution = await connection.openUnit(PLACE);
+    const child = startIn(execution, "echo up; read _; exit 4");
+    await firstOutput(child);
+    execFileSync("sleep", ["1.5"]);
+    child.stdin.end();
+    expect(await closed(child)).toBe(4);
+  });
+
+  test("a unit's commands get the runner's PATH, home and temporary folder", async () => {
+    const key = randomBytes(32);
+    const { port } = await runnerFor(key);
+    const execution = await (await connected({ port, key })).openUnit(PLACE);
+    const ask = async (env: Record<string, string>): Promise<string> =>
+      await firstOutput(startIn(execution, 'echo "$PATH|$HOME|$TMPDIR"', { env }));
+    const { PATH = "", HOME = "", TMPDIR = "" } = process.env;
+    expect(await ask({})).toBe(`${PATH}|${HOME}|${TMPDIR}\n`);
+    expect(await ask({ HOME: "/its/own" })).toBe(`${PATH}|/its/own|${TMPDIR}\n`);
   });
 
   test("an engine that disconnects leaves nothing running", async () => {

@@ -4,7 +4,7 @@ import { OutsideUnitError, type UnitEntry, type UnitFolder } from "../execution-
 import type { OpenedFolder } from "../local-files.ts";
 
 /** The version a runner says it has. It goes up with each addition to the protocol, and nothing is ever taken out. */
-export const RUNNER_VERSION = 3;
+export const RUNNER_VERSION = 4;
 
 /** The port a runner listens on unless it is told another. */
 export const DEFAULT_RUNNER_PORT = 7464;
@@ -19,6 +19,16 @@ export const SILENCE_MS = 30_000;
 export type Hello = { readonly version: number };
 
 export const HELLO_PATH = "/hello";
+
+/** Names the engine a connection belongs to, so that the runner knows which of them are one engine's. */
+export const ENGINE_HEADER = "phoebe-engine";
+
+/**
+ * Says that a connection only shows its engine is alive. A thread of its own
+ * holds it, so the runner goes on hearing from an engine whose main thread is
+ * held up. Whatever arrives on it counts for the engine's other connection.
+ */
+export const KEEP_ALIVE_PATH = "/keep-alive";
 
 /**
  * One stream on this path is one open unit. All that is asked of the unit goes

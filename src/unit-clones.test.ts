@@ -117,6 +117,53 @@ describe.skipIf(process.platform !== "linux")("a unit's clone on the runner", ()
     });
   });
 
+  describe("bringing it what the hub has", () => {
+    test("refs arrive when it is made and later, and one the hub lacks is left out", async () => {
+      const { clones, hub, commitOnGitHub } = await setUp();
+      const feature = commitOnGitHub("feature", "feature.txt");
+      const refs = ["origin/feature", "origin/gone"];
+      const clone = await clones.open({ ...REQUEST, refs });
+      const show = "git for-each-ref --format='%(refname)' refs/remotes refs/phoebe";
+      expect(await inClone(clone, `git rev-parse origin/feature; ${show}`)).toBe(
+        [feature, "refs/remotes/origin/feature", "refs/remotes/origin/main"].join("\n"),
+      );
+      const newer = commitOnGitHub("feature", "newer.txt");
+      gitIn(hub, "update-ref", "refs/phoebe/blockers/9", newer);
+      await clone.bring(["origin/feature", "refs/phoebe/blockers/9", "origin/gone"]);
+      const both = "git rev-parse origin/feature refs/phoebe/blockers/9";
+      expect(await inClone(clone, both)).toBe(`${newer}\n${newer}`);
+      expect(await inClone(clone, "ls")).toBe("README.md");
+    });
+
+    test("a ref the engine brought does not keep the clone, and discarding keeps nothing", async () => {
+      const { clones, hub, dir, reports } = await setUp();
+      gitIn(
+        hub,
+        "update-ref",
+        "refs/phoebe/blockers/9",
+        gitIn(hub, "commit-tree", "-m", "x", "origin/main^{tree}"),
+      );
+      const clone = await clones.open(REQUEST);
+      await clone.bring(["refs/phoebe/blockers/9"]);
+      expect(await clone.finish()).toBeNull();
+      const other = await clones.open(REQUEST);
+      await inClone(other, COMMIT_WORK);
+      expect(await other.finish({ discard: true })).toBeNull();
+      expect(clonesIn(dir)).toEqual([]);
+      expect(reports).toEqual([]);
+    });
+
+    test("it commits as the hub is set up to", async () => {
+      const { clones, hub } = await setUp();
+      gitIn(hub, "config", "user.name", "Phoebe");
+      gitIn(hub, "config", "user.email", "phoebe@example.com");
+      const clone = await clones.open(REQUEST);
+      expect(await inClone(clone, "git config user.name; git config user.email")).toBe(
+        "Phoebe\nphoebe@example.com",
+      );
+    });
+  });
+
   describe("bringing its commits back", () => {
     test("the unit's branch reaches GitHub from the hub", async () => {
       const { clones, hub, github, dir, leases, reports } = await setUp();

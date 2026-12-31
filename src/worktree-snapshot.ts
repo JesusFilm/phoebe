@@ -1,7 +1,14 @@
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import type { CheckoutGit } from "./checkout-git.ts";
+import { resolve } from "node:path";
+import {
+  checkoutGit,
+  checkoutShell,
+  type CheckoutGit,
+  type CheckoutPlace,
+} from "./checkout-git.ts";
+
+const SNAPSHOT_INDEX = "phoebe-snapshot-index";
+const REMOVE = 'rm -f "$@"';
+const COPY_IF_THERE = 'if [ -e "$1" ]; then cp "$1" "$2"; fi';
 
 /**
  * A worktree as it stood: the branch it was on, the commit, and a tree holding
@@ -23,40 +30,38 @@ async function currentBranch(run: ReturnType<typeof runner>): Promise<string | n
   return name === "HEAD" ? null : name;
 }
 
-async function treeOf(run: ReturnType<typeof runner>, worktreeDir: string): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), "phoebe-index-"));
+async function gitPath(run: ReturnType<typeof runner>, dir: string, name: string): Promise<string> {
+  return resolve(dir, await run(["rev-parse", "--git-path", name]));
+}
+
+async function treeOf(run: ReturnType<typeof runner>, place: CheckoutPlace): Promise<string> {
+  const shell = checkoutShell(place);
+  const index = await gitPath(run, place.dir, SNAPSHOT_INDEX);
+  const removeIndex = (): Promise<string> => shell(REMOVE, [index, `${index}.lock`]);
+  await removeIndex();
   try {
-    const index = join(dir, "index");
-    const current = resolve(worktreeDir, await run(["rev-parse", "--git-path", "index"]));
-    if (existsSync(current)) copyFileSync(current, index);
+    await shell(COPY_IF_THERE, [await gitPath(run, place.dir, "index"), index]);
     const env = { GIT_INDEX_FILE: index };
     await run(["add", "-A"], env);
     return await run(["write-tree"], env);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    await removeIndex();
   }
 }
 
-/** Record how the worktree `git` runs in stands, without touching its index or its files. */
-export async function snapshotWorktree(
-  git: CheckoutGit,
-  worktreeDir: string,
-): Promise<WorktreeSnapshot> {
-  const run = runner(git);
+/** Record how a worktree stands, without touching its index or its files. */
+export async function snapshotWorktree(place: CheckoutPlace): Promise<WorktreeSnapshot> {
+  const run = runner(checkoutGit(place));
   return {
     branch: await currentBranch(run),
     head: await run(["rev-parse", "HEAD"]),
-    tree: await treeOf(run, worktreeDir),
+    tree: await treeOf(run, place),
   };
 }
 
-async function matches(
-  git: CheckoutGit,
-  worktreeDir: string,
-  snapshot: WorktreeSnapshot,
-): Promise<boolean> {
+async function matches(place: CheckoutPlace, snapshot: WorktreeSnapshot): Promise<boolean> {
   try {
-    const now = await snapshotWorktree(git, worktreeDir);
+    const now = await snapshotWorktree(place);
     return (
       now.branch === snapshot.branch && now.head === snapshot.head && now.tree === snapshot.tree
     );
@@ -74,20 +79,17 @@ async function matches(
  * index is removed. Throws when the branch itself cannot be put back.
  */
 export async function restoreWorktree(
-  git: CheckoutGit,
-  worktreeDir: string,
+  place: CheckoutPlace,
   snapshot: WorktreeSnapshot,
 ): Promise<"unchanged" | "restored" | "partial"> {
-  const run = runner(git);
+  const run = runner(checkoutGit(place));
   const tryRun = async (args: string[]): Promise<void> => {
     try {
       await run(args);
     } catch {}
   };
-  rmSync(resolve(worktreeDir, await run(["rev-parse", "--git-path", "index.lock"])), {
-    force: true,
-  });
-  if (await matches(git, worktreeDir, snapshot)) return "unchanged";
+  await checkoutShell(place)(REMOVE, [await gitPath(run, place.dir, "index.lock")]);
+  if (await matches(place, snapshot)) return "unchanged";
   await tryRun(["rebase", "--quit"]);
   if (snapshot.branch !== null) {
     await run(["symbolic-ref", "HEAD", `refs/heads/${snapshot.branch}`]);
@@ -100,5 +102,5 @@ export async function restoreWorktree(
   await tryRun(["read-tree", "--reset", "-u", snapshot.tree]);
   await tryRun(["submodule", "--quiet", "update", "--force", "--recursive"]);
   await tryRun(["reset", "--mixed", "--quiet", snapshot.head]);
-  return (await matches(git, worktreeDir, snapshot)) ? "restored" : "partial";
+  return (await matches(place, snapshot)) ? "restored" : "partial";
 }

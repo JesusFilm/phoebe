@@ -174,7 +174,8 @@ export function checksKind(config: PhoebeConfig): AnyWorkKindDefinition {
           BASE_BRANCH: base,
           FAILING_CHECKS: formatFailingChecksForPrompt(pr.failingChecks),
         },
-        onResult: ({ originShaBefore, originShaAfter, localCommitCount, push }) => {
+        baseBranch: base,
+        onResult: async ({ originShaBefore, originShaAfter, localCommitCount, push }) => {
           if (
             shouldPostChecksFixFailure({
               hostCommitCount: localCommitCount,
@@ -190,7 +191,7 @@ export function checksKind(config: PhoebeConfig): AnyWorkKindDefinition {
               checksFixFailureComment(pr.prNumber, freshPrHeadWatermark(ctx, pr)),
             );
           } else if (localCommitCount > 0) {
-            push();
+            await push();
             ctx.log(`Checks fixed for PR #${pr.prNumber} — pushed.`);
           } else {
             ctx.log(`Checks fixed for PR #${pr.prNumber} — already pushed by agent.`);

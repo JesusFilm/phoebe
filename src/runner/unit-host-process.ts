@@ -15,8 +15,16 @@ export const REFUSED_EXIT_CODE = 3;
 /** A unit's host in flight, and the runner's end of the stream to it. */
 export type UnitHost = { readonly process: ChildProcess; readonly stream: Socket };
 
+function environmentOf(user: UnitUser | null): NodeJS.ProcessEnv {
+  const { PATH, HOME, TMPDIR } = process.env;
+  if (user === null) return { PATH, HOME, TMPDIR };
+  return { PATH, HOME: user.home, TMPDIR: temporaryFolderIn(user.home) };
+}
+
 /**
- * Start the process that carries out one unit's work. It becomes `user` before it
+ * Start the process that carries out one unit's work. The environment it has is
+ * what the unit's commands get where they do not bring their own: the image's
+ * `PATH`, and the user's home and temporary folder. It becomes `user` before it
  * reads anything from the engine, so that no file is opened and no command is
  * started as root. With no user it stays the user this process has.
  */
@@ -24,7 +32,7 @@ export function startUnitHost(user: UnitUser | null): UnitHost {
   const ids = user === null ? [] : [user.uid, user.gid, ...user.groups];
   const host = spawn(process.execPath, [UNIT_HOST, ...ids.map(String)], {
     cwd: "/",
-    env: user === null ? {} : { HOME: user.home, TMPDIR: temporaryFolderIn(user.home) },
+    env: environmentOf(user),
     stdio: ["ignore", "ignore", "ignore", "pipe"],
   });
   host.on("error", () => {});

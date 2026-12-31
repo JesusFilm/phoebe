@@ -1,5 +1,6 @@
 import { LEGACY_PROVIDER_KEYS, PROVIDER_CLI_KEYS } from "./agent-env.ts";
 import type { ProxyClient } from "./credential-proxy-client.ts";
+import { credentialInContainer } from "./providers/credential-proxy.ts";
 import type { CredentialProxyLaunch, Provider } from "./providers/types.ts";
 import type { CredentialPosture } from "./provider-key.ts";
 
@@ -51,7 +52,10 @@ export type AgentCredentialInput = {
 export async function agentCredential(opts: AgentCredentialInput): Promise<AgentCredential> {
   const { provider, agentEnv } = opts;
   const wiring = provider.capabilities.credentialProxy ? provider.credentialProxy : undefined;
-  const credential = wiring?.credential(opts.key, opts.env) ?? null;
+  const credential =
+    (opts.ownContainer && wiring !== undefined
+      ? credentialInContainer(wiring, opts.key, opts.env)
+      : wiring?.credential(opts.key, opts.env)) ?? null;
   const direct: AgentCredential = {
     posture:
       credential !== null || agentEnv[opts.key] !== undefined ? "direct-env" : "direct-file-login",

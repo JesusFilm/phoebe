@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,6 +32,9 @@ import type { Issue } from "./orchestrator.ts";
 import { derivePaths } from "./paths.ts";
 import type { AgentChild, SpawnAgent } from "./providers/types.ts";
 import { buildUnitTimeoutMarker } from "./quarantine.ts";
+import { openCloneStore } from "./runner/clone-store.ts";
+import { connectToRunner, type CloneExecution, type RunnerConnection } from "./runner/connect.ts";
+import { startRunner } from "./runner/serve.ts";
 import type { UnitRecordInput } from "./unit-record.ts";
 import type { AnyWorkKindDefinition } from "./work-kinds/definition.ts";
 import { buildRegistry, type LoadedCustomKind } from "./work-kinds/registry.ts";
@@ -42,6 +46,9 @@ export const BRANCH = `${CONFIG_DEFAULTS.branchPrefix}issue-${ISSUE}`;
 const LOGIN = "phoebe-bot";
 /** The marker of the dependency bundle the issue names under `dependencies`. */
 export const MARKER = "<!-- phoebe-dependencies bundle=npm%3Aprod fingerprint=0123456789ab -->";
+
+/** The provider key of an engine whose units run in a container of their own. */
+export const PROVIDER_KEY = "a-real-provider-key";
 
 type ToolReply = { isError?: boolean; content: Array<{ text: string }> };
 
@@ -183,38 +190,83 @@ const agentFiles = new Set<string>(
 
 type OpenRelay = NonNullable<UnitExecution["openRelay"]>;
 
-function withScriptedAgents(
-  agent: SpawnAgent,
-  units: OpenedUnit[],
-  openRelay: OpenRelay | undefined,
-): ExecutionBackend {
+type Scripted = <E extends UnitExecution>(place: UnitPlace, execution: E) => E;
+
+function scriptedAgents(agent: SpawnAgent, units: OpenedUnit[]): Scripted {
+  return (place, execution) => {
+    const unit: OpenedUnit = { place, commands: [], closed: false };
+    units.push(unit);
+    return {
+      ...execution,
+      start: (command: UnitCommand) => {
+        if (unit.closed || !agentFiles.has(command.file)) {
+          const child = execution.start(command);
+          unit.commands.push(command);
+          return child;
+        }
+        unit.commands.push(command);
+        const env = command.env as Record<string, string>;
+        return agent(command.file, command.args, { cwd: command.cwd, env }) as UnitProcess;
+      },
+      close: () => {
+        unit.closed = true;
+        return execution.close();
+      },
+    };
+  };
+}
+
+function localWith(script: Scripted, openRelay: OpenRelay | undefined): ExecutionBackend {
   const local = createLocalBackend();
   return {
-    openUnit: async (place) => {
-      const execution = await local.openUnit(place);
-      const unit: OpenedUnit = { place, commands: [], closed: false };
-      units.push(unit);
-      return {
-        ...execution,
-        ...(openRelay !== undefined ? { openRelay } : {}),
-        start: (command) => {
-          if (unit.closed || !agentFiles.has(command.file)) {
-            const child = execution.start(command);
-            unit.commands.push(command);
-            return child;
-          }
-          unit.commands.push(command);
-          const env = command.env as Record<string, string>;
-          return agent(command.file, command.args, { cwd: command.cwd, env }) as UnitProcess;
-        },
-        close: () => {
-          unit.closed = true;
-          return execution.close();
-        },
-      };
+    openUnit: async (place) => ({
+      ...script(place, await local.openUnit(place)),
+      ...(openRelay !== undefined ? { openRelay } : {}),
+    }),
+  };
+}
+
+const RUNNER_DIR = "runner";
+
+/** Connect to a runner with no users of its own, which keeps its clones in `w` between runs. */
+export async function connectRunnerOf(w: World): Promise<RunnerConnection> {
+  const key = randomBytes(32);
+  const runner = await startRunner({
+    key,
+    port: 0,
+    log: () => {},
+    clones: openCloneStore(join(w.root, RUNNER_DIR)),
+  });
+  const connection = await connectToRunner({ host: "127.0.0.1", port: runner.port, key });
+  return {
+    ...connection,
+    close: async () => {
+      await connection.close();
+      await runner.close();
     },
   };
 }
+
+function runnerWith(script: Scripted, connection: RunnerConnection): RunnerConnection {
+  const inClone = (place: UnitPlace, clone: CloneExecution): CloneExecution => ({
+    ...clone,
+    execution: script(place, clone.execution),
+  });
+  return {
+    ...connection,
+    openUnit: async (place) => script(place, await connection.openUnit(place)),
+    openNewClone: async (place, id) => inClone(place, await connection.openNewClone(place, id)),
+    openKeptClone: async (place, id) => inClone(place, await connection.openKeptClone(place, id)),
+  };
+}
+
+const grantingProxy: ProxyClient = {
+  mint: () => Promise.resolve({ token: "run-token", baseUrl: "http://127.0.0.1:4100" }),
+  revoke: () => {},
+};
+
+/** Where the units of a run can work: the engine's own container, or a runner in one of their own. */
+export type HarnessBackend = "local" | "runner";
 
 let template = "";
 
@@ -267,7 +319,8 @@ export async function work(
     config?: Partial<PhoebeUserConfig>;
     dependencies?: boolean;
     custom?: AnyWorkKindDefinition;
-    builtIn?: "checks";
+    builtIn?: "checks" | "conflicts" | "reviews";
+    backend?: HarnessBackend;
     issueBody?: string;
     github?: GitHubStubOverrides;
     badRuns?: number;
@@ -304,6 +357,7 @@ export async function work(
           ...opts.kind,
         },
       },
+      ...(opts.backend === "runner" ? { container: { dockerfile: "Dockerfile" } } : {}),
       ...opts.config,
     },
     { dataBase: w.root },
@@ -409,10 +463,17 @@ export async function work(
       branch === w.pr.head && w.pr.body !== null ? [gradeFacts()] : [],
     ...opts.github,
   };
+  const script = scriptedAgents(scripted(turns, runs), units);
+  const connection = opts.backend === "runner" ? await connectRunnerOf(w) : null;
   const engine = createEngine({
     config,
     registry: buildRegistry(config, customs),
-    env: { GH_TOKEN: "t", PATH: process.env["PATH"], ...opts.env },
+    env: {
+      GH_TOKEN: "t",
+      PATH: process.env["PATH"],
+      ...(connection !== null ? { ANTHROPIC_API_KEY: PROVIDER_KEY } : {}),
+      ...opts.env,
+    },
     inContainer: true,
     github: stubGitHub(github),
     unitToolGitHub,
@@ -438,8 +499,9 @@ export async function work(
       engineGit.push({ args, cwd: gitOpts?.cwd });
       return defaultGit(args, gitOpts);
     },
-    executionBackend: withScriptedAgents(scripted(turns, runs), units, opts.openRelay),
-    proxyClient: opts.proxyClient ?? null,
+    executionBackend: localWith(script, opts.openRelay),
+    runner: connection === null ? null : runnerWith(script, connection),
+    proxyClient: opts.proxyClient ?? (connection === null ? null : grantingProxy),
     emitUnitEvent: () => {},
     recordUnit: (record) => void records.push(record),
     run: { runOnce: false, dryRun: false, pollIntervalMs: 1 },
@@ -451,6 +513,10 @@ export async function work(
     await engine.runLoop();
   } finally {
     Object.assign(console, original);
+    if (connection !== null) {
+      while (units.some(({ closed }) => !closed) && Date.now() < giveUpAt) await tick();
+      await connection.close();
+    }
   }
   if (records[0] === undefined) throw new Error(`no unit was recorded:\n${lines.join("\n")}`);
   return { runs, units, engineGit, record: records[0], writes, log: lines.join("\n") };

@@ -1,4 +1,4 @@
-import type { StartProcess } from "./execution-backend.ts";
+import { inShell, type StartProcess } from "./execution-backend.ts";
 
 /**
  * Runs git in one unit's checkout, through the unit's execution, and resolves
@@ -16,60 +16,81 @@ export type CheckoutGit = (
 
 const GIT_KILL_GRACE_MS = 5_000;
 
-/** Git in the checkout at `dir`. `env` is read on every call. */
-export function checkoutGit(opts: {
+/** Runs a shell script in the checkout, with `args` as `$1` and on, and rejects as {@link CheckoutGit} does. */
+export type CheckoutShell = (script: string, args: readonly string[]) => Promise<string>;
+
+/** A unit's checkout, and how commands start in it. `env` is read for every command. */
+export type CheckoutPlace = {
   start: StartProcess;
   dir: string;
   env: () => Readonly<NodeJS.ProcessEnv>;
-}): CheckoutGit {
-  return (args, { env, timeoutMs } = {}) =>
-    new Promise<string>((resolve, reject) => {
-      const command = `git ${args.join(" ")}`;
-      const child = opts.start({
-        file: "git",
-        args,
-        cwd: opts.dir,
-        env: { ...opts.env(), ...env },
-        stdin: "none",
-        sigterm: "tree",
-      });
-      const stdout: Buffer[] = [];
-      const stderr: Buffer[] = [];
-      child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
-      child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
+};
 
-      let timedOut: Error | null = null;
-      let escalation: ReturnType<typeof setTimeout> | undefined;
-      const timer =
-        timeoutMs === undefined
-          ? undefined
-          : setTimeout(() => {
-              const error = new Error(`Command timed out after ${timeoutMs}ms: ${command}`);
-              timedOut = error;
-              child.kill("SIGTERM");
-              escalation = setTimeout(() => {
-                child.kill("SIGKILL");
-                reject(error);
-              }, GIT_KILL_GRACE_MS);
-            }, timeoutMs);
-      const clearTimers = (): void => {
-        clearTimeout(timer);
-        clearTimeout(escalation);
-      };
+/** Git in one checkout. */
+export function checkoutGit(place: CheckoutPlace): CheckoutGit {
+  return (args, opts) => runInCheckout(place, { file: "git", args }, opts);
+}
 
-      child.on("error", (error) => {
-        clearTimers();
-        reject(error);
-      });
-      child.on("close", (code, signal) => {
-        clearTimers();
-        if (timedOut !== null) return reject(timedOut);
-        if (code === 0) return resolve(Buffer.concat(stdout).toString("utf8"));
-        const ending = code === null ? `killed with ${signal}` : `exit ${code}`;
-        const said = Buffer.concat(stderr).toString("utf8").trim();
-        reject(new Error(`Command failed: ${command} (${ending})${said ? `\n${said}` : ""}`));
-      });
+/** A shell in one checkout. */
+export function checkoutShell(place: CheckoutPlace): CheckoutShell {
+  return (script, args) => {
+    const { file, args: scriptArgs } = inShell(script);
+    return runInCheckout(place, { file, args: [...scriptArgs, "sh", ...args] });
+  };
+}
+
+function runInCheckout(
+  place: CheckoutPlace,
+  { file, args }: { file: string; args: readonly string[] },
+  { env, timeoutMs }: NonNullable<Parameters<CheckoutGit>[1]> = {},
+): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const command = `${file} ${args.join(" ")}`;
+    const child = place.start({
+      file,
+      args,
+      cwd: place.dir,
+      env: { ...place.env(), ...env },
+      stdin: "none",
+      sigterm: "tree",
     });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
+    child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
+
+    let timedOut: Error | null = null;
+    let escalation: ReturnType<typeof setTimeout> | undefined;
+    const timer =
+      timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            const error = new Error(`Command timed out after ${timeoutMs}ms: ${command}`);
+            timedOut = error;
+            child.kill("SIGTERM");
+            escalation = setTimeout(() => {
+              child.kill("SIGKILL");
+              reject(error);
+            }, GIT_KILL_GRACE_MS);
+          }, timeoutMs);
+    const clearTimers = (): void => {
+      clearTimeout(timer);
+      clearTimeout(escalation);
+    };
+
+    child.on("error", (error) => {
+      clearTimers();
+      reject(error);
+    });
+    child.on("close", (code, signal) => {
+      clearTimers();
+      if (timedOut !== null) return reject(timedOut);
+      if (code === 0) return resolve(Buffer.concat(stdout).toString("utf8"));
+      const ending = code === null ? `killed with ${signal}` : `exit ${code}`;
+      const said = Buffer.concat(stderr).toString("utf8").trim();
+      reject(new Error(`Command failed: ${command} (${ending})${said ? `\n${said}` : ""}`));
+    });
+  });
 }
 
 /** How many commits `range` holds. */

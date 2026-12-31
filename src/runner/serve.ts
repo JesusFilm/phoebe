@@ -14,7 +14,9 @@ import {
   CALL_PATH,
   CLONES_PATH,
   CONNECTION_OPTIONS,
+  ENGINE_HEADER,
   HELLO_PATH,
+  KEEP_ALIVE_PATH,
   KEPT_CLONE_HEADER,
   LEFTOVER_PATH,
   NEW_CLONE_HEADER,
@@ -203,6 +205,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
   const { key, log, clones, users, silenceMs = SILENCE_MS } = options;
   const sessions = new Set<ServerHttp2Session>();
   const units = new Set<CarriedUnit>();
+  const keepAlives = new Map<string, ServerHttp2Session>();
 
   const openUnit = (stream: ServerHttp2Stream, headers: IncomingHttpHeaders): void => {
     let unit: CarriedUnit;
@@ -228,15 +231,31 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     log(`Refused a connection that did not prove it has the key (${error.code ?? error.name}).`);
   });
   server.on("session", (session) => {
-    log("The engine connected.");
     sessions.add(session);
-    watchForSilence(session, silenceMs, () => {
-      log(`Heard nothing from the engine for ${silenceMs / 1000} seconds.`);
-      session.destroy();
-    });
+    let engine: string | null = null;
+    let onlyKeepsAlive = false;
+    const keepAlive = (): ServerHttp2Session | undefined =>
+      engine === null || onlyKeepsAlive ? undefined : keepAlives.get(engine);
+    watchForSilence(
+      session,
+      silenceMs,
+      () => {
+        if (!onlyKeepsAlive) {
+          log(`Heard nothing from the engine for ${silenceMs / 1000} seconds.`);
+        }
+        session.destroy();
+      },
+      () => keepAlive()?.socket?.bytesRead ?? 0,
+    );
     session.on("error", () => {});
     session.on("close", () => {
       sessions.delete(session);
+      if (engine === null) return;
+      if (onlyKeepsAlive) {
+        if (keepAlives.get(engine) === session) keepAlives.delete(engine);
+        return;
+      }
+      keepAlive()?.destroy();
       log("The engine's connection is gone. Stopping what it started.");
     });
     const waiting = createWaitingCalls();
@@ -245,7 +264,14 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
       const { ":path": path = "", ":method": method } = headers;
       switch (path) {
         case HELLO_PATH:
+          engine = String(headers[ENGINE_HEADER]);
+          log("The engine connected.");
           return answer(stream, 200, { version: RUNNER_VERSION } satisfies Hello);
+        case KEEP_ALIVE_PATH:
+          engine = String(headers[ENGINE_HEADER]);
+          onlyKeepsAlive = true;
+          keepAlives.set(engine, session);
+          return answer(stream, 200, {});
         case UNIT_PATH:
           return openUnit(stream, headers);
         case RELAY_PATH:
