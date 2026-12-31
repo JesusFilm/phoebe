@@ -78,6 +78,7 @@ import {
   cannotSeeLoginFiles,
   credentialPosture,
   describeMissingKey,
+  describeUncarriedKey,
   loginFileLabel,
   loginFileProbe,
   type LoginFileProbe,
@@ -1327,6 +1328,7 @@ export async function scanProviderKeys(opts: {
   configPath: string;
   env: Record<string, string | undefined>;
   loginFile: LoginFileProbe;
+  home?: string | undefined;
 }): Promise<ProviderKeyScan> {
   try {
     const { config, configDir } = await loadScannedConfig(opts.configPath);
@@ -1340,6 +1342,7 @@ export async function scanProviderKeys(opts: {
       })),
       env: opts.env,
       loginFile: opts.loginFile,
+      home: opts.home,
     });
   } catch (error) {
     return { error: firstErrorLine(error) };
@@ -1365,6 +1368,16 @@ export function providerKeyCheck(scan: ProviderKeyScan | null, envLabel: string)
       id: "provider-key",
       state: "unknown",
       detail: `not evaluated (config or work-kind modules failed to load: ${scan.error})`,
+    };
+  }
+  const uncarried = scan.filter((use) => use.notCarried !== undefined);
+  if (uncarried.length > 0) {
+    return {
+      id: "provider-key",
+      state: "fail",
+      detail:
+        `${uncarried.map((use) => describeUncarriedKey(use, envLabel)).join("; ")}. ` +
+        `The pipeline refuses to boot until then.`,
     };
   }
   const missing = scan.filter((use) => use.state === "missing");
@@ -2358,6 +2371,7 @@ export async function runDoctor(
   const tenants: TenantDoctorRow[] = [];
   const inContainer = isInsideContainer();
   const loginFile = inContainer ? loginFileProbe(env["HOME"]) : cannotSeeLoginFiles;
+  const home = inContainer ? env["HOME"] : undefined;
   const enumeration = await enumerateWorkspaceTenants({ configDir: opts.configDir });
   if (enumeration !== null) {
     const dotenvByTenant = new Map<string, Record<string, string>>();
@@ -2386,6 +2400,7 @@ export async function runDoctor(
               configPath: tenant.configPath,
               env: tenantKnobEnv(env, tenantEnv),
               loginFile,
+              home,
             }),
       );
       stepUpsByTenant.set(
@@ -2455,6 +2470,7 @@ export async function runDoctor(
               configPath,
               env: soloEnv,
               loginFile,
+              home,
             }),
         stepUps: deadline.expired() ? null : await scanStepUps({ configPath, env: soloEnv }),
         containerKinds: deadline.expired() ? null : await scanContainerKinds({ configPath }),

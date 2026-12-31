@@ -287,8 +287,8 @@ export type WorkUnitKey = "issue" | "pr" | "none";
 
 /**
  * What one agent-over-a-PR-branch pass produced, handed to
- * {@link AgentHelpers.prWorkflow}'s `onResult`. `push()` publishes the
- * worktree's commits to the PR branch — the one write the workflow shape owns.
+ * {@link AgentHelpers.prWorkflow}'s `onResult`. `push()` is the one write the
+ * workflow shape owns.
  */
 export type AgentWorkflowOutcome = {
   worktreeDir: string;
@@ -296,7 +296,12 @@ export type AgentWorkflowOutcome = {
   originShaBefore: Sha;
   originShaAfter: Sha;
   localCommitCount: number;
-  push: () => void;
+  /**
+   * Have the engine push the commits to the PR branch. Await it: in a tenant's
+   * own container the commits are fetched from there first, and a push that
+   * fails rejects.
+   */
+  push: () => Promise<void>;
   /**
    * What the unit's tools reported so far, `finish_review` among them. A
    * typed field here wins over the legacy marker or heading it replaces.

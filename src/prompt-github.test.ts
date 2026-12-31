@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import {
+  ghNotAvailable,
   GITHUB_PROMPT_VARIABLES,
   withGitHubPromptArgs,
   type PromptGitHub,
@@ -141,4 +142,21 @@ describe("withGitHubPromptArgs", () => {
     const docs = readFileSync(join(import.meta.dirname, "..", "docs", "configuration.md"), "utf8");
     for (const name of GITHUB_PROMPT_VARIABLES) expect(docs).toContain(`| \`{{${name}}}\``);
   });
+});
+
+describe("a shell block that calls gh without a token (#1312)", () => {
+  test.each([
+    ["gh issue view 7 --json body", "{{ISSUE_JSON}}"],
+    ["gh --repo acme/widget pr view 70 | jq .title", "{{PR_JSON}}"],
+    ["GH_PAGER= gh api user", "{{WAYFINDER_MAPS}}"],
+  ])("%s is answered with %s", (command, variable) => {
+    expect(ghNotAvailable(command)).toContain(variable);
+  });
+
+  test.each(["git log --oneline", "cat docs/gh.md", "./gh issue view 7", "echo weigh this"])(
+    "%s does not call it",
+    (command) => {
+      expect(ghNotAvailable(command)).toBeNull();
+    },
+  );
 });

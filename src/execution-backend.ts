@@ -126,8 +126,13 @@ export type UnitRelay = {
   close(): Promise<void>;
 };
 
+/** What {@link UnitExecution.env} says. A name that is not set there is absent. */
+export type PlaceEnv = Readonly<Partial<Record<"PATH" | "HOME" | "TMPDIR", string>>>;
+
 /** Where one work unit's processes run and its files are, open until all the unit's work has settled. */
 export type UnitExecution = {
+  /** The search path, home and temporary folder of the place, where they are not the engine's own. */
+  readonly env?: PlaceEnv;
   /** Throws once the execution is closed. */
   readonly start: StartProcess;
   readonly files: UnitFiles;
@@ -146,11 +151,14 @@ export type UnitExecution = {
   close(): Promise<void>;
 };
 
+/** An execution that agents run in. Closing it is up to whoever opened it. */
+export type AgentExecution = Omit<UnitExecution, "close">;
+
 /**
- * An execution as those who work in it see it. Closing it is up to whoever
- * opened it, and a relay is only ever opened for an agent run.
+ * An execution as those who work in it see it. A relay is only ever opened for
+ * an agent run.
  */
-export type OpenExecution = Omit<UnitExecution, "close" | "openRelay">;
+export type OpenExecution = Omit<AgentExecution, "openRelay">;
 
 /** The place a tenant's unit work runs (ADR 0009). */
 export type ExecutionBackend = {

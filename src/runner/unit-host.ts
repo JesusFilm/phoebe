@@ -1,7 +1,13 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { Socket } from "node:net";
 import { Readable, type Duplex } from "node:stream";
-import type { UnitCommand, UnitOutput, UnitPlace, UnitProcess } from "../execution-backend.ts";
+import type {
+  PlaceEnv,
+  UnitCommand,
+  UnitOutput,
+  UnitPlace,
+  UnitProcess,
+} from "../execution-backend.ts";
 import { createLocalBackend, type LocalBackend, type LocalExecution } from "../local-backend.ts";
 import {
   bodyOf,
@@ -92,7 +98,8 @@ function serveUnit(stream: Duplex, backend: LocalBackend, env: NodeJS.ProcessEnv
     const opened = await backend.openUnit(place);
     if (over) return await opened.close();
     execution = opened;
-    sendFrame(stream, ToEngine.opened, 0);
+    const { PATH, HOME, TMPDIR } = env;
+    sendFrame(stream, ToEngine.opened, 0, JSON.stringify({ PATH, HOME, TMPDIR } as PlaceEnv));
   };
 
   const forward = (type: number, id: number, output: UnitOutput): void => {
@@ -112,7 +119,7 @@ function serveUnit(stream: Duplex, backend: LocalBackend, env: NodeJS.ProcessEnv
     if (execution === null) throw new Error("The unit is not open.");
     const child = execution.start({
       ...command,
-      env: { ...command.env, ...env, [RUN_VARIABLE]: String(id) },
+      env: { ...env, ...command.env, [RUN_VARIABLE]: String(id) },
       stderr: "pipe",
     });
     processes.set(id, child);

@@ -155,6 +155,20 @@ stops processes over it. When either side hears nothing for 30 seconds it drops 
 connection, and the runner stops everything that connection started. The runner logs
 connections and runs that have too many calls open, never what a unit runs or prints. Nothing starts a runner yet.
 
+The engine runs git in the hub synchronously, so its main thread says nothing while a fetch
+runs. A thread of its own therefore holds a second connection to the runner
+(`src/runner/keep-alive.ts`), and what the runner hears there counts for the first. When the
+engine's process ends, both connections end with it.
+
+The engine picks the place once, when it starts (`createEngine` in `src/main.ts`). A tenant
+with a `container` block and a connection to a runner works all its units there, and every
+other tenant works them in the engine's container. The steps of a unit are the same code for
+both. What differs is the checkout (`src/unit-checkouts.ts`), which is a worktree of the hub or a
+clone on the runner, and what a command's environment holds (`src/container-execution.ts`). In
+a tenant's container no command gets a GitHub credential, the engine's own git included.
+`PATH`, `HOME` and the temporary folder are the container's. A merge or a checkout there cannot
+download a private submodule or a private LFS object.
+
 An agent behind a runner cannot reach the credential proxy or the MCP server, because both
 listen on loopback in the engine's container. Each agent run gets an **agent relay**
 (`src/agent-relay.ts`). The runner opens one loopback port in the tenant's container for
@@ -186,8 +200,10 @@ runner last.
 The runner also keeps one copy of the repository, in the folder that `PHOEBE_RUNNER_DIR`
 names (`src/runner/clone-store.ts`). The engine pushes commits into it from the hub. Units
 can read the copy and cannot write to it. Each unit works in a clone of its own, which
-borrows its objects from the copy, belongs to the unit's user and has the base branch's
-remote ref (`src/unit-clones.ts`). Nothing is pruned from the copy while there is a clone.
+borrows its objects from the copy and belongs to the unit's user (`src/unit-clones.ts`). It has
+the remote refs of the default branch, of its own branch and of the branch its pull request goes
+into. The engine sends it others when a step needs them, such as the blockers a merge starts
+with. Nothing is pruned from the copy while there is a clone.
 
 The engine runs git only in the hub, with hooks off (`src/clone-hub.ts`). To bring a unit's
 commits back, it fetches one named branch into `refs/phoebe/clones/<clone>`, with no tags and
@@ -199,7 +215,10 @@ the runner.
 The engine writes one lease record per clone in `state/clone.leases/`
 (`src/clone-lease.ts`). It deletes a clone when its unit ends. It reports a clone with
 uncommitted files, or with commits that are not on GitHub, and keeps it. No other unit gets
-that clone's user while the clone is there, so no other unit can read it.
+that clone's user while the clone is there, so no other unit can read it. When a pipeline
+starts, it gives up the leases it still held and goes through the clones that no pipeline
+holds, by the same rule. A readonly workspace and a merge that failed are deleted whatever
+they hold.
 
 `phoebe start` builds the image of such a container (`src/tenant-image.ts`). The first
 build is the tenant's own Dockerfile, from a download of its default branch. The second is

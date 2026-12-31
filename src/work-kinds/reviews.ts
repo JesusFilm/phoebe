@@ -130,9 +130,15 @@ export function reviewsKind(config: PhoebeConfig): AnyWorkKindDefinition {
           PR_NUMBER: String(pr.prNumber),
           PR_BRANCH: pr.headRefName,
         },
-        onResult: ({ originShaBefore, originShaAfter, localCommitCount, push, unitTools }) => {
+        onResult: async ({
+          originShaBefore,
+          originShaAfter,
+          localCommitCount,
+          push,
+          unitTools,
+        }) => {
           if (localCommitCount > 0) {
-            push();
+            await push();
             ctx.log(`Review feedback handled for PR #${pr.prNumber} — pushed.`);
           } else if (originShaAfter !== originShaBefore) {
             ctx.log(`Review feedback handled for PR #${pr.prNumber} — already pushed by agent.`);

@@ -180,7 +180,7 @@ export function conflictsKind(config: PhoebeConfig): AnyWorkKindDefinition {
         },
         primeBlockerMerges: merged,
         baseBranch: base,
-        onResult: ({ originShaBefore, originShaAfter, localCommitCount, push }) => {
+        onResult: async ({ originShaBefore, originShaAfter, localCommitCount, push }) => {
           const prInfo = ctx.github.currentMergeInfo(pr.prNumber);
           if (
             shouldPostConflictFixFailure({
@@ -199,7 +199,7 @@ export function conflictsKind(config: PhoebeConfig): AnyWorkKindDefinition {
               conflictFixFailureComment(pr.prNumber, currentWatermark(ctx, pr)),
             );
           } else if (localCommitCount > 0) {
-            push();
+            await push();
             ctx.log(`Conflict resolved for PR #${pr.prNumber} — pushed.`);
           } else {
             ctx.log(`Conflict resolved for PR #${pr.prNumber} — already pushed by agent.`);

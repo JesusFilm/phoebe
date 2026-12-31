@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
   connect,
@@ -9,6 +10,7 @@ import {
 import type { Duplex } from "node:stream";
 import { text } from "node:stream/consumers";
 import type {
+  PlaceEnv,
   UnitCommand,
   UnitExecution,
   UnitFiles,
@@ -18,12 +20,14 @@ import type {
   UnitRelay,
 } from "../execution-backend.ts";
 import type { OpenedFolder } from "../local-files.ts";
+import { startKeepAlive } from "./keep-alive.ts";
 import { openRelay } from "./open-relay.ts";
 import {
   bodyOf,
   clonePath,
   CLONES_PATH,
   CONNECTION_OPTIONS,
+  ENGINE_HEADER,
   errorOf,
   HELLO_PATH,
   KEPT_CLONE_HEADER,
@@ -68,7 +72,7 @@ export class RunnerError extends Error {
 }
 
 /** A unit open on a runner. */
-export type RunnerExecution = UnitExecution & Required<Pick<UnitExecution, "openRelay">>;
+export type RunnerExecution = UnitExecution & Required<Pick<UnitExecution, "openRelay" | "env">>;
 
 /** A unit that is open in a clone. */
 export type CloneExecution = ClonePlace & { readonly execution: RunnerExecution };
@@ -357,7 +361,7 @@ async function openUnit(
       },
     });
 
-    const execution: RunnerExecution = {
+    const execution: Omit<RunnerExecution, "env"> = {
       start: (command) => {
         assertOpen(`starting ${command.file}`);
         const id = processes.size + 1;
@@ -398,7 +402,7 @@ async function openUnit(
     readFrames(stream, (frame) => {
       switch (frame.type) {
         case ToEngine.opened:
-          return resolve({ execution, clone });
+          return resolve({ execution: { ...execution, env: bodyOf<PlaceEnv>(frame) }, clone });
         case ToEngine.closed:
           return sayClosed();
         case ToEngine.refused:
@@ -424,8 +428,23 @@ async function openClone(
   return { execution, ...clone! };
 }
 
-async function sayHello(session: ClientHttp2Session): Promise<Hello> {
-  return JSON.parse(await text(session.request({ ":path": HELLO_PATH }))) as Hello;
+async function sayHello(session: ClientHttp2Session, engine: string): Promise<Hello> {
+  const stream = session.request({ ":path": HELLO_PATH, [ENGINE_HEADER]: engine });
+  return JSON.parse(await text(stream)) as Hello;
+}
+
+/** Start a connection to a runner, which proves on both sides that they have the key. */
+export function openSession({
+  host,
+  port,
+  key,
+}: Pick<RunnerAddress, "host" | "port" | "key">): ClientHttp2Session {
+  return connect(`https://${host}:${port}`, {
+    ...CONNECTION_OPTIONS,
+    pskCallback: () => ({ psk: key, identity: "phoebe-engine" }),
+    checkServerIdentity: refuseCertificate,
+    rejectUnauthorized: true,
+  });
 }
 
 /**
@@ -438,12 +457,8 @@ export async function connectToRunner(address: RunnerAddress): Promise<RunnerCon
   let cause: Error | null = null;
   let connected = false;
 
-  const session = connect(`https://${where}`, {
-    ...CONNECTION_OPTIONS,
-    pskCallback: () => ({ psk: key, identity: "phoebe-engine" }),
-    checkServerIdentity: refuseCertificate,
-    rejectUnauthorized: true,
-  });
+  const engine = randomUUID();
+  const session = openSession({ host, port, key });
   session.on("error", (error: Error) => (cause ??= error));
   watchForSilence(session, silenceMs, () => {
     cause = new Error(`nothing was heard from it for ${silenceMs / 1000} seconds`);
@@ -463,7 +478,7 @@ export async function connectToRunner(address: RunnerAddress): Promise<RunnerCon
 
   let hello: Hello;
   try {
-    hello = await sayHello(session);
+    hello = await sayHello(session, engine);
   } catch {
     session.destroy();
     throw await lost;
@@ -477,6 +492,14 @@ export async function connectToRunner(address: RunnerAddress): Promise<RunnerCon
     );
   }
   connected = true;
+  const keepAlive = startKeepAlive({ host, port, key, engine, silenceMs });
+  const keepAliveStopped = lost.then(() => keepAlive.stop());
+  try {
+    await Promise.race([keepAlive.held, lost]);
+  } catch (error) {
+    session.destroy();
+    throw error;
+  }
   return {
     openUnit: async (place) => (await openUnit(session, place)).execution,
     openNewClone: (place, id) => openClone(session, place, { [NEW_CLONE_HEADER]: id }),
@@ -488,7 +511,7 @@ export async function connectToRunner(address: RunnerAddress): Promise<RunnerCon
     lost,
     close: async () => {
       session.destroy();
-      await lost;
+      await keepAliveStopped;
     },
   };
 }
