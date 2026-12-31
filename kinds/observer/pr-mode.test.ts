@@ -6,7 +6,6 @@ import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import type { UnitRecord } from "../../src/contracts/unit-record.ts";
 import { resolveConfig } from "../../src/config-schema.ts";
 import type { MentioningPr, UnitTarget } from "../../src/github-client.ts";
-import { FETCH_ORIGIN_ARGS } from "../../src/git-model.ts";
 import { stubGitHub } from "../../src/github-stub.ts";
 import { selectPipeline } from "../../src/pipeline.ts";
 import type { WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
@@ -16,7 +15,9 @@ import { resolveObserverOptions } from "./options.ts";
 import { BENCH_HINT, EDIT_PROMPT_FILE } from "./pr-proposal.ts";
 import { parseFindingMarker, renderFindingMarker, renderUnitsMarker } from "./proposals.ts";
 import { CONVENTIONAL_TYPES, FREE_TITLES, type TitleConvention } from "../../src/pr-title.ts";
-import { stubExecution } from "../../src/execution-stub.ts";
+import { localKindExecution, stubExecution } from "../../src/execution-stub.ts";
+import { asBranchRef } from "../../src/branded.ts";
+import { createOriginHub } from "../../src/origin-hub.ts";
 
 const DAY = 86_400_000;
 const NOW = new Date("2026-11-25T12:00:00.000Z");
@@ -155,7 +156,6 @@ function harness(opts: {
   failAdding?: string;
   failCommenting?: boolean;
   originFiles?: Record<string, string>;
-  loseCloneOncePrOpens?: boolean;
 }) {
   const fx = fixture(opts.originFiles);
   const scratch = mkdtempSync(join(root, "scratch-"));
@@ -178,6 +178,8 @@ function harness(opts: {
     ),
     "observe",
   );
+  const hub = createOriginHub(config, true).withOutput(() => {});
+  const folders = new Set<string>();
   const logged: string[] = [];
   const issues: Array<{ number: number; title: string; body: string }> = [];
   const prs: Array<{ number: number; head: string; base: string; title: string; body: string }> =
@@ -219,7 +221,6 @@ function harness(opts: {
     createPullRequest: (pr) => {
       const number = nextPr++;
       prs.push({ number, ...pr });
-      if (opts.loseCloneOncePrOpens) rmSync(fx.repoDir, { recursive: true, force: true });
       return number as never;
     },
   }).forCycle() as unknown as WorkKindRunCtx["github"];
@@ -231,9 +232,7 @@ function harness(opts: {
     env: {},
     github,
     origin: {
-      fetch: () => {
-        git(fx.repoDir, [...FETCH_ORIGIN_ARGS]);
-      },
+      fetch: () => {},
       branchHead: () => {
         throw new Error("unused");
       },
@@ -281,7 +280,25 @@ function harness(opts: {
       },
       recordRun: () => {},
       cleanMerge: () => Promise.resolve("failed"),
-      withCheckout: () => Promise.reject(new Error("unused")),
+      withCheckout: async (work) => {
+        const dir = join(mkdtempSync(join(root, "checkout-")), "tree");
+        hub.fetch();
+        hub.addWorktreeDetached({ worktreeDir: dir, ref: "origin/main" });
+        folders.add(dir);
+        try {
+          return await work({
+            dir,
+            fetch: async () => hub.fetch(),
+            push: async (branch) => {
+              hub.fetch();
+              hub.pushHead(dir, asBranchRef(branch));
+            },
+          });
+        } finally {
+          hub.removeWorktree(dir);
+          folders.delete(dir);
+        }
+      },
       regradePr: () => {},
     },
   };
@@ -294,7 +311,11 @@ function harness(opts: {
     },
   );
   return {
-    run: () => kind.run({ ref: "observer", revision: "never" }, ctx),
+    run: async () =>
+      kind.run(
+        { ref: "observer", revision: "never" },
+        { ...ctx, execution: await localKindExecution({ dir: scratch, folders }) },
+      ),
     fx,
     logged,
     issues,
@@ -677,22 +698,6 @@ describe("PR mode with `bench: true`", () => {
     expect(h.comments[0]!.body).toBe(
       "This PR's description says the observer requested a bench, but it could not add the " +
         "`phoebe:bench` label. To run the bench, add the `phoebe:bench` label by hand.\n",
-    );
-  });
-
-  test("a worktree that cannot be cleaned up does not stop the bench label", async () => {
-    const h = harness({
-      findings: [THREE[1]!],
-      edits: THREE_EDITS,
-      options: { bench: true },
-      loseCloneOncePrOpens: true,
-    });
-    expect(await h.run()).toMatchObject({
-      summary: expect.stringContaining("1 proposal filed (#57)"),
-    });
-    expect(benchTargets(h)).toEqual(["pr #57"]);
-    expect(h.logged.some((line) => line.includes("could not clean up the edit worktree"))).toBe(
-      true,
     );
   });
 

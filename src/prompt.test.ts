@@ -207,6 +207,22 @@ describe("shipped default prompts", () => {
     expect(calls).toEqual([]);
   });
 
+  test.each(["issues-prompt.md", "dependencies-prompt.md"])(
+    "%s leaves the push and the pull request to the engine",
+    (file) => {
+      const template = readFileSync(join(promptsDir, file), "utf8");
+      expect(template).not.toMatch(/^\s*(gh|git push)\b/m);
+      expect(template).toContain("Call `set_pr_description` with a title and a body");
+      expect(template).toMatch(/Do not run `git push`/);
+    },
+  );
+
+  test("dependencies-prompt.md keeps dropped bumps where a rerun can read them", () => {
+    const template = readFileSync(join(promptsDir, "dependencies-prompt.md"), "utf8");
+    expect(template).toMatch(/any dropped, each dropped one as its entry line/);
+    expect(template).toContain("commit messages in `git log origin/{{DEFAULT_BRANCH}}..HEAD`");
+  });
+
   test.each(cases)(
     "$file renders end-to-end with default args + per-callsite args",
     async ({ file, extra }) => {

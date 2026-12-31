@@ -5,13 +5,16 @@ import { describe, expect, test } from "vite-plus/test";
 import type { UnitRecord } from "../../src/contracts/unit-record.ts";
 import { pathEntryOptions, resolveConfig, type PhoebeUserConfig } from "../../src/config-schema.ts";
 import { asBranchRef, asPrNumber, asSha } from "../../src/branded.ts";
-import type { GitRunner } from "../../src/git-model.ts";
 import type { MentioningIssue, ObservedPr } from "../../src/github-client.ts";
 import { stubGitHub, type GitHubStubOverrides } from "../../src/github-stub.ts";
 import { selectPipeline } from "../../src/pipeline.ts";
 import { buildDefaultPromptArgs, renderPrompt } from "../../src/prompt.ts";
 import { selectProviderForKind } from "../../src/provider-selection.ts";
-import type { WorkKindCtx, WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
+import type {
+  WorkKindCommand,
+  WorkKindCtx,
+  WorkKindRunCtx,
+} from "../../src/work-kinds/definition.ts";
 import { validateWorkKindDefinition } from "../../src/work-kinds/validate.ts";
 import { renderBody } from "./body.ts";
 import { unitKeyOf } from "./evidence.ts";
@@ -21,9 +24,10 @@ import observerKind, {
   type ObserverUnit,
 } from "./index.ts";
 import { resolveObserverOptions } from "./options.ts";
+import { EDIT_PROMPT_FILE } from "./pr-proposal.ts";
 import { parseFindingMarker, renderFindingMarker, renderUnitsMarker } from "./proposals.ts";
 import { FREE_TITLES } from "../../src/pr-title.ts";
-import { stubExecution } from "../../src/execution-stub.ts";
+import { localKindExecution, stubExecution } from "../../src/execution-stub.ts";
 
 const DAY = 86_400_000;
 const NOW = new Date("2026-11-25T12:00:00.000Z");
@@ -133,7 +137,18 @@ describe("registration", () => {
     expect(definition.promptFile).toBe(OBSERVER_PROMPT_FILE);
     expect(existsSync(OBSERVER_PROMPT_FILE)).toBe(true);
     expect(definition.requiredEnv).toBeUndefined();
+    expect(definition.usesExecutionBackend).toBe(true);
+    expect(definition.legacyAgentGitHubToken).toBeUndefined();
   });
+
+  test.each([OBSERVER_PROMPT_FILE, EDIT_PROMPT_FILE])(
+    "%s sends its agent to the unit tool, not to gh",
+    (file) => {
+      const prompt = readFileSync(file, "utf8");
+      expect(prompt).toContain("`read_issue_or_pr`");
+      expect(prompt).not.toMatch(/\bgh\b/);
+    },
+  );
 
   test("an unknown option fails registration; either mode registers", () => {
     expect(() => observerKind(config(), { every: "7d", lookbak: "30d" })).toThrow(
@@ -273,7 +288,7 @@ describe("a run in issue mode", () => {
     findings?: (flagged: Array<{ id: string; ref: string }>) => unknown;
     unit?: ObserverUnit;
     github?: GitHubStubOverrides;
-    git?: GitRunner;
+    revertLog?: string;
   }) {
     const scratch = mkdtempSync(join(tmpdir(), "observer-test-"));
     const history = histories(opts.byPipeline);
@@ -282,6 +297,7 @@ describe("a run in issue mode", () => {
     const labels: Array<{ number: number; label: string }> = [];
     const posted: Array<{ id: number; body: string }> = [];
     const agentCalls: Record<string, string>[] = [];
+    const commands: WorkKindCommand[] = [];
     let nextIssue = 41;
     const base = baseCtx(
       {
@@ -338,11 +354,22 @@ describe("a run in issue mode", () => {
         "kinds.observer",
         config(),
       ),
-      { readHistory: history.readHistory, ...(opts.git ? { git: opts.git } : {}) },
+      { readHistory: history.readHistory },
     );
     const unit: ObserverUnit = opts.unit ?? { ref: "observer", revision: "never" };
     return {
-      run: () => kind.run(unit, ctx),
+      run: async () => {
+        const local = await localKindExecution({ dir: scratch, folders: new Set() });
+        const execution: WorkKindRunCtx["execution"] = {
+          ...local,
+          run: async (command) => {
+            commands.push(command);
+            return { code: 0, stdout: opts.revertLog ?? "", stderr: "" };
+          },
+        };
+        return kind.run(unit, { ...ctx, execution });
+      },
+      commands,
       reads: history.reads,
       logged,
       created,
@@ -477,7 +504,6 @@ describe("a run in issue mode", () => {
       observed({ number: asPrNumber(71), state: "closed", mergedAt: null, closingIssues: [7] }),
       observed({ number: asPrNumber(72), closingIssues: [41], mergeCommitOid: null }),
     ];
-    const gitCalls: string[][] = [];
     const h = harness({
       byPipeline: {
         work: [
@@ -531,14 +557,11 @@ describe("a run in issue mode", () => {
         revertPrs: () => [],
         branchWorkflowRuns: () => [],
       },
-      git: (args) => {
-        gitCalls.push(args);
-        return `${"f".repeat(40)}\x1fRevert\n\nThis reverts commit ${"e".repeat(40)}.\n\x1e`;
-      },
+      revertLog: `${"f".repeat(40)}\x1fRevert\n\nThis reverts commit ${"e".repeat(40)}.\n\x1e`,
       findings: () => ({ findings: [] }),
     });
     await h.run();
-    expect(gitCalls[0]?.slice(2, 3)).toEqual(["log"]);
+    expect(h.commands.map(({ file, args }) => [file, args?.[0]])).toEqual([["git", "log"]]);
     const flagged = JSON.parse(readFileSync(h.agentCalls[0]!["FLAGGED_JSON"]!, "utf8")) as Array<{
       ref: string;
       flags: string[];
@@ -840,7 +863,6 @@ describe("a run in issue mode", () => {
         branchPrs: (branches) => new Map(branches.map((branch) => [branch, []])),
         branchWorkflowRuns: () => [],
       },
-      git: () => "",
       findings: (flagged) => ({
         findings: [
           {

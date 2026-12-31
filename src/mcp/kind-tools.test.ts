@@ -152,12 +152,13 @@ describe("which kind tools a run gets", () => {
     ...toolsFor(kind, target, github).tools.keys(),
   ];
 
-  test("each built-in kind gets its own write tools", () => {
+  test("each kind gets its own write tools", () => {
     expect(names("issues", ISSUE)).toEqual([
       "set_pr_description",
       "mark_blocked_by",
       "comment_on_unit",
     ]);
+    expect(names("dependencies", ISSUE)).toEqual(["set_pr_description", "comment_on_unit"]);
     expect(names("research", ISSUE)).toEqual([
       "resolve_research",
       "mark_blocked_by",
@@ -192,6 +193,7 @@ describe("which kind tools a run gets", () => {
   test("no kind tool shadows a shared one, takes a repository, or skips a deadline", () => {
     for (const [kind, target] of [
       ["issues", ISSUE],
+      ["dependencies", ISSUE],
       ["research", ISSUE],
       ["reviews", PR],
       ["checks", PR],
@@ -291,6 +293,14 @@ describe("issues: set_pr_description", () => {
     ]);
   });
 
+  test("records the labels for the engine to add", async () => {
+    const { github, writes } = fakeGitHub({});
+    const { outcome, run } = toolsFor("dependencies", ISSUE, github);
+    await run("set_pr_description", { title: "t", body: "b", labels: [" skip-changeset "] });
+    expect(outcome.prDescription).toEqual({ title: "t", body: "b", labels: ["skip-changeset"] });
+    expect(writes).toEqual([]);
+  });
+
   test("takes eight stops and refuses nine, naming the limit", async () => {
     const { github } = fakeGitHub({});
     const { outcome, run } = toolsFor("issues", ISSUE, github);
@@ -329,6 +339,8 @@ describe("issues: set_pr_description", () => {
     ],
     [{ title: "t", body: "b", tour: [stop({ note: "Fixes #8" })] }, /would close another ticket/],
     [{ title: "t", body: "b", tour: [stop({ note: "<!-- phoebe-blocked -->" })] }, /marker/],
+    [{ title: "t", body: "b", labels: ["ok", " "] }, /labels\[1\] must not be empty/],
+    [{ title: "t", body: "b", labels: ["ready-for-agent"] }, /control labels/],
     [{ title: "two\nlines", body: "b" }, /one line/],
     [{ title: " ", body: "b" }, /title must not be empty/],
     [{ title: "t", body: "Fixes #8" }, /would close another ticket/],

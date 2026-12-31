@@ -585,8 +585,6 @@ in the repo, so remove the setting once the override is fixed.
 A custom kind whose own prompt still runs `gh` can set `legacyAgentGitHubToken:
 true` on its definition instead, which hands `GH_TOKEN` to that kind's agents
 only ([`work-kinds.md`](work-kinds.md#declared-keys-requiredenv-and-agentenv)).
-The `dependencies`, `sentry` and `observer` catalog kinds set it for now,
-because their prompts still read or write GitHub with `gh`.
 
 ## A container for one tenant (`container`)
 
@@ -662,8 +660,8 @@ Phoebe refuses the block in these cases, and each message says what to change:
   variable to set.
 - A scheduled custom or catalog kind does not set
   [`usesExecutionBackend`](work-kinds.md#commands-and-files-ctxexecution) on its
-  definition, or sets `legacyAgentGitHubToken` there. The five built-in kinds and the
-  `doc-updates` catalog kind are fine.
+  definition, or sets `legacyAgentGitHubToken` there. The five built-in kinds are fine.
+  The linked section names the catalog kinds that can run there.
 - The engine does not support the setting. Move `engine` to a version that does.
 
 `phoebe boot` leaves such a tenant stopped and logs the reason. The other tenants keep

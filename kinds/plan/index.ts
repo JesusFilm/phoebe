@@ -102,6 +102,7 @@ export function createPlanKind(
     wakeEvents: ["issue_comment", "issues"],
     promptFile: PLAN_PROMPT_FILE,
     workspace: "readonly",
+    usesExecutionBackend: true,
     unitKey: "issue",
     unitLabel: options.label,
     mcpTools: [
