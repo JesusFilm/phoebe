@@ -6,11 +6,17 @@ name: runner-container
 # runner's own user, so what only root can show is tested here alone: a user per
 # unit, stopping everything that user runs, and who is killed when memory runs out.
 #
-# To run it on a machine with Docker, after `vp install`:
-# scripts/runner-container/test.sh
+# The `tenant-image` job builds a tenant's image the way `phoebe start` does
+# (#1314), from a small repository it makes itself, and runs a unit's command in
+# it. A small image stands in for the orchestrator's. provider-images.yml checks
+# the real CLIs.
 #
-# Path-filtered to the runner, the code it runs units with, the tests, and what
-# builds the image.
+# To run them on a machine with Docker, after `vp install`:
+# scripts/runner-container/test.sh
+# PHOEBE_DOCKER_TEST=1 vp test src/tenant-image.docker.test.ts
+#
+# Path-filtered to the runner, the code it runs units with, the code that builds
+# a tenant's image, the tests, and what builds the image.
 
 on:
   pull_request:
@@ -22,6 +28,7 @@ on:
       - "src/local-backend.ts"
       - "src/local-files.ts"
       - "src/contracts/agent-providers.ts"
+      - "src/tenant-image*.ts"
       - "scripts/runner-container/**"
       - "package.json"
       - "pnpm-lock.yaml"
@@ -31,6 +38,7 @@ on:
     branches: [main]
     paths:
       - "src/runner/**"
+      - "src/tenant-image*.ts"
       - "scripts/runner-container/**"
       - ".github/workflows/runner-container.yml"
   workflow_dispatch:
@@ -60,3 +68,19 @@ jobs:
       - run: vp install --frozen-lockfile --ignore-scripts
 
       - run: scripts/runner-container/test.sh
+
+  tenant-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: voidzero-dev/setup-vp@v1
+        with:
+          cache: true
+
+      - run: vp install --frozen-lockfile --ignore-scripts
+
+      - run: vp test src/tenant-image.docker.test.ts
+        env:
+          PHOEBE_DOCKER_TEST: "1"
