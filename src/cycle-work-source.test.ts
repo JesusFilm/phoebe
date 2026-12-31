@@ -98,6 +98,7 @@ function noopOriginHub(): OriginHub {
     pushBranch: () => {},
     pushHead: () => {},
     pushBranchWithLease: () => {},
+    pushCommit: () => {},
     withOutput: () => noopOriginHub(),
     filesAt: () => ({ list: () => [], read: () => null }),
     changedFiles: () => [],

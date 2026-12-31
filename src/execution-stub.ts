@@ -19,6 +19,7 @@ export function stubExecution(): WorkKindExecution {
       throw unexpectedCall(`start(${file})`);
     },
     openFolder: () => unexpected("openFolder"),
+    openCheckout: () => unexpected("openCheckout"),
     run: ({ file }) => unexpected(`run(${file})`),
     files: {
       read: (path) => unexpected(`files.read(${path})`),
@@ -44,6 +45,9 @@ export async function localKindExecution(opts: {
     execution,
     folders: () => new Set([opts.dir, ...opts.folders]),
     workspaceDir: () => opts.dir,
+    checkout: () => {
+      throw unexpectedCall("openCheckout()");
+    },
     env: () => opts.env ?? process.env,
     signal: opts.signal ?? new AbortController().signal,
   });

@@ -84,6 +84,7 @@ describe("kinds of a tenant with a container of its own (#1305)", () => {
     ["plan", "kinds/plan"],
     ["flaky-tests", "kinds/flaky-tests"],
     ["doc-updates", "kinds/doc-updates"],
+    ["skill-updates", "kinds/skill-updates"],
     ["sentry", "kinds/sentry", { org: "acme", project: 123 }],
   ])("the shipped %s kind may run there", async (name, path, options?: object) => {
     const block = { path: `${CATALOG_KIND_PREFIX}${path}`, ...options };

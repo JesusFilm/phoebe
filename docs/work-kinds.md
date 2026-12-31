@@ -1225,7 +1225,11 @@ cannot read fails its own scan with a log line, and the other sources still
 run. "Phoebe's" means committed under the engine's own git identity, so a fix
 a janitor pushed counts as Phoebe's and a GitHub "Update branch" does not.
 
-**A run** works in a detached worktree of the default branch:
+**A run** works in a detached checkout of the default branch. The engine fetches the
+source and does the push, because both can need its git credentials. Everything else
+runs where the unit's work runs, without a GitHub token. A tenant with a
+[`container` block](configuration.md#a-container-for-one-tenant-container) can schedule
+this kind.
 
 1. **Sync.** Shallow-fetch the source at the target, copy each locked skill's
    folder over `.agents/skills/<name>/`, and rewrite the entry's `ref`,
@@ -2446,7 +2450,7 @@ refused too. Once the unit's budget runs out, `read`, `write` and `list` reject,
 `remove` still works. `beforeAgent` may return a promise, so it can write files before the
 agent starts.
 
-Two more calls cover what those do not:
+Three more calls cover what those do not:
 
 - `ctx.execution.start(command)` starts a process and returns it while it runs, so you can
   stream its output or stop it yourself. It gets exactly the `cwd` and `env` you give it.
@@ -2454,13 +2458,22 @@ Two more calls cover what those do not:
 - `ctx.execution.openFolder({ temporary: "prefix-" })` makes a new folder that `files` can
   then use, and resolves with its path. Remove it when you are done. `{ dir }` adds a
   folder by its path instead.
+- `ctx.execution.openCheckout()` is for a kind that commits and opens its pull request
+  itself. It resolves with `{ dir, push }`. `dir` is a checkout of the default branch with
+  no branch checked out. `run` and `files` work in it, and Phoebe removes it with the unit.
+  `push({ branch, expected })` has the engine push the commit the checkout is on, with the
+  engine's own token. `expected` is the commit you last saw the branch at on origin, or
+  `null` when origin should not have it. If origin's branch is somewhere else, the push
+  rejects and changes nothing.
 
 `files` refuses `ctx.engineWorkspace`, because that belongs to the engine. Do not pass
 its paths to `openFolder` or to a command.
 
 **Declare it with `usesExecutionBackend: true`.** The setting says that every command
 `run` starts, and every file of the unit it touches, goes through `ctx.execution` or
-`ctx.agent`. Phoebe does not check that it is true. If the tenant has no `container`
+`ctx.agent`. A tool that needs the engine's credentials is the exception. It runs in the
+engine and works only in `ctx.engineWorkspace` or the origin hub, never in the unit's
+folders. Phoebe does not check that the setting is true. If the tenant has no `container`
 block, a kind without the setting runs as it always has. If the tenant has one, the
 engine refuses to start while such a kind is scheduled, and `phoebe doctor` reports it
 as `container-kinds`. The same goes for a module that replaces a built-in kind.
@@ -2480,8 +2493,9 @@ A tenant with a `container` block can schedule these catalog kinds:
   `dependency-security` file
 - [`sentry`](#sentry-triage-production-errors-opt-in)
 - [`doc-updates`](#doc-updates-correct-docs-that-merged-code-made-false-opt-in)
+- [`skill-updates`](#skill-updates-propose-newer-upstream-skills-opt-in)
 
-The others do not declare `usesExecutionBackend` yet, so Phoebe refuses them there.
+`bench` does not declare `usesExecutionBackend` yet, so Phoebe refuses it there.
 
 **A tenant's container does not isolate a custom kind.** The kind's own code runs in the
 engine's process, beside the engine's secrets, with or without `usesExecutionBackend`.

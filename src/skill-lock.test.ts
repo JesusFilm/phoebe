@@ -25,43 +25,43 @@ function folder(files: Record<string, string | Buffer>): string {
 }
 
 describe("hashSkillFolder", () => {
-  test("hashes path, length and content of each file", () => {
-    expect(hashSkillFolder(folder({ "SKILL.md": "a\nb" }))).toBe(A_NEWLINE_B);
+  test("hashes path, length and content of each file", async () => {
+    expect(await hashSkillFolder(folder({ "SKILL.md": "a\nb" }))).toBe(A_NEWLINE_B);
   });
 
-  test("sorts paths by UTF-8 bytes, not UTF-16 code units", () => {
+  test("sorts paths by UTF-8 bytes, not UTF-16 code units", async () => {
     const dir = folder({ "\u{FF5E}.md": "x\n", "\u{1F600}.md": "y\n" });
 
-    expect(hashSkillFolder(dir)).toBe(
+    expect(await hashSkillFolder(dir)).toBe(
       "2529290d045d380afa76ae2bd5a9c6564f02e22cc3816362aac8aa516edaeda6",
     );
   });
 
-  test("hashes a backslash in a file name as a slash, as upstream does", () => {
+  test("hashes a backslash in a file name as a slash, as upstream does", async () => {
     const dir = folder({ "SKILL.md": "a\nb", "docs\\b.md": "x\n" });
 
-    expect(hashSkillFolder(dir)).toBe(
+    expect(await hashSkillFolder(dir)).toBe(
       "74db92866203e95de5c6b37059af6376fbc4c5c89898e2563d08c0a2191e2f26",
     );
   });
 
-  test("folds CRLF to LF and hashes the folded length", () => {
-    expect(hashSkillFolder(folder({ "SKILL.md": "a\r\nb" }))).toBe(A_NEWLINE_B);
+  test("folds CRLF to LF and hashes the folded length", async () => {
+    expect(await hashSkillFolder(folder({ "SKILL.md": "a\r\nb" }))).toBe(A_NEWLINE_B);
   });
 
-  test("leaves a bare CR alone", () => {
-    expect(hashSkillFolder(folder({ "SKILL.md": "a\rb" }))).toBe(
+  test("leaves a bare CR alone", async () => {
+    expect(await hashSkillFolder(folder({ "SKILL.md": "a\rb" }))).toBe(
       "a478c2f1b23db8b5efb3ade8201cb07fbe0286bbb7fa9ae2e15aaca3b4c1688e",
     );
   });
 
-  test("leaves CRLF alone in a file holding a NUL byte", () => {
-    expect(hashSkillFolder(folder({ "SKILL.md": "a\r\n\0" }))).toBe(
+  test("leaves CRLF alone in a file holding a NUL byte", async () => {
+    expect(await hashSkillFolder(folder({ "SKILL.md": "a\r\n\0" }))).toBe(
       "0d48c7d8136ab86484f2f0bcfb9a6b5ff6e81c134fbfa685952cea0d26a80816",
     );
   });
 
-  test("skips metadata.json at any depth, and .git, __pycache__, __pypackages__", () => {
+  test("skips metadata.json at any depth, and .git, __pycache__, __pypackages__", async () => {
     const dir = folder({
       "SKILL.md": "a\nb",
       "metadata.json": "{}",
@@ -71,54 +71,54 @@ describe("hashSkillFolder", () => {
       "scripts/__pypackages__/x.py": "x",
     });
 
-    expect(hashSkillFolder(dir)).toBe(A_NEWLINE_B);
+    expect(await hashSkillFolder(dir)).toBe(A_NEWLINE_B);
   });
 
-  test("skips a directory named metadata.json, and everything under it", () => {
+  test("skips a directory named metadata.json, and everything under it", async () => {
     const dir = folder({ "SKILL.md": "a\nb", "metadata.json/x.md": "x\n" });
 
-    expect(hashSkillFolder(dir)).toBe(A_NEWLINE_B);
+    expect(await hashSkillFolder(dir)).toBe(A_NEWLINE_B);
   });
 
-  test("keeps node_modules", () => {
+  test("keeps node_modules", async () => {
     const dir = folder({ "SKILL.md": "a\nb", "node_modules/x.md": "y\n" });
 
-    expect(hashSkillFolder(dir)).toBe(
+    expect(await hashSkillFolder(dir)).toBe(
       "8db883abd3b151c8a87ef4ae80526083b47a6ea5a3b3ea0fe6063bbb670d5a9f",
     );
   });
 
-  test("follows a symlink that stays inside the folder", () => {
+  test("follows a symlink that stays inside the folder", async () => {
     const dir = folder({ "SKILL.md": "a\nb" });
     symlinkSync("SKILL.md", join(dir, "alias.md"));
 
-    expect(hashSkillFolder(dir)).toBe(
+    expect(await hashSkillFolder(dir)).toBe(
       "559f33d91d0c0c8e4b4a811f2b3217fc6d576e0dba2178276ded434272993083",
     );
   });
 
-  test("skips symlinks that leave the folder", () => {
+  test("skips symlinks that leave the folder", async () => {
     const outside = folder({ "secret.md": "s\n", "dir/inner.md": "i\n" });
     const dir = folder({ "SKILL.md": "a\nb" });
     symlinkSync(join(outside, "secret.md"), join(dir, "secret.md"));
     symlinkSync(join(outside, "dir"), join(dir, "dir"));
 
-    expect(hashSkillFolder(dir)).toBe(A_NEWLINE_B);
+    expect(await hashSkillFolder(dir)).toBe(A_NEWLINE_B);
   });
 
-  test("skips a symlink back to a directory it is already inside", () => {
+  test("skips a symlink back to a directory it is already inside", async () => {
     const dir = folder({ "SKILL.md": "a\nb" });
     mkdirSync(join(dir, "sub"));
     symlinkSync("..", join(dir, "sub", "up"));
     symlinkSync(".", join(dir, "self"));
 
-    expect(hashSkillFolder(dir)).toBe(A_NEWLINE_B);
+    expect(await hashSkillFolder(dir)).toBe(A_NEWLINE_B);
   });
 });
 
 describe("verifySkills", () => {
-  test("reproduces every computedHash in this repo's lock", () => {
-    const results = verifySkills(repoRoot);
+  test("reproduces every computedHash in this repo's lock", async () => {
+    const results = await verifySkills(repoRoot);
 
     expect(results.length).toBeGreaterThan(0);
     expect(results.filter((r) => r.status !== "matching")).toEqual([]);
@@ -137,12 +137,12 @@ describe("verifySkills", () => {
     ),
   });
 
-  test("reports a skill whose folder changed by one byte as modified", () => {
+  test("reports a skill whose folder changed by one byte as modified", async () => {
     const root = repo(["alpha", "beta"], locked("alpha", "beta"));
     const skill = join(root, ".agents/skills/beta/SKILL.md");
     writeFileSync(skill, readFileSync(skill, "utf8").replace("b", "c"));
 
-    expect(verifySkills(root)).toEqual([
+    expect(await verifySkills(root)).toEqual([
       { name: "alpha", status: "matching", expected: A_NEWLINE_B },
       {
         name: "beta",
@@ -153,23 +153,23 @@ describe("verifySkills", () => {
     ]);
   });
 
-  test("reports a locked skill with no folder as missing", () => {
+  test("reports a locked skill with no folder as missing", async () => {
     const root = repo([], locked("gone"));
 
-    expect(verifySkills(root)).toEqual([
+    expect(await verifySkills(root)).toEqual([
       { name: "gone", status: "missing", expected: A_NEWLINE_B },
     ]);
   });
 
-  test("ignores skills on disk that the lock doesn't name", () => {
+  test("ignores skills on disk that the lock doesn't name", async () => {
     const root = repo(["alpha", "local-only"], locked("alpha"));
 
-    expect(verifySkills(root).map((r) => r.name)).toEqual(["alpha"]);
+    expect((await verifySkills(root)).map((r) => r.name)).toEqual(["alpha"]);
   });
 
-  test("refuses a lock whose version isn't 2", () => {
+  test("refuses a lock whose version isn't 2", async () => {
     const root = repo(["alpha"], { ...locked("alpha"), version: 3 });
 
-    expect(() => verifySkills(root)).toThrow(/version 3.*only version 2/);
+    await expect(verifySkills(root)).rejects.toThrow(/version 3.*only version 2/);
   });
 });

@@ -1,12 +1,14 @@
-import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
+import { OutsideUnitError } from "../../src/execution-backend.ts";
 import {
   hashSkillFolder,
   parseSkillLock,
   SKILLS_DIR,
   type SkillLock,
+  type SkillLockEntry,
 } from "../../src/skill-lock.ts";
 import { isCommitSha, parseTag } from "./plan.ts";
+import type { UnitSkillDisk } from "./unit-disk.ts";
 import type { Upstream } from "./upstream.ts";
 
 /** One synced skill: where it sat upstream before and after, and whether its files changed. */
@@ -40,9 +42,12 @@ export function vendoredDir(lockPath: string, name: string): string {
   return posix.join(posix.dirname(lockPath), SKILLS_DIR, name);
 }
 
-/** Read the lock at `lockPath` under `repoDir`, refusing any version but 2. */
-export function readLockAt(repoDir: string, lockPath: string): SkillLock {
-  return parseSkillLock(readFileSync(join(repoDir, lockPath), "utf8"), lockPath);
+/** The checkout a sync works in, and where its lock is, relative to it. */
+export type SyncedCheckout = { disk: UnitSkillDisk; repoDir: string; lockPath: string };
+
+/** Read the checkout's lock, refusing any version but 2. */
+export async function readLockAt({ disk, repoDir, lockPath }: SyncedCheckout): Promise<SkillLock> {
+  return parseSkillLock((await disk.read(join(repoDir, lockPath))).toString("utf8"), lockPath);
 }
 
 function locate(
@@ -64,23 +69,36 @@ function locate(
   return { path: hits[0]! };
 }
 
+async function matchesLock(
+  disk: UnitSkillDisk,
+  dir: string,
+  entry: SkillLockEntry,
+): Promise<boolean> {
+  try {
+    return (await hashSkillFolder(dir, disk)) === entry.computedHash;
+  } catch (error) {
+    if (error instanceof OutsideUnitError) return false;
+    throw error;
+  }
+}
+
 /**
- * Sync every skill of `source` that `ignore` does not name, in the checkout at
- * `repoDir`, from `upstream`, and write the lock back. `tag` is the release the
- * source moves to; a SHA-pinned source passes null and keeps its entries'
- * `ref` as it is, except a `ref` that is a commit SHA, which moves with
- * `commit`.
+ * Sync every skill of `source` that `ignore` does not name, in the unit's
+ * checkout, from `upstream` on the engine's disk, and write the lock back.
+ * `tag` is the release the source moves to; a SHA-pinned source passes null and
+ * keeps its entries' `ref` as it is, except a `ref` that is a commit SHA, which
+ * moves with `commit`.
  */
-export function syncSource(opts: {
-  repoDir: string;
-  lockPath: string;
+export async function syncSource(opts: {
+  checkout: SyncedCheckout;
   source: string;
   tag: string | null;
   ignore: readonly string[];
   upstream: Upstream;
-}): SyncReport {
-  const { repoDir, lockPath, source, upstream } = opts;
-  const lock = readLockAt(repoDir, lockPath);
+}): Promise<SyncReport> {
+  const { checkout, source, upstream } = opts;
+  const { disk, repoDir, lockPath } = checkout;
+  const lock = await readLockAt(checkout);
   const report: SyncReport = {
     synced: [],
     removed: [],
@@ -114,16 +132,11 @@ export function syncSource(opts: {
     }
 
     const target = join(repoDir, vendoredDir(lockPath, name));
-    if (existsSync(target)) {
-      if (hashSkillFolder(target) !== entry.computedHash) report.localEditsDiscarded.push(name);
-      rmSync(target, { recursive: true, force: true });
+    if ((await disk.exists(target)) && !(await matchesLock(disk, target, entry))) {
+      report.localEditsDiscarded.push(name);
     }
-    cpSync(join(upstream.dir, posix.dirname(found.path)), target, {
-      recursive: true,
-      verbatimSymlinks: true,
-      filter: (src) => !src.split(/[\\/]/).includes(".git"),
-    });
-    const hash = hashSkillFolder(target);
+    await disk.replaceFolder(join(upstream.dir, posix.dirname(found.path)), target);
+    const hash = await hashSkillFolder(target, disk);
     report.synced.push({
       name,
       from: entry.skillPath ?? null,
@@ -147,7 +160,7 @@ export function syncSource(opts: {
     report.dropped = [...before].filter((n) => !after.has(n) && !vendoredNames.has(n)).sort();
   }
 
-  writeFileSync(join(repoDir, lockPath), `${JSON.stringify(lock, null, 2)}\n`);
+  await disk.write(join(repoDir, lockPath), `${JSON.stringify(lock, null, 2)}\n`);
   return report;
 }
 
@@ -155,21 +168,26 @@ export function syncSource(opts: {
  * The lock and every vendored folder it names, relative to the repository
  * root: the paths the agent pass may not change.
  */
-export function protectedPaths(repoDir: string, lockPath: string): string[] {
-  const lock = readLockAt(repoDir, lockPath);
+export async function protectedPaths(checkout: SyncedCheckout): Promise<string[]> {
+  const { lockPath } = checkout;
+  const lock = await readLockAt(checkout);
   return [lockPath, ...Object.keys(lock.skills).map((name) => vendoredDir(lockPath, name))];
 }
 
 /** The synced skills whose vendored folder does not hash to its lock entry. */
-export function hashMismatches(
-  repoDir: string,
-  lockPath: string,
+export async function hashMismatches(
+  checkout: SyncedCheckout,
   names: readonly string[],
-): string[] {
-  const lock = readLockAt(repoDir, lockPath);
-  return names.filter((name) => {
+): Promise<string[]> {
+  const { disk, repoDir, lockPath } = checkout;
+  const lock = await readLockAt(checkout);
+  const mismatched: string[] = [];
+  for (const name of names) {
     const entry = lock.skills[name];
     const dir = join(repoDir, vendoredDir(lockPath, name));
-    return entry === undefined || !existsSync(dir) || hashSkillFolder(dir) !== entry.computedHash;
-  });
+    const matches =
+      entry !== undefined && (await disk.exists(dir)) && (await matchesLock(disk, dir, entry));
+    if (!matches) mismatched.push(name);
+  }
+  return mismatched;
 }

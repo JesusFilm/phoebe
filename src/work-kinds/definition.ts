@@ -466,6 +466,20 @@ export type WorkKindCommand = {
   signal?: AbortSignal;
 };
 
+/** A checkout that a kind opened for itself with {@link WorkKindExecution.openCheckout}. */
+export type WorkKindCheckout = {
+  /** Detached at the default branch. It is the unit's, so `run` and `files` work in it. */
+  dir: string;
+  /**
+   * Have the engine push the commit the checkout is on to `branch` on origin,
+   * with the engine's own GitHub token. `expected` is the commit origin's
+   * branch has to be at, as `ctx.origin` last fetched it, or null when origin
+   * must not have the branch. Rejects, and pushes nothing, when origin says
+   * otherwise.
+   */
+  push(opts: { branch: BranchRef; expected: Sha | null }): Promise<void>;
+};
+
 /**
  * Where the unit's work runs: the engine's own container, or the tenant's when
  * its config has a `container` block. A command or a file that a kind reaches
@@ -499,6 +513,12 @@ export type WorkKindExecution = {
    * and answer with its path. Remove a temporary folder when done with it.
    */
   openFolder: OpenExecution["openFolder"];
+  /**
+   * A checkout for a kind that commits and opens its pull request itself,
+   * rather than through `ctx.agent`. Every call answers with the same one. The
+   * engine removes it with the unit, whatever it holds.
+   */
+  openCheckout(): Promise<WorkKindCheckout>;
 };
 
 /** {@link WorkKindCtx} widened for `run`, once the workspace exists. */

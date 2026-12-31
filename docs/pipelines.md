@@ -256,12 +256,14 @@ and never anyone else's, reading the pipeline segment of the reason and ignoring
 the rest. If you find a locked worktree and no engine, the reason names the pipeline and
 the unit that left it.
 
-Per-unit paths are the other half. A unit's scratch is `scratch/<kind>/<ref>` and
-its read-only tree `worktrees/readonly/<kind>/<ref>`, the ref percent-encoded, both
-created when first read and removed with the unit. Two units of one kind in flight
+Per-unit paths are the other half. A unit's scratch is `scratch/<kind>/<ref>`, its
+read-only tree is `worktrees/readonly/<kind>/<ref>`, and a checkout its kind opens is
+`worktrees/checkouts/<kind>/<ref>`, with the ref percent-encoded. Each is created when
+first read and removed with the unit. Two units of one kind in flight
 together never share a path, so one unit's preparation cannot clear the other's
 work. A path that ends in `~engine` is the engine's own copy beside a unit's, which
-Renovate runs in. It is made and removed the same way.
+Renovate runs in and `skill-updates` fetches upstream skills into. It is made and
+removed the same way.
 
 The full ownership table is [`configuration.md` → What a pipeline owns on
 disk](configuration.md#what-a-pipeline-owns-on-disk).

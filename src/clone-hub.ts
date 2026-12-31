@@ -5,6 +5,7 @@ import { withGitHubAuth } from "./git-auth.ts";
 import {
   BranchNotOnOriginError,
   defaultGit,
+  FULL_SHA,
   originBranchSha,
   type GitRunner,
 } from "./git-model.ts";
@@ -12,7 +13,6 @@ import {
 const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
 const CHECK_OBJECTS = ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true"];
 const OVER_THE_STREAM = "fd::3";
-const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** The longest a unit's branch may take to arrive. */
 export const FETCH_TIMEOUT_MS = 120_000;

@@ -120,7 +120,7 @@ import { assertProviderKeysPresent, loginFileProbe } from "./provider-key.ts";
 import { parsePipelineName, declaredPipeline, resolvePollIntervalMs } from "./pipeline.ts";
 import { detectAppCredentials, mintInstallationToken } from "./gh-app.ts";
 import { GitHubRateLimitError, isCommentRefusedError, rateLimitWaitMs } from "./gh-error.ts";
-import { asBranchRef, asPrNumber, type BranchRef, type PrNumber } from "./branded.ts";
+import { asBranchRef, asPrNumber, asSha, type BranchRef, type PrNumber } from "./branded.ts";
 import {
   createGitHubClient,
   type FeatureIntegrationPr,
@@ -213,7 +213,7 @@ import { formatLeaseReason, WorktreeLeasedError } from "./worktree-lease.ts";
 import { engineOwned, kindCheckoutDir, unitDir, unitOwner } from "./unit-scope.ts";
 import { prefixedWriter, runCommandPrefixed } from "./prefixed-output.ts";
 import { withCloneLock } from "./clone-lock.ts";
-import { READONLY_WORKTREES_SEGMENT } from "./paths.ts";
+import { CHECKOUT_WORKTREES_SEGMENT, READONLY_WORKTREES_SEGMENT } from "./paths.ts";
 import { sweepScope, type SweepScope } from "./sweep-scope.ts";
 import { CONTAINER_NOT_READY } from "./tenant-container.ts";
 import { PROVIDERS } from "./providers/providers.ts";
@@ -311,6 +311,7 @@ import type {
   AgentWorkflowOutcome,
   KindCheckout,
   WorkKindCtx,
+  WorkKindCheckout,
   WorkKindRunCtx,
   WorkKindRunResult,
   WorkKindAnswerResult,
@@ -665,6 +666,12 @@ export function createEngine(options: EngineOptions): Engine {
       dir,
       env: () => buildCheckoutGitEnv(env, providerKeyNames(config.providerEnv), childHiddenEnv),
     });
+
+  const unitCommandEnv = (): NodeJS.ProcessEnv =>
+    buildInstallCommandEnv(env, providerKeyNames(config.providerEnv), childHiddenEnv);
+
+  const tokenlessGitIn = (execution: UnitExecution, dir: string): CheckoutGit =>
+    checkoutGit({ start: execution.start, dir, env: unitCommandEnv });
 
   const riskGrader = createRiskGrader({ config, env, github });
 
@@ -1303,7 +1310,7 @@ export function createEngine(options: EngineOptions): Engine {
         convention,
         check.worktreeDir,
         title,
-        buildInstallCommandEnv(env, providerKeyNames(config.providerEnv), childHiddenEnv),
+        unitCommandEnv(),
       );
       check.signal.throwIfAborted();
       return verdict === null ? titleProblems(convention, title).length === 0 : verdict.ok;
@@ -2158,7 +2165,7 @@ export function createEngine(options: EngineOptions): Engine {
           }),
         }));
     }
-    scope.head = await readCheckoutHead(git);
+    scope.head = await readCheckoutHead(tokenlessGitIn(opts.execution, worktreeDir));
 
     const asked = scope.toolOutcome.paused;
     if (asked === null) {
@@ -2974,7 +2981,7 @@ export function createEngine(options: EngineOptions): Engine {
     };
   }
 
-  function prepareReadonlyWorktree(
+  function prepareDetachedWorktree(
     scope: UnitScope,
     worktreeDir: string,
     branch = config.defaultBranch,
@@ -3001,7 +3008,7 @@ export function createEngine(options: EngineOptions): Engine {
     const dir = kindCheckoutDir(readonlyDirOf(scope), scope.checkoutsMade);
     scope.hub.fetch();
     try {
-      prepareReadonlyWorktree(scope, dir, opts.branch);
+      prepareDetachedWorktree(scope, dir, opts.branch);
       scope.folders.add(dir);
       return await work({
         dir,
@@ -3046,6 +3053,7 @@ export function createEngine(options: EngineOptions): Engine {
   ): {
     handle: WorkspaceHandle;
     engine: NonNullable<WorkKindRunCtx["engineWorkspace"]>;
+    checkout: () => WorkKindCheckout;
     dir: () => string;
     restorePaused: () => Promise<void>;
     inspect: () => Promise<void>;
@@ -3073,7 +3081,12 @@ export function createEngine(options: EngineOptions): Engine {
     const engineScratch = once(() => prepareScratchDir(engineOwned(scratchDir)));
     const engineDir = once(() => {
       fetchOnce();
-      return prepareReadonlyWorktree(scope, engineOwned(readonlyDir));
+      return prepareDetachedWorktree(scope, engineOwned(readonlyDir));
+    });
+    const checkoutDir = once(() => {
+      fetchOnce();
+      const made = unitDir(join(config.paths.worktreesDir, CHECKOUT_WORKTREES_SEGMENT), scope.ref);
+      return forUnit(prepareDetachedWorktree(scope, made));
     });
 
     let dir: string | null = null;
@@ -3083,7 +3096,7 @@ export function createEngine(options: EngineOptions): Engine {
         fetchOnce();
         dir =
           mode === "readonly"
-            ? forUnit(prepareReadonlyWorktree(scope, readonlyDir))
+            ? forUnit(prepareDetachedWorktree(scope, readonlyDir))
             : addUnitWorktree({ branch, baseRef, scope });
       }
       return dir;
@@ -3107,6 +3120,17 @@ export function createEngine(options: EngineOptions): Engine {
           return engineScratch.read();
         },
       },
+      checkout: () => {
+        const made = checkoutDir.read();
+        return {
+          dir: made,
+          push: async ({ branch, expected }) => {
+            const git = tokenlessGitIn(execution, made);
+            const commit = asSha((await git(["rev-parse", "--verify", "HEAD^{commit}"])).trim());
+            scope.hub.pushCommit({ commit, branch, expected });
+          },
+        };
+      },
       dir: materialize,
       restorePaused: async () => {
         if (mode !== "worktree" || checkpointToRestore(scope, branch) === null) return;
@@ -3121,7 +3145,7 @@ export function createEngine(options: EngineOptions): Engine {
         for (const made of [scratch.made(), engineScratch.made()]) {
           if (made !== null) rmSync(made, { recursive: true, force: true });
         }
-        for (const made of [dir, engineDir.made()]) {
+        for (const made of [dir, engineDir.made(), checkoutDir.made()]) {
           if (made !== null) releaseWorktree(made, scope);
         }
       },
@@ -3204,8 +3228,8 @@ export function createEngine(options: EngineOptions): Engine {
               execution,
               folders: () => scope.folders,
               workspaceDir: workspace.dir,
-              env: () =>
-                buildInstallCommandEnv(env, providerKeyNames(config.providerEnv), childHiddenEnv),
+              checkout: workspace.checkout,
+              env: unitCommandEnv,
               signal,
             }),
             agent: createAgentHelpers(picked, scope, execution, workspace.dir, signal),

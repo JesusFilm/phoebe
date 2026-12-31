@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { join, sep } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { readdir, readFile, realpath } from "node:fs/promises";
+import { basename, dirname, join, sep } from "node:path";
+import type { UnitEntry } from "./execution-backend.ts";
 
 /** The lock version whose hash recipe this module implements. */
 export const SKILL_LOCK_VERSION = 2;
@@ -27,6 +29,24 @@ export type SkillLock = {
 };
 
 type SkillFile = { path: string; content: Buffer };
+
+/** The disk a skill folder is on, by absolute path. */
+export type SkillDisk = {
+  list(path: string): Promise<readonly UnitEntry[]>;
+  read(path: string): Promise<Buffer>;
+  /** The path with every link followed, or null when it leads nowhere. */
+  realPath(path: string): Promise<string | null>;
+};
+
+const engineDisk: SkillDisk = {
+  list: async (path) =>
+    (await readdir(path, { withFileTypes: true })).map((entry) => ({
+      name: entry.name,
+      kind: entry.isFile() ? "file" : entry.isDirectory() ? "folder" : "other",
+    })),
+  read: (path) => readFile(path),
+  realPath: (path) => realpath(path).catch(() => null),
+};
 
 export type SkillCheck =
   | { name: string; status: "matching"; expected: string }
@@ -70,26 +90,27 @@ export function parseSkillLock(text: string, label: string = SKILL_LOCK_FILE): S
  * Check every skill in the lock under `repoRoot` against its folder in
  * `.agents/skills/`. Skills on disk that the lock doesn't name are not checked.
  */
-export function verifySkills(repoRoot: string): SkillCheck[] {
+export async function verifySkills(repoRoot: string): Promise<SkillCheck[]> {
   const lock = readSkillLock(repoRoot);
-  return Object.entries(lock.skills).map(([name, entry]) => {
+  const check = async ([name, entry]: [string, SkillLockEntry]): Promise<SkillCheck> => {
     const expected = entry.computedHash;
     const dir = join(repoRoot, SKILLS_DIR, name);
     if (!isDirectory(dir)) {
       return { name, status: "missing", expected };
     }
-    const actual = hashSkillFolder(dir);
+    const actual = await hashSkillFolder(dir);
     return actual === expected
       ? { name, status: "matching", expected }
       : { name, status: "modified", expected, actual };
-  });
+  };
+  return await Promise.all(Object.entries(lock.skills).map(check));
 }
 
-/** The lock v2 `computedHash` of the skill folder at `dir`. */
-export function hashSkillFolder(dir: string): string {
-  const root = realpathSync(dir);
-  const files: SkillFile[] = [];
-  collectFiles(dir, "", root, [root], files);
+/** The lock v2 `computedHash` of the skill folder at `dir`, on the engine's disk by default. */
+export async function hashSkillFolder(dir: string, disk: SkillDisk = engineDisk): Promise<string> {
+  const root = await disk.realPath(dir);
+  if (root === null) throw new Error(`there is no skill folder at ${dir}`);
+  const files = await collectFiles(disk, { real: root, relative: "" }, root, [root]);
 
   const entries = files.map((file) => ({
     path: Buffer.from(file.path.replaceAll("\\", "/")),
@@ -106,42 +127,43 @@ export function hashSkillFolder(dir: string): string {
   return hash.digest("hex");
 }
 
-function collectFiles(
-  dir: string,
-  relative: string,
+async function kindOf(disk: SkillDisk, real: string): Promise<UnitEntry["kind"]> {
+  const siblings = await disk.list(dirname(real));
+  return siblings.find((entry) => entry.name === basename(real))?.kind ?? "other";
+}
+
+async function followLink(
+  disk: SkillDisk,
+  path: string,
   root: string,
-  ancestors: string[],
-  files: SkillFile[],
-): void {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (SKIPPED_NAMES.has(entry.name)) continue;
-    const path = join(dir, entry.name);
-    const relPath = relative === "" ? entry.name : `${relative}/${entry.name}`;
+): Promise<{ real: string; kind: UnitEntry["kind"] } | null> {
+  const real = await disk.realPath(path);
+  if (real === root) return { real, kind: "folder" };
+  if (real === null || !real.startsWith(root + sep)) return null;
+  return { real, kind: await kindOf(disk, real) };
+}
 
-    let isDir = entry.isDirectory();
-    let isFile = entry.isFile();
-    let real = path;
-    if (entry.isSymbolicLink()) {
-      try {
-        real = realpathSync(path);
-      } catch {
-        continue;
-      }
-      if (real !== root && !real.startsWith(root + sep)) continue;
-      const stat = statSync(real);
-      isDir = stat.isDirectory();
-      isFile = stat.isFile();
-    }
-
-    if (isDir) {
-      if (SKIPPED_DIRS.has(entry.name)) continue;
-      const realDir = entry.isSymbolicLink() ? real : realpathSync(path);
-      if (ancestors.includes(realDir)) continue;
-      collectFiles(path, relPath, root, [...ancestors, realDir], files);
-    } else if (isFile) {
-      files.push({ path: relPath, content: readFileSync(real) });
+async function collectFiles(
+  disk: SkillDisk,
+  folder: { real: string; relative: string },
+  root: string,
+  ancestors: readonly string[],
+): Promise<SkillFile[]> {
+  const files: SkillFile[] = [];
+  for (const { name, kind } of await disk.list(folder.real)) {
+    if (SKIPPED_NAMES.has(name)) continue;
+    const path = join(folder.real, name);
+    const relative = folder.relative === "" ? name : `${folder.relative}/${name}`;
+    const found = kind === "other" ? await followLink(disk, path, root) : { real: path, kind };
+    if (found?.kind === "folder") {
+      if (SKIPPED_DIRS.has(name) || ancestors.includes(found.real)) continue;
+      const inner = { real: found.real, relative };
+      files.push(...(await collectFiles(disk, inner, root, [...ancestors, found.real])));
+    } else if (found?.kind === "file") {
+      files.push({ path: relative, content: await disk.read(found.real) });
     }
   }
+  return files;
 }
 
 function foldCrlf(content: Buffer): Buffer {

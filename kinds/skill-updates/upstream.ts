@@ -3,7 +3,8 @@ import { mkdirSync } from "node:fs";
 import { dirname, posix } from "node:path";
 import type { BranchCommit } from "./plan.ts";
 
-const GIT_TIMEOUT_MS = 5 * 60_000;
+/** The longest one git command of this kind may take. */
+export const GIT_TIMEOUT_MS = 5 * 60_000;
 const GIT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 /** Run git and return stdout; throw with git's stderr on failure. */

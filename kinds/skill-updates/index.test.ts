@@ -1,22 +1,30 @@
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { resolveConfig, type PhoebeConfig } from "../../src/config-schema.ts";
-import { FETCH_ORIGIN_ARGS } from "../../src/git-model.ts";
+import { asSha, type BranchRef, type Sha } from "../../src/branded.ts";
+import type { OpenExecution } from "../../src/execution-backend.ts";
+import { FETCH_ORIGIN_ARGS, pushCommit } from "../../src/git-model.ts";
 import { stubGitHub } from "../../src/github-stub.ts";
 import { selectPipeline } from "../../src/pipeline.ts";
 import { hashSkillFolder, readSkillLock, verifySkills } from "../../src/skill-lock.ts";
 import type { WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
+import { kindExecution } from "../../src/work-kinds/kind-execution.ts";
+import { localExecution } from "../../src/local-backend.ts";
 import { createWorkKindRegistry } from "../../src/work-kinds/load-custom.ts";
 import { validateWorkKindDefinition } from "../../src/work-kinds/validate.ts";
 import skillUpdatesKind, {
@@ -28,7 +36,6 @@ import { resolveSkillUpdatesOptions } from "./options.ts";
 import { parseMarker, type SourcePr } from "./plan.ts";
 import type { SkillPrs } from "./prs.ts";
 import { CONVENTIONAL_TYPES, FREE_TITLES, type TitleConvention } from "../../src/pr-title.ts";
-import { stubExecution } from "../../src/execution-stub.ts";
 
 const DAY = 86_400_000;
 const SOURCE = "acme/skills";
@@ -119,9 +126,9 @@ const V1_4_0: Record<string, string | null> = {
   "skills/eng/epsilon/SKILL.md": "# epsilon\nv1\n",
 };
 
-function fixture(
+async function fixture(
   opts: { pin?: "tag" | "commit" | "sha"; version?: number; at?: Date; localEdit?: boolean } = {},
-): Fixture {
+): Promise<Fixture> {
   const base = mkdtempSync(join(root, "fx-"));
   const upstream = join(base, "upstream");
   const origin = join(base, "origin.git");
@@ -158,7 +165,7 @@ function fixture(
       ...(tagged ? { ref: "v1.3.2" } : opts.pin === "sha" ? { ref: first } : {}),
       sourceType: "github",
       skillPath: `skills/eng/${name}/SKILL.md`,
-      computedHash: hashSkillFolder(vendored),
+      computedHash: await hashSkillFolder(vendored),
       commit: first,
     };
   }
@@ -245,6 +252,48 @@ const baseConfig = selectPipeline(
   "skills",
 );
 
+const UNIT_ROOT = "/only-the-unit-has-this";
+
+function executionElsewhere(realRoot: string): OpenExecution {
+  const local = localExecution();
+  const toReal = (text: string): string => text.replaceAll(UNIT_ROOT, realRoot);
+  const { files } = local;
+  return {
+    start: (command) => {
+      const child = local.start({
+        ...command,
+        cwd: toReal(command.cwd),
+        args: command.args.map(toReal),
+      });
+      return {
+        stdin: child.stdin,
+        stderr: child.stderr,
+        on: (event, listener) => child.on(event, listener),
+        kill: (signal) => child.kill(signal),
+        stdout: {
+          destroy: () => child.stdout.destroy(),
+          on: (event, listener) =>
+            child.stdout.on(event, (chunk) => {
+              const said = Buffer.from(chunk).toString("latin1").replaceAll(realRoot, UNIT_ROOT);
+              listener(Buffer.from(said, "latin1"));
+            }),
+        },
+      };
+    },
+    openFolder: async (folder) => {
+      if ("temporary" in folder) throw new Error("the kind opens no temporary folder");
+      await local.openFolder({ dir: toReal(folder.dir) });
+      return folder.dir;
+    },
+    files: {
+      read: (path) => files.read(toReal(path)),
+      write: (path, data) => files.write(toReal(path), data),
+      list: (path) => files.list(toReal(path)),
+      remove: (path) => files.remove(toReal(path)),
+    },
+  };
+}
+
 type AgentPass = (opts: { worktreeDir: string; promptArgs: Record<string, string> }) => void;
 
 type Harness = {
@@ -253,6 +302,7 @@ type Harness = {
   logged: string[];
   clock: { now: Date };
   agent: { pass: AgentPass | null; calls: Record<string, string>[]; regraded: number[] };
+  stopAfterPush: boolean;
   cycle(): Promise<SkillUnit[]>;
 };
 
@@ -272,7 +322,27 @@ function harness(
   const config: PhoebeConfig = { ...baseConfig, paths: { ...baseConfig.paths, repoDir: fx.hub } };
 
   const ctx = (): WorkKindRunCtx => {
-    const scratch = mkdtempSync(join(root, "scratch-"));
+    const unitRoot = realpathSync(mkdtempSync(join(root, "unit-")));
+    const engineScratch = mkdtempSync(join(root, "engine-"));
+    const scratch = `${UNIT_ROOT}/scratch`;
+    const tree = `${UNIT_ROOT}/checkout`;
+    const realTree = join(unitRoot, "checkout");
+    const toReal = (path: string): string => path.replace(UNIT_ROOT, unitRoot);
+    const budget = new AbortController();
+    const { signal } = budget;
+    const openCheckout = () => {
+      if (!existsSync(realTree)) {
+        git(fx.hub, ["worktree", "add", "--quiet", "--detach", realTree, "origin/main"]);
+      }
+      return {
+        dir: tree,
+        push: async (to: { branch: BranchRef; expected: Sha | null }) => {
+          const commit = asSha(git(realTree, ["rev-parse", "HEAD"]).trim());
+          pushCommit(fx.hub, { ...to, commit }, (args, opts) => git(opts!.cwd!, args));
+          if (h.stopAfterPush) budget.abort();
+        },
+      };
+    };
     return {
       kind: "skill-updates",
       config,
@@ -299,13 +369,24 @@ function harness(
       inFlight: new Set(),
       quarantined: new Set(),
       log: (line) => logged.push(line),
-      execution: stubExecution(),
+      execution: kindExecution({
+        execution: executionElsewhere(unitRoot),
+        folders: () => [scratch, tree],
+        workspaceDir: () => scratch,
+        checkout: openCheckout,
+        env: () => process.env,
+        signal,
+      }),
       workspace: { mode: "scratch", dir: scratch, scratch },
-      signal: new AbortController().signal,
+      engineWorkspace: { mode: "readonly", dir: fx.hub, scratch: engineScratch },
+      signal,
       agent: {
         run: async (opts = {}) => {
           agent.calls.push(opts.promptArgs ?? {});
-          agent.pass?.({ worktreeDir: opts.worktreeDir!, promptArgs: opts.promptArgs ?? {} });
+          const promptArgs = Object.fromEntries(
+            Object.entries(opts.promptArgs ?? {}).map(([name, value]) => [name, toReal(value)]),
+          );
+          agent.pass?.({ worktreeDir: toReal(opts.worktreeDir!), promptArgs });
         },
         prWorkflow: async () => {},
         issueWorkflow: async () => {},
@@ -317,7 +398,8 @@ function harness(
     };
   };
 
-  return {
+  const h: Harness = {
+    stopAfterPush: false,
     kind,
     github,
     logged,
@@ -335,6 +417,7 @@ function harness(
       }
     },
   };
+  return h;
 }
 
 function merge(fx: Fixture, h: Harness, pr: number): void {
@@ -362,7 +445,7 @@ describe("registration", () => {
 
 describe("a repository with a title rule", () => {
   test("gets a chore(skills) PR title, and conventional commits when CI lints them", async () => {
-    const fx = fixture();
+    const fx = await fixture();
     fx.release(V1_4_0, "v1.4.0");
     const h = harness(
       fx,
@@ -393,7 +476,7 @@ describe("a repository with a title rule", () => {
 
 describe("a tag-pinned source", () => {
   test("a newer tag opens one PR matching upstream, with lock entries that pass the hash check", async () => {
-    const fx = fixture();
+    const fx = await fixture();
     const v140 = fx.release(V1_4_0, "v1.4.0");
     const h = harness(fx, { ignore: ["gamma"], labels: ["skills"] });
 
@@ -407,7 +490,7 @@ describe("a tag-pinned source", () => {
     expect(parseMarker(pr!.body)).toEqual({ source: SOURCE, ref: "v1.4.0" });
 
     const co = fx.checkout(`origin/${BRANCH}`);
-    expect(verifySkills(co).every((r) => r.status === "matching")).toBe(true);
+    expect((await verifySkills(co)).every((r) => r.status === "matching")).toBe(true);
     expect(readFileSync(join(co, ".agents/skills/alpha/SKILL.md"), "utf8")).toBe("# alpha\nv2\n");
     expect(readFileSync(join(co, ".agents/skills/beta/reference.md"), "utf8")).toBe(
       "beta reference v2\n",
@@ -436,8 +519,70 @@ describe("a tag-pinned source", () => {
     expect(await h.cycle()).toEqual([]);
   });
 
+  test("copied files keep their modes, bytes and links, and match the lock", async () => {
+    const fx = await fixture();
+    const alpha = join(fx.upstream, "skills/eng/alpha");
+    const bytes = Buffer.from([0x00, 0xff, 0x0d, 0x0a, 0x80]);
+    write(fx.upstream, {
+      "skills/eng/alpha/scripts/run it.sh": "#!/bin/sh\r\necho hi\r\n",
+      "skills/eng/alpha/-n.md": "a name that looks like an option\n",
+    });
+    chmodSync(join(alpha, "scripts/run it.sh"), 0o755);
+    writeFileSync(join(alpha, "logo.png"), bytes);
+    mkdirSync(join(alpha, "links"));
+    symlinkSync("../SKILL.md", join(alpha, "links/inside.md"));
+    symlinkSync("../scripts", join(alpha, "links/folder"));
+    symlinkSync("../../beta/SKILL.md", join(alpha, "links/outside.md"));
+    symlinkSync("nowhere", join(alpha, "links/dangling"));
+    fx.release({}, "v1.4.0");
+    const h = harness(fx);
+    await h.cycle();
+
+    const vendored = ".agents/skills/alpha";
+    const treeOf = (dir: string, path: string) => git(dir, ["ls-tree", "-r", `HEAD:${path}`]);
+    const co = fx.checkout(`origin/${BRANCH}`);
+    expect(treeOf(co, vendored)).toBe(treeOf(fx.upstream, "skills/eng/alpha"));
+    expect(treeOf(co, vendored)).toMatch(/^100755 .*run it\.sh$/m);
+    expect(treeOf(co, vendored)).toMatch(/^120000 .*links\/dangling$/m);
+    expect(readFileSync(join(co, vendored, "logo.png"))).toEqual(bytes);
+    expect((await verifySkills(co)).every((r) => r.status === "matching")).toBe(true);
+    expect(lockAt(co)["alpha"]!.computedHash).toBe(await hashSkillFolder(alpha));
+  });
+
+  test("a vendored folder that links out of the checkout is replaced by a real one", async () => {
+    const fx = await fixture();
+    const elsewhere = mkdtempSync(join(root, "elsewhere-"));
+    write(elsewhere, { "SKILL.md": "# not in the repository\n" });
+    const dev = fx.checkout("origin/main");
+    rmSync(join(dev, ".agents/skills/alpha"), { recursive: true });
+    symlinkSync(elsewhere, join(dev, ".agents/skills/alpha"));
+    commitAll(dev, "link alpha");
+    git(dev, ["push", "--quiet", "origin", "HEAD:main"]);
+    fx.release(V1_4_0, "v1.4.0");
+    const h = harness(fx);
+
+    await h.cycle();
+    const co = fx.checkout(`origin/${BRANCH}`);
+    expect(lstatSync(join(co, ".agents/skills/alpha")).isDirectory()).toBe(true);
+    expect((await verifySkills(co)).every((r) => r.status === "matching")).toBe(true);
+    expect(h.github.prs[0]!.body).toMatch(/## Local edits discarded[\s\S]*`alpha`/);
+    expect(readFileSync(join(elsewhere, "SKILL.md"), "utf8")).toBe("# not in the repository\n");
+  });
+
+  test("a budget that runs out during the push still leaves the PR open", async () => {
+    const fx = await fixture();
+    fx.release(V1_4_0, "v1.4.0");
+    const h = harness(fx);
+    h.agent.pass = ({ promptArgs }) =>
+      writeFileSync(promptArgs["SUMMARY_FILE"]!, "- `alpha`: now says v2.\n");
+    h.stopAfterPush = true;
+    await h.cycle();
+    expect(h.github.prs).toHaveLength(1);
+    expect(h.github.prs[0]!.body).toContain("now says v2");
+  });
+
   test("a minor and a major: the minor first, the major once it merges", async () => {
-    const fx = fixture();
+    const fx = await fixture();
     fx.release(V1_4_0, "v1.4.0");
     fx.release({ "skills/eng/alpha/SKILL.md": "# alpha\nv3\n" }, "v2.0.0");
     const h = harness(fx);
@@ -455,7 +600,7 @@ describe("a tag-pinned source", () => {
   });
 
   test("a merged update whose branch origin deleted: the next update recreates the branch and opens a PR", async () => {
-    const fx = fixture();
+    const fx = await fixture();
     fx.release(V1_4_0, "v1.4.0");
     const h = harness(fx);
     await h.cycle();
@@ -481,7 +626,7 @@ describe("a tag-pinned source", () => {
   });
 
   test("closing a PR unmerged vetoes its ref; the major still comes, and a newer minor too", async () => {
-    const fx = fixture();
+    const fx = await fixture();
     fx.release(V1_4_0, "v1.4.0");
     fx.release({ "skills/eng/alpha/SKILL.md": "# alpha\nv3\n" }, "v2.0.0");
     const h = harness(fx);
@@ -502,7 +647,7 @@ describe("a tag-pinned source", () => {
   });
 
   test("an open PR is refreshed in place when upstream moves", async () => {
-    const fx = fixture();
+    const fx = await fixture();
     fx.release(V1_4_0, "v1.4.0");
     const h = harness(fx);
     await h.cycle();
@@ -523,7 +668,7 @@ describe("a tag-pinned source", () => {
   });
 
   test("an open PR someone else pushed to gets one comment and no push", async () => {
-    const fx = fixture();
+    const fx = await fixture();
     fx.release(V1_4_0, "v1.4.0");
     const h = harness(fx);
     await h.cycle();
@@ -552,7 +697,7 @@ describe("a tag-pinned source", () => {
   });
 
   test("agent edits to vendored paths are reverted; its other edits ship", async () => {
-    const fx = fixture({ localEdit: true });
+    const fx = await fixture({ localEdit: true });
     fx.release(V1_4_0, "v1.4.0");
     const h = harness(fx);
     h.agent.pass = ({ worktreeDir, promptArgs }) => {
@@ -570,7 +715,7 @@ describe("a tag-pinned source", () => {
 
     await h.cycle();
     const co = fx.checkout(`origin/${BRANCH}`);
-    expect(verifySkills(co).every((r) => r.status === "matching")).toBe(true);
+    expect((await verifySkills(co)).every((r) => r.status === "matching")).toBe(true);
     expect(existsSync(join(co, ".agents/skills/alpha/extra.md"))).toBe(false);
     expect(readFileSync(join(co, "AGENTS.md"), "utf8")).toContain("skills/core/beta");
     expect(readFileSync(join(co, ".agents/skills/local/SKILL.md"), "utf8")).toContain("updated");
@@ -583,7 +728,7 @@ describe("a tag-pinned source", () => {
   });
 
   test("a flagged diff opens a draft PR with the warning section at the top", async () => {
-    const fx = fixture();
+    const fx = await fixture();
     fx.release(V1_4_0, "v1.4.0");
     const h = harness(fx);
     h.agent.pass = ({ promptArgs }) => {
@@ -600,7 +745,7 @@ describe("a tag-pinned source", () => {
   });
 
   test("a lock whose version is not 2 is refused with a log line", async () => {
-    const fx = fixture({ version: 3 });
+    const fx = await fixture({ version: 3 });
     fx.release(V1_4_0, "v1.4.0");
     const h = harness(fx);
     expect(await h.cycle()).toEqual([]);
@@ -609,7 +754,7 @@ describe("a tag-pinned source", () => {
   });
 
   test("a source the token cannot read fails alone, with a log line", async () => {
-    const fx = fixture();
+    const fx = await fixture();
     const h = harness(fx);
     rmSync(fx.upstream, { recursive: true, force: true });
     expect(await h.cycle()).toEqual([]);
@@ -622,7 +767,7 @@ describe("a SHA-pinned source", () => {
   const ago = (days: number) => new Date(now.getTime() - days * DAY);
 
   test("proposes the newest commit at least minAge old", async () => {
-    const fx = fixture({ pin: "commit", at: ago(30) });
+    const fx = await fixture({ pin: "commit", at: ago(30) });
     const mature = fx.release(
       { "skills/eng/alpha/SKILL.md": "# alpha\nmature\n" },
       undefined,
@@ -639,11 +784,11 @@ describe("a SHA-pinned source", () => {
     );
     expect(lockAt(co)["alpha"]).toMatchObject({ commit: mature });
     expect(lockAt(co)["alpha"]!.ref).toBeUndefined();
-    expect(verifySkills(co).every((r) => r.status === "matching")).toBe(true);
+    expect((await verifySkills(co)).every((r) => r.status === "matching")).toBe(true);
   });
 
   test("a commit SHA in `ref` follows the default branch, and the ref moves with the commit", async () => {
-    const fx = fixture({ pin: "sha", at: ago(30) });
+    const fx = await fixture({ pin: "sha", at: ago(30) });
     const mature = fx.release(
       { "skills/eng/alpha/SKILL.md": "# alpha\nmature\n" },
       undefined,
@@ -656,11 +801,11 @@ describe("a SHA-pinned source", () => {
     expect(ran.map((u) => [u.tag, u.to])).toEqual([[false, mature]]);
     const co = fx.checkout(`origin/${BRANCH}`);
     expect(lockAt(co)["alpha"]).toMatchObject({ ref: mature, commit: mature });
-    expect(verifySkills(co).every((r) => r.status === "matching")).toBe(true);
+    expect((await verifySkills(co)).every((r) => r.status === "matching")).toBe(true);
   });
 
   test("proposes nothing while every newer commit is younger than minAge", async () => {
-    const fx = fixture({ pin: "commit", at: ago(30) });
+    const fx = await fixture({ pin: "commit", at: ago(30) });
     fx.release({ "skills/eng/alpha/SKILL.md": "# alpha\nyoung\n" }, undefined, ago(1));
     const h = harness(fx, { minAge: "3d" });
     expect(await h.cycle()).toEqual([]);

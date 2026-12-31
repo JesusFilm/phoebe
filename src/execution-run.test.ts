@@ -10,7 +10,7 @@ import { resolveDocUpdatesOptions } from "../kinds/doc-updates/options.ts";
 import type { DocPrs } from "../kinds/doc-updates/prs.ts";
 import { createObserverKind, OBSERVER_PROMPT_FILE } from "../kinds/observer/index.ts";
 import { OBSERVER_OPTION_DEFAULTS } from "../kinds/observer/options.ts";
-import { asBranchRef, asPrNumber } from "./branded.ts";
+import { asBranchRef, asPrNumber, asSha } from "./branded.ts";
 import { resolveConfig } from "./config-schema.ts";
 import type { UnitRecord } from "./contracts/unit-record.ts";
 import { inShell, OutsideUnitError } from "./execution-backend.ts";
@@ -511,6 +511,71 @@ describe("a custom kind's commands and files (#1305)", () => {
     );
     const { record } = await work(world(), [], { custom });
     expect(record).toMatchObject({ outcome: "completed", detail: null });
+  });
+
+  test("a kind's own checkout is pushed by the engine, and only where origin is as expected", async () => {
+    const w = world();
+    const branch = asBranchRef("phoebe/mine");
+    const { repoDir } = derivePaths("acme/widget", w.root);
+    const main = git(w.origin, "rev-parse", "main");
+    let dir = "";
+    const custom = kindRunning(
+      async ({ execution, workspace }) => {
+        const checkout = await execution.openCheckout();
+        ({ dir } = checkout);
+        expect(await execution.openCheckout()).toMatchObject({ dir });
+        expect(dir).not.toContain(workspace.scratch);
+        await execution.files.write(join(dir, "b.ts"), "export const b = 1;\n");
+        const commitAll = async (...how: string[]) => {
+          await execution.run({ file: "git", args: ["add", "-A"], cwd: dir });
+          const args = ["commit", "--quiet", ...how];
+          expect(await execution.run({ file: "git", args, cwd: dir })).toMatchObject({ code: 0 });
+        };
+        await commitAll("-m", "work");
+        await expect(checkout.push({ branch, expected: asSha(main) })).rejects.toThrow();
+        await checkout.push({ branch, expected: null });
+        const first = asSha(git(w.origin, "rev-parse", branch));
+        await commitAll("--amend", "-m", "work again");
+        await expect(checkout.push({ branch, expected: null })).rejects.toThrow();
+        await checkout.push({ branch, expected: first });
+        await execution.files.write(join(dir, "left.ts"), "uncommitted\n");
+      },
+      { workspace: "scratch" },
+    );
+    const { record, units, engineGit } = await work(w, [], { custom });
+    expect(record).toMatchObject({ outcome: "completed", detail: null });
+    expect(git(w.origin, "log", "--format=%s", `main..${branch}`)).toBe("work again");
+    expect(existsSync(dir)).toBe(false);
+    expect(git(repoDir, "worktree", "list")).not.toContain(dir);
+
+    const inUnit = units[0]!.commands;
+    expect(new Set(inUnit.map(({ cwd }) => cwd))).toEqual(new Set([dir]));
+    for (const { args, env } of inUnit) {
+      expect(args).not.toContain("push");
+      expect(env).not.toHaveProperty("GH_TOKEN");
+    }
+    const pushes = engineGit.filter(({ args }) => gitSubcommand(args) === "push");
+    expect(pushes.map(({ cwd }) => cwd)).toEqual([repoDir, repoDir, repoDir, repoDir]);
+  });
+
+  test("a checkout is not pushed once the unit's budget has run out", async () => {
+    const w = world();
+    const timers: Array<() => void> = [];
+    const refused: unknown[] = [];
+    const custom = kindRunning(
+      async ({ execution }) => {
+        const checkout = await execution.openCheckout();
+        timers[0]!();
+        const to = { branch: asBranchRef("phoebe/mine"), expected: null };
+        await checkout.push(to).catch((error: unknown) => refused.push(error));
+        await execution.openCheckout().catch((error: unknown) => refused.push(error));
+      },
+      { workspace: "scratch" },
+    );
+    const { record } = await work(w, [], { custom, onTimer: (fire) => void timers.push(fire) });
+    expect(record).toMatchObject({ outcome: "timed-out" });
+    await expect.poll(() => refused).toHaveLength(2);
+    expect(git(w.origin, "branch", "--list")).toBe("* main");
   });
 
   test("a kind can prepare the worktree a helper made before its agent starts", async () => {
