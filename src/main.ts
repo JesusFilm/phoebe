@@ -5156,6 +5156,9 @@ export function createEngine(options: EngineOptions): Engine {
       );
     }
 
+    const hasNoContainerKey = config.container !== undefined && runner === null && !dryRun;
+    if (hasNoContainerKey) containerOutage.noKey();
+
     while (true) {
       if (drain.requested) {
         log.say(
@@ -5250,10 +5253,9 @@ export function createEngine(options: EngineOptions): Engine {
 
       const paused = syncPausedUnits();
 
-      if (config.container !== undefined && runner === null && !dryRun) {
+      if (hasNoContainerKey) {
         if (!containerHoldSaid) {
           log.warn(CONTAINER_HAS_NO_KEY);
-          containerOutage.noKey();
         }
         containerHoldSaid = true;
         if (runOnce) break;

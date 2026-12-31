@@ -207,6 +207,8 @@ export type CommandRunner = (spec: {
    * `phoebe start` needed to export `PHOEBE_REMOTE_PORT` into Compose.
    */
   env?: NodeJS.ProcessEnv;
+  /** Kills the child when it aborts, and the command rejects. */
+  signal?: AbortSignal;
 }) => Promise<CommandResult>;
 
 export const defaultCommandRunner: CommandRunner = (spec) =>
@@ -214,6 +216,7 @@ export const defaultCommandRunner: CommandRunner = (spec) =>
     const child = spawn(spec.file, spec.args as string[], {
       cwd: spec.cwd,
       ...(spec.env === undefined ? {} : { env: spec.env }),
+      ...(spec.signal === undefined ? {} : { signal: spec.signal }),
       stdio: spec.inheritStdio === true ? "inherit" : ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
@@ -226,7 +229,11 @@ export const defaultCommandRunner: CommandRunner = (spec) =>
         stderr += String(chunk);
       });
     }
-    child.on("error", reject);
+    child.on("error", (error) => {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      reject(error);
+    });
     child.on("close", (code) => {
       resolvePromise({ code: code ?? 1, stdout, stderr });
     });

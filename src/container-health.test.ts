@@ -8,7 +8,7 @@ import {
   containerStateCheck,
 } from "./container-health.ts";
 import type { ContainerOutage } from "./contracts/container-outage.ts";
-import type { CommandRunner } from "./deployment-compose.ts";
+import { defaultCommandRunner, type CommandRunner } from "./deployment-compose.ts";
 import { runStatusCli } from "./status.ts";
 import { tenantServiceName } from "./tenant-keys.ts";
 
@@ -33,12 +33,11 @@ function tempDir(): string {
 const reportWith = (container: ContainerOutage | null | undefined): string =>
   JSON.stringify({ fleet: { tenants: [{ slug: SLUG, container }] } });
 
-type State = { Status: string; OOMKilled?: boolean; ExitCode?: number; StartedAt?: string };
+type State = { Status: string; OOMKilled?: boolean; ExitCode?: number };
 
 function machine(
   opts: {
     container?: State | null;
-    restarts?: number;
     networks?: string[];
     orchestratorOn?: string[];
     networkMode?: string;
@@ -66,9 +65,9 @@ function machine(
       const holder = networkMode.startsWith("container:") ? "sidecar" : "phoebe-phoebe-1";
       return name === holder ? (opts.orchestratorOn ?? [LINK]).join("\n") : "";
     }
-    const state = { OOMKilled: false, ExitCode: 0, StartedAt: LONG_AGO, ...container };
+    const state = { OOMKilled: false, ExitCode: 0, ...container };
     const networks = Object.fromEntries((opts.networks ?? [LINK]).map((link) => [link, {}]));
-    return JSON.stringify({ state, restarts: opts.restarts ?? 0, networks });
+    return JSON.stringify({ state, networks });
   };
   const answer = (args: readonly string[]): string => {
     if (args.includes("ps")) {
@@ -112,12 +111,10 @@ function machine(
     process.exitCode = 0;
     return { out: out.join(""), err: err.join("\n"), code };
   };
-  return { check, status, calls };
+  return { check, status, calls, cwd, runner };
 }
 
 type Machine = Parameters<typeof machine>[0];
-
-const RESTARTED_JUST_NOW = () => new Date().toISOString();
 
 const SEEN: [string, Machine, string, string][] = [
   ["missing", { container: null }, "no container for this tenant", "phoebe start"],
@@ -136,12 +133,6 @@ const SEEN: [string, Machine, string, string][] = [
     "concurrency",
   ],
   ["restarting", { container: { Status: "restarting", ExitCode: 1 } }, "keeps restarting", "logs"],
-  [
-    "restarting",
-    { container: { Status: "running", StartedAt: RESTARTED_JUST_NOW() }, restarts: 4 },
-    "keeps restarting",
-    "logs",
-  ],
   [
     "not on its network",
     { networks: [] },
@@ -189,10 +180,6 @@ describe("on the host, where Docker can be asked (#1318)", () => {
     expect(await m.check()).toMatchObject({ state: "ok" });
   });
 
-  test("one that restarted often and has run for a while since is fine", async () => {
-    expect(await machine({ restarts: 9 }).check()).toMatchObject({ state: "ok" });
-  });
-
   test("the orchestrator's networks are the sidecar's when it shares them", async () => {
     const m = machine({ networkMode: "container:sidecar" });
     expect((await m.status()).out).toContain(`${SLUG}: running\n`);
@@ -214,6 +201,32 @@ describe("on the host, where Docker can be asked (#1318)", () => {
     const m = machine({ container: { Status: "paused" } });
     expect((await m.status("--json")).out).toBe("");
     expect(m.calls).toHaveLength(2);
+  });
+
+  test("--json --check exits 1 on a container that is down, and keeps stdout the report", async () => {
+    const m = machine({ container: { Status: "paused" } });
+    const { out, err, code } = await m.status("--json", "--check");
+    expect(out).toBe("");
+    expect(err).toContain(`container of ${SLUG}: frozen`);
+    expect(code).toBe(1);
+  });
+
+  test("no further Docker command starts once the look is cancelled", async () => {
+    const m = machine();
+    const cancel = new AbortController();
+    const calls: string[] = [];
+    const health = await containerHealthOnHost({
+      configDir: m.cwd,
+      dockerAvailable: true,
+      signal: cancel.signal,
+      runner: (spec) => {
+        calls.push(spec.args.join(" "));
+        cancel.abort();
+        return m.runner(spec);
+      },
+    });
+    expect(calls).toHaveLength(1);
+    expect(health.seen.size).toBe(0);
   });
 
   test("Docker is asked nothing for a deployment where no tenant has a container", async () => {
@@ -241,6 +254,17 @@ describe("on the host, where Docker can be asked (#1318)", () => {
       detail: expect.stringContaining("The deployment's container is not running"),
     });
   });
+});
+
+test("a command that hangs is killed when its signal aborts", async () => {
+  const cancel = new AbortController();
+  const ran = defaultCommandRunner({
+    file: process.execPath,
+    args: ["-e", "setInterval(() => {}, 1000)"],
+    signal: cancel.signal,
+  });
+  cancel.abort();
+  await expect(ran).rejects.toThrow("aborted");
 });
 
 describe("in the deployment's container, where only the report can be read (#1318)", () => {

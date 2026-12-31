@@ -251,6 +251,7 @@ export async function startTenantContainers(opts: TenantsStart): Promise<Tenants
   if (secretId !== containerSecretId(compose.secret)) return { needsRestart: true, failed };
 
   const started: string[] = [];
+  const alreadyRunning: { readonly slug: string; readonly name: string }[] = [];
   const containers = await tenantContainers(docker, project);
   const joined = await networksOf(docker, onNetworks);
   for (const tenant of tenants) {
@@ -263,6 +264,7 @@ export async function startTenantContainers(opts: TenantsStart): Promise<Tenants
         await startContainer(opts, compose, slug);
         started.push(slug);
       } else {
+        alreadyRunning.push(running);
         const itsImage = await docker(
           "container",
           "inspect",
@@ -283,19 +285,32 @@ export async function startTenantContainers(opts: TenantsStart): Promise<Tenants
       failed.push({ tenant: slug, reason: (error as Error).message });
     }
   }
+  const hasFailed = (slug: string): boolean => failed.some(({ tenant }) => tenant === slug);
+  const reportImageProblem = async (slug: string, name: string): Promise<boolean> => {
+    try {
+      const problem = imageProblemIn(await docker("container", "logs", "--tail", "50", name));
+      if (problem === null) return false;
+      failed.push({ tenant: slug, reason: problem });
+    } catch (error) {
+      failed.push({ tenant: slug, reason: (error as Error).message });
+    }
+    return true;
+  };
+
+  for (const { slug, name } of alreadyRunning) {
+    if (!hasFailed(slug)) await reportImageProblem(slug, name);
+  }
   if (started.length === 0) return { needsRestart: false, failed };
 
   await opts.settle();
   const after = await tenantContainers(docker, project);
   for (const slug of started) {
-    if (failed.some(({ tenant }) => tenant === slug)) continue;
+    if (hasFailed(slug)) continue;
     const container = after.find((held) => held.slug === slug);
     if (container?.isRunning === true) {
-      const problem = imageProblemIn(
-        await docker("container", "logs", "--tail", "50", container.name),
-      );
-      if (problem === null) io.stdout(`[phoebe] Started the container of ${slug}.`);
-      else failed.push({ tenant: slug, reason: problem });
+      if (!(await reportImageProblem(slug, container.name))) {
+        io.stdout(`[phoebe] Started the container of ${slug}.`);
+      }
       continue;
     }
     const seeLogs = container === undefined ? "" : ` \`docker logs ${container.name}\` says why.`;

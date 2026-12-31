@@ -2152,8 +2152,10 @@ export async function tenantRow(fields: {
 }
 
 async function healthBefore(deadline: Deadline, host: HostOfContainers): Promise<ContainerHealth> {
-  const asked = await deadline.race(containerHealthOnHost(host));
+  const cancel = new AbortController();
+  const asked = await deadline.race(containerHealthOnHost({ ...host, signal: cancel.signal }));
   if (asked.done) return asked.value;
+  cancel.abort();
   return { reported: new Map(), seen: new Map(), whyUnknown: DEADLINE_DETAIL };
 }
 

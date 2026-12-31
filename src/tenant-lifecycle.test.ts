@@ -59,6 +59,7 @@ function deployment() {
     unbuildable: new Set<string>(),
     crashing: new Set<string>(),
     logs: "",
+    unreadableLogs: new Set<string>(),
   };
   let built = 0;
 
@@ -150,6 +151,7 @@ function deployment() {
       case "container inspect":
         return inspect(args[3]!, name);
       case "container logs":
+        if (machine.unreadableLogs.has(name)) throw new Error("cannot read the logs");
         return machine.logs;
       case "container stop":
         containers.get(name)!.state = "exited";
@@ -377,6 +379,28 @@ describe("phoebe start with tenants that have a container of their own", () => {
       failedContainers: [{ tenant: ONE.slug, reason: imageProblem(["git"]) }],
     });
     expect(d.said.join("\n")).not.toContain("Started the container");
+  });
+
+  test("a running container whose image lacks something fails the next start too", async () => {
+    const d = deployment();
+    d.machine.logs = `[phoebe-runner] ${imageProblem(["git"])}`;
+    await d.start([ONE]);
+    expect(await d.start([ONE])).toMatchObject({
+      failedContainers: [{ tenant: ONE.slug, reason: imageProblem(["git"]) }],
+    });
+    expect(d.callsWith(" up -d")).toEqual([]);
+  });
+
+  test("logs that cannot be read fail their tenant and keep the other failures", async () => {
+    const d = deployment();
+    d.machine.crashing.add(ONE.slug);
+    d.machine.unreadableLogs.add(containerOf(TWO));
+    expect(await d.start([ONE, TWO])).toMatchObject({
+      failedContainers: [
+        { tenant: ONE.slug },
+        { tenant: TWO.slug, reason: "cannot read the logs" },
+      ],
+    });
   });
 
   test.each([

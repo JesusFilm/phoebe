@@ -30,23 +30,17 @@ export type SeenContainer =
     };
 
 const KILLED = 137;
-const OFTEN = 3;
-const LONGEST_WAIT_TO_RESTART_MS = 60_000;
 
 type Inspected = {
   readonly state: {
     readonly Status: string;
     readonly OOMKilled: boolean;
     readonly ExitCode: number;
-    readonly StartedAt: string;
   };
-  readonly restarts: number;
   readonly networks: Readonly<Record<string, unknown>> | null;
 };
 
-const INSPECT =
-  '{"state":{{json .State}},"restarts":{{.RestartCount}},' +
-  '"networks":{{json .NetworkSettings.Networks}}}';
+const INSPECT = '{"state":{{json .State}},"networks":{{json .NetworkSettings.Networks}}}';
 
 function notRunning(name: string, { state }: Inspected): SeenContainer {
   const isRestarting = state.Status === "restarting";
@@ -86,11 +80,10 @@ function seen(
     readonly inspected: Inspected;
     readonly link: string;
     readonly joined: ReadonlySet<string>;
-    readonly now: number;
   },
 ): SeenContainer {
-  const { inspected, link, joined, now } = opts;
-  const { state, restarts, networks } = inspected;
+  const { inspected, link, joined } = opts;
+  const { state, networks } = inspected;
   if (state.Status === "paused") {
     return {
       state: "frozen",
@@ -99,8 +92,6 @@ function seen(
     };
   }
   if (state.Status !== "running") return notRunning(name, inspected);
-  const upFor = now - Date.parse(state.StartedAt);
-  if (restarts >= OFTEN && upFor < LONGEST_WAIT_TO_RESTART_MS) return restarting(name);
   if (networks?.[link] === undefined) {
     return {
       state: "not on its network",
@@ -139,10 +130,9 @@ export async function lookAtTenantContainers(
   opts: Host & {
     readonly service: ComposePsRow;
     readonly slugs: readonly string[];
-    readonly now?: number;
   },
 ): Promise<Map<string, SeenContainer>> {
-  const { service, slugs, now = Date.now() } = opts;
+  const { service, slugs } = opts;
   const docker = dockerOn(opts);
   const project = service.Project!;
   const containers = await tenantContainers(docker, project);
@@ -162,7 +152,7 @@ export async function lookAtTenantContainers(
       await docker("container", "inspect", "--format", INSPECT, name),
     ) as Inspected;
     const link = `${project}_${tenantLinkName(slug)}`;
-    found.set(slug, seen(name, slug, { inspected, link, joined, now }));
+    found.set(slug, seen(name, slug, { inspected, link, joined }));
   }
   return found;
 }

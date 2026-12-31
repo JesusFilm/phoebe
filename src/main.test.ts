@@ -1,3 +1,4 @@
+import type { ContainerOutage } from "./contracts/container-outage.ts";
 import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
@@ -4574,6 +4575,28 @@ describe("a tenant with a container of its own (#1307)", () => {
     const said = engine.lines.filter((line) => line.includes("this tenant starts no units"));
     expect(said).toHaveLength(1);
     expect(said[0]).toContain("Remove `container` from phoebe.config.ts");
+    engine.drain.request();
+    await loop;
+  });
+
+  test("reports the missing key even while no App token can be had", async () => {
+    const reported: (ContainerOutage | null)[] = [];
+    const engine = concurrentEngine({
+      kinds: [gatedKind({ refs: [1] })],
+      concurrency: 1,
+      config: { container: { dockerfile: "Dockerfile" } },
+      env: { GH_TOKEN: "" },
+      reportClient: {
+        pass: () => {},
+        snapshot: () => {},
+        record: () => {},
+        container: (outage) => reported.push(outage),
+      },
+    });
+    const loop = engine.loop();
+    await settle();
+    expect(reported).toMatchObject([{ reason: "key" }]);
+    expect(engine.lines.join("\n")).toContain("App mode active");
     engine.drain.request();
     await loop;
   });

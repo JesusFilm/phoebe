@@ -9,6 +9,7 @@ import {
   findPhoebeService,
   formatResolveFailure,
   isContainerRunning,
+  defaultCommandRunner,
   resolveDeploymentCompose,
   runCompose,
   type CommandRunner,
@@ -52,14 +53,10 @@ export function containerHealthInside(dataBase: string): ContainerHealth {
 
 async function reportFromInside(
   deployment: DeploymentCompose,
-  runner: CommandRunner | undefined,
+  runner: CommandRunner,
 ): Promise<DeploymentReport | null> {
   const args = statusExecArgv("status", { help: false, json: true, verbose: false, check: false });
-  const { code, stdout } = await runCompose({
-    deployment,
-    args,
-    ...(runner === undefined ? {} : { runner }),
-  });
+  const { code, stdout } = await runCompose({ deployment, args, runner });
   if (code !== 0) return null;
   try {
     return JSON.parse(stdout) as DeploymentReport;
@@ -73,11 +70,22 @@ export type HostOfContainers = {
   readonly configDir: string;
   readonly runner?: CommandRunner;
   readonly dockerAvailable?: boolean;
+  /** Aborting it kills the Docker command that runs, and no further one is started. */
+  readonly signal?: AbortSignal;
 };
+
+function cancellable(runner: CommandRunner, signal: AbortSignal | undefined): CommandRunner {
+  if (signal === undefined) return runner;
+  return async (spec) => {
+    signal.throwIfAborted();
+    return await runner({ ...spec, signal });
+  };
+}
 
 /** What Docker on this host says, and the deployment report inside the deployment's container. */
 export async function containerHealthOnHost(opts: HostOfContainers): Promise<ContainerHealth> {
-  const { configDir, runner, dockerAvailable = dockerOnPath() } = opts;
+  const { configDir, signal, dockerAvailable = dockerOnPath() } = opts;
+  const runner = cancellable(opts.runner ?? defaultCommandRunner, signal);
   try {
     const { tenants } = await readContainerTenants(configDir);
     if (tenants.length === 0) return nothing(NOBODY_SAID);
@@ -91,7 +99,7 @@ export async function containerHealthOnHost(opts: HostOfContainers): Promise<Con
     const seen = await lookAtTenantContainers({
       service,
       slugs: tenants.map(({ slug }) => slug),
-      ...(runner === undefined ? {} : { runner }),
+      runner,
     });
     const reported = reportedIn(await reportFromInside(deployment, runner));
     return { reported, seen, whyUnknown: NOBODY_SAID };

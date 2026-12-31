@@ -688,9 +688,13 @@ export function formatSeenContainer(slug: string, seen: SeenContainer): string {
 
 async function showTenantContainers(
   service: ComposePsRow,
-  opts: { readonly deps: StatusDeps | undefined; readonly check: boolean },
+  opts: {
+    readonly deps: StatusDeps | undefined;
+    readonly check: boolean;
+    readonly json: boolean;
+  },
 ): Promise<number> {
-  const { deps, check } = opts;
+  const { deps, check, json } = opts;
   const io = statusIo(deps);
   try {
     const { tenants } = (await deps?.containerTenants?.()) ?? { tenants: [] };
@@ -699,9 +703,10 @@ async function showTenantContainers(
       service,
       slugs: tenants.map(({ slug }) => slug),
       ...(deps?.runner !== undefined ? { runner: deps.runner } : {}),
-      ...(deps?.now !== undefined ? { now: deps.now } : {}),
     });
-    for (const [slug, container] of seen) io.stdout(`${formatSeenContainer(slug, container)}\n`);
+    if (!json) {
+      for (const [slug, container] of seen) io.stdout(`${formatSeenContainer(slug, container)}\n`);
+    }
     const down = [...seen].filter(([, { state }]) => state !== "running");
     if (!check || down.length === 0) return 0;
     const findings = down.map(([slug, { state }]) => `container of ${slug}: ${state}`);
@@ -754,8 +759,9 @@ export async function runStatusOnHost(opts: {
     inheritStdio: true,
     ...(deps?.runner !== undefined ? { runner: deps.runner } : {}),
   });
-  if (opts.verb !== "status" || opts.parsed.json) return result.code;
-  const shown = await showTenantContainers(service, { deps, check: opts.parsed.check });
+  const { json, check } = opts.parsed;
+  if (opts.verb !== "status" || (json && !check)) return result.code;
+  const shown = await showTenantContainers(service, { deps, check, json });
   return result.code || shown;
 }
 

@@ -1551,7 +1551,7 @@ uses the same facts:
 - **frozen.** Somebody ran `docker pause`. `docker unpause` ends it.
 - **out of memory.** Docker's flag for it is set and the exit code is 137. The flag alone is not
   enough, because Docker also sets it when only a process inside the container was killed.
-- **restarting.**
+- **restarting.** Docker is between two starts of the container.
 - **not on its network.** The container runs, but it or the deployment's container is not on the
   network that links them. The message says which one, and how to connect it.
 
