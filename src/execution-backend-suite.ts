@@ -4,15 +4,20 @@ import { checkoutGit } from "./checkout-git.ts";
 import {
   inShell,
   OutsideUnitError,
-  type ExecutionBackend,
   type UnitCommand,
+  type UnitExecution,
+  type UnitPlace,
 } from "./execution-backend.ts";
 
+type ProcessExecution = Pick<UnitExecution, "start" | "close">;
+
 /** A backend to test, and a directory its processes can run in. */
-export type BackendUnderTest = {
-  readonly backend: ExecutionBackend;
+export type BackendUnderTest<E extends ProcessExecution = UnitExecution> = {
+  readonly backend: { openUnit(place: UnitPlace): Promise<E> };
   readonly cwd: string;
 };
+
+type Setup<E extends ProcessExecution> = () => BackendUnderTest<E> | Promise<BackendUnderTest<E>>;
 
 /** Where backends differ by decision. */
 export type BackendTraits = {
@@ -49,14 +54,9 @@ function isRunning(pid: number): boolean {
 const expectGone = (pid: number): Promise<void> =>
   expect.poll(() => isRunning(pid), { timeout: 5_000 }).toBe(false);
 
-/** The behavior every {@link ExecutionBackend} has, run against the one `setup` makes. */
-export function describeExecutionBackend(
-  name: string,
-  traits: BackendTraits,
-  setup: () => BackendUnderTest,
-): void {
-  const open = async () => {
-    const { backend, cwd } = setup();
+function opener<E extends ProcessExecution>(setup: Setup<E>) {
+  return async () => {
+    const { backend, cwd } = await setup();
     const execution = await backend.openUnit(PLACE);
     const start = (script: string, opts: Partial<UnitCommand> = {}) => {
       const child = execution.start({ ...inShell(script), cwd, env: { PATH }, ...opts });
@@ -75,6 +75,7 @@ export function describeExecutionBackend(
           }),
         );
       });
+      ended.catch(() => {});
       const said = new Promise<void>((resolve) => child.stdout.on("data", () => resolve()));
       const saidPid = async (): Promise<number> => {
         await said;
@@ -89,6 +90,15 @@ export function describeExecutionBackend(
     };
     return { execution, start, cwd };
   };
+}
+
+/** How every backend runs a unit's processes, run against the one `setup` makes. */
+export function describeUnitProcesses(
+  name: string,
+  traits: BackendTraits,
+  setup: Setup<ProcessExecution>,
+): void {
+  const open = opener(setup);
 
   describe(`${name} execution backend`, () => {
     describe("input", () => {
@@ -290,6 +300,121 @@ export function describeExecutionBackend(
       });
     });
 
+    describe("git in a checkout", () => {
+      const openCheckout = async () => {
+        const { execution, start, cwd } = await open();
+        const git = checkoutGit({
+          start: execution.start,
+          dir: cwd,
+          env: () => ({ PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1" }),
+        });
+        await git(["init", "--quiet", "--initial-branch=work"]);
+        await git(["config", "user.name", "t"]);
+        await git(["config", "user.email", "t@e"]);
+        await start("printf 'one\\n' > a.txt").ended;
+        await git(["add", "-A"]);
+        await git(["commit", "--quiet", "-m", "base"]);
+        return { execution, start, git };
+      };
+
+      test("sees what the unit's processes wrote there, and they see what it did", async () => {
+        const { start, git } = await openCheckout();
+        await start("printf 'two\\n' > a.txt; printf 'x' > 'b c.txt'").ended;
+        expect(await git(["status", "--porcelain", "-z"])).toBe(" M a.txt\0?? b c.txt\0");
+        await git(["reset", "--hard", "--quiet", "HEAD"]);
+        expect((await start("cat a.txt").ended).stdout).toBe("one\n");
+      });
+
+      test("a command that fails rejects with git's exit code and what it said", async () => {
+        const { git } = await openCheckout();
+        await expect(git(["rev-parse", "--verify", "no-such-branch"])).rejects.toThrow(
+          /^Command failed: git rev-parse --verify no-such-branch \(exit 128\)\nfatal: /,
+        );
+        expect(await git(["log", "--format=%s"])).toBe("base\n");
+      });
+
+      test("a merge that conflicts rejects and leaves its conflict in the checkout", async () => {
+        const { start, git } = await openCheckout();
+        await git(["checkout", "--quiet", "-b", "side"]);
+        await start("printf 'side\\n' > a.txt").ended;
+        await git(["commit", "--quiet", "-am", "side"]);
+        await git(["checkout", "--quiet", "work"]);
+        await start("printf 'work\\n' > a.txt").ended;
+        await git(["commit", "--quiet", "-am", "work"]);
+        await expect(git(["merge", "side"])).rejects.toThrow("(exit 1)");
+        expect(await git(["diff", "--name-only", "--diff-filter=U"])).toBe("a.txt\n");
+        await git(["merge", "--abort"]);
+        expect(await git(["status", "--porcelain"])).toBe("");
+      });
+
+      test("variables given for one command reach that command only", async () => {
+        const { git } = await openCheckout();
+        const ident = ["var", "GIT_AUTHOR_IDENT"];
+        expect(await git(ident, { env: { GIT_AUTHOR_NAME: "once" } })).toMatch(/^once /);
+        expect(await git(ident)).toMatch(/^t /);
+      });
+
+      test("is refused once the unit is closed", async () => {
+        const { execution, git } = await openCheckout();
+        await execution.close();
+        await expect(git(["status"])).rejects.toThrow("issues issue:7 is over");
+      });
+    });
+
+    describe("closing", () => {
+      test("a closed unit starts nothing, however often it is closed", async () => {
+        const { execution, start } = await open();
+        expect(await start("exit 0").ended).toMatchObject({ code: 0 });
+        await execution.close();
+        await execution.close();
+        expect(() => start("exit 0")).toThrow("issues issue:7 is over");
+      });
+
+      test("ends a process that is still running, and what it started", async () => {
+        const { execution, start } = await open();
+        const { ended, saidPid } = start(`${LEAVES_A_CHILD}; wait`);
+        const left = await saidPid();
+        await execution.close();
+        expect(await ended).toMatchObject({ code: null, signal: "SIGKILL" });
+        await expectGone(left);
+      });
+
+      test("ends what a finished process left running", async () => {
+        const { execution, start } = await open();
+        const { child, ended, saidPid } = start(`${LEAVES_A_CHILD}; read line`);
+        const left = await saidPid();
+        child.stdin.end();
+        await ended;
+        expect(isRunning(left)).toBe(true);
+        await execution.close();
+        await expectGone(left);
+      });
+
+      test("closing one unit leaves another open", async () => {
+        const { backend, cwd } = await setup();
+        const [first, second] = await Promise.all([
+          backend.openUnit(PLACE),
+          backend.openUnit({ ...PLACE, unit: { kind: "issues", id: "issue:8" } }),
+        ]);
+        await first.close();
+        const child = second.start({ ...inShell("exit 0"), cwd, env: { PATH } });
+        expect(await new Promise((resolve) => child.on("close", resolve))).toBe(0);
+        await second.close();
+      });
+    });
+  });
+}
+
+/** The behavior every whole execution backend has, run against the one `setup` makes. */
+export function describeExecutionBackend(
+  name: string,
+  traits: BackendTraits,
+  setup: Setup<UnitExecution>,
+): void {
+  describeUnitProcesses(name, traits, setup);
+  const open = opener(setup);
+
+  describe(`${name} execution backend's files`, () => {
     const openWithFolder = async () => {
       const opened = await open();
       const folder = await opened.execution.openFolder({ dir: join(opened.cwd, "unit") });
@@ -383,7 +508,7 @@ export function describeExecutionBackend(
       test("another unit's folder is refused", async () => {
         const { folder, sh } = await openWithFolder();
         await sh("echo theirs > unit/f");
-        const other = await setup().backend.openUnit(PLACE);
+        const other = await (await setup()).backend.openUnit(PLACE);
         await refused(other.files.read(join(folder, "f")));
       });
 
@@ -448,67 +573,6 @@ export function describeExecutionBackend(
       });
     });
 
-    describe("git in a checkout", () => {
-      const openCheckout = async () => {
-        const { execution, start, cwd } = await open();
-        const git = checkoutGit({
-          start: execution.start,
-          dir: cwd,
-          env: () => ({ PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1" }),
-        });
-        await git(["init", "--quiet", "--initial-branch=work"]);
-        await git(["config", "user.name", "t"]);
-        await git(["config", "user.email", "t@e"]);
-        await start("printf 'one\\n' > a.txt").ended;
-        await git(["add", "-A"]);
-        await git(["commit", "--quiet", "-m", "base"]);
-        return { execution, start, git };
-      };
-
-      test("sees what the unit's processes wrote there, and they see what it did", async () => {
-        const { start, git } = await openCheckout();
-        await start("printf 'two\\n' > a.txt; printf 'x' > 'b c.txt'").ended;
-        expect(await git(["status", "--porcelain", "-z"])).toBe(" M a.txt\0?? b c.txt\0");
-        await git(["reset", "--hard", "--quiet", "HEAD"]);
-        expect((await start("cat a.txt").ended).stdout).toBe("one\n");
-      });
-
-      test("a command that fails rejects with git's exit code and what it said", async () => {
-        const { git } = await openCheckout();
-        await expect(git(["rev-parse", "--verify", "no-such-branch"])).rejects.toThrow(
-          /^Command failed: git rev-parse --verify no-such-branch \(exit 128\)\nfatal: /,
-        );
-        expect(await git(["log", "--format=%s"])).toBe("base\n");
-      });
-
-      test("a merge that conflicts rejects and leaves its conflict in the checkout", async () => {
-        const { start, git } = await openCheckout();
-        await git(["checkout", "--quiet", "-b", "side"]);
-        await start("printf 'side\\n' > a.txt").ended;
-        await git(["commit", "--quiet", "-am", "side"]);
-        await git(["checkout", "--quiet", "work"]);
-        await start("printf 'work\\n' > a.txt").ended;
-        await git(["commit", "--quiet", "-am", "work"]);
-        await expect(git(["merge", "side"])).rejects.toThrow("(exit 1)");
-        expect(await git(["diff", "--name-only", "--diff-filter=U"])).toBe("a.txt\n");
-        await git(["merge", "--abort"]);
-        expect(await git(["status", "--porcelain"])).toBe("");
-      });
-
-      test("variables given for one command reach that command only", async () => {
-        const { git } = await openCheckout();
-        const ident = ["var", "GIT_AUTHOR_IDENT"];
-        expect(await git(ident, { env: { GIT_AUTHOR_NAME: "once" } })).toMatch(/^once /);
-        expect(await git(ident)).toMatch(/^t /);
-      });
-
-      test("is refused once the unit is closed", async () => {
-        const { execution, git } = await openCheckout();
-        await execution.close();
-        await expect(git(["status"])).rejects.toThrow("issues issue:7 is over");
-      });
-    });
-
     describe("closing", () => {
       test("a closed unit's files can be removed and nothing else", async () => {
         const { execution, files, folder, sh } = await openWithFolder();
@@ -523,46 +587,6 @@ export function describeExecutionBackend(
         const { execution: next } = await open();
         await next.openFolder({ dir: folder });
         expect(await next.files.list(folder)).toEqual([]);
-      });
-
-      test("a closed unit starts nothing, however often it is closed", async () => {
-        const { execution, start } = await open();
-        expect(await start("exit 0").ended).toMatchObject({ code: 0 });
-        await execution.close();
-        await execution.close();
-        expect(() => start("exit 0")).toThrow("issues issue:7 is over");
-      });
-
-      test("ends a process that is still running, and what it started", async () => {
-        const { execution, start } = await open();
-        const { ended, saidPid } = start(`${LEAVES_A_CHILD}; wait`);
-        const left = await saidPid();
-        await execution.close();
-        expect(await ended).toMatchObject({ code: null, signal: "SIGKILL" });
-        await expectGone(left);
-      });
-
-      test("ends what a finished process left running", async () => {
-        const { execution, start } = await open();
-        const { child, ended, saidPid } = start(`${LEAVES_A_CHILD}; read line`);
-        const left = await saidPid();
-        child.stdin.end();
-        await ended;
-        expect(isRunning(left)).toBe(true);
-        await execution.close();
-        await expectGone(left);
-      });
-
-      test("closing one unit leaves another open", async () => {
-        const { backend, cwd } = setup();
-        const [first, second] = await Promise.all([
-          backend.openUnit(PLACE),
-          backend.openUnit({ ...PLACE, unit: { kind: "issues", id: "issue:8" } }),
-        ]);
-        await first.close();
-        const child = second.start({ ...inShell("exit 0"), cwd, env: { PATH } });
-        expect(await new Promise((resolve) => child.on("close", resolve))).toBe(0);
-        await second.close();
       });
     });
   });

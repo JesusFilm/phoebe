@@ -147,6 +147,14 @@ up. When the unit ends, Phoebe kills whatever its install, prompt blocks and age
 left running. A process that starts its own session, for example with `setsid`, has
 left the group and keeps running.
 
+A second way to run a unit's processes is being built, for tenants with a container of
+their own ([ADR 0009](adr/0009-unit-work-runs-behind-an-execution-backend.md)). A runner
+(`src/runner/main.ts`) listens in that container. The engine opens one HTTP/2 connection
+to it (`src/runner/connect.ts`), over TLS 1.3 with a key both sides share, and starts and
+stops processes over it. When either side hears nothing for 30 seconds it drops the
+connection, and the runner stops everything that connection started. The runner logs
+connections, never what a unit runs or prints. Nothing starts a runner yet.
+
 The child sees a **deliberately narrow env allowlist** (`src/agent-env.ts`):
 `PATH`, `HOME`, the git identity vars, `CI=true`, and **only the active
 provider's API key**. The other providers' keys are never passed, so a
