@@ -26,6 +26,7 @@
     "!src/execution-stub.ts",
     "!src/github-stub.ts",
     "!src/issue-run-harness.ts",
+    "!src/rewriting-backend.ts",
     "!src/providers/scripted-acp-agent.ts"
   ],
   "type": "module",
