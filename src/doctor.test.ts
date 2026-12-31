@@ -587,7 +587,7 @@ describe("the container check (#1307)", () => {
 });
 
 describe("the container-kinds check (#1305)", () => {
-  const check = async (kinds: string, block = `container: { dockerfile: "Dockerfile" },`) => {
+  const scan = (kinds: string, block = `container: { dockerfile: "Dockerfile" },`) => {
     const dir = mkdtempSync(join(tmpdir(), "phoebe-doctor-container-kinds-"));
     const configPath = join(dir, "phoebe.config.ts");
     writeFileSync(
@@ -603,14 +603,22 @@ describe("the container-kinds check (#1305)", () => {
 };
 `,
     );
-    return containerKindsCheck(await scanContainerKinds({ configPath }));
+    return scanContainerKinds({ configPath });
   };
+  const check = async (kinds: string, block?: string) =>
+    containerKindsCheck(await scan(kinds, block));
   const OBSERVER = `path: "phoebe-agent/kinds/observer"`;
 
   test("a scheduled kind the container cannot run fails with the fix", async () => {
     const found = await check(`observer: { ${OBSERVER} }`);
     expect(found).toMatchObject({ id: "container-kinds", state: "fail" });
     expect(found?.detail).toMatch(/^kinds\.observer .*Set `disabled: true` in its block/);
+  });
+
+  test("is absent for a catalog kind the container can run", async () => {
+    const found = await scan(`"flaky-tests": { path: "phoebe-agent/kinds/flaky-tests" }`);
+    expect(found).toEqual([]);
+    expect(containerKindsCheck(found)).toBeNull();
   });
 
   test("is absent for a disabled kind and without the block", async () => {

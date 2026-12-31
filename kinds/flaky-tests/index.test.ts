@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { beforeAll, describe, expect, test } from "vite-plus/test";
@@ -13,11 +21,13 @@ import type {
   WorkflowJob,
   WorkflowRun,
 } from "../../src/github-client.ts";
+import { localExecution } from "../../src/local-backend.ts";
 import { stubKindGitHub, type GitHubStubOverrides } from "../../src/github-stub.ts";
 import { selectPipeline } from "../../src/pipeline.ts";
 import { FREE_TITLES } from "../../src/pr-title.ts";
 import { buildDefaultPromptArgs, renderPrompt } from "../../src/prompt.ts";
 import type { WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
+import { kindExecution } from "../../src/work-kinds/kind-execution.ts";
 import { createWorkKindRegistry } from "../../src/work-kinds/load-custom.ts";
 import { validateWorkKindDefinition } from "../../src/work-kinds/validate.ts";
 import { FIX_RULE } from "./body.ts";
@@ -27,13 +37,15 @@ import flakyTestsKind, {
   type FlakyTestsUnit,
 } from "./index.ts";
 import { renderMarker } from "./suspects.ts";
-import { stubExecution } from "../../src/execution-stub.ts";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const START = Date.parse("2026-12-20T12:00:00Z");
 const FILES = Array.from({ length: 10 }, (_, i) => `src/t${i}.test.ts`);
 const A = FILES[0]!;
+
+const UNIT_CLONE = "/only-in-the-tenant-container/clone";
+const UNIT_SCRATCH = "/only-in-the-tenant-container/scratch";
 
 let checkout: string;
 
@@ -88,6 +100,7 @@ function world(options: Record<string, unknown> = {}) {
     jobs: [] as number[],
     logRuns: 0,
     investigated: [] as string[],
+    commands: [] as string[],
   };
   const logged: string[] = [];
   const state = {
@@ -199,6 +212,32 @@ function world(options: Record<string, unknown> = {}) {
   };
 
   const scratch = join(root, "scratch");
+  const onDisk = (path: string): string =>
+    path.replace(UNIT_CLONE, checkout).replace(UNIT_SCRATCH, scratch);
+  const readUnitFile = (path: string): string => readFileSync(onDisk(path), "utf8");
+  const unitExecution = (signal: AbortSignal) => {
+    const { start, openFolder, files } = localExecution();
+    return kindExecution({
+      execution: {
+        start: (command) => {
+          calls.commands.push([command.file, ...command.args].join(" "));
+          return start({ ...command, cwd: onDisk(command.cwd) });
+        },
+        openFolder: (folder) => openFolder("dir" in folder ? { dir: onDisk(folder.dir) } : folder),
+        files: {
+          read: (path) => files.read(onDisk(path)),
+          write: (path, data) => files.write(onDisk(path), data),
+          list: (path) => files.list(onDisk(path)),
+          remove: (path) => files.remove(onDisk(path)),
+        },
+      },
+      folders: () => [UNIT_CLONE, UNIT_SCRATCH],
+      workspaceDir: () => UNIT_CLONE,
+      env: () => process.env,
+      signal,
+    });
+  };
+  const { signal } = new AbortController();
   const ctx = (): WorkKindRunCtx => ({
     kind: "flaky-tests",
     config: configured,
@@ -221,9 +260,9 @@ function world(options: Record<string, unknown> = {}) {
     inFlight: new Set(),
     quarantined: new Set(),
     log: (line) => logged.push(line),
-    signal: new AbortController().signal,
-    execution: stubExecution(),
-    workspace: { mode: "readonly", dir: checkout, scratch },
+    signal,
+    execution: unitExecution(signal),
+    workspace: { mode: "readonly", dir: UNIT_CLONE, scratch: UNIT_SCRATCH },
     agent: {
       run: async ({ promptFile, promptArgs = {} } = {}) => {
         const template = readFileSync(promptFile ?? FLAKY_TESTS_PROMPT_FILE, "utf8");
@@ -239,7 +278,7 @@ function world(options: Record<string, unknown> = {}) {
         if (promptArgs["JOBS_JSON"] !== undefined) {
           calls.logRuns += 1;
           if (state.silent) return;
-          const listed = JSON.parse(readFileSync(promptArgs["JOBS_JSON"], "utf8")) as Array<{
+          const listed = JSON.parse(readUnitFile(promptArgs["JOBS_JSON"])) as Array<{
             id: number;
             log: string;
           }>;
@@ -251,15 +290,17 @@ function world(options: Record<string, unknown> = {}) {
             }));
           const answer = listed.map(({ id, log }) => ({
             id,
-            tests: names(readFileSync(log, "utf8")),
+            tests: names(readUnitFile(log)),
           }));
-          writeFileSync(promptArgs["NAMES_JSON"]!, JSON.stringify({ jobs: answer }));
+          writeFileSync(onDisk(promptArgs["NAMES_JSON"]!), JSON.stringify({ jobs: answer }));
           return;
         }
         const file = promptArgs["TEST_FILE"]!;
         calls.investigated.push(file);
         const result = state.result(file);
-        if (result !== null) writeFileSync(promptArgs["RESULT_JSON"]!, JSON.stringify(result));
+        if (result !== null) {
+          writeFileSync(onDisk(promptArgs["RESULT_JSON"]!), JSON.stringify(result));
+        }
       },
       recordRun: () => {},
       prWorkflow: async () => {},
@@ -301,6 +342,7 @@ function world(options: Record<string, unknown> = {}) {
     logged,
     state,
     github,
+    readUnitFile,
     addRun,
     addJob,
     failOn,
@@ -752,7 +794,7 @@ describe("what files nothing", () => {
     w.addIssue({ body: A, author: "renovate[bot]" });
     let offered: unknown;
     w.state.result = () => {
-      offered = JSON.parse(readFileSync(w.state.prompts.at(-1)!["ISSUES_JSON"]!, "utf8"));
+      offered = JSON.parse(w.readUnitFile(w.state.prompts.at(-1)!["ISSUES_JSON"]!));
       return { verdict: "already-reported", issue: number, reason: "same file" };
     };
     await w.drain();
@@ -789,8 +831,8 @@ test("the investigation gets the failures with their excerpts and no fetched log
   let excerpt = "";
   w.state.result = (file) => {
     if (file === A) {
-      rows = JSON.parse(readFileSync(w.state.prompts.at(-1)!["FAILURES_JSON"]!, "utf8"));
-      excerpt = readFileSync(rows[0]!["excerpt"] as string, "utf8");
+      rows = JSON.parse(w.readUnitFile(w.state.prompts.at(-1)!["FAILURES_JSON"]!));
+      excerpt = w.readUnitFile(rows[0]!["excerpt"] as string);
     }
     return NOT_FOUND;
   };
@@ -798,6 +840,31 @@ test("the investigation gets the failures with their excerpts and no fetched log
   expect(rows[0]).toMatchObject({ test: "adds", branch: "one", filesFailedInJob: 2 });
   expect(excerpt).toContain("Error: expected 2");
   expect(w.calls.logs).toHaveLength(1);
+});
+
+test("a scan and an investigation work in a unit whose folders the engine does not have", async () => {
+  const w = world();
+  w.flake(A);
+  await w.drain();
+  expect(w.tickets()).toHaveLength(1);
+  expect(w.calls.commands).toEqual(["git ls-files -z"]);
+  expect(w.state.prompts[0]!["JOBS_JSON"]).toBe(`${UNIT_SCRATCH}/logs/jobs.json`);
+  expect(w.state.prompts[1]!["RESULT_JSON"]).toBe(`${UNIT_SCRATCH}/result.json`);
+  expect(existsSync(UNIT_SCRATCH)).toBe(false);
+});
+
+test("a scan that cannot list the checkout's files fails with git's reason", async () => {
+  const w = world();
+  w.flake(A);
+  const git = join(checkout, ".git");
+  renameSync(git, `${git}-away`);
+  try {
+    await w.drain();
+  } finally {
+    renameSync(`${git}-away`, git);
+  }
+  expect(w.logged.join("\n")).toMatch(/failed: could not list the checkout's files\. .*not a git/);
+  expect(w.calls.investigated).toEqual([]);
 });
 
 test("logsPromptFile re-points the prompt that reads the logs", async () => {
