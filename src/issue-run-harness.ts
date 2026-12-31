@@ -285,6 +285,10 @@ const grantingProxy: ProxyClient = {
 /** Where the units of a run can work: the engine's own container, or a runner in one of their own. */
 export type HarnessBackend = "local" | "runner";
 
+/** The backends this machine can run. A runner needs Linux. */
+export const HARNESS_BACKENDS: readonly HarnessBackend[] =
+  process.platform === "linux" ? ["local", "runner"] : ["local"];
+
 let template = "";
 
 beforeAll(() => {
@@ -326,6 +330,28 @@ const unused = (): never => {
 };
 
 const unitToolGitHub = new Proxy({} as UnitToolGitHub, { get: () => unused });
+
+/**
+ * What the checkouts that a kind asked for should not have been given on a
+ * runner: a GitHub token, or a path in the unit's own scratch, which belongs to
+ * another user when each unit has one.
+ */
+export function leakedIntoClones({ units, runs }: { units: OpenedUnit[]; runs: Run[] }): string[] {
+  const commands = units.flatMap((unit) => unit.commands);
+  const tokens = [...commands, ...runs].flatMap(({ env }) =>
+    Object.keys(env).filter((name) => ["GH_TOKEN", "GITHUB_TOKEN"].includes(name)),
+  );
+  const [own, ...checkouts] = units;
+  const ownDirs = new Set(own?.commands.map(({ cwd }) => cwd));
+  const given = [
+    ...checkouts.flatMap((unit) => unit.commands.map(({ args, env }) => [args, env])),
+    ...runs.filter(({ cwd }) => !ownDirs.has(cwd)).map(({ prompt }) => prompt),
+  ];
+  const paths = given.flatMap(
+    (entry) => JSON.stringify(entry).match(/[^" ]*phoebe-scratch-\w+/g) ?? [],
+  );
+  return [...tokens, ...paths];
+}
 
 /** Run the engine over `w` until one unit settles, with `turns` as its agents, in order. */
 export async function work(
@@ -538,6 +564,16 @@ export async function work(
   }
   if (records[0] === undefined) throw new Error(`no unit was recorded:\n${lines.join("\n")}`);
   return { runs, units, engineGit, record: records[0], writes, log: lines.join("\n") };
+}
+
+/** The clones that are left on the runner of `w`. */
+export async function clonesLeftIn(w: World): Promise<string[]> {
+  const connection = await connectRunnerOf(w);
+  try {
+    return (await connection.listClones()).map(({ id }) => id);
+  } finally {
+    await connection.close();
+  }
 }
 
 /** `name` as origin's issue branch has it, or `null`. */

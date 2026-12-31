@@ -2363,7 +2363,8 @@ resolve. Everything arrives on `ctx` (types via `import type` from
 
   `withCheckout(work)` is for a kind that commits a change itself. It makes a fresh,
   detached checkout of the default branch, hands it to `work`, and removes it when
-  `work` is done. It resolves with what `work` returned. `dir` is the checkout's folder.
+  `work` is done, whatever the checkout holds. It also goes when the unit fails or is stopped.
+  The call resolves with what `work` returned. `dir` is the checkout's folder.
   `push(branch)` has the engine push the checkout's current commit to a branch on GitHub.
   It replaces what that branch held, and it opens no pull request. Run git in the
   checkout with `ctx.execution.run({ file: "git", args, cwd: dir })`, which gets no GitHub
@@ -2383,6 +2384,11 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   });
   ```
 
+  `scratch` is an empty folder that is removed with the checkout. Put a file there when a
+  command or an agent in the checkout has to read or write it. In a tenant's own container
+  the checkout is a clone with a Linux user of its own, and that user cannot read
+  `ctx.workspace.scratch`.
+
   To add to a branch that other people may push to, start from it with
   `withCheckout(work, { branch })` and push with `push(branch, { fastForward: true })`.
   That push is refused when the branch holds a commit the checkout lacks. The checkout's
@@ -2391,13 +2397,17 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   it. In a tenant's own container the checkout starts with only the default branch and
   `branch`.
 
+  To replace a branch only while it is where you last saw it, push with
+  `push(branch, { expected })`. `expected` is that commit, or `null` when GitHub should not
+  have the branch. If the branch is somewhere else, the push rejects and changes nothing. No
+  push goes through once the unit's budget has run out.
+
   `withCheckout` needs the origin hub, the engine's own clone. A pipeline whose kinds all declare the
   `scratch` workspace has none, so declare `readonly` or `worktree`.
 
-  `withCheckout` and `ctx.execution.openCheckout` do not work in a tenant's own container yet.
-  They throw an error that says so. The same goes for reading `ctx.workspace.dir` in a kind
-  that declares the `worktree` workspace. Its `prWorkflow`, `issueWorkflow` and `cleanMerge`
-  calls do work there.
+  In a tenant's own container, reading `ctx.workspace.dir` in a kind that declares the
+  `worktree` workspace throws an error that says it does not work there yet. The kind's
+  `withCheckout`, `prWorkflow`, `issueWorkflow` and `cleanMerge` calls do work there.
 
   `regradePr(prNumber)` puts a pull request's [risk grade](#risk-grades) to its
   new diff. Call it after your kind pushes to an open pull request with git of its
@@ -2450,14 +2460,14 @@ async run(unit, ctx) {
 | `remove(path)`      | Removes a file, a link or a whole folder. It is not an error when there is nothing to remove.                                                                                                      |
 
 Paths are absolute. They have to be inside `ctx.workspace.dir`, `ctx.workspace.scratch`,
-a worktree that `prWorkflow` hands to `beforeAgent` or `onResult`, or a checkout from
-`withCheckout`. Any other path is
+a worktree that `prWorkflow` hands to `beforeAgent` or `onResult`, or the `dir` or `scratch`
+of a checkout from `withCheckout`. Any other path is
 refused unless you opened it with `openFolder`. A link that leads out of those folders is
 refused too. Once the unit's budget runs out, `read`, `write` and `list` reject, and
 `remove` still works. `beforeAgent` may return a promise, so it can write files before the
 agent starts.
 
-Three more calls cover what those do not:
+Two more calls cover what those do not:
 
 - `ctx.execution.start(command)` starts a process and returns it while it runs, so you can
   stream its output or stop it yourself. It gets exactly the `cwd` and `env` you give it.
@@ -2465,13 +2475,6 @@ Three more calls cover what those do not:
 - `ctx.execution.openFolder({ temporary: "prefix-" })` makes a new folder that `files` can
   then use, and resolves with its path. Remove it when you are done. `{ dir }` adds a
   folder by its path instead.
-- `ctx.execution.openCheckout()` is for a kind that commits and opens its pull request
-  itself. It resolves with `{ dir, push }`. `dir` is a checkout of the default branch with
-  no branch checked out. `run` and `files` work in it, and Phoebe removes it with the unit.
-  `push({ branch, expected })` has the engine push the commit the checkout is on, with the
-  engine's own token. `expected` is the commit you last saw the branch at on origin, or
-  `null` when origin should not have it. If origin's branch is somewhere else, the push
-  rejects and changes nothing.
 
 `files` refuses `ctx.engineWorkspace`, because that belongs to the engine. Do not pass
 its paths to `openFolder` or to a command.
@@ -2501,9 +2504,6 @@ A tenant with a `container` block can schedule these catalog kinds:
 - [`sentry`](#sentry-triage-production-errors-opt-in)
 - [`doc-updates`](#doc-updates-correct-docs-that-merged-code-made-false-opt-in)
 - [`skill-updates`](#skill-updates-propose-newer-upstream-skills-opt-in)
-
-`observer`, `doc-updates` and `skill-updates` make their pull requests from a checkout that a
-tenant's own container does not have yet, so for now that step fails there.
 
 `bench` does not declare `usesExecutionBackend` yet, so Phoebe refuses it there.
 

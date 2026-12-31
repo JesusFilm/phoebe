@@ -232,9 +232,6 @@ function world(options: Record<string, unknown> = {}) {
         },
       },
       folders: () => [UNIT_CLONE, UNIT_SCRATCH],
-      checkout: () => {
-        throw new Error("unused");
-      },
       workspaceDir: () => UNIT_CLONE,
       env: () => process.env,
       signal,

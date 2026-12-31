@@ -1,12 +1,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { asBranchRef, asPrNumber, asSha } from "../../src/branded.ts";
+import { asPrNumber, asSha } from "../../src/branded.ts";
 import type { PhoebeConfig } from "../../src/config-schema.ts";
 import { parseSkillLock } from "../../src/skill-lock.ts";
 import {
   defineWorkKind,
-  type WorkKindCheckout,
+  type KindCheckout,
   type WorkKindCtx,
   type WorkKindDefinition,
   type WorkKindRunCtx,
@@ -205,12 +205,11 @@ export function createSkillUpdatesKind(
     unit: SkillUnit,
     ctx: WorkKindRunCtx,
     prs: SkillPrs,
-    checkout: WorkKindCheckout,
+    checkout: KindCheckout,
     engineScratch: string,
   ): Promise<void> {
     const { lockPath } = options;
-    const scratch = ctx.workspace.scratch;
-    const tree = checkout.dir;
+    const { dir: tree, scratch } = checkout;
     const treeGit = unitGit(ctx.execution, tree);
     const disk = unitDisk(ctx.execution, tree);
     const inCheckout = { disk, repoDir: tree, lockPath };
@@ -314,10 +313,7 @@ export function createSkillUpdatesKind(
       return;
     }
     const onOrigin = originSha(repoDir, unit.branch);
-    await checkout.push({
-      branch: asBranchRef(unit.branch),
-      expected: onOrigin === null ? null : asSha(onOrigin),
-    });
+    await checkout.push(unit.branch, { expected: onOrigin === null ? null : asSha(onOrigin) });
 
     const title = bumpTitle(convention, unit.source, unit.to);
     const body = renderBody({
@@ -400,8 +396,8 @@ export function createSkillUpdatesKind(
       if (ctx.engineWorkspace === undefined) {
         throw new Error(`${SKILL_UPDATES_KIND_NAME} needs the engine's workspace.`);
       }
-      const checkout = await ctx.execution.openCheckout();
-      await bump(unit, ctx, prs, checkout, ctx.engineWorkspace.scratch);
+      const engineScratch = ctx.engineWorkspace.scratch;
+      await ctx.agent.withCheckout((checkout) => bump(unit, ctx, prs, checkout, engineScratch));
     },
   });
 }

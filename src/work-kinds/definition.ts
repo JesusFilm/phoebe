@@ -314,6 +314,12 @@ export type KindCheckout = {
   /** Its folder, which `ctx.execution` and the `worktreeDir` of `ctx.agent.run` take. */
   dir: string;
   /**
+   * An empty folder beside it, removed with it. Put files here that the kind
+   * shares with the checkout's commands and agents. In a tenant's own container
+   * those run as a user that cannot read `ctx.workspace`.
+   */
+  scratch: string;
+  /**
    * Have the engine bring the newest commits of `branches` from GitHub into the
    * checkout, each as `origin/<branch>`. A branch GitHub does not have has no
    * such ref afterwards. The checked-out files stay as they are.
@@ -323,11 +329,18 @@ export type KindCheckout = {
    * Have the engine push the commit the checkout is at to `branch` on GitHub,
    * replacing what the branch holds. Rejects when someone pushes to the branch
    * at the same moment. With `fastForward`, it replaces nothing: it rejects when
-   * the branch holds a commit the checkout does not. Opens no pull request and
-   * grades none.
+   * the branch holds a commit the checkout does not. With `expected`, it rejects
+   * unless the branch is at that commit, or is not there when `expected` is null.
+   * Rejects once the unit's budget has run out. Opens no pull request and grades
+   * none.
    */
-  push: (branch: string, opts?: { fastForward?: boolean }) => Promise<void>;
+  push: (branch: string, opts?: KindPush) => Promise<void>;
 };
+
+/** What {@link KindCheckout.push} may do to the branch. Omit both to replace what it holds. */
+export type KindPush =
+  | { fastForward?: boolean; expected?: never }
+  | { expected: Sha | null; fastForward?: never };
 
 /**
  * The sanctioned agent-spawning machinery (#349 Q2): `run` is the contract —
@@ -433,10 +446,11 @@ export type AgentHelpers = {
   /**
    * Hand `work` a fresh checkout of the default branch, or of `branch`, on no
    * branch, for a change the kind commits itself. The engine makes the checkout,
-   * does its fetches and pushes and removes it once `work` settles. Everything
-   * else in it, git included, goes through `ctx.execution`, which holds no
-   * GitHub token. Besides the default branch and `branch`, it may lack any
-   * branch that {@link KindCheckout.fetch} was not asked for.
+   * does its fetches and pushes, and removes it once `work` settles or the unit
+   * is stopped, whatever it holds. Everything else in it, git included, goes
+   * through `ctx.execution`, which holds no GitHub token. Besides the default
+   * branch and `branch`, it may lack any branch that {@link KindCheckout.fetch}
+   * was not asked for. In a tenant's own container it is a clone there.
    */
   withCheckout<T>(
     work: (checkout: KindCheckout) => Promise<T>,
@@ -469,20 +483,6 @@ export type WorkKindCommand = {
   timeoutMs?: number;
   /** Kill it when this fires. The unit's own budget kills it either way. */
   signal?: AbortSignal;
-};
-
-/** A checkout that a kind opened for itself with {@link WorkKindExecution.openCheckout}. */
-export type WorkKindCheckout = {
-  /** Detached at the default branch. It is the unit's, so `run` and `files` work in it. */
-  dir: string;
-  /**
-   * Have the engine push the commit the checkout is on to `branch` on origin,
-   * with the engine's own GitHub token. `expected` is the commit origin's
-   * branch has to be at, as `ctx.origin` last fetched it, or null when origin
-   * must not have the branch. Rejects, and pushes nothing, when origin says
-   * otherwise.
-   */
-  push(opts: { branch: BranchRef; expected: Sha | null }): Promise<void>;
 };
 
 /**
@@ -518,12 +518,6 @@ export type WorkKindExecution = {
    * and answer with its path. Remove a temporary folder when done with it.
    */
   openFolder: OpenExecution["openFolder"];
-  /**
-   * A checkout for a kind that commits and opens its pull request itself,
-   * rather than through `ctx.agent`. Every call answers with the same one. The
-   * engine removes it with the unit, whatever it holds.
-   */
-  openCheckout(): Promise<WorkKindCheckout>;
 };
 
 /** {@link WorkKindCtx} widened for `run`, once the workspace exists. */

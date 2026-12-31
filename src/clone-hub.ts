@@ -17,6 +17,14 @@ export const PUSH_TIMEOUT_MS = 30 * 60_000;
 /** How long a transfer may take, in milliseconds. */
 export type TransferLimits = { readonly fetchMs: number; readonly pushMs: number };
 
+/** A commit of a clone to push, once it is in the hub. */
+export type ClonePush = {
+  readonly commit: Sha;
+  readonly branch: BranchRef;
+  readonly withLease?: boolean;
+  readonly expected?: Sha | null;
+};
+
 /**
  * The origin hub as unit clones need it. A stream carries git's own protocol to
  * the runner. No command here runs in a clone, or runs a hook.
@@ -33,8 +41,12 @@ export type CloneHub = {
    * fetch. Null when the hub does not have them all, or when a tip is no commit.
    */
   countUnpublished(tips: readonly string[]): number | null;
-  /** Push a commit that is in the hub to a branch on GitHub. */
-  publish(opts: { commit: Sha; branch: BranchRef; withLease?: boolean }): void;
+  /**
+   * Push a commit that is in the hub to a branch on GitHub. It drops no commit
+   * the branch has, unless `withLease` lets it replace what the hub last fetched
+   * there, or `expected` names the commit to replace, null for no branch at all.
+   */
+  publish(opts: ClonePush): void;
   /** Drop one of the hub's own refs. */
   dropRef(ref: string): void;
   /** What git's config says in the hub, or null when it says nothing. */
@@ -139,17 +151,17 @@ export function createCloneHub(opts: {
         return null;
       }
     },
-    publish: ({ commit, branch, withLease = false }) => {
-      git(
-        [
-          ...NO_HOOKS,
-          "push",
-          ...(withLease ? ["--force-with-lease"] : []),
-          "origin",
-          `${commit}:refs/heads/${branch}`,
-        ],
-        { cwd: repoDir, stdio: "inherit" },
-      );
+    publish: ({ commit, branch, withLease = false, expected }) => {
+      const lease =
+        expected !== undefined
+          ? [`--force-with-lease=refs/heads/${branch}:${expected ?? ""}`]
+          : withLease
+            ? ["--force-with-lease"]
+            : [];
+      git([...NO_HOOKS, "push", ...lease, "origin", `${commit}:refs/heads/${branch}`], {
+        cwd: repoDir,
+        stdio: "inherit",
+      });
     },
     dropRef: (ref) => void ask(["update-ref", "-d", ref]),
     configured: (key) => ask(["config", "--default", "", "--get", key]) || null,

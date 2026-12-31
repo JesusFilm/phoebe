@@ -813,14 +813,14 @@ would-pick and nothing else.
 Two pipelines are two processes sharing one tenant's clone and one `state/` dir, so
 each owns a slice of both rather than the whole thing.
 
-| Thing                          | Owned by                                                                                                                                                                                    |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `state/<pipeline>/status.json` | The pipeline alone. The deployment report carries every pipeline's, one cell each.                                                                                                          |
-| Stdout lines                   | Tagged `[<deployment>:<owner>/<repo>:<pipeline>]`, including `work`'s and the agent's. Match it as a prefix, not a fixed string.                                                            |
-| The four tracker sweeps        | Scoped to the kinds the pipeline schedules, so two pipelines cover every object exactly once. A pipeline scheduling none of a sweep's kinds skips it.                                       |
-| The origin clone               | Shared. Cloned once, the first clone serialized by a lock under `state/`; a pipeline whose kinds all declare `scratch` never clones at all.                                                 |
-| A worktree                     | Leased with `git worktree lock`, reason `pipeline=<name>#<kind>:<ref> pid=<n>`. A tree anyone else leases — another pipeline, or a sibling unit — is left alone and its unit waits a cycle. |
-| A unit's directories           | `scratch/<kind>/<ref>`, `worktrees/readonly/<kind>/<ref>` and `worktrees/checkouts/<kind>/<ref>`, the ref percent-encoded. One unit alone; created when first read, removed with the unit.  |
+| Thing                          | Owned by                                                                                                                                                                                                                 |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `state/<pipeline>/status.json` | The pipeline alone. The deployment report carries every pipeline's, one cell each.                                                                                                                                       |
+| Stdout lines                   | Tagged `[<deployment>:<owner>/<repo>:<pipeline>]`, including `work`'s and the agent's. Match it as a prefix, not a fixed string.                                                                                         |
+| The four tracker sweeps        | Scoped to the kinds the pipeline schedules, so two pipelines cover every object exactly once. A pipeline scheduling none of a sweep's kinds skips it.                                                                    |
+| The origin clone               | Shared. Cloned once, the first clone serialized by a lock under `state/`; a pipeline whose kinds all declare `scratch` never clones at all.                                                                              |
+| A worktree                     | Leased with `git worktree lock`, reason `pipeline=<name>#<kind>:<ref> pid=<n>`. A tree anyone else leases — another pipeline, or a sibling unit — is left alone and its unit waits a cycle.                              |
+| A unit's directories           | `scratch/<kind>/<ref>` and `worktrees/readonly/<kind>/<ref>`, the ref percent-encoded, and `~checkout-<n>` beside them for a checkout its kind asks for. One unit alone; created when first read, removed with the unit. |
 
 A lease outlives the process that took it, so a pipeline breaks its own leases at
 boot and never anyone else's — it reads the pipeline segment of the reason and

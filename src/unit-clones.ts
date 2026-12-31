@@ -52,12 +52,14 @@ export type UnitClone = {
   readonly execution: AgentExecution;
   /**
    * Put the clone's `refs` where the hub has them, by full name or as
-   * `origin/<branch>`. One that the hub does not have is left out. Files stay as
-   * they are.
+   * `origin/<branch>`. One that the hub does not have is gone from the clone
+   * afterwards. Files stay as they are.
    */
   bring(refs: readonly string[]): Promise<void>;
   /** Fetch one of the clone's branches into a private ref in the hub, and answer with its commit. */
   fetchBranch(branch: BranchRef): Promise<Sha>;
+  /** Do what {@link fetchBranch} does for the commit the clone is at, on a branch or detached. */
+  fetchHead(): Promise<Sha>;
   /**
    * Fetch a checkpoint of all the clone's work into the hub, under the ref it has
    * in the clone. After that {@link finish} deletes the clone whatever it holds.
@@ -300,15 +302,14 @@ export function createUnitClones(opts: {
 
       const { execution, dir } = opened;
       let checkpoint: "none" | "saved" | "lost" = "none";
+      const fetchPrivately = async (from: string): Promise<Sha> =>
+        await hub.fetchRef(await connection.fetchFromClone(id), { from, into: privateRef(id) });
       return {
         id,
         dir,
         execution,
-        fetchBranch: async (wanted) =>
-          await hub.fetchRef(await connection.fetchFromClone(id), {
-            from: `refs/heads/${wanted}`,
-            into: privateRef(id),
-          }),
+        fetchBranch: (wanted) => fetchPrivately(`refs/heads/${wanted}`),
+        fetchHead: () => fetchPrivately("HEAD"),
         saveCheckpoint: async ({ ref, sha }) => {
           checkpoint = "lost";
           const stream = await connection.fetchFromClone(id);
@@ -321,9 +322,12 @@ export function createUnitClones(opts: {
         },
         bring: async (names) => {
           const refs = inHub(names);
+          const git = gitIn(execution, dir);
+          const gone = names.map(fullRef).filter((ref) => !refs.has(ref));
+          for (const ref of gone) await git(["update-ref", "-d", ref]);
           if (refs.size === 0) return;
           await send(id, refs.values());
-          await setRefs(gitIn(execution, dir), refs);
+          await setRefs(git, refs);
         },
         finish: async ({ discard = false } = {}) => {
           await execution.close();

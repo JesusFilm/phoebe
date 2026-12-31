@@ -118,7 +118,7 @@ describe.skipIf(process.platform !== "linux")("a unit's clone on the runner", ()
   });
 
   describe("bringing it what the hub has", () => {
-    test("refs arrive when it is made and later, and one the hub lacks is left out", async () => {
+    test("refs arrive when it is made and later, and one the hub lacks is not there", async () => {
       const { clones, hub, commitOnGitHub } = await setUp();
       const feature = commitOnGitHub("feature", "feature.txt");
       const refs = ["origin/feature", "origin/gone"];
@@ -133,6 +133,9 @@ describe.skipIf(process.platform !== "linux")("a unit's clone on the runner", ()
       const both = "git rev-parse origin/feature refs/phoebe/blockers/9";
       expect(await inClone(clone, both)).toBe(`${newer}\n${newer}`);
       expect(await inClone(clone, "ls")).toBe("README.md");
+      gitIn(hub, "update-ref", "-d", "refs/remotes/origin/feature");
+      await clone.bring(["origin/feature"]);
+      expect(await inClone(clone, "git branch -r")).toBe("origin/main");
     });
 
     test("a ref the engine brought does not keep the clone, and discarding keeps nothing", async () => {
@@ -198,6 +201,14 @@ describe.skipIf(process.platform !== "linux")("a unit's clone on the runner", ()
         .filter((line) => !before.includes(line));
       expect(added).toEqual([`${commit} commit\trefs/phoebe/clones/${clone.id}`]);
       expect(hasCommit(hub, other)).toBe(false);
+    });
+
+    test("the commit a detached clone is at comes back too", async () => {
+      const { clones, hub } = await setUp();
+      const clone = await clones.open({ ...REQUEST, branch: null });
+      const commit = await inClone(clone, COMMIT_WORK);
+      expect(await clone.fetchHead()).toBe(commit);
+      expect(gitIn(hub, "rev-parse", `refs/phoebe/clones/${clone.id}`)).toBe(commit);
     });
 
     test("a malformed commit is refused", async () => {

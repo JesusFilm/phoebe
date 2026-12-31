@@ -31,9 +31,6 @@ export function derivePaths(repoSlug: string, dataBase: string = DEFAULT_DATA_BA
  */
 export const READONLY_WORKTREES_SEGMENT = "readonly";
 
-/** Where the checkouts that kinds open for themselves live inside `worktrees/`, one per unit. */
-export const CHECKOUT_WORKTREES_SEGMENT = "checkouts";
-
 /** The read-only workspace directory for one kind. */
 export function readonlyWorktreeDir(worktreesDir: string, kind: string): string {
   return join(worktreesDir, READONLY_WORKTREES_SEGMENT, kind);
