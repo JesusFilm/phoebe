@@ -1,4 +1,5 @@
-import { DEFAULT_RUNNER_PORT, parseRunnerKey } from "./protocol.ts";
+import { openCloneStore } from "./clone-store.ts";
+import { DEFAULT_RUNNER_DIR, DEFAULT_RUNNER_PORT, parseRunnerKey } from "./protocol.ts";
 import { startRunner } from "./serve.ts";
 import { createUnitUsers } from "./unit-users.ts";
 
@@ -32,7 +33,17 @@ const users = setting(() => {
   return createUnitUsers({ group: process.env["PHOEBE_RUNNER_GROUP"] || undefined, log });
 });
 
-const runner = await startRunner({ key, port, log, users });
+const dir = process.env["PHOEBE_RUNNER_DIR"] || DEFAULT_RUNNER_DIR;
+const clones = setting(() => {
+  try {
+    return openCloneStore(dir);
+  } catch (error) {
+    const why = (error as Error).message;
+    throw new Error(`The runner cannot keep the repository in ${dir}: ${why}`, { cause: error });
+  }
+});
+
+const runner = await startRunner({ key, port, log, users, clones });
 const stop = (): void => void runner.close().then(() => process.exit(0));
 process.once("SIGTERM", stop);
 process.once("SIGINT", stop);

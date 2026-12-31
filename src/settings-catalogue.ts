@@ -349,6 +349,10 @@ export const DEPLOYMENT_FACTS: readonly { name: string; why: string }[] = [
     why: "Where a tenant's runner listens; set for the runner's process.",
   },
   {
+    name: "PHOEBE_RUNNER_DIR",
+    why: "The folder where a tenant's runner keeps the repository and the units' clones; set for the runner's process.",
+  },
+  {
     name: "PHOEBE_RUNNER_GROUP",
     why: "The group each unit's user joins, from the tenant's `container.group`; set for the runner's process.",
   },

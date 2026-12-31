@@ -75,9 +75,12 @@ export type StartProcess = (command: UnitCommand) => UnitProcess;
 
 /** Thrown for a path that is outside the unit's folders, or that a link takes there. */
 export class OutsideUnitError extends Error {
+  readonly path: string;
+
   constructor(path: string) {
     super(`${path} is outside the unit's own folders.`);
     this.name = "OutsideUnitError";
+    this.path = path;
   }
 }
 

@@ -1,22 +1,19 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { Socket } from "node:net";
 import { Readable, type Duplex } from "node:stream";
-import type {
-  ExecutionBackend,
-  UnitCommand,
-  UnitExecution,
-  UnitOutput,
-  UnitPlace,
-  UnitProcess,
-} from "../execution-backend.ts";
-import { createLocalBackend } from "../local-backend.ts";
+import type { UnitCommand, UnitOutput, UnitPlace, UnitProcess } from "../execution-backend.ts";
+import { createLocalBackend, type LocalBackend, type LocalExecution } from "../local-backend.ts";
 import {
   bodyOf,
+  partsOf,
   readFrames,
   sendFrame,
   sentError,
   ToEngine,
   ToRunner,
+  withBytes,
+  type FileRequest,
+  type Frame,
   type ProcessEnd,
 } from "./protocol.ts";
 import { readyHome } from "./unit-home.ts";
@@ -32,7 +29,7 @@ function killEarlyWhenMemoryRunsOut(pid: number | "self", score: number): void {
   if (Number(readFileSync(file, "utf8")) < score) writeFileSync(file, String(score));
 }
 
-function backendOf(ids: readonly number[]): ExecutionBackend {
+function backendOf(ids: readonly number[]): LocalBackend {
   const [uid, gid, ...groups] = ids;
   if (uid === undefined || gid === undefined) {
     return createLocalBackend({ stdoutDir: IN_MEMORY_DIR });
@@ -53,16 +50,42 @@ function backendOf(ids: readonly number[]): ExecutionBackend {
   });
 }
 
-function serveUnit(stream: Duplex, backend: ExecutionBackend, env: NodeJS.ProcessEnv): void {
+async function useFiles(
+  { files, openFolder, openedFolders }: LocalExecution,
+  frame: Frame,
+): Promise<Buffer> {
+  const { json: request, bytes } = partsOf<FileRequest>(frame);
+  switch (request.use) {
+    case "read": {
+      const data = await files.read(request.path);
+      return withBytes({ found: data !== null }, data ?? "");
+    }
+    case "write":
+      await files.write(request.path, bytes);
+      return withBytes({});
+    case "list":
+      return withBytes({ entries: await files.list(request.path) });
+    case "remove":
+      await files.remove(request.path);
+      return withBytes({});
+    case "openFolder": {
+      const path = await openFolder(request.folder);
+      return withBytes({ path, folders: openedFolders() });
+    }
+  }
+}
+
+function serveUnit(stream: Duplex, backend: LocalBackend, env: NodeJS.ProcessEnv): void {
   const processes = new Map<number, UnitProcess>();
   const running = new Set<number>();
   const paused = new Set<Readable>();
-  let execution: UnitExecution | null = null;
+  let filesInUse = 0;
+  let execution: LocalExecution | null = null;
   let over = false;
   let stopped = false;
 
   const endOnceAllIsSaid = (): void => {
-    if (stopped && running.size === 0) stream.end(() => process.exit(0));
+    if (stopped && running.size === 0 && filesInUse === 0) stream.end(() => process.exit(0));
   };
 
   const open = async (place: UnitPlace): Promise<void> => {
@@ -108,6 +131,19 @@ function serveUnit(stream: Duplex, backend: ExecutionBackend, env: NodeJS.Proces
     });
   };
 
+  const answerFiles = async (frame: Frame): Promise<void> => {
+    filesInUse += 1;
+    try {
+      if (execution === null) throw new Error("The unit is not open.");
+      const answer = await useFiles(execution, frame);
+      sendFrame(stream, ToEngine.filesDone, frame.process, answer);
+    } catch (error) {
+      sendFrame(stream, ToEngine.filesFailed, frame.process, sentError(error));
+    }
+    filesInUse -= 1;
+    endOnceAllIsSaid();
+  };
+
   readFrames(stream, (frame) => {
     const { type, process: id, body } = frame;
     const child = processes.get(id);
@@ -135,6 +171,9 @@ function serveUnit(stream: Duplex, backend: ExecutionBackend, env: NodeJS.Proces
         break;
       case ToRunner.drop:
         (body.toString("utf8") === "stdout" ? child?.stdout : child?.stderr)?.destroy();
+        break;
+      case ToRunner.files:
+        void answerFiles(frame);
         break;
     }
   });

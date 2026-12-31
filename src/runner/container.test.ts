@@ -1,9 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, chownSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, chownSync, lstatSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
-import { describeUnitProcesses } from "../execution-backend-suite.ts";
-import type { UnitCommand, UnitProcess } from "../execution-backend.ts";
-import type { RunnerConnection, RunnerExecution } from "./connect.ts";
+import { asBranchRef } from "../branded.ts";
+import { describeExecutionBackend } from "../execution-backend-suite.ts";
+import type { UnitCommand, UnitExecution, UnitProcess } from "../execution-backend.ts";
+import { COMMIT_WORK, inClone, REQUEST, tenantOn, WORK_BRANCH } from "../unit-clones-kit.ts";
+import type { UnitClone } from "../unit-clones.ts";
+import type { RunnerConnection } from "./connect.ts";
 import {
   closed,
   connected,
@@ -15,6 +19,7 @@ import {
   PATH,
   PLACE,
   runMain,
+  runnerDir,
   startIn,
   tempDir,
   type RunnerProcess,
@@ -42,7 +47,7 @@ async function runnerInUse(env: Record<string, string> = {}): Promise<RunnerInUs
 type Ran = { readonly code: number | null; readonly stdout: string; readonly stderr: string };
 
 async function run(
-  execution: RunnerExecution,
+  execution: UnitExecution,
   script: string,
   opts: Partial<UnitCommand> = {},
 ): Promise<Ran> {
@@ -53,7 +58,7 @@ async function run(
   return { code: await closed(child), stdout, stderr };
 }
 
-const said = async (execution: RunnerExecution, script: string): Promise<string> =>
+const said = async (execution: UnitExecution, script: string): Promise<string> =>
   (await run(execution, script)).stdout.trim();
 
 async function pidFrom(child: UnitProcess): Promise<number> {
@@ -98,7 +103,7 @@ function folderForUnits(): string {
 }
 
 describe.runIf(IN_THE_TEST_IMAGE)("in a container, with a user for each unit", () => {
-  describeUnitProcesses("runner", { childInOwnSession: "ends" }, async () => {
+  describeExecutionBackend("runner", { childInOwnSession: "ends" }, async () => {
     const { connection } = await runnerInUse();
     const cwd = folderForUnits();
     return {
@@ -304,6 +309,118 @@ describe.runIf(IN_THE_TEST_IMAGE)("in a container, with a user for each unit", (
       await before.runner.exit;
       const after = await (await runnerInUse()).connection.openUnit(PLACE);
       expect(await said(after, "id; cat ~/.cache-of-a-tool >/dev/null && echo $HOME")).toBe(who);
+    });
+  });
+
+  describe("a clone", () => {
+    const userOf = async (clone: UnitClone): Promise<string> => await inClone(clone, "id -u");
+    const branches = [1, 2, 3].map((issue) => asBranchRef(`phoebe/issue-${issue}`));
+
+    test("is its unit's own, and the unit cannot write to the copy it borrows from", async () => {
+      const { connection } = await runnerInUse();
+      const { clones } = tenantOn(connection);
+      const clone = await clones.open(REQUEST);
+      expect(await userOf(clone)).not.toBe("0");
+      expect(await inClone(clone, "stat -c '%u %a' .")).toBe(`${await userOf(clone)} 700`);
+      const objects = await inClone(clone, "cat .git/objects/info/alternates");
+      const copy = dirname(objects);
+      expect(await inClone(clone, `stat -c %u ${copy} ${objects} ${copy}/config`)).toBe("0\n0\n0");
+      expect(await inClone(clone, `find ${copy} -writable ! -type l`)).toBe("");
+      for (const attempt of [
+        `touch ${copy}/hooks`,
+        `mkdir ${copy}/hooks`,
+        `echo x >> ${copy}/config`,
+        `chmod -R u+w ${copy}`,
+        `mv ${copy} ${copy}-gone`,
+        `rm -rf ${copy}`,
+        `touch ${dirname(copy)}/clones/clone-planted`,
+        `ls ${dirname(copy)}/clones`,
+      ]) {
+        await expect(inClone(clone, attempt)).rejects.toThrow(/denied|not permitted/i);
+      }
+      const commit = await inClone(clone, COMMIT_WORK);
+      expect(await clone.fetchBranch(WORK_BRANCH)).toBe(commit);
+    });
+
+    test("cannot be read by another unit, open or kept", async () => {
+      const { connection } = await runnerInUse();
+      const { clones } = tenantOn(connection);
+      const [first, second] = [
+        await clones.open({ ...REQUEST, branch: branches[0]! }),
+        await clones.open({ ...REQUEST, branch: branches[1]! }),
+      ];
+      const owner = await userOf(first);
+      await inClone(first, "echo private > private.txt; chmod 644 private.txt");
+      const peek = `cat ${first.dir}/private.txt`;
+      await expect(inClone(second, peek)).rejects.toThrow("Permission denied");
+      expect(await first.finish()).toMatchObject({ id: first.id });
+
+      const third = await clones.open({ ...REQUEST, branch: branches[2]! });
+      expect(await userOf(third)).not.toBe(owner);
+      await expect(inClone(third, peek)).rejects.toThrow("Permission denied");
+    });
+
+    test("that is kept is opened again as its user, also by a runner that has started again", async () => {
+      const env = { PHOEBE_RUNNER_DIR: runnerDir() };
+      const before = await runnerInUse(env);
+      const { clones } = tenantOn(before.connection);
+      const other = await clones.open({ ...REQUEST, branch: branches[0]! });
+      const clone = await clones.open({ ...REQUEST, branch: branches[1]! });
+      const owner = await userOf(clone);
+      await inClone(clone, "echo kept > kept.txt");
+      await clone.finish();
+      await other.finish();
+      before.runner.child.kill("SIGTERM");
+      await before.runner.exit;
+
+      const { connection } = await runnerInUse(env);
+      const place = REQUEST.place;
+      const fresh = [await connection.openUnit(PLACE), await connection.openUnit(PLACE)];
+      for (const unit of fresh) expect(await said(unit, "id -u")).not.toBe(owner);
+      const again = await connection.openKeptClone(place, clone.id);
+      expect(await inClone(again, "id -u; cat kept.txt")).toBe(`${owner}\nkept`);
+      await again.execution.close();
+      await connection.removeClone(clone.id);
+      expect(await connection.listClones()).toEqual([]);
+      expect(await said(await connection.openUnit(PLACE), "id -u")).toBe(owner);
+    });
+
+    test("is deleted with the folders its unit closed to itself", async () => {
+      const { connection } = await runnerInUse();
+      const { clones } = tenantOn(connection);
+      const clone = await clones.open(REQUEST);
+      await inClone(
+        clone,
+        "echo cache/ >> .git/info/exclude; mkdir -p cache/a; touch cache/a/f; chmod 0 cache/a cache",
+      );
+      expect(await clone.finish()).toBeNull();
+      expect(await connection.listClones()).toEqual([]);
+    });
+
+    test("runs nothing its unit planted as root", async () => {
+      const ran = mkdtempSync("/phoebe-ran-");
+      chmodSync(ran, 0o1777);
+      const { connection } = await runnerInUse();
+      const { clones } = tenantOn(connection);
+      const clone = await clones.open(REQUEST);
+      await inClone(
+        clone,
+        `printf '#!/bin/sh\\nid -u > ${ran}/$$\\n' > .git/planted; chmod +x .git/planted
+         for hook in pre-push post-checkout post-update pre-receive reference-transaction pre-auto-gc
+         do cp .git/planted .git/hooks/$hook; done
+         git config core.fsmonitor "$PWD/.git/planted"
+         git config uploadpack.packObjectsHook "$PWD/.git/planted"
+         git config --global uploadpack.packObjectsHook "$PWD/.git/planted"
+         git config --global core.hooksPath "$PWD/.git/hooks"`,
+      );
+      await inClone(clone, COMMIT_WORK);
+      await clone.fetchBranch(WORK_BRANCH);
+      const owner = await userOf(clone);
+      await clone.finish();
+      await clones.open({ ...REQUEST, branch: branches[0]! });
+      const users = readdirSync(ran).map((name) => lstatSync(join(ran, name)).uid);
+      expect(users.length).toBeGreaterThan(0);
+      expect(new Set(users)).toEqual(new Set([Number(owner)]));
     });
   });
 

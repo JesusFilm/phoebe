@@ -28,6 +28,7 @@
     "!src/issue-run-harness.ts",
     "!src/rewriting-backend.ts",
     "!src/runner/runner-test-kit.ts",
+    "!src/unit-clones-kit.ts",
     "!src/providers/scripted-acp-agent.ts"
   ],
   "type": "module",
