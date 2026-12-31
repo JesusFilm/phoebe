@@ -153,7 +153,23 @@ their own ([ADR 0009](adr/0009-unit-work-runs-behind-an-execution-backend.md)). 
 to it (`src/runner/connect.ts`), over TLS 1.3 with a key both sides share, and starts and
 stops processes over it. When either side hears nothing for 30 seconds it drops the
 connection, and the runner stops everything that connection started. The runner logs
-connections, never what a unit runs or prints. Nothing starts a runner yet.
+connections and runs that have too many calls open, never what a unit runs or prints. Nothing starts a runner yet.
+
+An agent behind a runner cannot reach the credential proxy or the MCP server, because both
+listen on loopback in the engine's container. Each agent run gets an **agent relay**
+(`src/agent-relay.ts`). The runner opens one loopback port in the tenant's container for
+each of those listeners that the run uses, and the engine joins calls to that port to the
+listener over the runner's connection. A Cursor run, for one, does not use the credential
+proxy, so it gets no port for it. The runner says only at which of its ports a call
+arrived, and the engine knows which listener that port stands for. The ports close when
+the agent exits. The install and the prompt's shell blocks get none, and a run may have
+64 calls open at once.
+
+For a provider that can use the credential proxy, a run behind a relay fails before the
+agent starts when the proxy issues no token. That includes a run where the engine holds no
+key for the proxy to carry, even if there is a login file. A run in the engine's container
+goes ahead instead, with the real key in its env if there is one, and on the login file if
+not.
 
 The runner starts as root and gives each open unit a Linux user that no other open unit
 has (`src/runner/unit-users.ts`). It starts one process per unit, which becomes that user

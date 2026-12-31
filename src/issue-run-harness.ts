@@ -13,7 +13,14 @@ import {
   type WorkKindOverride,
 } from "./config-schema.ts";
 import { AGENT_PROVIDERS } from "./contracts/agent-providers.ts";
-import type { ExecutionBackend, UnitCommand, UnitPlace, UnitProcess } from "./execution-backend.ts";
+import type { ProxyClient } from "./credential-proxy-client.ts";
+import type {
+  ExecutionBackend,
+  UnitCommand,
+  UnitExecution,
+  UnitPlace,
+  UnitProcess,
+} from "./execution-backend.ts";
 import { defaultGit } from "./git-model.ts";
 import type { PrGradeFacts } from "./github-client.ts";
 import { stubGitHub, type GitHubStubOverrides } from "./github-stub.ts";
@@ -174,7 +181,13 @@ const agentFiles = new Set<string>(
   Object.values(AGENT_PROVIDERS).map((provider) => provider.command),
 );
 
-function withScriptedAgents(agent: SpawnAgent, units: OpenedUnit[]): ExecutionBackend {
+type OpenRelay = NonNullable<UnitExecution["openRelay"]>;
+
+function withScriptedAgents(
+  agent: SpawnAgent,
+  units: OpenedUnit[],
+  openRelay: OpenRelay | undefined,
+): ExecutionBackend {
   const local = createLocalBackend();
   return {
     openUnit: async (place) => {
@@ -183,6 +196,7 @@ function withScriptedAgents(agent: SpawnAgent, units: OpenedUnit[]): ExecutionBa
       units.push(unit);
       return {
         ...execution,
+        ...(openRelay !== undefined ? { openRelay } : {}),
         start: (command) => {
           if (unit.closed || !agentFiles.has(command.file)) {
             const child = execution.start(command);
@@ -259,6 +273,8 @@ export async function work(
     badRuns?: number;
     onTimer?: (fire: () => void, ms: number) => void;
     env?: NodeJS.ProcessEnv;
+    openRelay?: OpenRelay;
+    proxyClient?: ProxyClient;
   } = {},
 ) {
   if (opts.builtIn !== undefined) writeFileSync(join(w.root, "pr.md"), "FIX PR #{{PR_NUMBER}}");
@@ -422,7 +438,8 @@ export async function work(
       engineGit.push({ args, cwd: gitOpts?.cwd });
       return defaultGit(args, gitOpts);
     },
-    executionBackend: withScriptedAgents(scripted(turns, runs), units),
+    executionBackend: withScriptedAgents(scripted(turns, runs), units, opts.openRelay),
+    proxyClient: opts.proxyClient ?? null,
     emitUnitEvent: () => {},
     recordUnit: (record) => void records.push(record),
     run: { runOnce: false, dryRun: false, pollIntervalMs: 1 },

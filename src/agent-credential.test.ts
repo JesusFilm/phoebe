@@ -34,6 +34,7 @@ async function credentialFor(opts: {
   env: Record<string, string>;
   providerEnv?: Partial<Record<ProviderName, string>>;
   client: ProxyClient | null;
+  ownContainer?: boolean;
   log?: (line: string) => void;
 }) {
   const providerEnv = { ...CONFIG_DEFAULTS.providerEnv, ...opts.providerEnv };
@@ -45,6 +46,7 @@ async function credentialFor(opts: {
     agentEnv,
     providerKeys: providerKeyNames(providerEnv),
     client: opts.client,
+    ownContainer: opts.ownContainer ?? false,
     unit: "issue 7",
     log: opts.log ?? (() => {}),
   });
@@ -227,6 +229,48 @@ describe("agentCredential", () => {
     expect(credential.env["CODEX_API_KEY"]).toBe(REAL);
     expect(lines).toHaveLength(1);
     expect(lines[0]).not.toContain(REAL);
+  });
+
+  describe("in a tenant's own container", () => {
+    test.each([
+      ["the proxy refuses", { keyVar: "ANTHROPIC_API_KEY", client: fakeClient("refuse") }],
+      ["nothing runs the proxy", { keyVar: "ANTHROPIC_API_KEY", client: null }],
+      ["the proxy cannot carry the key", { keyVar: "MY_CLAUDE_KEY", client: fakeClient() }],
+    ])("the run fails when %s, and the message leaves the key out", async (_why, how) => {
+      const failure = credentialFor({
+        provider: "claude",
+        env: { [how.keyVar]: REAL },
+        providerEnv: { claude: how.keyVar },
+        client: how.client,
+        ownContainer: true,
+      });
+
+      await expect(failure).rejects.toThrow("did not issue a token for claude");
+      await expect(failure).rejects.not.toThrow(REAL);
+    });
+
+    test("a token is used as it is elsewhere", async () => {
+      const credential = await credentialFor({
+        provider: "claude",
+        env: { ANTHROPIC_API_KEY: REAL },
+        client: fakeClient(),
+        ownContainer: true,
+      });
+
+      expect(credential.posture).toBe("proxied");
+      holdsNoSecret(credential.env);
+    });
+
+    test("a provider that cannot use the proxy still gets its key", async () => {
+      const credential = await credentialFor({
+        provider: "cursor",
+        env: { CURSOR_API_KEY: REAL },
+        client: null,
+        ownContainer: true,
+      });
+
+      expect(credential.env["CURSOR_API_KEY"]).toBe(REAL);
+    });
   });
 
   test("release revokes the token once", async () => {

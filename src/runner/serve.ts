@@ -1,9 +1,12 @@
 import { createSecureServer, type ServerHttp2Session, type ServerHttp2Stream } from "node:http2";
 import type { AddressInfo } from "node:net";
 import { STOP_GRACE_MS } from "../execution-backend.ts";
+import { createWaitingCalls, serveCall, serveRelay } from "./serve-relay.ts";
 import {
+  CALL_PATH,
   CONNECTION_OPTIONS,
   HELLO_PATH,
+  RELAY_PATH,
   RUNNER_VERSION,
   sendFrame,
   sentError,
@@ -17,6 +20,18 @@ import { REFUSED_EXIT_CODE, startUnitHost, type UnitHost } from "./unit-host-pro
 import type { UnitUser, UnitUsers } from "./unit-users.ts";
 
 const HOST_EXIT_MAX_MS = STOP_GRACE_MS + 5_000;
+
+const RESETS_NEVER_REACHED = 1_000_000_000;
+
+/**
+ * Node drops a client that cuts many streams in a short time. The only client
+ * here is the engine, and an agent whose calls keep failing must not cost it
+ * the connection: https://nodejs.org/api/http2.html#http2createsecureserveroptions-onrequesthandler
+ */
+const NO_LIMIT_ON_CUT_CALLS = {
+  streamResetBurst: RESETS_NEVER_REACHED,
+  streamResetRate: RESETS_NEVER_REACHED,
+};
 
 export type RunnerOptions = {
   readonly key: Buffer;
@@ -113,7 +128,11 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
   const sessions = new Set<ServerHttp2Session>();
   const units = new Set<CarriedUnit>();
 
-  const server = createSecureServer({ ...CONNECTION_OPTIONS, pskCallback: () => key });
+  const server = createSecureServer({
+    ...CONNECTION_OPTIONS,
+    ...NO_LIMIT_ON_CUT_CALLS,
+    pskCallback: () => key,
+  });
   server.on("tlsClientError", (error: NodeJS.ErrnoException) => {
     log(`Refused a connection that did not prove it has the key (${error.code ?? error.name}).`);
   });
@@ -129,10 +148,16 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
       sessions.delete(session);
       log("The engine's connection is gone. Stopping what it started.");
     });
+    const waiting = createWaitingCalls();
     session.on("stream", (stream, headers) => {
       stream.on("error", () => {});
       if (headers[":path"] === HELLO_PATH) {
         return answer(stream, 200, { version: RUNNER_VERSION } satisfies Hello);
+      }
+      if (headers[":path"] === CALL_PATH) return serveCall(stream, headers, waiting);
+      if (headers[":path"] === RELAY_PATH) {
+        stream.respond({ ":status": 200 });
+        return serveRelay(stream, waiting, log);
       }
       if (headers[":path"] !== UNIT_PATH) return answer(stream, 404, {});
       stream.respond({ ":status": 200 });
