@@ -210,7 +210,7 @@ import {
   type OriginHub,
 } from "./origin-hub.ts";
 import { formatLeaseReason, WorktreeLeasedError } from "./worktree-lease.ts";
-import { engineOwned, unitDir, unitOwner } from "./unit-scope.ts";
+import { engineOwned, kindCheckoutDir, unitDir, unitOwner } from "./unit-scope.ts";
 import { prefixedWriter, runCommandPrefixed } from "./prefixed-output.ts";
 import { withCloneLock } from "./clone-lock.ts";
 import { READONLY_WORKTREES_SEGMENT } from "./paths.ts";
@@ -309,6 +309,7 @@ import {
 import type {
   AgentHelpers,
   AgentWorkflowOutcome,
+  KindCheckout,
   WorkKindCtx,
   WorkKindRunCtx,
   WorkKindRunResult,
@@ -680,6 +681,7 @@ export function createEngine(options: EngineOptions): Engine {
     echo: (line: string) => void;
     hub: OriginHub;
     folders: Set<string>;
+    checkoutsMade: number;
     agentRuns: (AgentRunTrack | AgentRunRecord)[];
     head: { branch: string | null; sha: string | null } | null;
     toolOutcome: UnitToolOutcome;
@@ -716,6 +718,7 @@ export function createEngine(options: EngineOptions): Engine {
       echo,
       hub: unitHub,
       folders: new Set(),
+      checkoutsMade: 0,
       agentRuns: [],
       head: null,
       toolOutcome: emptyUnitToolOutcome(),
@@ -2955,6 +2958,7 @@ export function createEngine(options: EngineOptions): Engine {
         }),
       cleanMerge: (branch, blockerPrNumbers = [], baseBranch) =>
         tryCleanMerge(scope, execution, branch, blockerPrNumbers, baseBranch),
+      withCheckout: (work) => withKindCheckout(scope, signal, work),
       regradePr: (prNumber) => scope.risk?.regrade(prNumber),
     };
   }
@@ -2964,6 +2968,38 @@ export function createEngine(options: EngineOptions): Engine {
     scope.hub.addWorktreeDetached({ worktreeDir, ref: `origin/${config.defaultBranch}` });
     scope.hub.lockWorktree(worktreeDir, scope.leaseReason);
     return worktreeDir;
+  }
+
+  function readonlyDirOf(scope: UnitScope): string {
+    return unitDir(join(config.paths.worktreesDir, READONLY_WORKTREES_SEGMENT), scope.ref);
+  }
+
+  async function withKindCheckout<T>(
+    scope: UnitScope,
+    signal: AbortSignal,
+    work: (checkout: KindCheckout) => Promise<T>,
+  ): Promise<T> {
+    signal.throwIfAborted();
+    scope.checkoutsMade += 1;
+    const dir = kindCheckoutDir(readonlyDirOf(scope), scope.checkoutsMade);
+    scope.hub.fetch();
+    prepareReadonlyWorktree(scope, dir);
+    scope.folders.add(dir);
+    try {
+      return await work({
+        dir,
+        push: async (branch) => {
+          scope.hub.fetch();
+          scope.hub.pushHead(dir, asBranchRef(branch));
+        },
+      });
+    } finally {
+      try {
+        releaseWorktree(dir, scope);
+      } catch (error) {
+        log.warn(`Could not remove the checkout at ${dir} — ${errorText(error)}`);
+      }
+    }
   }
 
   async function warnIfReadonlyTreeTouched(scope: UnitScope, git: CheckoutGit): Promise<void> {
@@ -3000,10 +3036,7 @@ export function createEngine(options: EngineOptions): Engine {
     const mode = picked.definition.workspace;
     const branch = asBranchRef(`${config.branchPrefix}workspace`);
     const baseRef = `origin/${config.defaultBranch}`;
-    const readonlyDir = unitDir(
-      join(config.paths.worktreesDir, READONLY_WORKTREES_SEGMENT),
-      scope.ref,
-    );
+    const readonlyDir = readonlyDirOf(scope);
     const scratchDir = unitDir(config.paths.scratchDir, scope.ref);
     const once = (make: () => string): { read: () => string; made: () => string | null } => {
       let made: string | null = null;

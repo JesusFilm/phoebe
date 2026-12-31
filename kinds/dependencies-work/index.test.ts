@@ -86,6 +86,7 @@ function ctxFor(
       },
       recordRun: () => {},
       cleanMerge: () => Promise.resolve("pushed"),
+      withCheckout: () => Promise.reject(new Error("unused")),
       regradePr: () => {},
     },
   };
