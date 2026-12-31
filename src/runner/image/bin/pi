@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /opt/phoebe/node/bin/node /opt/phoebe/cli/pi/dist/bundle/cli.js "$@"

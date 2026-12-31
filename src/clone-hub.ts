@@ -154,7 +154,8 @@ export function createCloneHub(opts: {
       if (!tips.every((tip) => FULL_SHA.test(tip))) return null;
       try {
         const onGitHub = ["--not", "--remotes=origin", "--tags"];
-        return Number(ask(["rev-list", "--count", ...tips, ...onGitHub]));
+        const commits = tips.map((tip) => `${tip}^{commit}`);
+        return Number(ask(["rev-list", "--count", ...commits, ...onGitHub]));
       } catch {
         return null;
       }

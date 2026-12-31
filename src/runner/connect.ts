@@ -15,13 +15,16 @@ import type {
   UnitOutput,
   UnitPlace,
   UnitProcess,
+  UnitRelay,
 } from "../execution-backend.ts";
 import type { OpenedFolder } from "../local-files.ts";
+import { openRelay } from "./open-relay.ts";
 import {
   bodyOf,
   clonePath,
   CLONES_PATH,
   CONNECTION_OPTIONS,
+  errorOf,
   HELLO_PATH,
   KEPT_CLONE_HEADER,
   LEFTOVER_PATH,
@@ -64,12 +67,15 @@ export class RunnerError extends Error {
   }
 }
 
+/** A unit open on a runner. */
+export type RunnerExecution = UnitExecution & Required<Pick<UnitExecution, "openRelay">>;
+
 /** A unit that is open in a clone. */
-export type CloneExecution = ClonePlace & { readonly execution: UnitExecution };
+export type CloneExecution = ClonePlace & { readonly execution: RunnerExecution };
 
 /** One engine's connection to its tenant's runner. */
 export type RunnerConnection = {
-  openUnit(place: UnitPlace): Promise<UnitExecution>;
+  openUnit(place: UnitPlace): Promise<RunnerExecution>;
   /** Open a unit with a new, empty folder for a clone, which stays when the unit is closed. */
   openNewClone(place: UnitPlace, id: string): Promise<CloneExecution>;
   /** Open a unit in a clone that is there, as the user the clone belongs to. */
@@ -116,8 +122,6 @@ function whyNotConnected(where: string, cause: Error | null): RunnerError {
     { cause },
   );
 }
-
-const errorOf = ({ body }: Frame): Error => receivedError(body.toString("utf8"));
 
 const connectionLost = (): RunnerError =>
   new RunnerError("lost", "The connection to the runner was lost.");
@@ -317,7 +321,7 @@ function remoteFiles(opts: {
   };
 }
 
-type OpenedRemotely = { readonly execution: UnitExecution; readonly clone: ClonePlace | null };
+type OpenedRemotely = { readonly execution: RunnerExecution; readonly clone: ClonePlace | null };
 
 async function openUnit(
   session: ClientHttp2Session,
@@ -335,6 +339,7 @@ async function openUnit(
 
   return await new Promise((resolve, reject) => {
     const processes = new Map<number, RemoteProcess>();
+    const relays: Promise<UnitRelay>[] = [];
     let closing = false;
     let sayClosed: () => void = () => {};
     const closed = new Promise<void>((done) => (sayClosed = done));
@@ -352,7 +357,7 @@ async function openUnit(
       },
     });
 
-    const execution: UnitExecution = {
+    const execution: RunnerExecution = {
       start: (command) => {
         assertOpen(`starting ${command.file}`);
         const id = processes.size + 1;
@@ -362,10 +367,25 @@ async function openUnit(
       },
       files,
       openFolder,
-      close: () => {
+      openRelay: async (targets) => {
+        assertOpen("opening a relay");
+        const opening = openRelay(session, targets, lost);
+        relays.push(opening);
+        const relay = await opening;
+        if (closing) await relay.close();
+        assertOpen("opening a relay");
+        return relay;
+      },
+      close: async () => {
         closing = true;
         stream.end();
-        return closed;
+        const relaysClosed = relays.map((opening) =>
+          opening.then(
+            (relay) => relay.close(),
+            () => {},
+          ),
+        );
+        await Promise.all([closed, ...relaysClosed]);
       },
     };
 

@@ -1,0 +1,249 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, posix } from "node:path";
+import type { ContainerTenant } from "./container-tenants.ts";
+import type { FailedTenantImage } from "./contracts/start-outcome.ts";
+import type { VerbIo } from "./contracts/verb-io.ts";
+import type { CommandRunner } from "./deployment-compose.ts";
+import { gitHubAuthEnv, stripUrlCredentials } from "./git-auth.ts";
+import { moduleDirOf, resolvePackageResource } from "./package-resource.ts";
+
+const MADE_FROM_LABEL = "phoebe.made-from";
+const MAX_TAG_LENGTH = 128;
+const REGULAR_FILE = /^100(?:644|755) blob ([0-9a-f]+)\t/;
+
+export type TenantImageBuild = {
+  readonly tenants: readonly ContainerTenant[];
+  /** The orchestrator's container. The provider CLIs are copied from the image it names. */
+  readonly orchestratorContainer: string;
+  /** Build every image, also one that is up to date. */
+  readonly rebuild: boolean;
+  readonly runner: CommandRunner;
+  readonly io: VerbIo;
+  readonly env?: NodeJS.ProcessEnv;
+};
+
+type Tools = {
+  readonly outputOf: (
+    file: string,
+    args: readonly string[],
+    env?: NodeJS.ProcessEnv,
+  ) => Promise<string>;
+  readonly buildImage: (what: string, args: readonly string[]) => Promise<void>;
+};
+
+type Download = {
+  readonly dockerfileBlob: string;
+  readonly exportFiles: () => Promise<string>;
+};
+
+type OrchestratorImage = { readonly name: string; readonly id: string };
+
+function tagOf(slug: string): string {
+  return slug.replace("/", ".").slice(0, MAX_TAG_LENGTH);
+}
+
+/** The image a tenant's container runs. */
+export function tenantImageName(slug: string): string {
+  return `phoebe-tenant:${tagOf(slug)}`;
+}
+
+function toolsOf({ runner, env }: TenantImageBuild): Tools {
+  const withEnv = (set: NodeJS.ProcessEnv | undefined) => (set === undefined ? {} : { env: set });
+  const outputOf: Tools["outputOf"] = async (file, args, commandEnv = env) => {
+    const { code, stdout, stderr } = await runner({ file, args, ...withEnv(commandEnv) });
+    if (code === 0) return stdout.trim();
+    throw new Error(stderr.trim() || stdout.trim() || `\`${file} ${args[0]}\` exited ${code}.`);
+  };
+  return {
+    outputOf,
+    buildImage: async (what, args) => {
+      const builder = await outputOf("docker", ["context", "show"]);
+      const { code } = await runner({
+        file: "docker",
+        args: ["buildx", "build", "--builder", builder, ...args],
+        inheritStdio: true,
+        ...withEnv(env),
+      });
+      if (code !== 0) throw new Error(`${what} did not build. Docker's output above says why.`);
+    },
+  };
+}
+
+async function downloadDefaultBranch(
+  { outputOf }: Tools,
+  tenant: ContainerTenant,
+  folder: string,
+  baseEnv: NodeJS.ProcessEnv,
+): Promise<Download> {
+  const { slug, defaultBranch, token } = tenant;
+  const dockerfile = posix.normalize(tenant.container.dockerfile);
+  const gitDir = join(folder, "repository.git");
+  const env = {
+    ...baseEnv,
+    GIT_TERMINAL_PROMPT: "0",
+    ...(token === undefined ? {} : gitHubAuthEnv(token, baseEnv)),
+  };
+  const git = (...args: string[]): Promise<string> =>
+    outputOf(
+      "git",
+      [
+        "--git-dir",
+        gitDir,
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "maintenance.auto=false",
+        ...args,
+      ],
+      env,
+    );
+
+  await git("init", "--quiet", "--bare");
+  await git("remote", "add", "origin", stripUrlCredentials(tenant.repoUrl));
+  await git(
+    "fetch",
+    "--quiet",
+    "--depth=1",
+    "--no-tags",
+    "--filter=blob:none",
+    "origin",
+    `refs/heads/${defaultBranch}`,
+  );
+  const entry = await git("ls-tree", "FETCH_HEAD", "--", dockerfile);
+  const dockerfileBlob = REGULAR_FILE.exec(entry)?.[1];
+  if (dockerfileBlob === undefined) {
+    throw new Error(
+      `${dockerfile} is not a file on ${slug}'s default branch, ${defaultBranch}. ` +
+        `\`container.dockerfile\` has to name a file that is there, and not a link to one.`,
+    );
+  }
+  return {
+    dockerfileBlob,
+    exportFiles: async () => {
+      const files = join(folder, "files");
+      mkdirSync(files);
+      await git(
+        "-c",
+        "core.autocrlf=false",
+        "--work-tree",
+        files,
+        "read-tree",
+        "--reset",
+        "-u",
+        "FETCH_HEAD",
+      );
+      return files;
+    },
+  };
+}
+
+async function finishedOrchestratorImage(
+  { outputOf }: Tools,
+  container: string,
+): Promise<OrchestratorImage> {
+  const inspect = (kind: string, format: string, name: string): Promise<string> =>
+    outputOf("docker", [kind, "inspect", "--format", format, name]);
+  const name = await inspect("container", "{{.Config.Image}}", container);
+  return { name, id: await inspect("image", "{{.Id}}", name) };
+}
+
+function madeFrom(
+  { container }: ContainerTenant,
+  { dockerfileBlob }: Download,
+  orchestrator: OrchestratorImage,
+  packageJson: string,
+): string {
+  const parts = [
+    container.dockerfile,
+    dockerfileBlob,
+    container.target ?? null,
+    orchestrator.id,
+    readFileSync(packageJson, "utf8"),
+  ];
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+
+async function reasonToBuild(
+  { outputOf }: Tools,
+  image: string,
+  wanted: string,
+  rebuild: boolean,
+): Promise<string | null> {
+  if (rebuild) return "--build was given";
+  const format = `{{index .Config.Labels "${MADE_FROM_LABEL}"}}`;
+  try {
+    const actual = await outputOf("docker", ["image", "inspect", "--format", format, image]);
+    return actual === wanted ? null : "what it is made from changed";
+  } catch {
+    return "there is none yet";
+  }
+}
+
+async function bringUpToDate(
+  tenant: ContainerTenant,
+  opts: TenantImageBuild,
+  folder: string,
+): Promise<void> {
+  const { slug, defaultBranch, container } = tenant;
+  const { io } = opts;
+  const tools = toolsOf(opts);
+  const packageJson = resolvePackageResource("package.json", moduleDirOf(import.meta.url));
+  const packageRoot = dirname(packageJson);
+
+  io.stdout(`[phoebe] Checking the image of ${slug} against its default branch, ${defaultBranch}.`);
+  const orchestrator = await finishedOrchestratorImage(tools, opts.orchestratorContainer);
+  const download = await downloadDefaultBranch(tools, tenant, folder, opts.env ?? process.env);
+  const image = tenantImageName(slug);
+  const wanted = madeFrom(tenant, download, orchestrator, packageJson);
+  const reason = await reasonToBuild(tools, image, wanted, opts.rebuild);
+  if (reason === null) {
+    io.stdout(`[phoebe] The image of ${slug} is up to date.`);
+    return;
+  }
+
+  io.stdout(`[phoebe] Building the image of ${slug}, because ${reason}. Docker's output follows:`);
+  const base = `phoebe-tenant-base:${tagOf(slug)}`;
+  const files = await download.exportFiles();
+  try {
+    await tools.buildImage(container.dockerfile, [
+      ...["--tag", base, "--file", join(files, container.dockerfile)],
+      ...(container.target === undefined ? [] : ["--target", container.target]),
+      files,
+    ]);
+    await tools.buildImage("What Phoebe adds to the image", [
+      ...["--tag", image, "--label", `${MADE_FROM_LABEL}=${wanted}`],
+      ...["--file", join(packageRoot, "src", "runner", "image", "Dockerfile")],
+      ...["--build-context", `tenant=docker-image://${base}`],
+      ...["--build-context", `orchestrator=docker-image://${orchestrator.name}`],
+      packageRoot,
+    ]);
+  } finally {
+    await opts.runner({ file: "docker", args: ["image", "rm", base] });
+  }
+  io.stdout(`[phoebe] Built the image of ${slug}.`);
+}
+
+/**
+ * Bring the image of each tenant with a container of its own up to date: the
+ * tenant's Dockerfile, built from its default branch on GitHub, with the runner
+ * and the provider CLIs on top. Each is built by itself, so one that fails does
+ * not stop the next. Returns those that failed.
+ */
+export async function buildTenantImages(opts: TenantImageBuild): Promise<FailedTenantImage[]> {
+  const failed: FailedTenantImage[] = [];
+  for (const tenant of opts.tenants) {
+    const folder = mkdtempSync(join(tmpdir(), "phoebe-tenant-image-"));
+    try {
+      await bringUpToDate(tenant, opts, folder);
+    } catch (error) {
+      failed.push({ tenant: tenant.slug, reason: (error as Error).message });
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
+  return failed;
+}

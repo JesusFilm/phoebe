@@ -1,4 +1,5 @@
 import { openCloneStore } from "./clone-store.ts";
+import { imageProblem } from "./image-requirements.ts";
 import { DEFAULT_RUNNER_DIR, DEFAULT_RUNNER_PORT, parseRunnerKey } from "./protocol.ts";
 import { startRunner } from "./serve.ts";
 import { createUnitUsers } from "./unit-users.ts";
@@ -30,6 +31,8 @@ const users = setting(() => {
   if (process.getuid?.() !== 0) {
     throw new Error("The runner has to start as root, so that it can give each unit its own user.");
   }
+  const problem = imageProblem({ path: process.env["PATH"] ?? "" });
+  if (problem !== null) throw new Error(problem);
   return createUnitUsers({ group: process.env["PHOEBE_RUNNER_GROUP"] || undefined, log });
 });
 

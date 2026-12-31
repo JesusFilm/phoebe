@@ -15,8 +15,14 @@ export type ServeOutcome =
   | { state: "pending"; url: string }
   | { state: "refused"; detail: string };
 
-/** The state `phoebe start` left the deployment container in. */
+/** A tenant whose own image `phoebe start` could not build, and why. */
+export type FailedTenantImage = { tenant: string; reason: string };
+
+/**
+ * The state `phoebe start` left the deployment container in. `failedImages` is
+ * there only when a tenant's own image could not be built.
+ */
 export type StartOutcome =
-  | { kind: "started"; serve?: ServeOutcome }
-  | { kind: "already-running"; serve?: ServeOutcome }
+  | { kind: "started"; serve?: ServeOutcome; failedImages?: FailedTenantImage[] }
+  | { kind: "already-running"; serve?: ServeOutcome; failedImages?: FailedTenantImage[] }
   | { kind: "exited-immediately"; exitCode: number | null };

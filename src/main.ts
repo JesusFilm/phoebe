@@ -149,6 +149,7 @@ import type { PausedVerbAsk, PausedVerbResult, PausedVerbServer } from "./paused
 import { createEngineIpc, processChannel } from "./engine-ipc.ts";
 import { mergeOrderPlan } from "./merge-order.ts";
 import { agentCredential, type AgentCredential } from "./agent-credential.ts";
+import { openAgentRelay, type AgentRelay } from "./agent-relay.ts";
 import type { ProxyClient } from "./credential-proxy-client.ts";
 import { createFailureStreak, type FailureHold } from "./failure-hold.ts";
 import { describeSpendHold } from "./spend.ts";
@@ -1924,7 +1925,8 @@ export function createEngine(options: EngineOptions): Engine {
       scope.echo(`Provider ${provider.name} cannot take MCP servers; this run has no unit tools.`);
     }
     const unit = `${scope.ref.kind} ${scope.ref.id}`;
-    let credential: AgentCredential;
+    let credential: AgentCredential | null = null;
+    let relay: AgentRelay;
     try {
       credential = await agentCredential({
         provider,
@@ -1933,10 +1935,16 @@ export function createEngine(options: EngineOptions): Engine {
         agentEnv: opts.agentEnv,
         providerKeys: providerKeyNames(config.providerEnv),
         client: proxyClient,
+        ownContainer: opts.execution.openRelay !== undefined,
         unit,
         log: (line) => log.say(line),
       });
+      relay = await openAgentRelay(opts.execution, {
+        model: credential.credentialProxy?.baseUrl,
+        mcp: session?.url,
+      });
     } catch (error) {
+      credential?.release();
       session?.close();
       throw error;
     }
@@ -1970,7 +1978,12 @@ export function createEngine(options: EngineOptions): Engine {
           session === null ? credential.env : { ...credential.env, [MCP_TOKEN_ENV]: session.token },
         keyVariable: config.providerEnv[provider.name],
         ...(credential.credentialProxy !== undefined
-          ? { credentialProxy: credential.credentialProxy }
+          ? {
+              credentialProxy: {
+                ...credential.credentialProxy,
+                baseUrl: relay.urlFor("model"),
+              },
+            }
           : {}),
         ...(session === null
           ? {}
@@ -1979,7 +1992,7 @@ export function createEngine(options: EngineOptions): Engine {
                 {
                   name: MCP_SERVER_NAME,
                   transport: "http",
-                  url: session.url,
+                  url: relay.urlFor("mcp"),
                   bearerTokenEnvVar: MCP_TOKEN_ENV,
                 },
               ],
@@ -1991,7 +2004,7 @@ export function createEngine(options: EngineOptions): Engine {
         pipeline,
         unit,
         ...(opts.resumeSessionId !== undefined ? { resumeSessionId: opts.resumeSessionId } : {}),
-        spawn: options.spawnAgent ?? spawnThrough(opts.execution.start),
+        spawn: options.spawnAgent ?? spawnThrough(relay.start),
         execution: opts.execution,
       });
       if (result.exitCode !== 0) log.say(`Agent exited with code ${result.exitCode}.`);
@@ -2004,6 +2017,7 @@ export function createEngine(options: EngineOptions): Engine {
     } finally {
       credential.release();
       session?.close();
+      await relay.close();
     }
   }
 
