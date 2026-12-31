@@ -16,6 +16,7 @@ import { resolveObserverOptions } from "./options.ts";
 import { BENCH_HINT, EDIT_PROMPT_FILE } from "./pr-proposal.ts";
 import { parseFindingMarker, renderFindingMarker, renderUnitsMarker } from "./proposals.ts";
 import { CONVENTIONAL_TYPES, FREE_TITLES, type TitleConvention } from "../../src/pr-title.ts";
+import { stubExecution } from "../../src/execution-stub.ts";
 
 const DAY = 86_400_000;
 const NOW = new Date("2026-11-25T12:00:00.000Z");
@@ -249,6 +250,7 @@ function harness(opts: {
     inFlight: new Set(),
     quarantined: new Set(),
     log: (line) => logged.push(line),
+    execution: stubExecution(),
     workspace: { mode: "readonly", dir: scratch, scratch },
     signal: new AbortController().signal,
     agent: {

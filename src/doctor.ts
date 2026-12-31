@@ -73,6 +73,7 @@ import { resolveDataBase } from "./paths.ts";
 import { readSecretStore, secretStorePath, tenantStateDir } from "./secret-store.ts";
 import { followConfigPointer } from "./config-pointer.ts";
 import { enumerateDeclaredEnv, enumerateScheduledKinds } from "./pipeline-enumerate.ts";
+import { containerKindProblems } from "./work-kinds/container-kinds.ts";
 import {
   cannotSeeLoginFiles,
   credentialPosture,
@@ -152,6 +153,13 @@ export type KindStepUps = {
 
 /** What {@link scanStepUps} answers, or the first line of the error that stopped the scan. */
 export type StepUpScan = KindStepUps[] | { error: string };
+
+/**
+ * What {@link scanContainerKinds} answers: what to change about each scheduled
+ * kind that the tenant's own container cannot run, or the first line of the
+ * error that stopped the scan.
+ */
+export type ContainerKindScan = string[] | { error: string };
 
 function deadlineCheck(id: string): DoctorCheck {
   return { id, state: "unknown", detail: DEADLINE_DETAIL };
@@ -1470,6 +1478,37 @@ export function stepUpsCheck(scan: StepUpScan | null): DoctorCheck | null {
 }
 
 /**
+ * Which scheduled kinds a tenant's own container cannot run (#1305). Loads kind
+ * modules like {@link scanDeclaredEnv}, so it is awaited one tenant at a time too.
+ */
+export async function scanContainerKinds(opts: { configPath: string }): Promise<ContainerKindScan> {
+  try {
+    const { config, configDir } = await loadScannedConfig(opts.configPath);
+    if (config.container === undefined) return [];
+    const kinds = await enumerateScheduledKinds(config, configDir);
+    return containerKindProblems(
+      kinds.map(({ kind, definition, config: rowConfig }) => ({
+        name: kind,
+        definition,
+        config: rowConfig,
+      })),
+    );
+  } catch (error) {
+    return { error: firstErrorLine(error) };
+  }
+}
+
+/**
+ * The tenant finding for kinds its own container cannot run (#1305), which boot
+ * refuses. Null when there are none, and when the scan stopped, which the
+ * `provider-key` check already reports.
+ */
+export function containerKindsCheck(scan: ContainerKindScan | null): DoctorCheck | null {
+  if (scan === null || !Array.isArray(scan) || scan.length === 0) return null;
+  return { id: "container-kinds", state: "fail", detail: scan.join(" ") };
+}
+
+/**
  * Where each provider's credential sits relative to its agent (#1137):
  * `proxied` behind the bootstrapper's loopback proxy, `direct-file-login` in a
  * login file under the agent's `HOME`, or `direct-env` in the agent's own
@@ -1812,6 +1851,7 @@ export async function tenantRow(fields: {
   declaredEnv?: DeclaredEnvScan | null;
   providerKeys?: ProviderKeyScan | null;
   stepUps?: StepUpScan | null;
+  containerKinds?: ContainerKindScan | null;
   dataBase?: string;
   env?: NodeJS.ProcessEnv;
   git?: GitRunner;
@@ -1907,6 +1947,9 @@ export async function tenantRow(fields: {
 
   const stepUps = stepUpsCheck(fields.stepUps ?? null);
   if (stepUps !== null) checks.push(stepUps);
+
+  const containerKinds = containerKindsCheck(fields.containerKinds ?? null);
+  if (containerKinds !== null) checks.push(containerKinds);
 
   if (fields.secrets !== undefined && fields.secrets.path !== null) {
     checks.push(
@@ -2322,6 +2365,7 @@ export async function runDoctor(
     const declaredEnvByTenant = new Map<string, DeclaredEnvScan | null>();
     const providerKeysByTenant = new Map<string, ProviderKeyScan | null>();
     const stepUpsByTenant = new Map<string, StepUpScan | null>();
+    const containerKindsByTenant = new Map<string, ContainerKindScan | null>();
     for (const tenant of enumeration.tenants) {
       const dotenv = readTenantDotenv(tenant.envPath);
       const store = readTenantSecretStore(tenant.slug, dataBase, dotenv);
@@ -2353,6 +2397,10 @@ export async function runDoctor(
               env: tenantKnobEnv(env, tenantEnv),
             }),
       );
+      containerKindsByTenant.set(
+        tenant.id,
+        deadline.expired() ? null : await scanContainerKinds({ configPath: tenant.configPath }),
+      );
     }
     tenants.push(
       ...(await mapBounded(enumeration.tenants, TENANT_PROBE_CONCURRENCY, (tenant) => {
@@ -2363,6 +2411,7 @@ export async function runDoctor(
           declaredEnv: declaredEnvByTenant.get(tenant.id) ?? null,
           providerKeys: providerKeysByTenant.get(tenant.id) ?? null,
           stepUps: stepUpsByTenant.get(tenant.id) ?? null,
+          containerKinds: containerKindsByTenant.get(tenant.id) ?? null,
           path: tenant.dir,
           slug: tenant.slug,
           arm: resolveCredentialArm({ GH_TOKEN: own }, deps.env),
@@ -2408,6 +2457,7 @@ export async function runDoctor(
               loginFile,
             }),
         stepUps: deadline.expired() ? null : await scanStepUps({ configPath, env: soloEnv }),
+        containerKinds: deadline.expired() ? null : await scanContainerKinds({ configPath }),
         arm: resolveCredentialArm(soloEnv),
         token: credential.token,
         leased: credential.leased,

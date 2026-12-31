@@ -27,6 +27,7 @@ import docUpdatesKind, { createDocUpdatesKind, DOC_UPDATES_PROMPT_FILE } from ".
 import { resolveDocUpdatesOptions } from "./options.ts";
 import type { BranchPull, DocPrs } from "./prs.ts";
 import { docUpdatesStatePath, readDocUpdatesState } from "./state.ts";
+import { stubExecution } from "../../src/execution-stub.ts";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -249,6 +250,7 @@ function setup(block: Record<string, unknown> = {}) {
       inFlight: new Set(),
       quarantined,
       log: (line) => logged.push(line),
+      execution: stubExecution(),
       workspace: { mode: "scratch", dir: scratch, scratch },
       signal: new AbortController().signal,
       agent: {

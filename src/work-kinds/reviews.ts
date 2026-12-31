@@ -61,6 +61,7 @@ export function reviewsKind(config: PhoebeConfig): AnyWorkKindDefinition {
     pausable: true,
     promptFile: config.promptFiles.reviews,
     workspace: "worktree",
+    usesExecutionBackend: true,
     unitKey: "pr",
     report: {
       noun,

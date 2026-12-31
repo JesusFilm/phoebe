@@ -362,6 +362,11 @@ None of this is sandboxed, and that is by design — the config is trusted as
 the operator, a kind is trusted as the tenant
 ([`work-kinds.md` → The `ctx` surface](work-kinds.md#the-ctx-surface)).
 
+A tenant's own container does not change that. With a
+[`container` block](configuration.md#a-container-for-one-tenant-container), a custom
+kind's code still runs in the engine's process, beside its secrets, even when the kind
+declares `usesExecutionBackend`. The container does not isolate custom kinds.
+
 The boundary is _where these files live_, not what they may do. They sit on the
 read-only deployment mount and are imported once per engine process. Nothing
 that runs inside the container can change them: a pull request cannot smuggle a
