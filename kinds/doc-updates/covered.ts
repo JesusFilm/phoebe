@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import { firstMatch } from "../../src/path-glob.ts";
 import { SKILL_LOCK_FILE, SKILLS_DIR } from "../../src/skill-lock.ts";
 import { vendoredSkills } from "../observer/edit.ts";
-import { git } from "../skill-updates/upstream.ts";
+import type { UnitGit } from "./unit-git.ts";
 
 const SKILL_DIRS = [SKILLS_DIR, ".claude/skills"];
 const ADR_FOLDER_RE = /(^|\/)(adrs?|(docs?|architecture)\/decisions)\//i;
@@ -44,24 +44,26 @@ export type CoveredDocs = {
 };
 
 /** Read which files of `commit` the `patterns` cover. */
-export function coveredDocs(
-  repoDir: string,
+export async function coveredDocs(
+  git: UnitGit,
   commit: string,
   patterns: readonly string[],
-): CoveredDocs {
-  const entries = git(["ls-tree", "-r", "-z", commit], repoDir)
+): Promise<CoveredDocs> {
+  const entries = (await git.run(["ls-tree", "-r", "-z", commit]))
     .split("\0")
     .filter((entry) => entry !== "")
     .map((entry) => {
       const tab = entry.indexOf("\t");
       return { mode: entry.slice(0, 6), path: entry.slice(tab + 1) };
     });
-  const vendored = entries
-    .filter(({ path }) => posix.basename(path) === SKILL_LOCK_FILE)
-    .flatMap(({ path }) => {
-      const names = vendoredSkills(git(["show", `${commit}:${path}`], repoDir));
-      return SKILL_DIRS.map((dir) => ({ dir: posix.join(posix.dirname(path), dir), names }));
-    });
+  const vendored: VendoredFolder[] = [];
+  for (const { path } of entries) {
+    if (posix.basename(path) !== SKILL_LOCK_FILE) continue;
+    const names = vendoredSkills(await git.run(["show", `${commit}:${path}`]));
+    for (const dir of SKILL_DIRS) {
+      vendored.push({ dir: posix.join(posix.dirname(path), dir), names });
+    }
+  }
   const modes = new Map(entries.map(({ path, mode }) => [path, mode]));
 
   const refusal = (path: string): string | null => {

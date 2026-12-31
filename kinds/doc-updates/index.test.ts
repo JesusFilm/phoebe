@@ -19,7 +19,7 @@ import { FETCH_ORIGIN_ARGS } from "../../src/git-model.ts";
 import { stubKindGitHub } from "../../src/github-stub.ts";
 import { selectPipeline } from "../../src/pipeline.ts";
 import { FREE_TITLES } from "../../src/pr-title.ts";
-import type { WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
+import type { KindCheckout, WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
 import { createWorkKindRegistry } from "../../src/work-kinds/load-custom.ts";
 import { validateWorkKindDefinition } from "../../src/work-kinds/validate.ts";
 import { parseMarker } from "./body.ts";
@@ -27,7 +27,9 @@ import docUpdatesKind, { createDocUpdatesKind, DOC_UPDATES_PROMPT_FILE } from ".
 import { resolveDocUpdatesOptions } from "./options.ts";
 import type { BranchPull, DocPrs } from "./prs.ts";
 import { docUpdatesStatePath, readDocUpdatesState } from "./state.ts";
-import { stubExecution } from "../../src/execution-stub.ts";
+import { asBranchRef } from "../../src/branded.ts";
+import { localKindExecution } from "../../src/execution-stub.ts";
+import { createOriginHub } from "../../src/origin-hub.ts";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -157,7 +159,37 @@ function ensureTemplate(): string {
   return dir;
 }
 
-function setup(block: Record<string, unknown> = {}) {
+type CheckoutShape = "worktree" | "clone";
+const SHAPES: CheckoutShape[] = ["worktree", "clone"];
+
+function cloneOf(hub: string, dir: string, from: string): KindCheckout {
+  const hubCommit = (branch: string): string =>
+    git(hub, ["for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${branch}`]);
+  const bring = (branch: string): void => {
+    const ref = `refs/remotes/origin/${branch}`;
+    const commit = hubCommit(branch);
+    git(dir, commit === "" ? ["update-ref", "-d", ref] : ["update-ref", ref, commit]);
+  };
+  mkdirSync(dir);
+  git(dir, ["init", "--quiet"]);
+  writeFileSync(join(dir, ".git/objects/info/alternates"), `${join(hub, ".git/objects")}\n`);
+  for (const branch of new Set(["main", from])) bring(branch);
+  git(dir, ["checkout", "--quiet", "--detach", `origin/${from}`]);
+  return {
+    dir,
+    fetch: async (branches) => {
+      git(hub, [...FETCH_ORIGIN_ARGS]);
+      branches.forEach(bring);
+    },
+    push: async (branch, { fastForward } = {}) => {
+      expect(fastForward).toBe(true);
+      git(hub, ["fetch", "--quiet", dir, "+HEAD:refs/phoebe/clones/test"]);
+      git(hub, ["push", "--quiet", "origin", `refs/phoebe/clones/test:refs/heads/${branch}`]);
+    },
+  };
+}
+
+function setup(block: Record<string, unknown> = {}, shape: CheckoutShape = "worktree") {
   const tpl = ensureTemplate();
   const base = mkdtempSync(join(root, "fx-"));
   cpSync(tpl, base, { recursive: true, verbatimSymlinks: true });
@@ -222,10 +254,33 @@ function setup(block: Record<string, unknown> = {}) {
   let kind = newKind();
 
   const quarantined = new Set<string>();
-  const ctx = (): WorkKindRunCtx => {
+  const budget = { spent: new AbortController() };
+  const checkouts: string[] = [];
+  const engineHub = createOriginHub(config, true).withOutput(() => {});
+  const withCheckout =
+    (folders: Set<string>): WorkKindRunCtx["agent"]["withCheckout"] =>
+    async (work, { branch = "main" } = {}) => {
+      const dir = join(base, `checkout-${checkouts.push(shape)}`);
+      engineHub.fetch();
+      folders.add(dir);
+      if (shape === "clone") return await work(cloneOf(hub, dir, branch));
+      engineHub.addWorktreeDetached({ worktreeDir: dir, ref: `origin/${branch}` });
+      try {
+        return await work({
+          dir,
+          fetch: async () => engineHub.fetch(),
+          push: async (to, opts) => engineHub.pushHead(dir, asBranchRef(to), opts),
+        });
+      } finally {
+        engineHub.removeWorktree(dir);
+      }
+    };
+  const ctx = async (): Promise<WorkKindRunCtx> => {
     const scratch = join(base, "scratch");
     rmSync(scratch, { recursive: true, force: true });
     mkdirSync(scratch);
+    const folders = new Set<string>();
+    const { signal } = budget.spent;
     return {
       kind: "doc-updates",
       config,
@@ -234,9 +289,7 @@ function setup(block: Record<string, unknown> = {}) {
       github: stubKindGitHub(),
       origin: {
         fetch: () => void git(hub, [...FETCH_ORIGIN_ARGS]),
-        branchHead: () => {
-          throw new Error("unused");
-        },
+        branchHead: (branch) => engineHub.branchHead(asBranchRef(branch)),
         commitsBehind: () => 0,
         titleConvention: () => FREE_TITLES,
       },
@@ -250,9 +303,15 @@ function setup(block: Record<string, unknown> = {}) {
       inFlight: new Set(),
       quarantined,
       log: (line) => logged.push(line),
-      execution: stubExecution(),
-      workspace: { mode: "scratch", dir: scratch, scratch },
-      signal: new AbortController().signal,
+      execution: await localKindExecution({ dir: scratch, folders, signal }),
+      workspace: {
+        mode: "readonly",
+        get dir(): string {
+          throw new Error("the kind works in a checkout of its own");
+        },
+        scratch,
+      },
+      signal,
       agent: {
         run: async ({ worktreeDir, promptArgs } = {}) => {
           const merges = JSON.parse(readFileSync(promptArgs!["MERGES_FILE"]!, "utf8"));
@@ -269,7 +328,7 @@ function setup(block: Record<string, unknown> = {}) {
         issueWorkflow: async () => {},
         recordRun: () => {},
         cleanMerge: () => Promise.resolve("pushed"),
-        withCheckout: () => Promise.reject(new Error("unused")),
+        withCheckout: withCheckout(folders),
         regradePr: (pr) => void agent.regraded.push(pr),
       },
     };
@@ -281,7 +340,7 @@ function setup(block: Record<string, unknown> = {}) {
     hub,
     prs,
     quarantined,
-    scratch: join(base, "scratch"),
+    budget,
     clock,
     pulls,
     history,
@@ -319,7 +378,7 @@ function setup(block: Record<string, unknown> = {}) {
     },
     show: (branch: string, path: string) => git(origin, ["show", `${branch}:${path}`]),
     async cycle(): Promise<"idle" | "ran" | Error> {
-      const c = ctx();
+      const c = await ctx();
       const gathered = await kind.fetch(c);
       const { unit } = kind.select(gathered, c);
       if (unit === null) return "idle";
@@ -385,8 +444,8 @@ describe("registration", () => {
 });
 
 describe("a merge that makes a doc false", () => {
-  test("opens one pull request that names the file, the merge and the code", async () => {
-    const s = setup({ labels: ["docs"] });
+  test.each(SHAPES)("opens one pull request that names its proof, from a %s", async (shape) => {
+    const s = setup({ labels: ["docs"] }, shape);
     const pr = await openFirstPull(s);
 
     expect(s.pulls).toHaveLength(1);
@@ -616,8 +675,8 @@ describe("a rule the code breaks", () => {
 });
 
 describe("a second run", () => {
-  test("adds a commit to the open pull request, on top of someone else's", async () => {
-    const s = setup();
+  test.each(SHAPES)("adds a commit on top of someone else's, from a %s", async (shape) => {
+    const s = setup({}, shape);
     const pr = await openFirstPull(s);
     const theirs = s.pushTo(pr.branch, { "docs/config.md": `${FIXED_CONFIG}\nA person's line.\n` });
     const merge = s.land({ "src/old.ts": null }, "Drop old (#14)");
@@ -641,8 +700,8 @@ describe("a second run", () => {
     expect(s.agent.regraded).toEqual([pr.number]);
   });
 
-  test("keeps a commit pushed while the agent was running", async () => {
-    const s = setup();
+  test.each(SHAPES)("keeps a commit pushed while the agent ran, from a %s", async (shape) => {
+    const s = setup({}, shape);
     const pr = await openFirstPull(s);
     const merge = s.land({ "src/old.ts": null }, "Drop old");
     s.wait(7 * DAY);
@@ -731,7 +790,10 @@ describe("a failure while updating the open pull request", () => {
     expect(pr.body).toContain("`AGENTS.md`: made false by #14");
   });
 
-  test("in the push, after origin took the commit: the proof stays", async () => {
+  test.each([
+    ["with time left", false],
+    ["with the budget spent", true],
+  ])("in the push, after origin took the commit, %s: the proof stays", async (_, spent) => {
     const { s, pr, merge } = await secondRun();
     const { editBody } = s.prs;
     s.prs.editBody = (n, body) => {
@@ -742,6 +804,7 @@ describe("a failure while updating the open pull request", () => {
         `#!/bin/sh\ngit push --quiet --no-verify origin HEAD:refs/heads/${pr.branch}\nexit 1\n`,
       );
       chmodSync(hook, 0o755);
+      if (spent) s.budget.spent.abort(new Error("out of time"));
     };
     expect(await s.cycle()).toBe("ran");
     expect(s.logged.some((line) => line.includes("reported a failure but landed"))).toBe(true);
@@ -974,12 +1037,52 @@ describe("the schedule", () => {
 });
 
 describe("recovery", () => {
-  test("a run killed with its worktree still registered does not stop the next one", async () => {
+  test("a run whose budget ends after its agent saves and publishes nothing", async () => {
     const s = setup();
-    s.land({ "src/a.ts": "a\n" }, "one");
-    git(s.hub, ["worktree", "add", "--quiet", "--detach", join(s.scratch, "repo")]);
+    const merge = s.land({ "src/config.ts": "export const retries = 5;\n" }, "Raise retries");
+    const { open } = s.prs;
+    s.agent.pass = (opts) => {
+      s.prs.open = (prefix) => {
+        s.budget.spent.abort(new Error("out of time"));
+        return open(prefix);
+      };
+      return fixConfigDoc(merge)(opts);
+    };
+    expect(await s.cycle()).toMatchObject({ message: "out of time" });
+    expect(s.state()).toBeNull();
+    expect(s.pulls).toEqual([]);
+    expect(git(s.origin, ["branch", "--list"])).toBe("* main");
+
+    s.budget.spent = new AbortController();
+    s.prs.open = open;
+    s.agent.pass = fixConfigDoc(merge);
+    s.wait(HOUR);
     expect(await s.cycle()).toBe("ran");
-    expect(s.runs).toHaveLength(1);
+    expect(s.pulls).toHaveLength(1);
+  });
+
+  test("a push refused because someone pushed at that moment loses neither commit", async () => {
+    const s = setup();
+    const pr = await openFirstPull(s);
+    const merge = s.land({ "src/old.ts": null }, "Drop old (#14)");
+    s.wait(7 * DAY);
+    s.agent.pass = ({ tree }) => {
+      edit(tree, "AGENTS.md", "is 3", "is 5");
+      return { edits: [{ file: "AGENTS.md", merge, code: "src/old.ts" }] };
+    };
+    const { editBody } = s.prs;
+    let theirs = "";
+    s.prs.editBody = (n, body) => {
+      editBody(n, body);
+      if (theirs === "") theirs = s.pushTo(pr.branch, { "notes.txt": "theirs\n" });
+    };
+    expect(await s.cycle()).toBeInstanceOf(Error);
+    expect(git(s.origin, ["rev-parse", pr.branch])).toBe(theirs);
+    expect(pr.body).not.toContain("#14");
+    s.wait(HOUR);
+    expect(await s.cycle()).toBe("ran");
+    expect(git(s.origin, ["merge-base", theirs, pr.branch])).toBe(theirs);
+    expect(pr.body).toContain("`AGENTS.md`: made false by #14");
   });
 
   test("a quarantined unit is offered again once the default branch moves", async () => {
@@ -997,8 +1100,8 @@ describe("recovery", () => {
 });
 
 describe("an open observer pull request", () => {
-  test("keeps its file from being edited, and the missed merges are read once it closes", async () => {
-    const s = setup();
+  test.each(SHAPES)("keeps its file until it closes, from a %s", async (shape) => {
+    const s = setup({}, shape);
     s.pushTo("phoebe/observer/x", { "docs/config.md": "observer's\n" });
     const observer = s.openPull("phoebe/observer/x");
     const missed = s.land({ "src/config.ts": "export const retries = 5;\n" }, "Raise (#12)");

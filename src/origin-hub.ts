@@ -71,8 +71,11 @@ export type OriginHub = {
   listWorktrees(): WorktreeEntry[];
   pushBranch(worktreeDir: string, branch: BranchRef): void;
   pushBranchWithLease(worktreeDir: string, branch: BranchRef): void;
-  /** Push the commit a worktree on no branch is at to `branch`, replacing what the last fetch saw there. */
-  pushHead(worktreeDir: string, branch: BranchRef): void;
+  /**
+   * Push the commit a worktree on no branch is at to `branch`, replacing what the last fetch saw
+   * there. With `fastForward`, a branch that holds a commit the worktree lacks is refused.
+   */
+  pushHead(worktreeDir: string, branch: BranchRef, opts?: { fastForward?: boolean }): void;
 };
 
 export type OriginHubOptions = {
@@ -171,8 +174,8 @@ export function createOriginHub(
     pushBranchWithLease(worktreeDir, branch) {
       pushBranchWithLease(worktreeDir, branch, git);
     },
-    pushHead(worktreeDir, branch) {
-      pushHead({ repoDir: repo, worktreeDir, branch }, git);
+    pushHead(worktreeDir, branch, { fastForward = false } = {}) {
+      pushHead({ repoDir: repo, worktreeDir, branch, fastForward }, git);
     },
     withOutput(echo) {
       return createOriginHub(config, inContainer, withOutputPrefix(rawGit, echo), opts);

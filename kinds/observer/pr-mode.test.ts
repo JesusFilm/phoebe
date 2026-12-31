@@ -288,6 +288,7 @@ function harness(opts: {
         try {
           return await work({
             dir,
+            fetch: async () => hub.fetch(),
             push: async (branch) => {
               hub.fetch();
               hub.pushHead(dir, asBranchRef(branch));

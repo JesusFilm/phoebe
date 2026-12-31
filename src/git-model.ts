@@ -398,13 +398,18 @@ export function pushBranchWithLease(
 /**
  * Push the commit `worktreeDir` is at to `branch` on origin, whatever the
  * branch holds as of the hub's last fetch. A push that landed there since is
- * not overwritten: git refuses.
+ * not overwritten: git refuses. With `fastForward`, git refuses to drop any
+ * commit the branch holds.
  */
 export function pushHead(
-  opts: { repoDir: string; worktreeDir: string; branch: BranchRef },
+  opts: { repoDir: string; worktreeDir: string; branch: BranchRef; fastForward?: boolean },
   git: GitRunner = defaultGit,
 ): void {
   const { repoDir, worktreeDir, branch } = opts;
+  if (opts.fastForward === true) {
+    git(["push", "origin", `HEAD:refs/heads/${branch}`], { cwd: worktreeDir, stdio: "inherit" });
+    return;
+  }
   let expected = "";
   try {
     expected = originBranchSha(repoDir, branch, git);

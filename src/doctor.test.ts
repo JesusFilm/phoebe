@@ -622,6 +622,7 @@ describe("the container-kinds check (#1305)", () => {
     ["dependencies", "kinds/dependencies-work"],
     ["plan", "kinds/plan"],
     ["flaky-tests", "kinds/flaky-tests"],
+    ["doc-updates", "kinds/doc-updates"],
     ["sentry", "kinds/sentry", `org: "acme", project: 123`],
   ])("is absent for %s", async (name, path, options = "") => {
     expect(await scan(`"${name}": { path: "phoebe-agent/${path}", ${options} }`)).toEqual([]);

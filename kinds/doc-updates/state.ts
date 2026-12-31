@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { isRecord } from "../dependencies/options.ts";
 import { later, type Position } from "./merges.ts";
+import type { UnitGit } from "./unit-git.ts";
 
 /** What the kind keeps in its pipeline's state directory. */
 export type DocUpdatesState = {
@@ -50,17 +51,16 @@ export function writeDocUpdatesState(path: string, state: DocUpdatesState): void
  * commit it was last checked against. A file that was behind catches up, or
  * moves to `until` when the run could not read all it missed.
  */
-export function advance(opts: {
-  repoDir: string;
+export async function advance(opts: {
+  git: UnitGit;
   position: Position;
   behind: ReadonlyMap<string, Position>;
   until: string;
   covered: ReadonlySet<string>;
   held: ReadonlyMap<string, number>;
-  finishedAt: string;
-}): DocUpdatesState {
-  const { repoDir, position, until } = opts;
-  const commit = later(repoDir, position, until);
+}): Promise<Omit<DocUpdatesState, "finishedAt">> {
+  const { git, position, until } = opts;
+  const commit = await later(git, position, until);
   const behind: Record<string, Position> = {};
   for (const file of opts.covered) {
     const at = opts.behind.get(file);
@@ -68,9 +68,9 @@ export function advance(opts: {
       if (at !== undefined) behind[file] = at;
       else if (commit !== position) behind[file] = position;
     } else if (at !== undefined) {
-      const readTo = later(repoDir, at, until);
+      const readTo = await later(git, at, until);
       if (readTo !== commit) behind[file] = readTo;
     }
   }
-  return { v: 1, commit, finishedAt: opts.finishedAt, behind };
+  return { v: 1, commit, behind };
 }

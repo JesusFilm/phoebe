@@ -5,6 +5,9 @@ import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
 import { CANDIDATES_FILE } from "../kinds/dependencies/sources/agent.ts";
 import { realSources } from "../kinds/dependencies/sources/assemble.ts";
 import { runSources, type SourcesOutcome } from "../kinds/dependencies/sources/run.ts";
+import { createDocUpdatesKind, DOC_UPDATES_PROMPT_FILE } from "../kinds/doc-updates/index.ts";
+import { resolveDocUpdatesOptions } from "../kinds/doc-updates/options.ts";
+import type { DocPrs } from "../kinds/doc-updates/prs.ts";
 import { createObserverKind, OBSERVER_PROMPT_FILE } from "../kinds/observer/index.ts";
 import { OBSERVER_OPTION_DEFAULTS } from "../kinds/observer/options.ts";
 import { asBranchRef, asPrNumber } from "./branded.ts";
@@ -636,6 +639,19 @@ describe("a checkout a kind asks for (#1347)", () => {
     expect(git(w.origin, "branch", "--list")).toBe("* main");
   });
 
+  test("one that a git hook stopped halfway leaves nothing behind", async () => {
+    const w = world();
+    const { repoDir } = derivePaths("acme/widget", w.root);
+    const hook = `#!/bin/sh\ncase "$PWD" in *checkout*) exit 1 ;; esac\n`;
+    const custom = kindWorking(async (ctx) => {
+      writeFileSync(join(repoDir, ".git/hooks/post-checkout"), hook, { mode: 0o755 });
+      await ctx.agent.withCheckout(async () => {});
+    });
+    const { record } = await work(w, [], { custom });
+    expect(record).toMatchObject({ outcome: "failed" });
+    expect(git(repoDir, "worktree", "list")).not.toContain("checkout");
+  });
+
   test("one that cannot be removed is reported, and the work still counts", async () => {
     const w = world();
     const { repoDir } = derivePaths("acme/widget", w.root);
@@ -651,6 +667,128 @@ describe("a checkout a kind asks for (#1347)", () => {
     expect(answer).toBe("done");
     expect(record).toMatchObject({ outcome: "completed" });
     expect(log).toContain("Could not remove the checkout at ");
+  });
+
+  test("it can start from a branch, get newer commits, and push without dropping any", async () => {
+    const w = world();
+    const { repoDir } = derivePaths("acme/widget", w.root);
+    const pushAside = (name: string): string => {
+      const aside = join(w.root, `aside-${name}`);
+      git(w.root, "clone", "--quiet", "--branch", PROPOSAL, w.origin, aside);
+      writeFileSync(join(aside, name), name);
+      git(aside, "add", "--all");
+      git(aside, "commit", "--quiet", "-m", name);
+      git(aside, "push", "--quiet", "origin", PROPOSAL);
+      return git(aside, "rev-parse", "HEAD");
+    };
+    git(w.origin, "branch", PROPOSAL, "main");
+    const first = pushAside("first.md");
+    const refused: unknown[] = [];
+    const heads: string[] = [];
+    const custom = kindWorking((ctx) =>
+      ctx.agent.withCheckout(
+        async ({ dir, fetch, push }) => {
+          const inCheckout = async (...args: string[]): Promise<string> => {
+            const { stdout } = await ctx.execution.run({ file: "git", args, cwd: dir });
+            return stdout.trim();
+          };
+          heads.push(await inCheckout("rev-parse", "HEAD"));
+          await commitIn(ctx, dir, "ours");
+          heads.push(pushAside("second.md"));
+          await push(PROPOSAL, { fastForward: true }).catch((error) => refused.push(error));
+          await fetch([PROPOSAL]);
+          await inCheckout("merge", "--quiet", "-m", "merge theirs", `origin/${PROPOSAL}`);
+          await push(PROPOSAL, { fastForward: true });
+        },
+        { branch: PROPOSAL },
+      ),
+    );
+    const { record } = await work(w, [], { custom });
+    expect(record).toMatchObject({ outcome: "completed", detail: null });
+    expect(heads[0]).toBe(first);
+    expect(refused).toEqual([expect.any(Error)]);
+    expect(git(w.origin, "merge-base", heads[1]!, PROPOSAL)).toBe(heads[1]);
+    expect(git(w.origin, "show", `${PROPOSAL}:notes.md`)).toBe("ours");
+    expect(git(repoDir, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+
+  test("one that a killed run left behind is replaced", async () => {
+    const w = world();
+    const { repoDir } = derivePaths("acme/widget", w.root);
+    const dirs: string[] = [];
+    const custom = kindWorking((ctx) =>
+      ctx.agent.withCheckout(async ({ dir }) => {
+        dirs.push(dir);
+        await commitIn(ctx, dir, "work");
+      }),
+    );
+    await work(w, [], { custom });
+    git(repoDir, "worktree", "add", "--quiet", "--detach", dirs[0]!);
+    writeFileSync(join(dirs[0]!, "left.md"), "left");
+    const { record } = await work(w, [], { custom });
+    expect(record).toMatchObject({ outcome: "completed", detail: null });
+    expect(dirs[1]).toBe(dirs[0]);
+    expect(existsSync(dirs[0]!)).toBe(false);
+  });
+
+  test("doc-updates corrects a doc with no token in its commands or its agent (#1352)", async () => {
+    const w = world();
+    const { repoDir } = derivePaths("acme/widget", w.root);
+    writeFileSync(join(repoDir, "AGENTS.md"), "`a` is 2.\n");
+    git(repoDir, "add", "--all");
+    git(repoDir, "commit", "--quiet", "-m", "Change a (#12)");
+    git(repoDir, "push", "--quiet", "origin", "HEAD:main");
+    const merge = git(repoDir, "rev-parse", "HEAD");
+    const created: Parameters<DocPrs["create"]>[0][] = [];
+    const prs: DocPrs = {
+      open: () => [],
+      all: () => [],
+      isOpen: () => true,
+      body: () => "",
+      create: (pr) => 70 + created.push(pr),
+      editBody: () => {},
+      addLabel: () => {},
+    };
+    const path = "phoebe-agent/kinds/doc-updates";
+    const config = resolveConfig(
+      {
+        repoSlug: "acme/widget",
+        repoUrl: w.origin,
+        installCommand: "true",
+        checkCommand: "true",
+        testCommand: "true",
+        pipelines: { docs: { kinds: { "doc-updates": { path } } } },
+      },
+      { dataBase: w.root },
+    );
+    const custom = createDocUpdatesKind(config, resolveDocUpdatesOptions({}, "kinds.doc-updates"), {
+      prs: () => prs,
+      readHistory: () => [],
+    });
+    writeFileSync(join(w.root, "issue.md"), readFileSync(DOC_UPDATES_PROMPT_FILE, "utf8"));
+    const correct: Turn = (run) => {
+      writeFileSync(join(run.cwd, "AGENTS.md"), "`a` is 1.\n");
+      const report = /`([^`]+report\.json)`/.exec(run.prompt)![1]!;
+      const proof = { file: "AGENTS.md", merge, code: "app.ts", why: "It is 1." };
+      writeFileSync(report, JSON.stringify({ edits: [proof], conflicts: [] }));
+    };
+    const { record, runs, units, engineGit } = await work(w, [correct], { custom });
+
+    expect(record).toMatchObject({
+      outcome: "completed",
+      detail: "1 file(s) corrected in new PR #71; 2 merge(s) read, 0 left",
+    });
+    expect(git(w.origin, "show", `${created[0]!.branch}:AGENTS.md`)).toBe("`a` is 1.");
+    const checkout = runs[0]!.cwd;
+    expect(existsSync(checkout)).toBe(false);
+    const byTheEngine = engineGit.filter(({ cwd }) => cwd === checkout);
+    expect(byTheEngine.map(({ args }) => gitSubcommand(args))).toEqual(["push"]);
+    const ofTheKind = units[0]!.commands.filter(({ env }) => env["GIT_TERMINAL_PROMPT"] === "0");
+    expect(ofTheKind.map(({ args }) => args[0])).toEqual(
+      expect.arrayContaining(["ls-tree", "log", "diff", "commit"]),
+    );
+    for (const { env } of [...ofTheKind, ...runs]) expect(env).not.toHaveProperty("GH_TOKEN");
+    expect(units[0]!.commands.flatMap(({ args }) => args)).not.toContain("push");
   });
 
   test("the observer proposes a fix with no token in its commands or its agents", async () => {

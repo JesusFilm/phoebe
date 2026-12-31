@@ -34,6 +34,7 @@ export async function localKindExecution(opts: {
   dir: string;
   folders: ReadonlySet<string>;
   env?: Readonly<NodeJS.ProcessEnv>;
+  signal?: AbortSignal;
 }): Promise<WorkKindExecution> {
   const execution = await createLocalBackend().openUnit({
     unit: { kind: "test", id: "unit" },
@@ -44,6 +45,6 @@ export async function localKindExecution(opts: {
     folders: () => new Set([opts.dir, ...opts.folders]),
     workspaceDir: () => opts.dir,
     env: () => opts.env ?? process.env,
-    signal: new AbortController().signal,
+    signal: opts.signal ?? new AbortController().signal,
   });
 }

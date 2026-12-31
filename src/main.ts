@@ -2969,14 +2969,18 @@ export function createEngine(options: EngineOptions): Engine {
         }),
       cleanMerge: (branch, blockerPrNumbers = [], baseBranch) =>
         tryCleanMerge(scope, execution, branch, blockerPrNumbers, baseBranch),
-      withCheckout: (work) => withKindCheckout(scope, signal, work),
+      withCheckout: (work, opts) => withKindCheckout({ scope, signal, work, ...opts }),
       regradePr: (prNumber) => scope.risk?.regrade(prNumber),
     };
   }
 
-  function prepareReadonlyWorktree(scope: UnitScope, worktreeDir: string): string {
+  function prepareReadonlyWorktree(
+    scope: UnitScope,
+    worktreeDir: string,
+    branch = config.defaultBranch,
+  ): string {
     releaseWorktree(worktreeDir, scope);
-    scope.hub.addWorktreeDetached({ worktreeDir, ref: `origin/${config.defaultBranch}` });
+    scope.hub.addWorktreeDetached({ worktreeDir, ref: `origin/${branch}` });
     scope.hub.lockWorktree(worktreeDir, scope.leaseReason);
     return worktreeDir;
   }
@@ -2985,23 +2989,26 @@ export function createEngine(options: EngineOptions): Engine {
     return unitDir(join(config.paths.worktreesDir, READONLY_WORKTREES_SEGMENT), scope.ref);
   }
 
-  async function withKindCheckout<T>(
-    scope: UnitScope,
-    signal: AbortSignal,
-    work: (checkout: KindCheckout) => Promise<T>,
-  ): Promise<T> {
+  async function withKindCheckout<T>(opts: {
+    scope: UnitScope;
+    signal: AbortSignal;
+    work: (checkout: KindCheckout) => Promise<T>;
+    branch?: string;
+  }): Promise<T> {
+    const { scope, signal, work } = opts;
     signal.throwIfAborted();
     scope.checkoutsMade += 1;
     const dir = kindCheckoutDir(readonlyDirOf(scope), scope.checkoutsMade);
     scope.hub.fetch();
-    prepareReadonlyWorktree(scope, dir);
-    scope.folders.add(dir);
     try {
+      prepareReadonlyWorktree(scope, dir, opts.branch);
+      scope.folders.add(dir);
       return await work({
         dir,
-        push: async (branch) => {
-          scope.hub.fetch();
-          scope.hub.pushHead(dir, asBranchRef(branch));
+        fetch: async () => scope.hub.fetch(),
+        push: async (branch, { fastForward = false } = {}) => {
+          if (!fastForward) scope.hub.fetch();
+          scope.hub.pushHead(dir, asBranchRef(branch), { fastForward });
         },
       });
     } finally {

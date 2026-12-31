@@ -1609,6 +1609,15 @@ commit in that history, the kind goes back `lookback`.
 The kind never merges. Agents read these files before anything else, so a person
 reads every correction.
 
+**A tenant with its own container.** A tenant with a
+[`container` block](configuration.md#a-container-for-one-tenant-container) can schedule
+`doc-updates`. The kind's git, its files and its agent go through the unit's execution
+and get no GitHub token. The engine pushes the corrections and keeps the saved position.
+
+**Git LFS.** With or without that block, the kind's git does not download LFS files,
+because a download can need the token. When it merges the default branch into an open pull
+request, the agent sees each LFS file that the merge changed as a pointer.
+
 ## `bench`, measure a PR's prompt and model against the default branch (opt-in)
 
 When an open PR gets the `phoebe:bench` label, from a person or from an observer
@@ -2346,13 +2355,13 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   this kind owns it. Without that claim the failure is recorded and nothing is
   counted.
 
-  `withCheckout(work)` is for a kind that commits a change itself. It makes a fresh
-  checkout of the default branch, on no branch, hands it to `work`, and removes it when
-  `work` is done. It resolves with what `work` returned. The checkout has its folder,
-  `dir`, and `push(branch)`, which has the engine push the checkout's current commit to a
-  branch on GitHub and replaces what that branch held. Run git in it with
-  `ctx.execution.run({ file: "git", args, cwd: dir })`, which gets no GitHub token, and an
-  agent with `ctx.agent.run({ worktreeDir: dir })`. `push` opens no pull request:
+  `withCheckout(work)` is for a kind that commits a change itself. It makes a fresh,
+  detached checkout of the default branch, hands it to `work`, and removes it when
+  `work` is done. It resolves with what `work` returned. `dir` is the checkout's folder.
+  `push(branch)` has the engine push the checkout's current commit to a branch on GitHub.
+  It replaces what that branch held, and it opens no pull request. Run git in the
+  checkout with `ctx.execution.run({ file: "git", args, cwd: dir })`, which gets no GitHub
+  token. Run an agent there with `ctx.agent.run({ worktreeDir: dir })`. For example:
 
   ```ts
   await ctx.agent.withCheckout(async ({ dir, push }) => {
@@ -2367,6 +2376,17 @@ resolve. Everything arrives on `ctx` (types via `import type` from
     ctx.github.createPullRequest({ head: branch, base: ctx.config.defaultBranch, title, body });
   });
   ```
+
+  To add to a branch that other people may push to, start from it with
+  `withCheckout(work, { branch })` and push with `push(branch, { fastForward: true })`.
+  That push is refused when the branch holds a commit the checkout lacks. The checkout's
+  `fetch([branch])` brings the branch's newest commits in as `origin/<branch>`, so the
+  kind can merge them and push again. Fetch any other branch the same way before you read
+  it. In a tenant's own container the checkout starts with only the default branch and
+  `branch`.
+
+  `withCheckout` needs the origin hub, the engine's own clone. A pipeline whose kinds all declare the
+  `scratch` workspace has none, so declare `readonly` or `worktree`.
 
   `regradePr(prNumber)` puts a pull request's [risk grade](#risk-grades) to its
   new diff. Call it after your kind pushes to an open pull request with git of its
@@ -2459,6 +2479,7 @@ A tenant with a `container` block can schedule these catalog kinds:
 - `dependencies`, which works the tickets that `dependency-updates` and
   `dependency-security` file
 - [`sentry`](#sentry-triage-production-errors-opt-in)
+- [`doc-updates`](#doc-updates-correct-docs-that-merged-code-made-false-opt-in)
 
 The others do not declare `usesExecutionBackend` yet, so Phoebe refuses them there.
 
