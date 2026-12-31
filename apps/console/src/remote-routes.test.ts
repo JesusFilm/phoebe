@@ -7,6 +7,7 @@ import {
   hostSections,
   localJoins,
   pageBanner,
+  problemClauses,
   parseAddInput,
   problemsOf,
   raisedRows,
@@ -28,6 +29,7 @@ import {
   install,
   localReport,
   NOW,
+  outage,
   remote,
   report,
   stored,
@@ -209,6 +211,31 @@ describe("the rows and their words", () => {
     );
   });
 
+  test("a container that is down counts once, not again as doctor's check of it (#1319)", () => {
+    const checks = [{ id: "container-state", state: "fail" as const, detail: "not running" }];
+    const down = tenant({ container: outage() });
+    const reading = readReport(
+      stored(
+        report({
+          fleet: { tenants: [down], cells: [], updatedAt: ago(1) },
+          doctor: {
+            report: {
+              checks: [],
+              tenants: [{ path: down.path, slug: down.slug, checks }],
+              ok: false,
+            },
+            at: ago(1),
+            trigger: "boot",
+            updatedAt: ago(1),
+          },
+        }),
+      ),
+    );
+
+    expect(problemsOf(reading)).toMatchObject({ containersDown: 1, doctorFails: 0 });
+    expect(problemClauses(problemsOf(reading))).toEqual(["1 without a container"]);
+  });
+
   test("the problems come off the report: wedged, crash-looping, doctor fails, held", () => {
     const reading = readReport(
       stored(
@@ -231,7 +258,13 @@ describe("the rows and their words", () => {
         }),
       ),
     );
-    expect(problemsOf(reading)).toEqual({ wedged: 1, crashLooping: 0, doctorFails: 1, held: 1 });
+    expect(problemsOf(reading)).toEqual({
+      wedged: 1,
+      crashLooping: 0,
+      doctorFails: 1,
+      held: 1,
+      containersDown: 0,
+    });
   });
 });
 

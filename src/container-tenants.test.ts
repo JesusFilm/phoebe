@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, onTestFinished, test } from "vite-plus/test";
 import { readContainerTenants } from "./container-tenants.ts";
+import { loadUserConfig } from "./load-config.ts";
 
 const CONTAINER = { dockerfile: "Dockerfile" };
 
@@ -98,4 +99,18 @@ test("a tenant whose config cannot be read is listed as skipped", async () => {
   const { tenants, skipped } = await readContainerTenants(root);
   expect(tenants).toHaveLength(1);
   expect(skipped).toMatchObject([{ dir: join(root, "unreadable") }]);
+});
+
+test("a process that reads twice sees an edit when its load reads the files again", async () => {
+  const root = deployment({
+    "phoebe.config.ts": { workspace: { tenants: ["one"] } },
+    "one/phoebe.config.ts": tenant("one"),
+  });
+  const read = (reloadKey: string) =>
+    readContainerTenants(root, (configPath) => loadUserConfig(configPath, { reloadKey }));
+  expect((await read("first")).tenants).toEqual([]);
+
+  const edited = `export default ${JSON.stringify(tenant("one", { container: CONTAINER }))};`;
+  writeFileSync(join(root, "one/phoebe.config.ts"), edited);
+  expect((await read("second")).tenants).toMatchObject([{ slug: "acme/one" }]);
 });

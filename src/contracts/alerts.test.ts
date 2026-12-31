@@ -1,12 +1,16 @@
 import { describe, expect, test } from "vite-plus/test";
 import {
+  ALERT_CONTAINER_AFTER_MS,
   ALERT_DARK_AFTER_MS,
   ALERT_SCHEMA,
   alertEdges,
   alertKeyOf,
   alertMessage,
   alertTestMessage,
+  alertText,
+  nextContainerAlertAt,
   type AlertEdge,
+  type ContainerAlertFacts,
   type DeploymentAlertFacts,
   type NotifiedAlerts,
   type PipelineAlertFacts,
@@ -37,6 +41,7 @@ function report(overrides: Partial<ReportAlertFacts> = {}): ReportAlertFacts {
     doctor: "ok",
     doctorDetail: "every check passed",
     pipelines: [pipeline()],
+    containers: [],
     ...overrides,
   };
 }
@@ -118,6 +123,7 @@ describe("dark waits five minutes", () => {
         condition: "dark",
         state: "raised",
         pipeline: null,
+        tenant: null,
         since: QUIET_SINCE,
         detail: "unreachable for 5 min",
       },
@@ -133,6 +139,7 @@ describe("dark waits five minutes", () => {
         condition: "dark",
         state: "cleared",
         pipeline: null,
+        tenant: null,
         since: NOW,
         detail: "connected",
       },
@@ -183,6 +190,7 @@ describe("a dark deployment's report-borne conditions freeze", () => {
         condition: "wedged",
         state: "cleared",
         pipeline: "acme-site/sentry",
+        tenant: null,
         since: NOW,
         detail: "a pass completed 2 min ago",
       },
@@ -226,6 +234,7 @@ describe("the conditions a report carries", () => {
         condition: "doctor-fail",
         state: "raised",
         pipeline: null,
+        tenant: null,
         since: "2026-09-18T11:59:00.000Z",
         detail: "clone, github-token",
       },
@@ -263,6 +272,7 @@ describe("the conditions a report carries", () => {
         condition: "crash-looping",
         state: "cleared",
         pipeline: "acme-site/gone",
+        tenant: null,
         since: NOW,
         detail: "the pipeline is no longer in the report",
       },
@@ -288,6 +298,7 @@ describe("the two spend conditions (#991)", () => {
         condition: "spend-warning",
         state: "raised",
         pipeline: "acme-site/sentry",
+        tenant: null,
         since: "2026-09-18T11:59:00.000Z",
         detail: "API spend $6.00 of $5.00 over 24h",
       },
@@ -359,6 +370,7 @@ describe("needs-input (#1142)", () => {
         condition: "needs-input",
         state: "raised",
         pipeline: "acme-site/sentry",
+        tenant: null,
         since: "2026-09-18T11:58:00.000Z",
         detail: "1 unit waits for an answer",
       },
@@ -433,10 +445,71 @@ describe("replaced", () => {
         condition: "replaced",
         state: "cleared",
         pipeline: null,
+        tenant: null,
         since: NOW,
         detail: "no newer link shares this name",
       },
     ]);
+  });
+});
+
+describe("a tenant's own container (#1319)", () => {
+  const down = (since: string, tenant = "acme/widget"): ContainerAlertFacts => ({
+    tenant,
+    outage: { reason: "not-answering", problem: "It does not answer.", fix: "Start it.", since },
+  });
+  const FOUR_MIN_AGO = "2026-09-18T11:56:00.000Z";
+  const FIVE_MIN_AGO = "2026-09-18T11:55:00.000Z";
+  const of = (containers: ContainerAlertFacts[], told: NotifiedAlerts = {}): AlertEdge[] =>
+    edges({ report: report({ containers }) }, told);
+  const RAISED = notified("container-down:acme/widget", "raised");
+
+  test("is an alert once it has been down for 5 minutes, and says why and what to do", () => {
+    expect(of([down(FOUR_MIN_AGO)])).toEqual([]);
+    const [edge, ...others] = of([down(FIVE_MIN_AGO)]);
+    expect(others).toEqual([]);
+    expect(edge).toMatchObject({
+      key: "container-down:acme/widget",
+      state: "raised",
+      pipeline: null,
+      tenant: "acme/widget",
+      since: FIVE_MIN_AGO,
+    });
+    expect(alertText({ name: "acme-site", edge: edge! })).toBe(
+      "acme-site: tenant acme/widget waiting for its container (It does not answer. Start it.)",
+    );
+  });
+
+  test("each tenant has its own", () => {
+    const sent = of([down(FIVE_MIN_AGO), down(FIVE_MIN_AGO, "acme/gadget")]);
+    expect(sent.map(({ tenant }) => tenant)).toEqual(["acme/widget", "acme/gadget"]);
+  });
+
+  test("is not raised again while it is down, also for a new reason or a later start", () => {
+    expect(of([down(FIVE_MIN_AGO)], RAISED)).toEqual([]);
+    expect(of([down(FOUR_MIN_AGO)], RAISED)).toEqual([]);
+  });
+
+  test("clears when the container is back, or when the tenant is gone", () => {
+    const [back] = of([{ tenant: "acme/widget", outage: null }], RAISED);
+    expect(back).toMatchObject({ state: "cleared", tenant: "acme/widget" });
+    expect(alertText({ name: "acme-site", edge: back! })).toBe(
+      "acme-site: tenant acme/widget no longer waiting for its container",
+    );
+    expect(of([], RAISED)).toMatchObject([{ state: "cleared", tenant: "acme/widget" }]);
+  });
+
+  test("neither raises nor clears while no engine has said", () => {
+    expect(of([{ tenant: "acme/widget", outage: "unknown" }], RAISED)).toEqual([]);
+  });
+
+  test("the next one is due 5 minutes after the first container that is not yet an alert", () => {
+    const containers = [down(FIVE_MIN_AGO), down(FOUR_MIN_AGO, "a/b"), down(NOW, "a/c")];
+    expect(nextContainerAlertAt(report({ containers }), NOW)).toBe(
+      Date.parse(FOUR_MIN_AGO) + ALERT_CONTAINER_AFTER_MS,
+    );
+    expect(nextContainerAlertAt(report({ containers: [down(FIVE_MIN_AGO)] }), NOW)).toBeNull();
+    expect(nextContainerAlertAt(null, NOW)).toBeNull();
   });
 });
 
@@ -446,6 +519,7 @@ describe("the body both sinks carry", () => {
     condition: "wedged",
     state: "raised",
     pipeline: "acme-site/sentry",
+    tenant: null,
     since: "2026-09-18T11:12:00.000Z",
     detail: "no pass for 17 min",
   };
@@ -478,6 +552,7 @@ describe("the body both sinks carry", () => {
         condition: "dark",
         state: "raised",
         pipeline: null,
+        tenant: null,
         since: QUIET_SINCE,
         detail: "unreachable for 5 min",
       },

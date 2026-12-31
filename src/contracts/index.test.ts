@@ -1,5 +1,8 @@
 import { describe, expect, test } from "vite-plus/test";
-import { ALERT_CONDITIONS as typedConditions } from "./alerts.ts";
+import {
+  ALERT_CONDITIONS as typedConditions,
+  ALERT_CONTAINER_AFTER_MS as typedContainerAfter,
+} from "./alerts.ts";
 import {
   API_SOCKET_PATH as typedSocket,
   CANCELLABLE_VERBS as typedCancellable,
@@ -14,6 +17,7 @@ import {
 } from "./index.ts";
 import {
   ALERT_CONDITIONS as shippedConditions,
+  ALERT_CONTAINER_AFTER_MS as shippedContainerAfter,
   API_SOCKET_PATH as shippedSocket,
   CANCELLABLE_VERBS as shippedCancellable,
   CLOSED_EDIT_BLOCKS as shippedClosedBlocks,
@@ -29,6 +33,7 @@ import {
 describe("the alert conditions", () => {
   test("are the same on both sides", () => {
     expect(shippedConditions).toEqual([...typedConditions]);
+    expect(shippedContainerAfter).toBe(typedContainerAfter);
   });
 });
 

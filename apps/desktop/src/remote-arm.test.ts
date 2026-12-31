@@ -41,6 +41,8 @@ async function harness(
     answers?: Record<string, { status: number; body?: unknown }>;
     tailscale?: { running: boolean; detail: string } | null;
     userDataDir?: string;
+    heard?: object;
+    clock?: { now: number; timers: { run: () => void; ms: number }[] };
   } = {},
 ) {
   const userDataDir = opts.userDataDir ?? mkdtempSync(join(tmpdir(), "phoebe-arm-"));
@@ -78,6 +80,12 @@ async function harness(
               ? { status: 503 }
               : (opts.answers?.[`${init?.method ?? "GET"} ${path}`] ?? { status: 204 });
     if (answer instanceof Error) throw answer;
+    if (path === "/api/events" && opts.heard !== undefined) {
+      const frame = `event: report\ndata: ${JSON.stringify(opts.heard)}\n\n`;
+      return new Response(
+        new ReadableStream({ start: (stream) => stream.enqueue(new TextEncoder().encode(frame)) }),
+      );
+    }
     return new Response(answer.body === undefined ? null : JSON.stringify(answer.body), {
       status: answer.status,
     });
@@ -85,11 +93,12 @@ async function harness(
   const changed: RemoteRecord[][] = [];
   const reports: RemoteReportEvent[] = [];
   const alertsOut: RemoteAlertEvent[] = [];
+  const now = () => opts.clock?.now ?? 1_700_000_000_000;
   const arm = await createRemoteArm({
     userDataDir,
     safeStorage: KEYRING,
     fetchFn,
-    alerts: createCompanionAlerts(),
+    alerts: createCompanionAlerts({ clock: () => new Date(now()) }),
     emit: {
       changed: (records) => changed.push(records),
       report: (event) => reports.push(event),
@@ -97,13 +106,32 @@ async function harness(
     },
     tailscaleStatus: async () => opts.tailscale ?? { running: true, detail: "Running" },
     os: "macOS",
-    now: () => 1_700_000_000_000,
-    setTimer: () => ({}),
+    now,
+    setTimer: (run, ms) => opts.clock?.timers.push({ run, ms }) ?? {},
     clearTimer: () => {},
   });
   const store = createRemoteStore({ path: join(userDataDir, REMOTES_FILE) });
-  return { arm, calls, changed, reports, store, userDataDir };
+  return { arm, calls, changed, reports, alertsOut, store, userDataDir };
 }
+
+test("a container that stays down becomes an alert with nothing new heard (#1319)", async () => {
+  const start = 1_700_000_000_000;
+  const since = new Date(start).toISOString();
+  const outage = { reason: "not-answering", problem: "Down.", fix: "Start it.", since };
+  const tenant = { id: "/w", path: "/w", slug: "acme/widget", container: outage };
+  const clock = { now: start + 60_000, timers: [] as { run: () => void; ms: number }[] };
+  const dueIn = 4 * 60_000 + 1;
+  const h = await harness({ clock, heard: { schema: 1, fleet: { cells: [], tenants: [tenant] } } });
+  await h.arm.pair({ url: URL_, code: "x", label: "l" });
+  await expect.poll(() => clock.timers.some(({ ms }) => ms === dueIn)).toBe(true);
+  expect(h.alertsOut).toEqual([]);
+
+  clock.now += dueIn;
+  clock.timers.findLast(({ ms }) => ms === dueIn)!.run();
+  expect(h.alertsOut.map(({ alert }) => [alert.condition, alert.state, alert.tenant])).toEqual([
+    ["container-down", "raised", "acme/widget"],
+  ]);
+});
 
 describe("pair", () => {
   test("reads the descriptor, spends the code, stores the record, and never answers the bearer", async () => {

@@ -9,28 +9,38 @@ import type {
 } from "phoebe-agent/contracts";
 import { Button } from "~/components/ui/button";
 import { ConfigSpace } from "./config-form.tsx";
+import { ContainerOutageCard } from "./container-outage.tsx";
 import { HarnessSection } from "./harness-section.tsx";
 import { ConfigEditForm } from "./install-page.tsx";
-import { tenantConfigs, tenantEnv } from "./local-install.ts";
-import { receiptOfRun, refusalText, useInstallRun } from "./verb-run.ts";
+import { fleetTenantOf, renderableReport, tenantConfigs, tenantEnv } from "./local-install.ts";
+import { readReport } from "./report.ts";
+import { containerFixOf, receiptOfRun, refusalText, useInstallRun } from "./verb-run.ts";
 
 export function TenantPage({
   install,
   tenant,
   bridge,
   report,
+  now,
   onWorkspace,
 }: {
   install: LocalInstall;
   tenant: string;
   bridge: DesktopBridge;
   report: LocalReportEvent | null;
+  now: Date;
   onWorkspace: () => void;
 }) {
-  const { run, running, trouble, start, rebuild } = useInstallRun(bridge, install.dir);
+  const installRun = useInstallRun(bridge, install.dir);
+  const { run, running, trouble, start, rebuild } = installRun;
   const found = tenantConfigs(report).find((candidate) => candidate.dir === tenant) ?? null;
   const child = install.workspace?.children.find((candidate) => candidate.dir === tenant);
   const label = found?.label ?? child?.slug ?? child?.name ?? tenant;
+  const reading = readReport(renderableReport(install, report));
+  const outage =
+    reading.kind === "read" && child !== undefined
+      ? fleetTenantOf(reading.report, child)?.container
+      : null;
 
   return (
     <main className="main tenant-page">
@@ -52,6 +62,14 @@ export function TenantPage({
           A tenant of <strong>{install.name}</strong>. Its config says what this repository&apos;s
           work looks like; the workspace&apos;s says which engine runs and where the fleet is.
         </p>
+        {outage ? (
+          <ContainerOutageCard
+            tenant={label}
+            outage={outage}
+            now={now}
+            {...containerFixOf(install, installRun)}
+          />
+        ) : null}
         <EnvAccess
           install={install}
           tenant={tenant}

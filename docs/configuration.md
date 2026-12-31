@@ -690,8 +690,11 @@ anything.
 
 Use `phoebe start` and `phoebe stop` for such a deployment. A plain `docker compose up -d` leaves
 out what the tenants' containers need, so their tenants start no units. An engine that
-`docker compose run` starts cannot reach them either. The companion does not build these images
-or start these containers yet. Run `phoebe start` in a terminal on the host.
+`docker compose run` starts cannot reach them either.
+
+**Start** and **Stop** in the companion do the same as the two commands, with one exception. For an
+install in WSL, the companion does not build these images or start these containers. It starts the
+deployment and names each such tenant. Run `phoebe start` in a terminal of that distro.
 
 `phoebe start` writes two things to the deployment directory, and `.gitignore` covers both:
 

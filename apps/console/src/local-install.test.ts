@@ -5,6 +5,7 @@ import {
   applyRunExit,
   cellProblems,
   fleetTenantProblems,
+  hasOwnContainer,
   applyRunLine,
   configSetRequest,
   dockerReading,
@@ -40,6 +41,7 @@ import {
   install,
   localReport,
   NOW,
+  outage,
   report,
   tenant,
 } from "./test-fixture.ts";
@@ -172,6 +174,22 @@ describe("what an outcome reads as", () => {
     expect(
       outcomeReading({ verb: "start", outcome: { kind: "exited-immediately", exitCode: 1 } }),
     ).toContain("exited immediately");
+  });
+
+  test("names each tenant whose container did not start (#1319)", () => {
+    const reading = outcomeReading({
+      verb: "start",
+      outcome: {
+        kind: "already-running",
+        failedImages: [{ tenant: "acme/a", reason: "no Dockerfile" }],
+        failedContainers: [{ tenant: "acme/b", reason: "it exited" }],
+        needsRestart: true,
+      },
+    });
+
+    expect(reading).toContain("acme/a has no up-to-date image: no Dockerfile");
+    expect(reading).toContain("The container of acme/b is not in order: it exited");
+    expect(reading).toContain("Stop and start this install once more");
   });
 
   test("tells a drained stop from a killed one, which is the distinction stop exists to make", () => {
@@ -900,6 +918,53 @@ describe("spend limits on the rail (#991)", () => {
       errors: 0,
       warnings: 1,
     });
+  });
+});
+
+describe("a tenant with a container of its own (#1319)", () => {
+  const down = tenant({ slug: "acme/a", container: outage() });
+  const body = report({
+    fleet: { tenants: [down], cells: [], updatedAt: ago(12) },
+    doctor: doctor({
+      report: {
+        checks: [],
+        tenants: [
+          {
+            path: down.path,
+            slug: "acme/a",
+            checks: [check({ id: "container-state", state: "fail", detail: "not running" })],
+          },
+        ],
+        ok: false,
+      },
+    }),
+  });
+
+  test("that is down says why and how to fix it, once", () => {
+    expect(fleetTenantProblems(body, down)).toEqual([
+      {
+        level: "error",
+        text: "its container is unavailable: Its container does not answer. Run `phoebe start` on the host.",
+      },
+    ]);
+  });
+
+  test("is known by its config, or by what its engine reports", () => {
+    const solo = install();
+    const configured = localReport({ directory: directory({ ownContainer: true }) });
+    expect(hasOwnContainer(solo, configured, null)).toBe(true);
+    expect(hasOwnContainer(solo, localReport(), null)).toBe(false);
+    expect(hasOwnContainer(solo, null, null)).toBe(false);
+
+    const workspace = install({
+      workspace: { children: [{ dir: "/repos/ws/a", name: "a", slug: "acme/a" }] },
+    });
+    const reported = localReport({
+      facts: workspace,
+      report: { schema: body.schema, receivedAt: ago(2), report: body },
+    });
+    expect(hasOwnContainer(workspace, reported, "acme/a")).toBe(true);
+    expect(hasOwnContainer(workspace, reported, "acme/b")).toBe(false);
   });
 });
 

@@ -40,6 +40,7 @@ import { InstallPage } from "./install-page.tsx";
 import { TenantPage } from "./tenant-page.tsx";
 import {
   dockerReading,
+  hasOwnContainer,
   type InstallAction,
   type RailChild,
   type RailProblem,
@@ -225,7 +226,9 @@ export function App({
         ...rootProblem(install, reports[install.dir] ?? null, harnessReports[install.dir] ?? null),
         ...volumesProblem(harnessReports[install.dir] ?? null),
         ...toolsProblem(install, reports[install.dir] ?? null, harnessReports[install.dir] ?? null),
-        ...claudeAuthProblem(harnessReports[install.dir] ?? null),
+        ...claudeAuthProblem(harnessReports[install.dir] ?? null, (slug) =>
+          hasOwnContainer(install, reports[install.dir] ?? null, slug),
+        ),
       ];
       if (problems.length > 0) found[install.dir] = problems;
     }
@@ -815,6 +818,7 @@ export function App({
             tenant={openChild}
             bridge={bridge}
             report={reports[open.dir] ?? null}
+            now={now}
             onWorkspace={() => setOpenView("settings")}
           />
         ) : open !== null && bridge !== null ? (

@@ -488,17 +488,15 @@ describe("phoebe start with tenants that have a container of their own", () => {
     expect(d.read(".env")).toBe("GH_TOKEN=x");
   });
 
-  test("a caller that cannot read the tenants keeps the orchestrator's secret and says so", async () => {
+  test("a caller that cannot read the tenants keeps the orchestrator's secret and their containers", async () => {
     const d = deployment();
     await d.start([ONE]);
     await d.stop();
     d.calls.length = 0;
-    d.said.length = 0;
     const waitMs = () => Promise.resolve();
     await runStart({ build: false, deps: { ...d.deps, waitMs } });
     expect(d.callsWith(" up -d")[0]).toContain(COMPOSE);
     expect(d.containers.has(containerOf(ONE))).toBe(true);
-    expect(d.said.join("\n")).toContain("Run `phoebe start` in a terminal");
   });
 });
 

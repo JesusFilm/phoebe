@@ -25,6 +25,8 @@ export type TenantImageBuild = {
   readonly runner: CommandRunner;
   readonly io: VerbIo;
   readonly env?: NodeJS.ProcessEnv;
+  /** The folder with Phoebe's `package.json` and `src`. Default is the package this module is in. */
+  readonly packageRoot?: string;
 };
 
 type Tools = {
@@ -258,8 +260,9 @@ async function bringUpToDate(
   const { slug, defaultBranch, container } = tenant;
   const { io } = opts;
   const tools = toolsOf(opts);
-  const packageJson = resolvePackageResource("package.json", moduleDirOf(import.meta.url));
-  const packageRoot = dirname(packageJson);
+  const packageRoot =
+    opts.packageRoot ??
+    dirname(resolvePackageResource("package.json", moduleDirOf(import.meta.url)));
 
   io.stdout(`[phoebe] Checking the image of ${slug} against its default branch, ${defaultBranch}.`);
   const orchestrator = await finishedOrchestratorImage(tools, opts.orchestratorContainer);
@@ -272,7 +275,11 @@ async function bringUpToDate(
           ...opts,
           scratch: join(folder, "scratch"),
         });
-  const parts = [own.madeFrom, orchestrator.id, readFileSync(packageJson, "utf8")];
+  const parts = [
+    own.madeFrom,
+    orchestrator.id,
+    readFileSync(join(packageRoot, "package.json"), "utf8"),
+  ];
   const wanted = createHash("sha256").update(JSON.stringify(parts)).digest("hex");
   const reason = await reasonToBuild(tools, image, wanted, opts.rebuild);
   if (reason === null) {

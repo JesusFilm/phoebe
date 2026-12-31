@@ -19,7 +19,7 @@ import type {
 } from "phoebe-agent/contracts";
 import { age } from "./facts.ts";
 import { harnessPin, providerOf } from "./harness.ts";
-import { childrenOf, readReport } from "./report.ts";
+import { childrenOf, currentChecks, readReport, tenantsOf } from "./report.ts";
 import type { ConfigReading, ConnectionCard, DeploymentTab } from "./tabs.ts";
 
 /**
@@ -189,12 +189,25 @@ function initReading({ created, updated, skipped }: OutcomeOf<"init">): string {
 function startReading(outcome: OutcomeOf<"start">): string {
   switch (outcome.kind) {
     case "started":
-      return "started";
+      return ["started", ...tenantsReading(outcome)].join(". ");
     case "already-running":
-      return "already running";
+      return ["already running", ...tenantsReading(outcome)].join(". ");
     case "exited-immediately":
       return `the container exited immediately (code ${outcome.exitCode ?? "unknown"})`;
   }
+}
+
+function tenantsReading(outcome: Exclude<OutcomeOf<"start">, { kind: "exited-immediately" }>) {
+  const { failedImages = [], failedContainers = [], needsRestart } = outcome;
+  return [
+    ...failedImages.map(({ tenant, reason }) => `${tenant} has no up-to-date image: ${reason}`),
+    ...failedContainers.map(
+      ({ tenant, reason }) => `The container of ${tenant} is not in order: ${reason}`,
+    ),
+    ...(needsRestart === true
+      ? ["Stop and start this install once more, so that tenants can have containers of their own."]
+      : []),
+  ];
 }
 
 function stopReading(outcome: OutcomeOf<"stop">): string {
@@ -515,7 +528,7 @@ export function fleetTenantProblems(
   const doctor = (report.doctor?.report?.tenants ?? []).find(
     (row) => (row.slug !== null && row.slug === tenant.slug) || row.path === tenant.path,
   );
-  const checks = doctor?.checks ?? [];
+  const checks = doctor === undefined ? [] : currentChecks(report, doctor);
 
   const problems: RailProblem[] = [...host.errors];
   if (tenant.held) {
@@ -523,6 +536,10 @@ export function fleetTenantProblems(
   }
   if (!tenant.configValid && !tenant.held) {
     problems.push({ level: "error", text: "its config does not load" });
+  }
+  if (tenant.container) {
+    const { problem, fix } = tenant.container;
+    problems.push({ level: "error", text: `its container is unavailable: ${problem} ${fix}` });
   }
   for (const cell of cells) problems.push(...cell.errors);
   for (const check of checks) {
@@ -581,10 +598,7 @@ export function workspaceChildren(
     if (report === null || install.state !== "running") {
       return { ...base, ...quiet, tone: "stopped", text: "" };
     }
-    const tenant = report.fleet.tenants.find(
-      (candidate) =>
-        (child.slug !== null && candidate.slug === child.slug) || sameFolder(candidate.path, child),
-    );
+    const tenant = fleetTenantOf(report, child);
     if (tenant === undefined) {
       return { ...base, ...quiet, tone: "idle", text: "not in the fleet" };
     }
@@ -628,6 +642,7 @@ export function tenantChildRow(
     return { ...facts, tone: "attention", text: "crash-looping" };
   }
   if (host.errors.length > 0) return { ...facts, tone: "attention", text: ".env unreadable" };
+  if (tenant.container) return { ...facts, tone: "attention", text: "container unavailable" };
   if (active) return { ...facts, tone: "running", text: "working" };
   if (cells.some((cell) => cell.state === "waiting for slot")) {
     return { ...facts, tone: "running", text: "waiting for a slot" };
@@ -635,6 +650,44 @@ export function tenantChildRow(
   if (cells.length === 0) return { ...facts, tone: "idle", text: "no pipelines" };
   if (enabled === false) return { ...facts, tone: "stopped", text: "disabled" };
   return { ...facts, tone: "idle", text: "idle" };
+}
+
+/** The fleet's tenant behind a workspace's child folder, or undefined when it has none. */
+export function fleetTenantOf(
+  report: DeploymentReport,
+  child: { slug: string | null; name: string },
+): TenantFacts | undefined {
+  return report.fleet.tenants.find(
+    (candidate) =>
+      (child.slug !== null && candidate.slug === child.slug) || sameFolder(candidate.path, child),
+  );
+}
+
+/**
+ * Whether the tenant `slug` runs its units in a container of its own: its config
+ * sets `container`, or its engine reports on one. A solo install has one tenant,
+ * so there the slug is not compared.
+ */
+export function hasOwnContainer(
+  install: LocalInstall,
+  event: LocalReportEvent | null,
+  slug: string | null,
+): boolean {
+  if (event === null) return false;
+  const reading = readReport(event.report);
+  const reported = reading.kind === "read" ? tenantsOf(reading.report) : [];
+  if (install.workspace === undefined) {
+    return (
+      event.directory.ownContainer === true ||
+      reported.some(({ container }) => container !== undefined)
+    );
+  }
+  const configured = event.directory.tenants ?? [];
+  return (
+    slug !== null &&
+    (configured.some((tenant) => tenant.slug === slug && tenant.ownContainer === true) ||
+      reported.some((tenant) => tenant.slug === slug && tenant.container !== undefined))
+  );
 }
 
 function sameFolder(fleetPath: string, child: { name: string }): boolean {

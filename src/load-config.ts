@@ -91,6 +91,9 @@ export function resolveConfigPath(argPath: string | undefined, cwd: string): str
   return absolute;
 }
 
+/** Loads the `phoebe.config.ts` at a path, as {@link loadUserConfig} does. */
+export type LoadConfig = (configPath: string) => Promise<PhoebeUserConfig>;
+
 /**
  * Dynamically import a `phoebe.config.ts` and return the user shape. Native
  * Node type-stripping (unflagged on Node ≥ 24, the version Phoebe requires)
