@@ -1,11 +1,12 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { createSecureServer } from "node:http2";
 import { connect as connectTcp, createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { connect as connectTls } from "node:tls";
-import { describe, expect, onTestFinished, test } from "vite-plus/test";
+import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
 import { describeUnitProcesses } from "../execution-backend-suite.ts";
 import { inShell, type UnitCommand, type UnitProcess } from "../execution-backend.ts";
 import {
@@ -139,6 +140,35 @@ describe("connecting to a runner", () => {
     await new Promise((done) => socket.on("error", done));
     expect(log.join("\n")).not.toContain("The engine connected");
   });
+
+  test.each(["1", "0"])(
+    "a server that shows a certificate is refused with NODE_TLS_REJECT_UNAUTHORIZED=%s",
+    async (rejectUnauthorized) => {
+      vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", rejectUnauthorized);
+      onTestFinished(() => void vi.unstubAllEnvs());
+      const dir = tempDir();
+      const [keyFile, certFile] = [join(dir, "key.pem"), join(dir, "cert.pem")];
+      const request = "req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1";
+      execFileSync(
+        "openssl",
+        [...request.split(" "), "-subj", "/CN=runner", "-keyout", keyFile, "-out", certFile],
+        { stdio: "ignore" },
+      );
+      let asked = false;
+      const certificate = { key: readFileSync(keyFile), cert: readFileSync(certFile) };
+      const server = createSecureServer(certificate, (_request, response) => {
+        asked = true;
+        response.end(JSON.stringify({ version: RUNNER_VERSION }));
+      });
+      await new Promise<void>((done) => server.listen(0, HOST, done));
+      onTestFinished(() => void server.close());
+      const { port } = server.address() as AddressInfo;
+      await expect(connectToRunner({ host: HOST, port, key: randomBytes(32) })).rejects.toThrow(
+        "certificate",
+      );
+      expect(asked).toBe(false);
+    },
+  );
 
   test("a runner older than the engine names is refused", async () => {
     const key = randomBytes(32);

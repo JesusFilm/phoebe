@@ -231,6 +231,7 @@ export async function connectToRunner(address: RunnerAddress): Promise<RunnerCon
     ...CONNECTION_OPTIONS,
     pskCallback: () => ({ psk: key, identity: "phoebe-engine" }),
     checkServerIdentity: refuseCertificate,
+    rejectUnauthorized: true,
   });
   session.on("error", (error: Error) => (cause ??= error));
   watchForSilence(session, silenceMs, () => {
