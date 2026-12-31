@@ -1,0 +1,62 @@
+name: runner-container
+
+# Runs the backend tests against a runner in a real container, as root with the
+# four privileges a tenant's container gives it (#1309). The `ready` gate runs
+# the same tests against a runner with no root, where every unit has the
+# runner's own user, so what only root can show is tested here alone: a user per
+# unit, stopping everything that user runs, and who is killed when memory runs out.
+#
+# To run it on a machine with Docker, after `vp install`:
+# scripts/runner-container/test.sh
+#
+# Path-filtered to the runner, the code it runs units with, the tests, and what
+# builds the image.
+
+on:
+  pull_request:
+    paths:
+      - "src/runner/**"
+      - "src/checkout-git.ts"
+      - "src/execution-backend.ts"
+      - "src/execution-backend-suite.ts"
+      - "src/local-backend.ts"
+      - "src/local-files.ts"
+      - "src/contracts/agent-providers.ts"
+      - "scripts/runner-container/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "vite.config.ts"
+      - ".github/workflows/runner-container.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/runner/**"
+      - "scripts/runner-container/**"
+      - ".github/workflows/runner-container.yml"
+  workflow_dispatch:
+
+# Least privilege: this job only reads the repo.
+permissions:
+  contents: read
+
+# A new push to a branch cancels its in-flight run.
+concurrency:
+  group: runner-container-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: voidzero-dev/setup-vp@v1
+        with:
+          cache: true
+
+      # The image gets these packages with the checkout, so it needs no package
+      # manager of its own.
+      - run: vp install --frozen-lockfile --ignore-scripts
+
+      - run: scripts/runner-container/test.sh

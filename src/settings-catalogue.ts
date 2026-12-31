@@ -344,6 +344,10 @@ export const DEPLOYMENT_FACTS: readonly { name: string; why: string }[] = [
     name: "PHOEBE_RUNNER_PORT",
     why: "Where a tenant's runner listens; set for the runner's process.",
   },
+  {
+    name: "PHOEBE_RUNNER_GROUP",
+    why: "The group each unit's user joins, from the tenant's `container.group`; set for the runner's process.",
+  },
 ];
 
 const BY_PATH = new Map(SETTINGS.map((entry) => [entry.path, entry]));

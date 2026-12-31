@@ -155,6 +155,21 @@ stops processes over it. When either side hears nothing for 30 seconds it drops 
 connection, and the runner stops everything that connection started. The runner logs
 connections, never what a unit runs or prints. Nothing starts a runner yet.
 
+The runner starts as root and gives each open unit a Linux user that no other open unit
+has (`src/runner/unit-users.ts`). It starts one process per unit, which becomes that user
+before it reads anything from the engine and then starts the unit's commands
+(`src/runner/unit-host.ts`). The runner itself only passes the stream on. When a run is
+stopped, everything the unit's user runs is killed, apart from the unit's other commands
+that are still running. When the unit ends, all of it is killed, whatever session it is
+in. A user keeps its home for the next unit, package caches included. Providers' folders
+and temporary folders are emptied first (`src/runner/unit-home.ts`). When memory runs out,
+the kernel kills units' commands first, then the process that carries a unit out, and the
+runner last.
+
+Only root can show most of this, so `src/runner/container.test.ts` runs in a container of
+its own, in the `runner-container` workflow. With Docker, run it after `vp install` with
+`scripts/runner-container/test.sh`.
+
 The child sees a **deliberately narrow env allowlist** (`src/agent-env.ts`):
 `PATH`, `HOME`, the git identity vars, `CI=true`, and **only the active
 provider's API key**. The other providers' keys are never passed, so a
