@@ -203,8 +203,10 @@ that clone's user while the clone is there, so no other unit can read it.
 
 `phoebe start` builds the image of such a container (`src/tenant-image.ts`). The first
 build is the tenant's own Dockerfile, from a download of its default branch. The second is
-`src/runner/image/Dockerfile`, which copies the runner, Node 24 and the provider CLIs to
-`/opt/phoebe`. It has no `RUN` step, so it needs nothing from the tenant's image. The CLIs
+`src/runner/image/Dockerfile`, which copies the runner, Node 26 and the provider CLIs to
+`/opt/phoebe`. No `RUN` step runs in the tenant's image, so it needs nothing from there.
+Node 26 links against `libatomic.so.1`, which most base images lack. A stage of its own
+copies that library beside Node and sets Node's library path to it with `patchelf`. The CLIs
 come from the finished orchestrator image, which it names with `docker-image://`. A Compose
 `service:` context would build that image again. Both builds name the builder of the current
 Docker context, because a Buildx builder in a container of its own cannot read local

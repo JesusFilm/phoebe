@@ -338,7 +338,15 @@ describe("a tenant's own image gets the CLIs from where the scaffold installs th
   });
 
   test("with no step that needs a tool from the tenant's image", () => {
-    expect(layer).not.toMatch(/^RUN /m);
+    const tenantStage = layer.slice(layer.indexOf("FROM tenant\n"));
+    expect(tenantStage).toMatch(/^FROM tenant$/m);
+    expect(tenantStage).not.toMatch(/^RUN /m);
+  });
+
+  test("with the libatomic Node 26 links against, which a plain base image lacks", () => {
+    expect(layer).toContain("libatomic.so.1 /opt/phoebe/node/lib/");
+    expect(layer).toContain("patchelf --set-rpath '$ORIGIN/../lib' /opt/phoebe/node/bin/node");
+    expect(layer).toContain("COPY --link --from=node /opt/phoebe/node/ /opt/phoebe/node/");
   });
 });
 
