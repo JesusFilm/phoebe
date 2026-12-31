@@ -26,11 +26,14 @@ const OLDEST_ENGINE = "28.0.0";
 const OLDEST_COMPOSE = "5.6.0";
 const SHARES_NETWORK_OF = /^container:(.+)$/;
 
-type Host = { readonly runner?: CommandRunner; readonly env?: NodeJS.ProcessEnv };
+/** Where Docker is asked. */
+export type Host = { readonly runner?: CommandRunner; readonly env?: NodeJS.ProcessEnv };
 
-type Docker = (...args: string[]) => Promise<string>;
+/** Runs one Docker command and returns what it printed. Rejects when it fails. */
+export type Docker = (...args: string[]) => Promise<string>;
 
-function dockerOn({ runner = defaultCommandRunner, env }: Host): Docker {
+/** Docker on `host`. */
+export function dockerOn({ runner = defaultCommandRunner, env }: Host): Docker {
   return async (...args) => {
     const { code, stdout, stderr } = await runner({
       file: "docker",

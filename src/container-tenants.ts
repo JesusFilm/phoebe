@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseDotenv } from "../bootstrap/engine-child-env.ts";
 import { TENANT_CONFIG_FILE, TENANT_ENV_FILE } from "../bootstrap/tenants.ts";
+import { readDeploymentLimits, type ContainerLimits } from "./container-limits.ts";
 import { resolveConfig } from "./config-schema.ts";
 import type { FailedTenant } from "./contracts/start-outcome.ts";
 import { applyEnvOverlay, loadUserConfig } from "./load-config.ts";
@@ -19,6 +20,8 @@ export type ContainerTenant = {
   readonly repoUrl: string;
   readonly defaultBranch: string;
   readonly container: ContainerField;
+  /** What the root config lets the container use. Absent when it sets no limits. */
+  readonly limits?: ContainerLimits;
   /** The `GH_TOKEN` in the tenant's `.env`. Without one, git signs in as the operator does. */
   readonly token?: string;
 };
@@ -29,6 +32,8 @@ export type ContainerTenants = {
   readonly refused: readonly FailedTenant[];
   /** Tenants of a workspace that Phoebe passes over, so whether they set `container` is not known. */
   readonly skipped: readonly { readonly dir: string; readonly reason: string }[];
+  /** Names the root config sets limits for that are no tenant's directory. Absent when there are none. */
+  readonly unknownLimits?: readonly string[];
 };
 
 function envIn(envPath: string): Record<string, string> {
@@ -45,12 +50,17 @@ export async function readContainerTenants(configDir: string): Promise<Container
   const root = await loadUserConfig(rootConfigPath);
   const workspace = await enumerateWorkspaceTenants({ configDir });
   const candidates = workspace?.tenants ?? [
-    { configPath: rootConfigPath, envPath: join(configDir, TENANT_ENV_FILE) },
+    { dir: configDir, configPath: rootConfigPath, envPath: join(configDir, TENANT_ENV_FILE) },
   ];
+  const skipped = workspace?.holds ?? [];
+  const deploymentLimits = readDeploymentLimits(root, configDir);
+  const unknownLimits = deploymentLimits.namesOutside(
+    [...candidates, ...skipped].map(({ dir }) => dir),
+  );
 
   const tenants: ContainerTenant[] = [];
   const refused: FailedTenant[] = [];
-  for (const { configPath, envPath } of candidates) {
+  for (const { dir, configPath, envPath } of candidates) {
     const user = await loadUserConfig(configPath);
     if (!declaresContainer(user)) continue;
     try {
@@ -61,16 +71,23 @@ export async function readContainerTenants(configDir: string): Promise<Container
         applyEnvOverlay(user, env),
       );
       const token = env["GH_TOKEN"];
+      const limits = deploymentLimits.of(dir);
       tenants.push({
         slug: repoSlug,
         repoUrl,
         defaultBranch,
         container: container!,
+        ...(Object.keys(limits).length > 0 ? { limits } : {}),
         ...(token ? { token } : {}),
       });
     } catch (error) {
       refused.push({ tenant: user.repoSlug ?? configPath, reason: (error as Error).message });
     }
   }
-  return { tenants, refused, skipped: workspace?.holds ?? [] };
+  return {
+    tenants,
+    refused,
+    skipped,
+    ...(unknownLimits.length > 0 ? { unknownLimits } : {}),
+  };
 }

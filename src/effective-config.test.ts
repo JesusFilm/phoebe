@@ -312,6 +312,13 @@ describe("the bootstrapper's fields", () => {
     ).toMatchObject({ value: 3, source: "derived", via: "max(pipelines.*.concurrency)" });
   });
 
+  test("the limits for tenants' containers come from the file (#1320)", () => {
+    const containers = { memory: "8g", tenants: { one: { cpus: 2 } } };
+    expect(
+      leafAt(compute({ user: { deployment: { containers } } }).fields, "deployment.containers"),
+    ).toMatchObject({ value: containers, source: "file", reader: "bootstrapper" });
+  });
+
   test("a host knob's permanent alias still sets it", () => {
     expect(
       leafAt(

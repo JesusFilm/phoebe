@@ -3,10 +3,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vite-plus/test";
 import type { ContainerTenant } from "./container-tenants.ts";
+import { usageOnHost } from "./container-usage.ts";
 import { DEFAULT_RUNNER_PORT } from "./runner/protocol.ts";
 import { tempDir } from "./runner/runner-test-kit.ts";
 import { runStart } from "./start.ts";
 import { runStop } from "./stop.ts";
+import { tenantVolumeName } from "./tenant-compose.ts";
 import { tenantImageName } from "./tenant-image.ts";
 import { tenantServiceName } from "./tenant-keys.ts";
 import { PROCESS_IO } from "./verb-io.ts";
@@ -69,6 +71,7 @@ function deployment(project: string, services: Record<string, unknown>) {
   const deps = { cwd, io: PROCESS_IO, inContainer: false, dockerAvailable: true };
   const nameOf = (service: string): string => `${project}-${service}-1`;
   return {
+    cwd,
     start: (...tenants: ContainerTenant[]) =>
       runStart({
         build: false,
@@ -92,7 +95,7 @@ function tenants(): [ContainerTenant, ContainerTenant] {
     defaultBranch: "main",
     container,
   }));
-  return [first!, second!];
+  return [{ ...first!, limits: { memory: "2g", cpus: 1 } }, second!];
 }
 
 const orchestratorService = { image: ORCHESTRATOR, init: true };
@@ -186,6 +189,24 @@ describe.runIf(HAS_DOCKER)("tenants' containers, run by Docker", () => {
       const sharedMemory = docker("exec", d.containerOf(first), "stat", "-fc", "%b %S", "/dev/shm");
       const [blocks, size] = sharedMemory.split(" ").map(Number) as [number, number];
       expect(blocks * size).toBe(1024 ** 3);
+
+      const limitsOf = (tenant: ContainerTenant): string => {
+        const { Memory, MemorySwap, NanoCpus } = JSON.parse(
+          docker("container", "inspect", "--format", "{{json .HostConfig}}", d.containerOf(tenant)),
+        ) as Record<string, number>;
+        return [Memory, MemorySwap, NanoCpus].join(" ");
+      };
+      expect(limitsOf(first)).toBe(`${2 * 1024 ** 3} ${2 * 1024 ** 3} ${1e9}`);
+      expect(limitsOf(second)).toBe("0 0 0");
+
+      const usage = await usageOnHost({ configDir: d.cwd });
+      expect(usage).toMatchObject({ engineMemory: null, volumes: { project } });
+      const { sizes } = usage.volumes as { sizes: ReadonlyMap<string, string> };
+      const sizeOf = ({ slug }: ContainerTenant) => sizes.get(tenantVolumeName(project, slug));
+      expect([sizeOf(first), sizeOf(second)]).toEqual([
+        expect.stringMatching(/^[\d.]+ ?[kMG]?B$/),
+        expect.stringMatching(/^[\d.]+ ?[kMG]?B$/),
+      ]);
 
       expect(await d.stop()).toEqual({ kind: "stopped" });
       const finished = [d.orchestrator, d.containerOf(first), d.containerOf(second)].map((name) => {
