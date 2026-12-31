@@ -613,7 +613,7 @@ describe("the container-kinds check (#1305)", () => {
     expect(found?.detail).toMatch(/^kinds\.sentry .*Set `disabled: true` in its block/);
   });
 
-  test.each(["observer", "dependency-updates", "dependency-security"])(
+  test.each(["observer", "dependency-updates", "dependency-security", "plan"])(
     "is absent for %s",
     async (name) => {
       expect(await check(`"${name}": { path: "phoebe-agent/kinds/${name}" }`)).toBeNull();

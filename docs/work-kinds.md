@@ -1819,6 +1819,9 @@ on its first run or on a step-up, `phoebe pipelines` and the pipeline's boot fai
 message that names the provider. `pausable: false` fails them too. The kind never runs under
 `--run-once`, which cannot pause.
 
+A tenant with a [`container` block](configuration.md#a-container-for-one-tenant-container)
+can schedule `plan`.
+
 Do not leave the `readyLabel` on a spec. The `issues` kind would work the spec itself.
 
 **Fetch and select.** Each poll lists the open issues with the label and takes the oldest. It
@@ -2434,6 +2437,7 @@ A tenant with a `container` block can schedule these catalog kinds:
 - [`observer`](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in)
 - `dependency-updates` and `dependency-security`. Renovate still runs in the engine's
   container, in `ctx.engineWorkspace`.
+- [`plan`](#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in)
 
 The others do not declare `usesExecutionBackend` yet, so Phoebe refuses them there.
 
