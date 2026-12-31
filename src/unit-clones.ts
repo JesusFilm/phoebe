@@ -22,8 +22,8 @@ export type CloneRequest = {
   readonly place: UnitPlace;
   /**
    * The name of an earlier clone to use again, so that a saved session finds the
-   * unit's files at the paths it knows. A clone that still has the name keeps it,
-   * and the new one gets a name of its own.
+   * unit's files at the paths it knows. A clone that still has the name, or one
+   * being made under it, keeps it, and the new one gets a name of its own.
    */
   readonly id?: string;
   /** Who leases the clone, from `unitOwner`. */
@@ -266,17 +266,20 @@ export function createUnitClones(opts: {
     return why === null ? null : keep({ id, branch, why });
   };
 
-  const idFor = async (request: CloneRequest): Promise<string> => {
+  const idFor = (request: CloneRequest, there: readonly { readonly id: string }[]): string => {
     const { id: earlier } = request;
     if (earlier === undefined) return newCloneId(request);
-    const taken = (await connection.listClones()).some(({ id }) => id === earlier);
+    const taken =
+      there.some(({ id }) => id === earlier) ||
+      leases.list().some(({ id, reason }) => id === earlier && reason !== null);
     return taken ? newCloneId(request) : earlier;
   };
 
   return {
     open: async (request) => {
       const { place, owner, branch, base } = request;
-      const id = await idFor(request);
+      const there = request.id === undefined ? [] : await connection.listClones();
+      const id = idFor(request, there);
       leases.take({ id, branch, owner });
       let opened: CloneExecution | null = null;
       try {

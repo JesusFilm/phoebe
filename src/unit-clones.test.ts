@@ -335,6 +335,22 @@ END
       expect(existsSync(join(again.dir, "work.txt"))).toBe(true);
       await other.finish();
     });
+
+    test("a second open cannot take the name while the first is being made", async () => {
+      const { clones } = await setUp();
+      const first = await clones.open(REQUEST);
+      await first.finish();
+      const request = { ...REQUEST, id: first.id };
+      const [one, two] = await Promise.allSettled([clones.open(request), clones.open(request)]);
+      const made = [one, two].flatMap((each) => (each.status === "fulfilled" ? [each.value] : []));
+      const refused = [one, two].flatMap((each) =>
+        each.status === "rejected" ? [each.reason as unknown] : [],
+      );
+      expect(made.map(({ id }) => id)).toEqual([first.id]);
+      expect(refused).toEqual([expect.any(WorktreeLeasedError)]);
+      expect(existsSync(join(made[0]!.dir, "README.md"))).toBe(true);
+      await made[0]!.finish();
+    });
   });
 
   describe("its lease", () => {

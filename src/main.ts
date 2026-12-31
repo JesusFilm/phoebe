@@ -1888,7 +1888,7 @@ export function createEngine(options: EngineOptions): Engine {
     return checkout;
   }
 
-  function checkpointToRestore(scope: UnitScope, branch: string): PausedCheckpoint | null {
+  function checkpointToRestore(scope: UnitScope, branch: string | null): PausedCheckpoint | null {
     const checkpoint = scope.resume?.checkpoint ?? null;
     return scope.restored || checkpoint?.branch !== branch ? null : checkpoint;
   }
@@ -1913,8 +1913,8 @@ export function createEngine(options: EngineOptions): Engine {
 
   async function restorePausedWork(
     scope: UnitScope,
-    { dir, execution, bring }: UnitCheckout,
-    branch: string,
+    { dir, execution, bring }: Pick<UnitCheckout, "dir" | "execution" | "bring">,
+    branch: string | null,
   ): Promise<void> {
     const checkpoint = checkpointToRestore(scope, branch);
     if (checkpoint === null) return;
@@ -1923,7 +1923,8 @@ export function createEngine(options: EngineOptions): Engine {
     scope.restored = true;
     scope.restoreFailed = false;
     scope.echo(
-      `Restored the paused work on ${branch} from ${checkpoint.ref} (${checkpoint.sha.slice(0, 12)}` +
+      `Restored the paused work on ${branch ?? "a detached checkout"} from ${checkpoint.ref} ` +
+        `(${checkpoint.sha.slice(0, 12)}` +
         `${checkpoint.wip ? ", uncommitted files included" : ""}).`,
     );
   }
@@ -2218,7 +2219,11 @@ export function createEngine(options: EngineOptions): Engine {
     return place === undefined ? built : envInContainer(built, { engine: env, place });
   }
 
-  function whyNoSession(resume: PausedUnitState, provider: Provider): string | null {
+  function whyNoSession(
+    resume: PausedUnitState,
+    provider: Provider,
+    cloneId: string | null,
+  ): string | null {
     if (resume.sessionId === null) return "The paused run left no session to resume";
     if (resume.provider !== provider.name || !provider.capabilities.sessionResume) {
       return `The paused session belongs to ${resume.provider}, and this run is on ${provider.name}`;
@@ -2227,6 +2232,10 @@ export function createEngine(options: EngineOptions): Engine {
       return resume.container !== undefined
         ? "The unit paused in the tenant's own container, and this run is in the engine's"
         : "The unit paused in the engine's container, and this run is in the tenant's own";
+    }
+    const pausedClone = resume.container?.clone ?? null;
+    if (pausedClone !== null && pausedClone !== cloneId) {
+      return "The paused session's clone could not be made again under its name";
     }
     return null;
   }
@@ -2304,7 +2313,7 @@ export function createEngine(options: EngineOptions): Engine {
     const engineSessions = sessionsDirFor(config.paths.stateDir, pipeline, provider.name);
     const sessionDir =
       clone !== undefined ? join(clone.dir, SESSION_DIR_IN_CLONE) : scope.sessionDir;
-    let noSession = resume === null ? null : whyNoSession(resume, provider);
+    let noSession = resume === null ? null : whyNoSession(resume, provider, clone?.id ?? null);
     if (resume !== null && noSession === null && sessionDir !== null) {
       noSession = await bringSessionBack(opts.execution, sessionDir, resume);
     }
@@ -3316,6 +3325,12 @@ export function createEngine(options: EngineOptions): Engine {
         base,
         ...cloneToRemake(scope, null),
       });
+      try {
+        await restorePausedWork(scope, clone, null);
+      } catch (error) {
+        await clone.finish({ discard: true });
+        throw error;
+      }
       scope.clones.set(clone.dir, clone);
       const close = async (): Promise<void> =>
         void (await clone.finish({ discard: !scope.checkpointFailed }));
@@ -3854,10 +3869,12 @@ export function createEngine(options: EngineOptions): Engine {
       });
       if (outcome !== "paused") countTowardFailureHold(picked, outcome);
     };
+    let unrecordedCheckpoint = false;
     const settlePause = (): boolean => {
       if (scope.pause === null) return false;
       const state = persistPause(picked, scope);
       if (state === null) {
+        unrecordedCheckpoint = scope.pause.checkpoint !== null;
         scope.pause = null;
         return false;
       }
@@ -3929,7 +3946,7 @@ export function createEngine(options: EngineOptions): Engine {
     } finally {
       if (resume !== null && scope.pause === null) {
         if (skipped || scope.restoreFailed) handBackPausedUnit(resume);
-        else dropPausedUnit(ref, resume.checkpoint);
+        else dropPausedUnit(ref, unrecordedCheckpoint ? null : resume.checkpoint);
       }
       slotClient?.release();
     }

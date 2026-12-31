@@ -23,7 +23,9 @@ import {
 import type { UnitCommand } from "./execution-backend.ts";
 import { derivePaths } from "./paths.ts";
 import {
+  checkpointRefFor,
   pausedSessionPath,
+  pausedStatePath,
   readPausedState,
   recordPausedAnswer,
   type PausedUnitState,
@@ -483,6 +485,38 @@ describe.skipIf(process.platform !== "linux")("whole units (#1312)", () => {
       expectFreshRunWithTheWork(w, runs);
     });
 
+    test("a session whose clone name is still taken leaves the work to a fresh run", async () => {
+      const w = world();
+      await work(w, [ask], { backend: "runner" });
+      const connection = await connectRunnerOf(w);
+      const place = { unit: UNIT, workspace: "worktree" } as const;
+      const { execution } = await connection.openNewClone(place, pausedIn(w)!.container!.clone!);
+      await execution.close();
+      await connection.close();
+      answerIt(w);
+      const { record, runs, log } = await work(w, [finish], { backend: "runner" });
+      expect(record.outcome).toBe("completed");
+      expect(log).toContain("could not be made again under its name");
+      expectFreshRunWithTheWork(w, runs);
+    });
+
+    test("work stays on its ref when a second pause cannot be saved", async () => {
+      const w = world();
+      await work(w, [ask], { backend: "runner" });
+      answerIt(w);
+      const askAgain: Turn = async (run) => {
+        writeFileSync(join(run.cwd, "more.txt"), "further");
+        mkdirSync(`${pausedStatePath(stateOf(w), "work", UNIT)}.${process.pid}.tmp`);
+        await run.call("ask_human", { question: "And c?" });
+      };
+      const { record, log } = await work(w, [askAgain], { backend: "runner" });
+      expect(record.outcome).not.toBe("paused");
+      expect(log).toContain("its work stays on refs/phoebe/paused/");
+      const repo = derivePaths("acme/widget", w.root).repoDir;
+      const ref = checkpointRefFor("work", UNIT);
+      expect(git(repo, "show", `${ref}:more.txt`)).toBe("further");
+    });
+
     test("a clone that cannot be made leaves the answered unit for a later pass", async () => {
       const w = world();
       await work(w, [ask], { backend: "runner" });
@@ -555,6 +589,30 @@ describe.skipIf(process.platform !== "linux")("whole units (#1312)", () => {
       expect(record.outcome).toBe("completed");
       expect(runs[0]!.args).toContain("--resume");
       expect(runs[0]!.cwd).toBe(asked.runs[0]!.cwd);
+    });
+
+    test("a readonly workspace comes back as it was, though the default branch moved", async () => {
+      const w = world();
+      const custom = {
+        ...kindRunning("readonly", (ctx) => ctx.agent.run({ promptArgs: { ISSUE_NUMBER: "7" } })),
+        pausable: true,
+      };
+      const note: Turn = async (run) => {
+        writeFileSync(join(run.cwd, "notes.txt"), "half done");
+        await run.call("ask_human", { question: QUESTION });
+      };
+      expect((await work(w, [note], { backend: "runner", custom })).record.outcome).toBe("paused");
+      pushToOrigin(w, "main", "newer.ts", "export {};\n");
+      const answer = { text: "Yes.", answeredAt: "2026-08-19T00:00:00.000Z", by: null };
+      recordPausedAnswer(stateOf(w), "work", { kind: "mine", id: "u" }, answer);
+      const look: Turn = (run) => {
+        expect(readFileSync(join(run.cwd, "notes.txt"), "utf8")).toBe("half done");
+        expect(existsSync(join(run.cwd, "newer.ts"))).toBe(false);
+      };
+      const { record, runs } = await work(w, [look], { backend: "runner", custom });
+      expect(record.outcome).toBe("completed");
+      expect(runs).toHaveLength(1);
+      expect(await clonesLeftIn(w)).toEqual([]);
     });
   });
 
