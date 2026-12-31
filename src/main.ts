@@ -236,6 +236,7 @@ import { prefixedWriter, runCommandPrefixed } from "./prefixed-output.ts";
 import { withCloneLock } from "./clone-lock.ts";
 import { CHECKOUT_WORKTREES_SEGMENT, READONLY_WORKTREES_SEGMENT } from "./paths.ts";
 import { sweepScope, type SweepScope } from "./sweep-scope.ts";
+import { watchForOutage } from "./container-outage.ts";
 import { CONTAINER_HAS_NO_KEY, CONTAINER_IS_STOPPING } from "./tenant-container.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 import { resolveIssueCoAuthorTrailer } from "./co-author.ts";
@@ -779,6 +780,10 @@ export function createEngine(options: EngineOptions): Engine {
   let container: TenantContainer | null = null;
   let isLeavingRunner = false;
   let reclaimDue = false;
+  const containerOutage = watchForOutage({
+    onChange: (outage) => reportClient?.container(outage),
+    now: () => clock.now().getTime(),
+  });
   const stoppedUnits = new Set<Promise<void>>();
 
   function containerOver(runnerConnection: RunnerConnection): TenantContainer {
@@ -798,6 +803,7 @@ export function createEngine(options: EngineOptions): Engine {
     return keepConnected(source, {
       onConnected: (connection) => {
         container = containerOver(connection);
+        containerOutage.up(connection.start);
         lastRefusal = null;
         reclaimDue = usesRepoWorkspace;
         log.say("Connected to the runner in this tenant's container.");
@@ -806,17 +812,18 @@ export function createEngine(options: EngineOptions): Engine {
       },
       onLost: (why) => {
         container = null;
+        containerOutage.down(why);
         if (isLeavingRunner) log.say("Left the runner. Starting no units until it is back.");
         else log.warn(`${why.message} Starting no units until it is back.`);
         isLeavingRunner = false;
       },
       onRefused: (why) => {
+        const { fix } = containerOutage.down(why);
         const refusal = errorText(why);
         if (refusal === lastRefusal) return;
         lastRefusal = refusal;
         log.warn(
-          `${refusal} Starting no units, and trying again until it answers. ` +
-            `If it does not come up, run \`phoebe start\` on the host.`,
+          `${refusal} Starting no units, and trying again until the container can be used. ${fix}`,
         );
       },
     });
@@ -5198,6 +5205,9 @@ export function createEngine(options: EngineOptions): Engine {
       );
     }
 
+    const hasNoContainerKey = config.container !== undefined && runner === null && !dryRun;
+    if (hasNoContainerKey) containerOutage.noKey();
+
     while (true) {
       if (drain.requested) {
         log.say(
@@ -5293,8 +5303,10 @@ export function createEngine(options: EngineOptions): Engine {
       const paused = syncPausedUnits();
       noteContainer();
 
-      if (config.container !== undefined && runner === null && !dryRun) {
-        if (!containerHoldSaid) log.warn(CONTAINER_HAS_NO_KEY);
+      if (hasNoContainerKey) {
+        if (!containerHoldSaid) {
+          log.warn(CONTAINER_HAS_NO_KEY);
+        }
         containerHoldSaid = true;
         if (runOnce) break;
         await waitForNextPass();

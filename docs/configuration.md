@@ -642,7 +642,8 @@ the image sets with `ENV` reach every command a unit runs, unless Phoebe sets th
 
 The tenant's image needs glibc 2.28 or newer on x64 or arm64, and git, `bash` and CA
 certificates. Alpine and distroless images do not work. The runner checks this when it
-starts and logs what is missing. An image with no shell at all cannot run that check, so
+starts. If git, `bash`, the certificates or the `group` is missing, it stays up but runs no
+units, and `phoebe start`, `phoebe status` and `phoebe doctor` name what to add. An image with no shell at all cannot run that check, so
 Docker reports that `/bin/sh` is missing.
 
 A later `phoebe start` builds the image again in these cases:
@@ -753,7 +754,7 @@ Without it, a fresh run takes over the paused work.
 
 When the container goes down, the tenant waits for it and Phoebe reconnects by itself.
 [When a tenant's own container goes down](operating.md#when-a-tenants-own-container-goes-down)
-says what happens to the units that were running.
+says what happens to the units that were running, and how to find out what is wrong.
 
 The setting does not isolate a custom kind. A custom kind's own code runs in the engine
 process, beside the engine's secrets, whether or not the tenant sets `container` and

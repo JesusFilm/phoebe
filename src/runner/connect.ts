@@ -20,6 +20,7 @@ import type {
   UnitRelay,
 } from "../execution-backend.ts";
 import type { OpenedFolder } from "../local-files.ts";
+import { imageProblem } from "./image-requirements.ts";
 import { startKeepAlive } from "./keep-alive.ts";
 import { openRelay } from "./open-relay.ts";
 import {
@@ -33,12 +34,12 @@ import {
   KEPT_CLONE_HEADER,
   LEFTOVER_PATH,
   NEW_CLONE_HEADER,
+  OLDEST_RUNNER,
   OPENED_UNIT_HEADER,
   partsOf,
   readFrames,
   receivedError,
   REPOSITORY_PATH,
-  RUNNER_VERSION,
   sendFrame,
   SILENCE_MS,
   STOPPING_PATH,
@@ -58,8 +59,11 @@ import {
 } from "./protocol.ts";
 import { watchForSilence } from "./silence.ts";
 
-/** Why a runner cannot be used: it does not answer, has another key, is too old, is stopping, or went away. */
-export type RunnerProblem = "unreachable" | "key" | "too-old" | "stopping" | "lost";
+/**
+ * Why a runner cannot be used: it does not answer, has another key, is too old,
+ * is in an image that lacks something, is stopping, or went away.
+ */
+export type RunnerProblem = "unreachable" | "key" | "too-old" | "image" | "stopping" | "lost";
 
 /** The runner cannot be used, or can no longer be. */
 export class RunnerError extends Error {
@@ -80,6 +84,8 @@ export type CloneExecution = ClonePlace & { readonly execution: RunnerExecution 
 
 /** One engine's connection to its tenant's runner. */
 export type RunnerConnection = {
+  /** Tells one start of the runner from the next. Null when the runner is too old to say. */
+  readonly start: string | null;
   openUnit(place: UnitPlace): Promise<RunnerExecution>;
   /** Open a unit with a new, empty folder for a clone, which stays when the unit is closed. */
   openNewClone(place: UnitPlace, id: string): Promise<CloneExecution>;
@@ -111,7 +117,7 @@ export type RunnerAddress = {
   readonly host: string;
   readonly port: number;
   readonly key: Buffer;
-  /** The oldest runner this engine works with. */
+  /** Defaults to {@link OLDEST_RUNNER}. */
   readonly oldestRunner?: number;
   readonly silenceMs?: number;
   /** The longest that connecting may take. Defaults to {@link CONNECT_MS}. */
@@ -448,6 +454,16 @@ async function sayHello(session: ClientHttp2Session, engine: string): Promise<He
   return JSON.parse(await text(stream)) as Hello;
 }
 
+const MAX_NAMES = 10;
+const NOT_IN_A_NAME = /[^\w .-]/g;
+
+function namesIn(missing: unknown): string[] {
+  if (!Array.isArray(missing)) return [];
+  return missing
+    .slice(0, MAX_NAMES)
+    .map((name) => String(name).replaceAll(NOT_IN_A_NAME, "").slice(0, 60));
+}
+
 /** Start a connection to a runner, which proves on both sides that they have the key. */
 export function openSession({
   host,
@@ -467,7 +483,7 @@ export function openSession({
  * with a {@link RunnerError} when it cannot be used.
  */
 export async function connectToRunner(address: RunnerAddress): Promise<RunnerConnection> {
-  const { host, port, key, oldestRunner = RUNNER_VERSION } = address;
+  const { host, port, key, oldestRunner = OLDEST_RUNNER } = address;
   const { silenceMs = SILENCE_MS, connectMs = CONNECT_MS } = address;
   const where = `${host}:${port}`;
   let cause: Error | null = null;
@@ -512,6 +528,11 @@ export async function connectToRunner(address: RunnerAddress): Promise<RunnerCon
         `${oldestRunner} or newer.`,
     );
   }
+  const missing = namesIn(hello.missing);
+  if (missing.length > 0) {
+    session.destroy();
+    throw new RunnerError("image", imageProblem(missing));
+  }
   if (hello.stopping === true) {
     session.destroy();
     throw new RunnerError("stopping", `The runner at ${where} is stopping.`);
@@ -535,6 +556,7 @@ export async function connectToRunner(address: RunnerAddress): Promise<RunnerCon
   }
   clearTimeout(tooSlow);
   return {
+    start: typeof hello.start === "string" ? hello.start : null,
     openUnit: async (place) => (await openUnit(session, place)).execution,
     openNewClone: (place, id) => openClone(session, place, { [NEW_CLONE_HEADER]: id }),
     openKeptClone: (place, id) => openClone(session, place, { [KEPT_CLONE_HEADER]: id }),

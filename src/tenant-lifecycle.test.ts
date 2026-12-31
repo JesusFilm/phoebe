@@ -5,6 +5,7 @@ import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import { parseDotenv } from "../bootstrap/engine-child-env.ts";
 import type { ContainerTenant, ContainerTenants } from "./container-tenants.ts";
 import type { CommandResult, CommandRunner } from "./deployment-compose.ts";
+import { imageProblem } from "./runner/image-requirements.ts";
 import { runStart, runStartCli } from "./start.ts";
 import { runStop } from "./stop.ts";
 import { tenantImageName } from "./tenant-image.ts";
@@ -59,6 +60,8 @@ function deployment() {
     unbuildable: new Set<string>(),
     crashing: new Set<string>(),
     busy: new Map<string, Promise<void>>(),
+    logs: "",
+    unreadableLogs: new Set<string>(),
   };
   let built = 0;
 
@@ -150,6 +153,9 @@ function deployment() {
           .join("\n");
       case "container inspect":
         return inspect(args[3]!, name);
+      case "container logs":
+        if (machine.unreadableLogs.has(name)) throw new Error("cannot read the logs");
+        return machine.logs;
       case "container stop":
         containers.get(name)!.state = "exited";
         return "";
@@ -406,6 +412,58 @@ describe("phoebe start with tenants that have a container of their own", () => {
     expect(await d.start([ONE, TWO])).toMatchObject({
       failedContainers: [
         { tenant: ONE.slug, reason: expect.stringContaining(`docker logs ${containerOf(ONE)}`) },
+      ],
+    });
+  });
+
+  test("a container whose image lacks something is reported with what to add", async () => {
+    const d = deployment();
+    d.machine.logs = `[phoebe-runner] ${imageProblem(["git"])}\n[phoebe-runner] Listening on port 1.`;
+    expect(await d.start([ONE])).toMatchObject({
+      failedContainers: [{ tenant: ONE.slug, reason: imageProblem(["git"]) }],
+    });
+    expect(d.said.join("\n")).not.toContain("Started the container");
+  });
+
+  test("a running container whose image lacks something fails the next start too", async () => {
+    const d = deployment();
+    d.machine.logs = `[phoebe-runner] ${imageProblem(["git"])}`;
+    await d.start([ONE]);
+    expect(await d.start([ONE])).toMatchObject({
+      failedContainers: [{ tenant: ONE.slug, reason: imageProblem(["git"]) }],
+    });
+    expect(d.callsWith(" up -d")).toEqual([]);
+  });
+
+  test("the logs of an outdated container are not read, only those of the one that replaces it", async () => {
+    const d = deployment();
+    await d.start([ONE]);
+    expect(await d.start([tenant("one", "node")])).toEqual({ kind: "already-running" });
+    const steps = d.calls.filter((call) => / container (stop|logs) /.test(call));
+    expect(steps).toEqual([
+      `docker container stop -t 3600 ${containerOf(ONE)}`,
+      `docker container logs --tail 50 ${containerOf(ONE)}`,
+    ]);
+  });
+
+  test("a replacement whose image lacks something is reported with what to add", async () => {
+    const d = deployment();
+    await d.start([ONE]);
+    d.machine.logs = `[phoebe-runner] ${imageProblem(["git"])}`;
+    expect(await d.start([tenant("one", "node")])).toMatchObject({
+      failedContainers: [{ tenant: ONE.slug, reason: imageProblem(["git"]) }],
+    });
+    expect(d.said.join("\n")).not.toContain("Replaced the container");
+  });
+
+  test("logs that cannot be read fail their tenant and keep the other failures", async () => {
+    const d = deployment();
+    d.machine.crashing.add(ONE.slug);
+    d.machine.unreadableLogs.add(containerOf(TWO));
+    expect(await d.start([ONE, TWO])).toMatchObject({
+      failedContainers: [
+        { tenant: ONE.slug },
+        { tenant: TWO.slug, reason: "cannot read the logs" },
       ],
     });
   });

@@ -1111,7 +1111,20 @@ describe("credentialIsolationCheck", () => {
     expect(check?.detail).toContain(
       "claude: direct-file-login; cursor: direct-env; codex: proxied",
     );
-    expect(check?.detail).toContain("claude, cursor hand their agents a real credential");
+    expect(check?.detail).toContain("cursor holds its key in the agent's environment");
+    expect(check?.detail).toContain("claude can sign in from a login file");
+  });
+
+  test("every provider that holds its key in the agent's environment is named (#1318)", () => {
+    const uses = (["cursor", "pi", "opencode", "antigravity", "grok"] as const).map((provider) => ({
+      provider,
+      key: "KEY",
+      kinds: ["default/issues"],
+      state: "set" as const,
+    }));
+    expect(credentialIsolationCheck(uses)?.detail).toContain(
+      "cursor, pi, opencode, antigravity, grok hold their key in the agent's environment",
+    );
   });
 
   test("a Claude key under a var the proxy cannot present is direct-env", () => {

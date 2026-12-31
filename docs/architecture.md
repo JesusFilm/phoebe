@@ -231,6 +231,11 @@ the connection. The runner exits once every engine has done that. It cannot tell
 unit is done, because one unit can be opened there several times. An engine that is not connected
 yet is refused, and tries again until the new container answers.
 
+The engine also works out why the container cannot be used (`src/container-outage.ts`) and tells
+the bootstrapper over IPC, which puts the reason in the deployment report. Each start of the
+runner has an id that it sends when the engine connects, so the engine can count restarts. On the
+host, `phoebe status` and `phoebe doctor` ask Docker as well (`src/tenant-container-state.ts`).
+
 When a unit's run throws, the engine sends the runner a ping. If no answer comes, the
 run was cut off, and its record says `lost`. The engine removes the processing label at once,
 and marks the clone's lease so that the clone is deleted when the runner is back. It counts
@@ -259,7 +264,9 @@ connects. On every pass the engine compares it with the default branch in the hu
 its `status.json` why the image is out of date. `phoebe status` and `phoebe doctor` read it there. The scripts in `/opt/phoebe/bin` start each CLI by
 its full path, and Codex and Pi with Phoebe's Node, which is not on `PATH`. The container
 starts `src/runner/image/start.sh`, which reports a system that cannot run that Node. The
-runner itself reports a missing git, `bash` or CA certificates. It gives units the variables the
+runner itself finds a missing git, `bash`, CA certificates or group. It does not exit then,
+because Docker would restart it over and over. It listens and tells the engine what is missing,
+and runs no units. It gives units the variables the
 image sets, but does not use the image's `NODE_OPTIONS` itself.
 
 For a `devcontainer.json`, the first build runs the Dev Containers CLI

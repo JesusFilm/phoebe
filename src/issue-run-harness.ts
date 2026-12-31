@@ -34,6 +34,7 @@ import type { AgentChild, SpawnAgent } from "./providers/types.ts";
 import { buildUnitTimeoutMarker } from "./quarantine.ts";
 import { openCloneStore } from "./runner/clone-store.ts";
 import { connectToRunner, type CloneExecution, type RunnerConnection } from "./runner/connect.ts";
+import type { ReportClient } from "./report-client.ts";
 import type { SlotClient } from "./slot-client.ts";
 import { startRunner } from "./runner/serve.ts";
 import type { UnitRecordInput } from "./unit-record.ts";
@@ -389,6 +390,7 @@ export async function work(
     connect?: () => Promise<RunnerConnection>;
     until?: (records: readonly UnitRecordInput[]) => boolean;
     slotClient?: SlotClient;
+    reportClient?: ReportClient;
     onTimer?: (fire: () => void, ms: number) => void;
     noteContainer?: (outOfDate: string | null) => void;
     concurrency?: number;
@@ -572,6 +574,7 @@ export async function work(
       dispose: () => {},
     },
     slotClient: opts.slotClient ?? null,
+    reportClient: opts.reportClient ?? null,
     credentialClient: null,
     ...(opts.onTimer !== undefined
       ? {

@@ -439,14 +439,18 @@ describe.runIf(IN_THE_TEST_IMAGE)("in a container, with a user for each unit", (
       expect(refused).toMatchObject({ code: 1, stdout: "" });
     });
 
-    test("that the image does not have stops the runner", async () => {
+    test("that the image does not have is named to the engine", async () => {
+      const key = randomBytes(32);
       const runner = runMain({
-        PHOEBE_RUNNER_KEY: randomBytes(32).toString("hex"),
+        PHOEBE_RUNNER_KEY: key.toString("hex"),
         PHOEBE_RUNNER_GROUP: "no-such-group",
         TMPDIR: tempDir(),
       });
-      expect(await runner.exit).toBe(1);
-      expect(runner.log()).toContain('the group "no-such-group"');
+      await expect(connected({ port: await runner.port, key })).rejects.toMatchObject({
+        problem: "image",
+        message: expect.stringContaining("lacks the group no-such-group."),
+      });
+      expect(runner.log()).toContain("the group no-such-group");
     });
   });
 

@@ -27,7 +27,7 @@ import {
   startIn,
   tempDir,
 } from "./runner-test-kit.ts";
-import { startRunner, type Runner, type RunnerOptions } from "./serve.ts";
+import { startRunner, startRunnerWithoutUnits, type Runner, type RunnerOptions } from "./serve.ts";
 
 async function runnerFor(
   key: Buffer,
@@ -180,6 +180,31 @@ describe("connecting to a runner", () => {
     const connection = await connected({ port, key, oldestRunner: RUNNER_VERSION - 1 });
     const execution = await connection.openUnit(PLACE);
     expect(await closed(startIn(execution, "exit 3"))).toBe(3);
+  });
+
+  test("a runner names its start, which is another one each time it starts", async () => {
+    const key = randomBytes(32);
+    const [first, second] = [await runnerFor(key), await runnerFor(key)];
+    const starts: (string | null)[] = [];
+    for (const { port } of [first, first, second]) {
+      starts.push((await connected({ port, key })).start);
+    }
+    expect(starts[0]).toEqual(expect.any(String));
+    expect(starts[1]).toBe(starts[0]);
+    expect(starts[2]).not.toBe(starts[0]);
+  });
+
+  test("a runner in an image that lacks something stays up to say so", async () => {
+    const key = randomBytes(32);
+    const missing = ["git", "the group node", "\u001b[31m`x`\n"];
+    const runner = await startRunnerWithoutUnits({ key, port: 0, log: () => {}, missing });
+    onTestFinished(() => runner.close());
+    for (let tries = 0; tries < 2; tries += 1) {
+      await expect(connectToRunner({ host: HOST, port: runner.port, key })).rejects.toMatchObject({
+        problem: "image",
+        message: "The image of this tenant's container lacks git, the group node, 31mx.",
+      });
+    }
   });
 
   test("a port nobody listens on is told apart from a wrong key", async () => {

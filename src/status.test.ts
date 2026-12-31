@@ -528,6 +528,38 @@ describe("the text view", () => {
   });
 });
 
+describe("a tenant whose own container cannot be used (#1318)", () => {
+  const down = tenant({
+    container: {
+      reason: "key",
+      problem: "The runner does not have the engine's key.",
+      fix: "Run `phoebe stop` and then `phoebe start`.",
+      since: MINUTES_AGO(3),
+    },
+  });
+  const textFor = (facts: TenantFacts): string =>
+    view({ report: report({ tenants: [facts] }), section: "fleet" });
+
+  test("has the reason, since when, and the fix under its row", () => {
+    expect(textFor(down)).toContain(
+      "      container: key does not match for 3m. The runner does not have the engine's key.\n" +
+        "      fix: Run `phoebe stop` and then `phoebe start`.",
+    );
+  });
+
+  test("a tenant whose container works, or that has none, gets no line", () => {
+    expect(textFor(tenant({ container: null }))).not.toContain("container:");
+    expect(textFor(tenant())).not.toContain("container:");
+  });
+
+  test("is a finding for --check", () => {
+    const findings = (facts: TenantFacts) =>
+      statusFindings({ report: report({ tenants: [facts] }), bootAlive: true });
+    expect(findings(down)).toEqual(["container of children/widget: key does not match"]);
+    expect(findings(tenant({ container: null }))).toEqual([]);
+  });
+});
+
 describe("the history line (#929)", () => {
   test("the day's units, the ones that did not complete, and spend apart from the estimate", () => {
     expect(formatHistoryLine(history(BUSY_DAY))).toBe(
