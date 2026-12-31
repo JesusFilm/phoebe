@@ -62,6 +62,12 @@ export const CONTAINER_HAS_NO_KEY =
   "installed Phoebe is too old for this setting, so upgrade it first. Remove `container` from " +
   "phoebe.config.ts to run units in the shared container.";
 
+/** What the reports say while a tenant's container finishes its units before it is replaced. */
+export const CONTAINER_IS_STOPPING =
+  "This tenant's container is out of date and is stopping. Its units finish in it, for at most an " +
+  "hour, and no new ones start. `phoebe start` on the host then starts a new container. If that " +
+  "command is no longer running, run it again.";
+
 /** Whether a loaded config opts its tenant in to a container of its own, well-formed or not. */
 export function declaresContainer(user: { container?: unknown }): boolean {
   return user.container !== undefined;
@@ -72,6 +78,13 @@ function shapeProblem(container: unknown): string | null {
     return (
       `phoebe.config.ts \`container\` must be an object with \`dockerfile\` or \`devcontainer\` ` +
       `(got ${JSON.stringify(container)}).`
+    );
+  }
+  const limit = Object.keys(container).find((key) => key === "memory" || key === "cpus");
+  if (limit !== undefined) {
+    return (
+      `phoebe.config.ts \`container.${limit}\` cannot be set. The limits of a tenant's container ` +
+      `belong to the operator, in \`deployment.containers\` of the root config.`
     );
   }
   const unknownField = Object.keys(container).find((key) => !CONTAINER_FIELDS.includes(key));

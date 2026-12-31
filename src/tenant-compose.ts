@@ -2,12 +2,12 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseDotenv } from "../bootstrap/engine-child-env.ts";
+import { memoryInMib, type ContainerLimits } from "./container-limits.ts";
 import type { ContainerTenant } from "./container-tenants.ts";
 import type { VerbIo } from "./contracts/verb-io.ts";
-import { DEPLOYMENT_ENV_REL_PATH } from "./deployment-compose.ts";
+import { DEPLOYMENT_ENV_REL_PATH, PHOEBE_SERVICE } from "./deployment-compose.ts";
 import { mergeGitignore, TENANTS_COMPOSE_IGNORED } from "./init.ts";
 import { DEFAULT_RUNNER_DIR } from "./runner/protocol.ts";
-import { PHOEBE_SERVICE } from "./status.ts";
 import { tenantImageName } from "./tenant-image.ts";
 import {
   CONTAINER_SECRET_ENV,
@@ -48,11 +48,24 @@ export function tenantLinkName(slug: string): string {
   return `${tenantServiceName(slug)}-link`;
 }
 
+/** The volume of a tenant's own container, as Docker names it for the Compose project. */
+export function tenantVolumeName(project: string, slug: string): string {
+  return `${project}_${tenantServiceName(slug)}-data`;
+}
+
 function keyVariable(slug: string): string {
   return `${RUNNER_KEY_ENV}_OF_${tenantServiceName(slug).toUpperCase().replaceAll("-", "_")}`;
 }
 
-function serviceOf({ slug, container }: ContainerTenant): Record<string, unknown> {
+function limitFields({ memory, cpus }: ContainerLimits = {}): Record<string, unknown> {
+  const mib = memoryInMib(memory);
+  return {
+    ...(mib === null ? {} : { mem_limit: `${mib}m`, memswap_limit: `${mib}m` }),
+    ...(cpus === undefined ? {} : { cpus }),
+  };
+}
+
+function serviceOf({ slug, container, limits }: ContainerTenant): Record<string, unknown> {
   const name = tenantServiceName(slug);
   return {
     profiles: [PROFILE],
@@ -64,6 +77,7 @@ function serviceOf({ slug, container }: ContainerTenant): Record<string, unknown
     cap_add: ["SETUID", "SETGID", "KILL", "CHOWN"],
     security_opt: ["no-new-privileges:true"],
     shm_size: SHARED_MEMORY,
+    ...limitFields(limits),
     stop_grace_period: STOP_GRACE,
     environment: {
       [RUNNER_KEY_ENV]: `\${${keyVariable(slug)}:-}`,

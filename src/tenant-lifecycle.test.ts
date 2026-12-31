@@ -5,6 +5,7 @@ import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import { parseDotenv } from "../bootstrap/engine-child-env.ts";
 import type { ContainerTenant, ContainerTenants } from "./container-tenants.ts";
 import type { CommandResult, CommandRunner } from "./deployment-compose.ts";
+import { imageProblem } from "./runner/image-requirements.ts";
 import { runStart, runStartCli } from "./start.ts";
 import { runStop } from "./stop.ts";
 import { tenantImageName } from "./tenant-image.ts";
@@ -50,6 +51,7 @@ function deployment() {
   const containers = new Map<string, Container>();
   const networks = new Map<string, string>();
   const images = new Map<string, string>();
+  const madeFrom = new Map<string, string>();
   const calls: string[] = [];
   const machine = {
     engine: "28.0.0",
@@ -57,6 +59,9 @@ function deployment() {
     networkMode: "phoebe_default",
     unbuildable: new Set<string>(),
     crashing: new Set<string>(),
+    busy: new Map<string, Promise<void>>(),
+    logs: "",
+    unreadableLogs: new Set<string>(),
   };
   let built = 0;
 
@@ -131,13 +136,14 @@ function deployment() {
       case "buildx":
         for (const tag of args.filter((arg) => arg.startsWith("phoebe-tenant:"))) {
           images.set(tag, `sha256:${(built += 1)}`);
+          madeFrom.set(tag, args[args.indexOf("--label") + 1]!.replace("phoebe.made-from=", ""));
         }
         return "";
       case "image":
         if (action === "rm") return "";
         if (name === "phoebe-runtime:latest") return "sha256:runtime";
         if (!images.has(name)) throw new Error("no such image");
-        return args.includes("{{.Id}}") ? images.get(name)! : "what it was made from";
+        return args.includes("{{.Id}}") ? images.get(name)! : madeFrom.get(name)!;
       case "container ls":
         return [...containers]
           .filter(([, { labels }]) => labels["phoebe.tenant"] !== undefined)
@@ -147,6 +153,9 @@ function deployment() {
           .join("\n");
       case "container inspect":
         return inspect(args[3]!, name);
+      case "container logs":
+        if (machine.unreadableLogs.has(name)) throw new Error("cannot read the logs");
+        return machine.logs;
       case "container stop":
         containers.get(name)!.state = "exited";
         return "";
@@ -179,8 +188,9 @@ function deployment() {
     return args.includes("ls-tree") ? "100644 blob abc123\tDockerfile" : "";
   };
 
-  const runner: CommandRunner = ({ file, args, env }) => {
+  const runner: CommandRunner = async ({ file, args, env }) => {
     calls.push([file, ...args].join(" "));
+    if (args[1] === "stop") await machine.busy.get(args.at(-1)!);
     const result = (code: number, stdout: string, stderr: string): Promise<CommandResult> =>
       Promise.resolve({ code, stdout, stderr });
     try {
@@ -281,6 +291,30 @@ describe("phoebe start with tenants that have a container of their own", () => {
     expect(services["phoebe"]).not.toHaveProperty("networks");
   });
 
+  test("writes a tenant's limits, with swap off when memory has one", async () => {
+    const d = deployment();
+    await d.start([{ ...ONE, limits: { memory: "1.5g", cpus: 2.5 } }, TWO]);
+    const { services } = d.composeFile();
+    const [one, two] = [ONE, TWO].map(({ slug }) => services[tenantServiceName(slug)]!);
+    expect(one).toMatchObject({ mem_limit: "1536m", memswap_limit: "1536m", cpus: 2.5 });
+    for (const field of ["mem_limit", "memswap_limit", "cpus"]) {
+      expect(two).not.toHaveProperty(field);
+    }
+  });
+
+  test("a running container with other limits is replaced", async () => {
+    const d = deployment();
+    await d.start([ONE]);
+    await d.start([{ ...ONE, limits: { memory: "8g" } }]);
+    expect(d.said).toContain("[phoebe] Replaced the container of acme/one.");
+  });
+
+  test("names limits that belong to no tenant", async () => {
+    const d = deployment();
+    expect(await d.start([ONE], { unknownLimits: ["servce-a"] })).toEqual({ kind: "started" });
+    expect(d.said.join("\n")).toContain('names "servce-a", and no tenant is in such a directory');
+  });
+
   test("keeps the secret it has, and refuses one that is not valid", async () => {
     const d = deployment();
     await d.start([ONE]);
@@ -335,14 +369,54 @@ describe("phoebe start with tenants that have a container of their own", () => {
     ]);
   });
 
-  test("a running container that is out of date is left alone, and named", async () => {
+  const THREE = tenant("three");
+
+  test("a container that is out of date gets an hour for its units, and is then replaced", async () => {
+    const d = deployment();
+    await d.start([ONE, TWO]);
+    expect(await d.start([tenant("one", "node"), TWO])).toEqual({ kind: "already-running" });
+    const steps = d.calls.filter((call) => / container stop | up -d /.test(call));
+    expect(steps).toEqual([
+      `docker container stop -t 3600 ${containerOf(ONE)}`,
+      expect.stringContaining(` up -d --no-deps ${tenantServiceName(ONE.slug)}`),
+    ]);
+    expect(d.containers.get(containerOf(ONE))!.state).toBe("running");
+    expect(d.said).toContain("[phoebe] Replaced the container of acme/one.");
+    await d.start([tenant("one", "node"), TWO]);
+    expect(d.callsWith("container stop")).toEqual([]);
+  });
+
+  test("a new image replaces the container too, and is built before the old one stops", async () => {
     const d = deployment();
     await d.start([ONE]);
-    await d.start([tenant("one", "node")]);
-    expect(d.callsWith(" up -d")).toEqual([]);
-    expect(d.said.join("\n")).toContain(
-      "acme/one keeps the container it has, which is out of date",
-    );
+    d.images.delete(tenantImageName(ONE.slug));
+    await d.start([ONE]);
+    const at = (text: string) => d.calls.findIndex((call) => call.includes(text));
+    expect(at("container stop")).toBeGreaterThan(at(`--tag ${tenantImageName(ONE.slug)}`));
+    expect(d.containers.get(containerOf(ONE))!.image).toBe(d.images.get(tenantImageName(ONE.slug)));
+  });
+
+  test("units that take long hold up neither a new tenant nor another replacement", async () => {
+    const d = deployment();
+    await d.start([ONE, TWO]);
+    let finishUnits = (): void => {};
+    d.machine.busy.set(containerOf(ONE), new Promise((done) => (finishUnits = done)));
+    const start = d.start([tenant("one", "node"), tenant("two", "node"), THREE]);
+    await expect.poll(() => d.said).toContain("[phoebe] Replaced the container of acme/two.");
+    expect(d.said).toContain("[phoebe] Started the container of acme/three.");
+    expect(d.said).not.toContain("[phoebe] Replaced the container of acme/one.");
+    finishUnits();
+    expect(await start).toEqual({ kind: "already-running" });
+    expect(d.said).toContain("[phoebe] Replaced the container of acme/one.");
+  });
+
+  test("a replacement that does not stay up is reported", async () => {
+    const d = deployment();
+    await d.start([ONE]);
+    d.machine.crashing.add(ONE.slug);
+    expect(await d.start([tenant("one", "node")])).toMatchObject({
+      failedContainers: [{ tenant: ONE.slug, reason: expect.stringContaining("docker logs") }],
+    });
   });
 
   test("a tenant whose image does not build does not hold up the next", async () => {
@@ -362,6 +436,58 @@ describe("phoebe start with tenants that have a container of their own", () => {
     expect(await d.start([ONE, TWO])).toMatchObject({
       failedContainers: [
         { tenant: ONE.slug, reason: expect.stringContaining(`docker logs ${containerOf(ONE)}`) },
+      ],
+    });
+  });
+
+  test("a container whose image lacks something is reported with what to add", async () => {
+    const d = deployment();
+    d.machine.logs = `[phoebe-runner] ${imageProblem(["git"])}\n[phoebe-runner] Listening on port 1.`;
+    expect(await d.start([ONE])).toMatchObject({
+      failedContainers: [{ tenant: ONE.slug, reason: imageProblem(["git"]) }],
+    });
+    expect(d.said.join("\n")).not.toContain("Started the container");
+  });
+
+  test("a running container whose image lacks something fails the next start too", async () => {
+    const d = deployment();
+    d.machine.logs = `[phoebe-runner] ${imageProblem(["git"])}`;
+    await d.start([ONE]);
+    expect(await d.start([ONE])).toMatchObject({
+      failedContainers: [{ tenant: ONE.slug, reason: imageProblem(["git"]) }],
+    });
+    expect(d.callsWith(" up -d")).toEqual([]);
+  });
+
+  test("the logs of an outdated container are not read, only those of the one that replaces it", async () => {
+    const d = deployment();
+    await d.start([ONE]);
+    expect(await d.start([tenant("one", "node")])).toEqual({ kind: "already-running" });
+    const steps = d.calls.filter((call) => / container (stop|logs) /.test(call));
+    expect(steps).toEqual([
+      `docker container stop -t 3600 ${containerOf(ONE)}`,
+      `docker container logs --tail 50 ${containerOf(ONE)}`,
+    ]);
+  });
+
+  test("a replacement whose image lacks something is reported with what to add", async () => {
+    const d = deployment();
+    await d.start([ONE]);
+    d.machine.logs = `[phoebe-runner] ${imageProblem(["git"])}`;
+    expect(await d.start([tenant("one", "node")])).toMatchObject({
+      failedContainers: [{ tenant: ONE.slug, reason: imageProblem(["git"]) }],
+    });
+    expect(d.said.join("\n")).not.toContain("Replaced the container");
+  });
+
+  test("logs that cannot be read fail their tenant and keep the other failures", async () => {
+    const d = deployment();
+    d.machine.crashing.add(ONE.slug);
+    d.machine.unreadableLogs.add(containerOf(TWO));
+    expect(await d.start([ONE, TWO])).toMatchObject({
+      failedContainers: [
+        { tenant: ONE.slug },
+        { tenant: TWO.slug, reason: "cannot read the logs" },
       ],
     });
   });

@@ -1,3 +1,4 @@
+import type { ContainerOutage } from "./container-outage.ts";
 import type { CredentialArm } from "./credential-arm.ts";
 import type { ConfigEditValue } from "./config-edit.ts";
 import type { DoctorSection } from "./doctor.ts";
@@ -183,6 +184,13 @@ export type TenantFacts = {
   envPresent: boolean;
   retainedData: boolean;
   arm: CredentialArm;
+  /**
+   * Why the tenant's own container cannot be used, or null when its engines are
+   * connected to it. Absent for a tenant without one, and until one of the
+   * tenant's engines has said. An addition, so it does not move
+   * {@link DEPLOYMENT_SCHEMA}.
+   */
+  container?: ContainerOutage | null;
 };
 
 /** One (tenant × pipeline) cell: the fleet matrix, one row per entry. */

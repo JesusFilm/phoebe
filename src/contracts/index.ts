@@ -28,6 +28,7 @@ export {
   type RelayAlertFacts,
   type ReportAlertFacts,
 } from "./alerts.ts";
+export type { ContainerOutage, ContainerReason } from "./container-outage.ts";
 export type { CredentialArm } from "./credential-arm.ts";
 export type {
   CheckState,

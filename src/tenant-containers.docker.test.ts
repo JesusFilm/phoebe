@@ -3,10 +3,13 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vite-plus/test";
 import type { ContainerTenant } from "./container-tenants.ts";
+import { usageOnHost } from "./container-usage.ts";
 import { DEFAULT_RUNNER_PORT } from "./runner/protocol.ts";
 import { tempDir } from "./runner/runner-test-kit.ts";
 import { runStart } from "./start.ts";
 import { runStop } from "./stop.ts";
+import { tenantVolumeName } from "./tenant-compose.ts";
+import { lookAtTenantContainers } from "./tenant-container-state.ts";
 import { tenantImageName } from "./tenant-image.ts";
 import { tenantServiceName } from "./tenant-keys.ts";
 import { PROCESS_IO } from "./verb-io.ts";
@@ -69,6 +72,7 @@ function deployment(project: string, services: Record<string, unknown>) {
   const deps = { cwd, io: PROCESS_IO, inContainer: false, dockerAvailable: true };
   const nameOf = (service: string): string => `${project}-${service}-1`;
   return {
+    cwd,
     start: (...tenants: ContainerTenant[]) =>
       runStart({
         build: false,
@@ -78,6 +82,13 @@ function deployment(project: string, services: Record<string, unknown>) {
         },
       }),
     stop: () => runStop({ now: false, deps }),
+    seen: async (...all: ContainerTenant[]) => {
+      const service = { Name: nameOf("phoebe"), Project: project };
+      const slugs = all.map(({ slug }) => slug);
+      return [...(await lookAtTenantContainers({ service, slugs })).values()].map(
+        ({ state }) => state,
+      );
+    },
     orchestrator: nameOf("phoebe"),
     containerOf: ({ slug }: ContainerTenant) => nameOf(tenantServiceName(slug)),
   };
@@ -92,7 +103,7 @@ function tenants(): [ContainerTenant, ContainerTenant] {
     defaultBranch: "main",
     container,
   }));
-  return [first!, second!];
+  return [{ ...first!, limits: { memory: "2g", cpus: 1 } }, second!];
 }
 
 const orchestratorService = { image: ORCHESTRATOR, init: true };
@@ -153,7 +164,7 @@ describe.runIf(HAS_DOCKER)("tenants' containers, run by Docker", () => {
   });
 
   test(
-    "two tenants start apart from each other, one works a unit, and one opts out",
+    "two tenants start apart from each other, one is replaced, one works a unit, and one opts out",
     SLOW,
     async () => {
       const project = "phoebe-tenants-test";
@@ -171,6 +182,15 @@ describe.runIf(HAS_DOCKER)("tenants' containers, run by Docker", () => {
       expect(await d.start(first, second)).toEqual({ kind: "already-running" });
       expect(running()).toEqual(before);
 
+      const startOf = (tenant: ContainerTenant) => stateOf(d.containerOf(tenant)).StartedAt;
+      const [firstStart, secondStart] = [startOf(first), startOf(second)];
+      const changed = { ...second, container: { dockerfile: "Dockerfile" } };
+      expect(await d.start(first, changed)).toEqual({ kind: "already-running" });
+      expect(running()).toEqual(before);
+      expect(startOf(first)).toBe(firstStart);
+      expect(startOf(second)).not.toBe(secondStart);
+      expect(await d.start(first, second)).toEqual({ kind: "already-running" });
+
       testInside(d.orchestrator);
 
       for (const [from, to] of [
@@ -186,6 +206,38 @@ describe.runIf(HAS_DOCKER)("tenants' containers, run by Docker", () => {
       const sharedMemory = docker("exec", d.containerOf(first), "stat", "-fc", "%b %S", "/dev/shm");
       const [blocks, size] = sharedMemory.split(" ").map(Number) as [number, number];
       expect(blocks * size).toBe(1024 ** 3);
+
+      const limitsOf = (tenant: ContainerTenant): string => {
+        const { Memory, MemorySwap, NanoCpus } = JSON.parse(
+          docker("container", "inspect", "--format", "{{json .HostConfig}}", d.containerOf(tenant)),
+        ) as Record<string, number>;
+        return [Memory, MemorySwap, NanoCpus].join(" ");
+      };
+      expect(limitsOf(first)).toBe(`${2 * 1024 ** 3} ${2 * 1024 ** 3} ${1e9}`);
+      expect(limitsOf(second)).toBe("0 0 0");
+
+      const usage = await usageOnHost({ configDir: d.cwd });
+      expect(usage).toMatchObject({ engineMemory: null, volumes: { project } });
+      const { sizes } = usage.volumes as { sizes: ReadonlyMap<string, string> };
+      const sizeOf = ({ slug }: ContainerTenant) => sizes.get(tenantVolumeName(project, slug));
+      expect([sizeOf(first), sizeOf(second)]).toEqual([
+        expect.stringMatching(/^[\d.]+ ?[kMG]?B$/),
+        expect.stringMatching(/^[\d.]+ ?[kMG]?B$/),
+      ]);
+
+      const seen = () => d.seen(first, second);
+      expect(await seen()).toEqual(["running", "running"]);
+      docker("container", "pause", d.containerOf(first));
+      expect(await seen()).toEqual(["frozen", "running"]);
+      docker("container", "unpause", d.containerOf(first));
+      const link = `${project}_${tenantServiceName(first.slug)}-link`;
+      docker("network", "disconnect", link, d.orchestrator);
+      expect(await seen()).toEqual(["not on its network", "running"]);
+      expect(await d.start(first, second)).toEqual({ kind: "already-running" });
+      docker("container", "stop", d.containerOf(second));
+      expect(await seen()).toEqual(["running", "stopped"]);
+      expect(await d.start(first, second)).toEqual({ kind: "already-running" });
+      expect(await seen()).toEqual(["running", "running"]);
 
       expect(await d.stop()).toEqual({ kind: "stopped" });
       const finished = [d.orchestrator, d.containerOf(first), d.containerOf(second)].map((name) => {

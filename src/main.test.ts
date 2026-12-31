@@ -1,3 +1,4 @@
+import type { ContainerOutage } from "./contracts/container-outage.ts";
 import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
@@ -4327,6 +4328,7 @@ describe("the deployment report's rail", () => {
         pass: (pollIntervalMs) => passes.push(pollIntervalMs),
         snapshot: () => {},
         record: () => {},
+        container: () => {},
       },
     });
     const loop = engine.loop();
@@ -4577,6 +4579,28 @@ describe("a tenant with a container of its own (#1307)", () => {
     await loop;
   });
 
+  test("reports the missing key even while no App token can be had", async () => {
+    const reported: (ContainerOutage | null)[] = [];
+    const engine = concurrentEngine({
+      kinds: [gatedKind({ refs: [1] })],
+      concurrency: 1,
+      config: { container: { dockerfile: "Dockerfile" } },
+      env: { GH_TOKEN: "" },
+      reportClient: {
+        pass: () => {},
+        snapshot: () => {},
+        record: () => {},
+        container: (outage) => reported.push(outage),
+      },
+    });
+    const loop = engine.loop();
+    await settle();
+    expect(reported).toMatchObject([{ reason: "key" }]);
+    expect(engine.lines.join("\n")).toContain("App mode active");
+    engine.drain.request();
+    await loop;
+  });
+
   test("a one-shot run fails when its container does not answer", async () => {
     const gated = gatedKind({ refs: [1] });
     const engine = concurrentEngine({
@@ -4699,6 +4723,7 @@ describe("a snapshot inherited from a child that is gone", () => {
         pass: () => {},
         snapshot: (snapshot) => reported.push(snapshot),
         record: () => {},
+        container: () => {},
       },
     });
     const loop = engine.loop();

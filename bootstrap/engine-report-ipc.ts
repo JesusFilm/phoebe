@@ -1,4 +1,10 @@
-import { REPORT_PASS, REPORT_RECORD, REPORT_STATUS } from "../src/report-client.ts";
+import {
+  REPORT_CONTAINER,
+  REPORT_PASS,
+  REPORT_RECORD,
+  REPORT_STATUS,
+} from "../src/report-client.ts";
+import type { ContainerOutage } from "../src/contracts/container-outage.ts";
 import type { StatusSnapshot } from "../src/contracts/status-snapshot.ts";
 import { UNIT_RECORD_VERSION, type UnitRecord } from "../src/contracts/unit-record.ts";
 import type { BrokerChild } from "./broker-ipc.ts";
@@ -20,6 +26,15 @@ function recordOf(message: unknown): UnitRecord | null {
   if (typeof fieldOf(record, "startedAt") !== "string") return null;
   if (!Array.isArray(fieldOf(record, "agentRuns"))) return null;
   return record as UnitRecord;
+}
+
+function outageOf(message: unknown): ContainerOutage | null | undefined {
+  const outage = fieldOf(message, "outage");
+  if (outage === null) return null;
+  const isText = (key: string): boolean => typeof fieldOf(outage, key) === "string";
+  return ["reason", "problem", "fix", "since"].every(isText)
+    ? (outage as ContainerOutage)
+    : undefined;
 }
 
 /**
@@ -57,6 +72,13 @@ export function attachEngineReports(opts: {
         state.noteEngineReport(pipelineId, { kind: "record" });
         const record = recordOf(message);
         if (record !== null) onRecord?.(record);
+        break;
+      }
+      case REPORT_CONTAINER: {
+        const outage = outageOf(message);
+        if (outage !== undefined) {
+          state.noteEngineReport(pipelineId, { kind: "container", outage });
+        }
         break;
       }
     }

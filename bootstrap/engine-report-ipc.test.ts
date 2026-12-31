@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vite-plus/test";
-import { REPORT_PASS, REPORT_RECORD, REPORT_STATUS } from "../src/report-client.ts";
+import {
+  REPORT_CONTAINER,
+  REPORT_PASS,
+  REPORT_RECORD,
+  REPORT_STATUS,
+} from "../src/report-client.ts";
 import { SLOT_ACQUIRE } from "../src/slot-client.ts";
 import type { StatusSnapshot } from "../src/contracts/status-snapshot.ts";
 import type { BrokerChild } from "./broker-ipc.ts";
@@ -108,6 +113,22 @@ describe("attachEngineReports", () => {
     child.emitMessage({ type: REPORT_RECORD, record: { ...record, v: 2 } });
     expect(forwarded).toEqual([record]);
     expect(seen).toHaveLength(3);
+  });
+
+  test("why the tenant's container cannot be used goes up whole, or not at all (#1318)", () => {
+    const { state, seen } = recorder();
+    const child = fakeChild();
+    attachEngineReports({ pipelineId: "t#work", child, state });
+    const outage = { reason: "key", problem: "p", fix: "f", since: "2026-05-05T00:00:00.000Z" };
+
+    child.emitMessage({ type: REPORT_CONTAINER, outage });
+    child.emitMessage({ type: REPORT_CONTAINER, outage: null });
+    child.emitMessage({ type: REPORT_CONTAINER, outage: { reason: "key" } });
+    child.emitMessage({ type: REPORT_CONTAINER });
+    expect(seen).toEqual([
+      ["t#work", { kind: "container", outage }],
+      ["t#work", { kind: "container", outage: null }],
+    ]);
   });
 
   test("the broker's messages, and malformed ones, are not this adapter's business", () => {

@@ -430,6 +430,12 @@ _Avoid_: sandbox, executor, environment
 The Phoebe process in a tenant's own container that carries out unit work for the engine.
 _Avoid_: agent, worker, daemon
 
+**Container outage**:
+Why a tenant's own container cannot be used, as one of five reasons with its fix: not
+answering, keeps restarting, key does not match, runner is too old, or image is missing
+something.
+_Avoid_: container error, downtime, crash
+
 **Tenant image**:
 The image a tenant's own container runs: the tenant's Dockerfile or `devcontainer.json`, built
 from its default branch, with the runner and the provider CLIs added.
