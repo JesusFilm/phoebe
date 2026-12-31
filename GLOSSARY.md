@@ -430,6 +430,11 @@ _Avoid_: sandbox, executor, environment
 The Phoebe process in a tenant's own container that carries out unit work for the engine.
 _Avoid_: agent, worker, daemon
 
+**Unit user**:
+The Linux user that a work unit's processes run as in a tenant's own container. No two open
+units have the same one.
+_Avoid_: agent user, slot user, sandbox user
+
 **Unit clone**:
 A work unit's own copy of the target repository in a tenant's own container, separate from
 the origin hub.

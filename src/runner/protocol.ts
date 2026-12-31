@@ -46,6 +46,12 @@ export type ProcessEnd = { readonly code: number | null; readonly signal: NodeJS
 /** An error, as `refused` and `error` carry it. */
 export type SentError = { readonly message: string; readonly code?: string };
 
+/** The body of a `refused` or `error` frame. */
+export function sentError(error: unknown): string {
+  const { message, code } = error as NodeJS.ErrnoException;
+  return JSON.stringify({ message, ...(code !== undefined ? { code } : {}) } satisfies SentError);
+}
+
 const HEADER_BYTES = 9;
 
 /** Send one frame. False asks the sender to wait for `drain`. A stream that is over takes nothing. */
