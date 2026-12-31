@@ -194,6 +194,18 @@ describe("connecting to a runner", () => {
     expect(starts[2]).not.toBe(starts[0]);
   });
 
+  test("a runner says how many processes were killed for memory, if it can tell", async () => {
+    const key = randomBytes(32);
+    let kills = 1;
+    const memoryKills = () => ({ kills: kills++, limitBytes: 1024 });
+    const { port } = await runnerFor(key, { memoryKills });
+    const connection = await connected({ port, key });
+    expect(await connection.memoryKills()).toEqual({ kills: 1, limitBytes: 1024 });
+    expect(await connection.memoryKills()).toEqual({ kills: 2, limitBytes: 1024 });
+    const silent = await runnerFor(key);
+    expect(await (await connected({ port: silent.port, key })).memoryKills()).toBeNull();
+  });
+
   test("a runner in an image that lacks something stays up to say so", async () => {
     const key = randomBytes(32);
     const missing = ["git", "the group node", "\u001b[31m`x`\n"];

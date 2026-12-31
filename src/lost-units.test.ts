@@ -26,6 +26,17 @@ test("the count and what is left to do survive a restart", () => {
   expect(open(dir).add(UNIT, TARGET).count).toBe(2);
 });
 
+test("losses for lack of memory are counted among the others, with the last limit", () => {
+  const dir = stateDir();
+  expect(open(dir).add(UNIT, TARGET).outOfMemory).toBeUndefined();
+  open(dir).add(UNIT, TARGET, { limitBytes: 1024 });
+  expect(open(dir).add(UNIT, TARGET, { limitBytes: 2048 })).toMatchObject({
+    count: 3,
+    outOfMemory: { count: 2, limitBytes: 2048 },
+  });
+  expect(open(dir).add(UNIT, TARGET)).toMatchObject({ count: 4, outOfMemory: { count: 2 } });
+});
+
 test("each unit has a count of its own, and forgetting one starts it over", () => {
   const dir = stateDir();
   const other = { kind: "checks", id: UNIT.id };

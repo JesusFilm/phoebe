@@ -528,6 +528,31 @@ describe.runIf(IN_THE_TEST_IMAGE)("in a container, with a user for each unit", (
       expect(oomScoreOf(runner.child.pid!)).toBeLessThan(500);
     });
 
+    test(
+      "the runner's count tells a command that was killed for memory from one the engine killed",
+      SLOW,
+      async () => {
+        const { connection } = await runnerInUse();
+        const unit = await connection.openUnit(PLACE);
+        const before = (await connection.memoryKills())!;
+        expect(before.limitBytes).toBe(Number(readFileSync("/sys/fs/cgroup/memory.max", "utf8")));
+        const endOf = (child: UnitProcess): Promise<unknown[]> =>
+          new Promise((done) => child.on("close", (...end) => done(end)));
+
+        const asked = startIn(unit, "echo up; exec sleep 60", { cwd: "/" });
+        await firstOutput(asked);
+        const askedEnd = endOf(asked);
+        asked.kill("SIGKILL");
+        expect(await askedEnd).toEqual([null, "SIGKILL"]);
+        expect((await connection.memoryKills())!.kills).toBe(before.kills);
+
+        const greedy = startIn(unit, "exec tail /dev/zero", { cwd: "/" });
+        expect(await endOf(greedy)).toEqual([null, "SIGKILL"]);
+        expect((await connection.memoryKills())!.kills).toBeGreaterThan(before.kills);
+        expect(await said(unit, "echo still here")).toBe("still here");
+      },
+    );
+
     test("the runner survives many small processes that use all of it", SLOW, async () => {
       const limit = Number(readFileSync("/sys/fs/cgroup/memory.max", "utf8"));
       expect(limit, "the container needs a memory limit").toBeGreaterThan(0);
