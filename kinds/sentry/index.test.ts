@@ -340,6 +340,7 @@ describe("run", () => {
         },
         recordRun: () => {},
         cleanMerge: () => Promise.resolve("failed"),
+        withCheckout: () => Promise.reject(new Error("unused")),
         regradePr: () => {},
       },
     };

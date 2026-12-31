@@ -46,15 +46,10 @@ const problemsWith = async (overrides: Partial<PhoebeUserConfig>): Promise<strin
   return problems(config, await createWorkKindRegistry(config, import.meta.dirname));
 };
 
-const shippedKindProblems = async (
-  name: string,
-  path: string,
-  options: Record<string, unknown> = {},
-): Promise<string[]> => {
-  const block = { path: `${CATALOG_KIND_PREFIX}${path}`, ...options };
+const shippedProblems = async (name: string, block: { path: string }): Promise<string[]> => {
   const config = tenant({ container, pipelines: { apart: { kinds: { [name]: block } } } });
   const scheduled = await enumerateScheduledKinds(config, import.meta.dirname);
-  expect(scheduled.map((row) => row.kind)).toContain(name);
+  expect(scheduled.map(({ kind: scheduledName }) => scheduledName)).toContain(name);
   return containerKindProblems(
     scheduled.map(({ kind: scheduledName, ...rest }) => ({ name: scheduledName, ...rest })),
   );
@@ -81,19 +76,23 @@ describe("kinds of a tenant with a container of its own (#1305)", () => {
     expect(problem).toMatch(/unit tools and remove `legacyAgentGitHubToken` from its definition/);
   });
 
+  test.each(["observer", "dependency-updates", "dependency-security", "plan"])(
+    "the shipped %s kind may run there",
+    async (name) => {
+      const block = { path: `${CATALOG_KIND_PREFIX}kinds/${name}` };
+      expect(await shippedProblems(name, block)).toEqual([]);
+    },
+  );
+
   test.each([
     ["dependencies", "kinds/dependencies-work", {}],
-    ["observer", "kinds/observer", {}],
     ["sentry", "kinds/sentry", { org: "acme", project: 123 }],
   ])("the shipped %s kind is refused for its token", async (name, path, options) => {
-    const [problem, ...others] = await shippedKindProblems(name, path, options);
+    const block = { path: `${CATALOG_KIND_PREFIX}${path}`, ...options };
+    const [problem, ...others] = await shippedProblems(name, block);
     expect(others).toEqual([]);
     expect(problem).toContain(`kinds.${name} sets \`legacyAgentGitHubToken\``);
     expect(problem).toContain("Set `disabled: true` in its block, or remove `container`.");
-  });
-
-  test.each([["plan", "kinds/plan"]])("the shipped %s kind may run there", async (name, path) => {
-    expect(await shippedKindProblems(name, path)).toEqual([]);
   });
 
   test("a module that replaces a built-in has to declare it too", () => {

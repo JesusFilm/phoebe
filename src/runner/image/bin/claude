@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /opt/phoebe/cli/claude/bin/claude.exe "$@"

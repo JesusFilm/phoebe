@@ -266,16 +266,16 @@ export type WindowUnit = { key: string; record: UnitRecord };
  * Read what became of every PR the units worked and turn it into flags, keyed
  * by unit. A unit with no PR has no entry.
  */
-export function gatherPrOutcomes(opts: {
+export async function gatherPrOutcomes(opts: {
   units: readonly WindowUnit[];
   github: PrOutcomeSource;
-  revertCommits: (since: Date) => RevertCommit[];
+  revertCommits: (since: Date) => Promise<RevertCommit[]>;
   proposalIssues: ReadonlySet<number>;
   phoebe: string | null;
   repoSlug: string;
   ignoredBranches: ReadonlySet<string>;
   now: Date;
-}): Map<string, UnitPrOutcome> {
+}): Promise<Map<string, UnitPrOutcome>> {
   const { units, github } = opts;
 
   const branches = [
@@ -317,7 +317,7 @@ export function gatherPrOutcomes(opts: {
     reverted = revertsOf({
       prs: merged,
       revertPrs: github.revertPrs(since.toISOString().slice(0, 10)),
-      revertCommits: opts.revertCommits(since),
+      revertCommits: await opts.revertCommits(since),
       repoSlug: opts.repoSlug,
     });
   }

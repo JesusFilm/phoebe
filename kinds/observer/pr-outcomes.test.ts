@@ -339,7 +339,7 @@ describe("the gather", () => {
     gatherPrOutcomes({
       units,
       github,
-      revertCommits: extra.revertCommits ?? (() => []),
+      revertCommits: async (since) => extra.revertCommits?.(since) ?? [],
       proposalIssues: new Set(extra.proposalIssues ?? []),
       phoebe: null,
       repoSlug: "acme/widget",
@@ -347,13 +347,13 @@ describe("the gather", () => {
       now: NOW,
     });
 
-  test("units with no PR and no branch make no call at all", () => {
+  test("units with no PR and no branch make no call at all", async () => {
     const { github, calls } = source([]);
-    expect(gather(github, [{ key: "k", record: unitRecord() }]).size).toBe(0);
+    expect((await gather(github, [{ key: "k", record: unitRecord() }])).size).toBe(0);
     expect(calls).toEqual({ branchPrs: 0, observedPrs: 0, revertPrs: 0, branchWorkflowRuns: 0 });
   });
 
-  test("twenty settled PRs cost one branch lookup, one PR read, one revert search and twenty run lists", () => {
+  test("twenty settled PRs cost one branch lookup, one PR read, one revert search and twenty run lists", async () => {
     const prs = Array.from({ length: 20 }, (_, index) =>
       pr({
         number: asPrNumber(100 + index),
@@ -386,7 +386,7 @@ describe("the gather", () => {
       ]),
     );
     const { github, calls, asked } = source(prs, onBranch);
-    const outcomes = gather(github, units);
+    const outcomes = await gather(github, units);
 
     expect(calls).toEqual({ branchPrs: 1, observedPrs: 1, revertPrs: 1, branchWorkflowRuns: 20 });
     expect(asked.branches).not.toContain("main");
@@ -402,18 +402,18 @@ describe("the gather", () => {
     expect(outcomes.has("readonly")).toBe(false);
   });
 
-  test("an open PR is read but earns no flag and costs no run list", () => {
+  test("an open PR is read but earns no flag and costs no run list", async () => {
     const { github, calls } = source([pr({ state: "open", mergedAt: null, closedAt: null })]);
-    const outcomes = gather(github, [{ key: "k", record: unitRecord({ prNumber: 7 }) }]);
+    const outcomes = await gather(github, [{ key: "k", record: unitRecord({ prNumber: 7 }) }]);
     expect(outcomes.get("k")).toEqual({ proposal: false, signals: null, flags: [] });
     expect(calls.branchWorkflowRuns).toBe(0);
     expect(calls.revertPrs).toBe(0);
   });
 
-  test("a revert commit on the default branch flags the PR it undid", () => {
+  test("a revert commit on the default branch flags the PR it undid", async () => {
     const { github } = source([pr()]);
     const seen: Date[] = [];
-    const outcomes = gather(github, [{ key: "k", record: unitRecord({ prNumber: 7 }) }], {
+    const outcomes = await gather(github, [{ key: "k", record: unitRecord({ prNumber: 7 }) }], {
       revertCommits: (since) => {
         seen.push(since);
         return [{ sha: "f".repeat(40), reverts: ["e".repeat(40)] }];
@@ -424,11 +424,11 @@ describe("the gather", () => {
     expect(outcomes.get("k")?.signals?.revertedBy).toBe("fffffff");
   });
 
-  test("a proposal PR is marked and never costs a run list", () => {
+  test("a proposal PR is marked and never costs a run list", async () => {
     const { github, calls } = source([
       pr({ state: "closed", mergedAt: null, closingIssues: [41] }),
     ]);
-    const outcomes = gather(github, [{ key: "k", record: unitRecord({ prNumber: 7 }) }], {
+    const outcomes = await gather(github, [{ key: "k", record: unitRecord({ prNumber: 7 }) }], {
       proposalIssues: [41],
     });
     expect(outcomes.get("k")).toEqual({ proposal: true, signals: null, flags: [] });

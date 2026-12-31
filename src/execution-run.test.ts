@@ -1,15 +1,25 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { describe, expect, test, vi } from "vite-plus/test";
+import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
 import { CANDIDATES_FILE } from "../kinds/dependencies/sources/agent.ts";
 import { realSources } from "../kinds/dependencies/sources/assemble.ts";
 import { runSources, type SourcesOutcome } from "../kinds/dependencies/sources/run.ts";
+import { createObserverKind, OBSERVER_PROMPT_FILE } from "../kinds/observer/index.ts";
+import { OBSERVER_OPTION_DEFAULTS } from "../kinds/observer/options.ts";
 import { asBranchRef, asPrNumber } from "./branded.ts";
+import { resolveConfig } from "./config-schema.ts";
+import type { UnitRecord } from "./contracts/unit-record.ts";
 import { inShell, OutsideUnitError } from "./execution-backend.ts";
 import { gitSubcommand } from "./git-auth.ts";
 import { BRANCH, git, pushedLog, work, world, type Turn, type World } from "./issue-run-harness.ts";
 import { derivePaths } from "./paths.ts";
+import type { ProxyClient } from "./credential-proxy-client.ts";
 import { COMMITLINT_TIMEOUT_MS } from "./pr-title.ts";
+import { openCloneStore } from "./runner/clone-store.ts";
+import { connectToRunner } from "./runner/connect.ts";
+import { runnerDir } from "./runner/runner-test-kit.ts";
+import { startRunner } from "./runner/serve.ts";
 import {
   defineWorkKind,
   type AnyWorkKindDefinition,
@@ -127,6 +137,87 @@ describe("a unit's execution (#1299)", () => {
     await vi.waitFor(() => expect(w.pr.body).not.toBeNull());
     expect(pushedLog(w)).toEqual(["work"]);
     await vi.waitFor(() => expect(units[0]!.closed).toBe(true));
+  });
+});
+
+describe("a unit whose agents call the engine through a relay (#1311)", () => {
+  const KEY = "a-real-provider-key";
+  const proxyThat = (answer: "grants" | "refuses"): ProxyClient => ({
+    mint: () =>
+      Promise.resolve(
+        answer === "grants" ? { token: "run-token", baseUrl: "http://127.0.0.1:4100" } : null,
+      ),
+    revoke: () => {},
+  });
+
+  async function runnerRelay() {
+    const key = randomBytes(32);
+    const runner = await startRunner({
+      key,
+      port: 0,
+      log: () => {},
+      clones: openCloneStore(runnerDir()),
+    });
+    onTestFinished(() => runner.close());
+    const connection = await connectToRunner({ host: "127.0.0.1", port: runner.port, key });
+    onTestFinished(() => connection.close());
+    const place = { unit: { kind: "issues", id: "issue:7" }, workspace: "worktree" } as const;
+    const { openRelay } = await connection.openUnit(place);
+    const opened: Record<string, number>[] = [];
+    return {
+      opened,
+      openRelay: async (targets: Parameters<typeof openRelay>[0]) => {
+        const relay = await openRelay(targets);
+        opened.push(relay.ports);
+        return relay;
+      },
+    };
+  }
+
+  test("gives each agent run its own addresses, and the install and shell blocks none", async () => {
+    const w = world();
+    writeFileSync(join(w.root, "issue.md"), "IMPLEMENT !`echo the issue`");
+    const { opened, openRelay } = await runnerRelay();
+    const { units, runs, record } = await work(w, [commit, noObjections], {
+      kind: { preReview: { provider: "claude" } },
+      env: { ANTHROPIC_API_KEY: KEY },
+      proxyClient: proxyThat("grants"),
+      openRelay,
+    });
+    expect(record.outcome).toBe("completed");
+    expect(opened).toHaveLength(2);
+    const ports = opened.flatMap(({ model, mcp }) => [model, mcp]);
+    expect(new Set(ports).size).toBe(4);
+    expect(runs.map(({ tools }) => tools.length > 0)).toEqual([true, true]);
+    expect(runs.map(({ env }) => env["ANTHROPIC_BASE_URL"])).toEqual(
+      opened.map(({ model }) => `http://127.0.0.1:${model}/anthropic`),
+    );
+    expect(JSON.stringify(runs.map(({ env }) => env))).not.toContain(KEY);
+
+    const others = units[0]!.commands.filter(({ file }) => file !== runs[0]!.file);
+    expect(others.map(({ args }) => args.at(-1))).toEqual(
+      expect.arrayContaining(["true", "echo the issue"]),
+    );
+    const said = JSON.stringify(others.map(({ args, env }) => [args, env]));
+    for (const port of ports) expect(said).not.toContain(`:${port}`);
+    for (const port of ports) {
+      await expect(fetch(`http://127.0.0.1:${port}`)).rejects.toThrow("fetch failed");
+    }
+  });
+
+  test("fails, without starting the agent, when the proxy issues no token", async () => {
+    const { opened, openRelay } = await runnerRelay();
+    const { runs, record } = await work(world(), [], {
+      env: { ANTHROPIC_API_KEY: KEY },
+      proxyClient: proxyThat("refuses"),
+      openRelay,
+    });
+    expect(record).toMatchObject({
+      outcome: "failed",
+      detail: expect.stringContaining("did not issue a token for claude"),
+    });
+    expect(runs).toEqual([]);
+    expect(opened).toEqual([]);
   });
 });
 
@@ -474,6 +565,195 @@ describe("a custom kind's commands and files (#1305)", () => {
     delete custom.usesExecutionBackend;
     const { record } = await work(world(), [], { custom });
     expect(record).toMatchObject({ outcome: "completed" });
+  });
+});
+
+describe("a checkout a kind asks for (#1347)", () => {
+  const PROPOSAL = "phoebe/observer/fix";
+  const kindWorking = (run: (ctx: WorkKindRunCtx) => Promise<void>): AnyWorkKindDefinition =>
+    defineWorkKind({
+      name: "mine",
+      oneShotEligible: true,
+      promptFile: "issue.md",
+      workspace: "readonly",
+      usesExecutionBackend: true,
+      report: { noun: "unit(s)", describe: () => "a unit" },
+      fetch: () => Promise.resolve({}),
+      select: () => ({ unit: { ref: "u" }, skipped: [], total: 1 }),
+      run: (_unit, ctx) => run(ctx),
+    });
+  const commitIn = async (ctx: WorkKindRunCtx, dir: string, text: string): Promise<void> => {
+    await ctx.execution.files.write(join(dir, "notes.md"), text);
+    for (const args of [
+      ["add", "--all"],
+      ["commit", "--quiet", "-m", text],
+    ]) {
+      expect(await ctx.execution.run({ file: "git", args, cwd: dir })).toMatchObject({ code: 0 });
+    }
+  };
+
+  test("the engine pushes what the kind committed there, over what the branch held", async () => {
+    const w = world();
+    git(w.origin, "branch", PROPOSAL, "main");
+    const dirs: string[] = [];
+    const custom = kindWorking(async (ctx) => {
+      for (const text of ["first", "second"]) {
+        const answer = await ctx.agent.withCheckout(async ({ dir, push }) => {
+          dirs.push(dir);
+          await commitIn(ctx, dir, text);
+          await push(PROPOSAL);
+          return text;
+        });
+        expect(answer).toBe(text);
+      }
+    });
+    const { record, units, engineGit } = await work(w, [], { custom });
+    expect(record).toMatchObject({ outcome: "completed", detail: null });
+    expect(git(w.origin, "log", "--format=%s", `main..${PROPOSAL}`)).toBe("second");
+    expect(git(w.origin, "show", `${PROPOSAL}:notes.md`)).toBe("second");
+
+    const inCheckouts = engineGit.filter(({ cwd }) => cwd !== undefined && dirs.includes(cwd));
+    expect(inCheckouts.map(({ args }) => gitSubcommand(args))).toEqual(["push", "push"]);
+    const own = units[0]!.commands.filter(({ cwd }) => dirs.includes(cwd));
+    expect(own.map(({ args }) => args[0])).toEqual(["add", "commit", "add", "commit"]);
+    for (const { env } of own) expect(env).not.toHaveProperty("GH_TOKEN");
+    expect(dirs.map((dir) => existsSync(dir))).toEqual([false, false]);
+  });
+
+  test("it is removed when the work fails, and nothing is pushed", async () => {
+    const w = world();
+    let made = "";
+    const custom = kindWorking((ctx) =>
+      ctx.agent.withCheckout(async ({ dir }) => {
+        made = dir;
+        await commitIn(ctx, dir, "half done");
+        throw new Error("gave up");
+      }),
+    );
+    const { record } = await work(w, [], { custom });
+    expect(record).toMatchObject({ outcome: "failed", detail: "gave up" });
+    expect(existsSync(made)).toBe(false);
+    expect(git(w.origin, "branch", "--list")).toBe("* main");
+  });
+
+  test("one that cannot be removed is reported, and the work still counts", async () => {
+    const w = world();
+    const { repoDir } = derivePaths("acme/widget", w.root);
+    let answer = "";
+    const custom = kindWorking(async (ctx) => {
+      answer = await ctx.agent.withCheckout(async ({ dir }) => {
+        git(repoDir, "worktree", "unlock", dir);
+        git(repoDir, "worktree", "lock", "--reason", "pipeline=other#mine:u pid=1", dir);
+        return "done";
+      });
+    });
+    const { record, log } = await work(w, [], { custom });
+    expect(answer).toBe("done");
+    expect(record).toMatchObject({ outcome: "completed" });
+    expect(log).toContain("Could not remove the checkout at ");
+  });
+
+  test("the observer proposes a fix with no token in its commands or its agents", async () => {
+    const w = world();
+    const bin = join(w.root, "bin");
+    mkdirSync(bin);
+    const remark = { createdAt: "2026-08-18T00:00:00Z", body: "No AGENTS.md", author: null };
+    const issue = {
+      __typename: "Issue",
+      title: "Add a widget",
+      url: "https://github.com/acme/widget/issues/1",
+      body: "",
+      closedAt: null,
+      author: null,
+      labels: null,
+      issueState: "OPEN",
+      stateReason: null,
+      comments: { totalCount: 1, nodes: [remark] },
+    };
+    const answer = JSON.stringify({ data: { repository: { issueOrPullRequest: issue } } });
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\n[ -n "$GH_TOKEN" ] && echo '${answer}'\n`, {
+      mode: 0o755,
+    });
+    const failed = (n: number): UnitRecord => ({
+      v: 1,
+      tenant: "acme/widget",
+      pipeline: "work",
+      unit: { kind: "issues", id: `issue:${n}` },
+      outcome: "failed",
+      quarantined: false,
+      detail: "no idea how to build",
+      startedAt: "2026-08-18T00:00:00Z",
+      settledAt: "2026-08-18T00:01:00Z",
+      durationMs: 60_000,
+      runBudgetMs: 3_600_000,
+      provider: "claude",
+      model: "m",
+      effort: null,
+      branch: null,
+      headSha: null,
+      prNumber: null,
+      engineCommit: null,
+      agentRuns: [],
+    });
+    const custom = createObserverKind(
+      resolveConfig({
+        repoSlug: "acme/widget",
+        repoUrl: w.origin,
+        installCommand: "true",
+        checkCommand: "true",
+        testCommand: "true",
+        pipelines: { observe: { kinds: { observer: { path: "phoebe-agent/kinds/observer" } } } },
+      }),
+      { ...OBSERVER_OPTION_DEFAULTS, every: "7d" },
+      {
+        readHistory: (dir) => (dir.endsWith("work") ? [failed(1), failed(2)] : []),
+        runtimeRoot: w.root,
+      },
+    );
+    writeFileSync(join(w.root, "issue.md"), readFileSync(OBSERVER_PROMPT_FILE, "utf8"));
+    const read: string[] = [];
+    const readsIssue: Turn = async (run) => {
+      const reply = await run.call("read_issue_or_pr", { number: 1 });
+      read.push(reply.content[0]!.text);
+    };
+    const group: Turn = async (run) => {
+      await readsIssue(run);
+      const findings = /`([^`]+findings\.json)`/.exec(run.prompt)![1]!;
+      const finding = {
+        category: "convention",
+        target: "AGENTS.md",
+        title: "Nothing says how to build",
+        problem: "No AGENTS.md.",
+        fix: "Write one.",
+        units: ["u1", "u2"],
+      };
+      writeFileSync(findings, JSON.stringify({ findings: [finding] }));
+    };
+    const edit: Turn = async (run) => {
+      await readsIssue(run);
+      writeFileSync(join(run.cwd, "AGENTS.md"), "Build with `make`.\n");
+    };
+    const { record, runs, units } = await work(w, [group, edit], {
+      custom,
+      env: { PATH: `${bin}:${process.env["PATH"]}` },
+      github: { listIssuesMentioning: () => [], listPrsMentioning: () => [] },
+    });
+
+    expect(record).toMatchObject({
+      outcome: "completed",
+      detail: expect.stringContaining("1 proposal filed (#70)"),
+    });
+    expect(git(w.origin, "show", `${w.pr.head}:AGENTS.md`)).toBe("Build with `make`.");
+    expect(read).toEqual([
+      expect.stringContaining("No AGENTS.md"),
+      expect.stringContaining("No AGENTS.md"),
+    ]);
+    for (const { env } of runs) expect(env).not.toHaveProperty("GH_TOKEN");
+    const ofTheKind = units[0]!.commands.filter(({ env }) => env["GIT_TERMINAL_PROMPT"] === "0");
+    expect(ofTheKind.map(({ args }) => args[0])).toEqual(
+      expect.arrayContaining(["ls-tree", "add", "diff", "commit"]),
+    );
+    for (const { env } of ofTheKind) expect(env).not.toHaveProperty("GH_TOKEN");
   });
 });
 

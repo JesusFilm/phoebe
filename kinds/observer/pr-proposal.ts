@@ -1,16 +1,7 @@
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
 import { SKILL_LOCK_FILE } from "../../src/skill-lock.ts";
-import type { WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
-import { git, originSha } from "../skill-updates/upstream.ts";
+import type { KindCheckout, WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
 import { BENCH_LABEL } from "../bench/label.ts";
 import type { EditAttemptNote } from "./body.ts";
 import {
@@ -21,6 +12,7 @@ import {
   vendoredSkills,
 } from "./edit.ts";
 import { CATEGORY_TEXT, type Finding } from "./findings.ts";
+import { unitGit, type UnitGit } from "./unit-git.ts";
 
 /** The edit run's prompt, an absolute path into the engine checkout. */
 export const EDIT_PROMPT_FILE = join(import.meta.dirname, "edit-prompt.md");
@@ -54,16 +46,27 @@ function filesUnder(dir: string): string[] {
     .map((entry) => relative(dir, join(entry.parentPath, entry.name)));
 }
 
-function tracked(tree: string, commit: string, path: string): boolean {
-  try {
-    git(["cat-file", "-e", `${commit}:${path}`], tree);
-    return true;
-  } catch {
-    return false;
-  }
+async function trackedFactoryPaths(git: UnitGit, commit: string): Promise<ReadonlySet<string>> {
+  const listed = await git([
+    "ls-tree",
+    "-r",
+    "--name-only",
+    "-z",
+    commit,
+    "--",
+    GOVERNING_CONFIG,
+    PROMPTS_DIR,
+  ]);
+  return new Set(listed.split("\0").filter((path) => path !== ""));
 }
 
-function seedGoverningFiles(tree: string, base: string, runtimeRoot: string): string[] {
+async function seedGoverningFiles(opts: {
+  files: WorkKindRunCtx["execution"]["files"];
+  tree: string;
+  tracked: ReadonlySet<string>;
+  runtimeRoot: string;
+}): Promise<string[]> {
+  const { files, tree, tracked, runtimeRoot } = opts;
   const candidates = [
     GOVERNING_CONFIG,
     ...filesUnder(join(runtimeRoot, PROMPTS_DIR)).map((file) => `${PROMPTS_DIR}/${file}`),
@@ -71,9 +74,10 @@ function seedGoverningFiles(tree: string, base: string, runtimeRoot: string): st
   const seeded: string[] = [];
   for (const path of candidates) {
     const source = join(runtimeRoot, path);
-    if (!existsSync(source) || tracked(tree, base, path) || existsSync(join(tree, path))) continue;
-    mkdirSync(dirname(join(tree, path)), { recursive: true });
-    cpSync(source, join(tree, path));
+    const target = join(tree, path);
+    if (!existsSync(source) || tracked.has(path)) continue;
+    if ((await files.read(target)) !== null) continue;
+    await files.write(target, readFileSync(source));
     seeded.push(path);
   }
   return seeded;
@@ -97,27 +101,15 @@ function findingText(finding: Finding): string {
   ].join("\n");
 }
 
-function removeEditTree(tree: string, repoDir: string, log: (line: string) => void): void {
-  try {
-    git(["worktree", "remove", "--force", tree], repoDir);
-    return;
-  } catch {
-    log(`\`git worktree remove\` failed on ${tree}, so its directory is deleted instead.`);
-  }
-  try {
-    rmSync(tree, { recursive: true, force: true });
-    git(["worktree", "prune"], repoDir);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    log(`could not clean up the edit worktree at ${tree}. ${reason}`);
-  }
-}
-
 /**
  * Make one proposal's edit and turn it into a PR or an issue's account of the
- * attempt. The worktree is detached at the default branch and always removed.
+ * attempt, in a fresh checkout of the default branch.
  */
-export async function proposeByPr(opts: {
+export async function proposeByPr(opts: ProposalOptions): Promise<EditOutcome> {
+  return await opts.ctx.agent.withCheckout((checkout) => proposeInCheckout(checkout, opts));
+}
+
+type ProposalOptions = {
   ctx: WorkKindRunCtx;
   finding: Finding;
   slot: number;
@@ -128,99 +120,87 @@ export async function proposeByPr(opts: {
   runtimeRoot: string;
   evidence: string;
   requestsBench: boolean;
-}): Promise<EditOutcome> {
+};
+
+async function proposeInCheckout(
+  checkout: KindCheckout,
+  opts: ProposalOptions,
+): Promise<EditOutcome> {
   const { ctx, finding } = opts;
-  const repoDir = ctx.config.paths.repoDir;
-  const defaultBranch = ctx.config.defaultBranch;
-  const scratch = ctx.workspace.scratch;
-  const tree = join(scratch, `edit-${opts.slot}`);
-  ctx.origin.fetch();
-  git(["worktree", "add", "--quiet", "--detach", tree, `origin/${defaultBranch}`], repoDir);
+  const { files } = ctx.execution;
+  const git = unitGit(ctx.execution, checkout.dir);
+  const base = (await git(["rev-parse", "HEAD"])).trim();
+  const tracked = await trackedFactoryPaths(git, base);
+  const seeded = await seedGoverningFiles({
+    files,
+    tree: checkout.dir,
+    tracked,
+    runtimeRoot: opts.runtimeRoot,
+  });
+  if (seeded.length > 0) {
+    await git(["add", "--force", "--", ...seeded]);
+    await git(["commit", "--quiet", "--no-verify", "-m", "observer: governing files, untracked"]);
+  }
+  const start = (await git(["rev-parse", "HEAD"])).trim();
+
+  let lockText: string | null = null;
   try {
-    const base = git(["rev-parse", "HEAD"], tree).trim();
-    const seeded = seedGoverningFiles(tree, base, opts.runtimeRoot);
-    if (seeded.length > 0) {
-      git(["add", "--force", "--", ...seeded], tree);
-      git(["commit", "--quiet", "--no-verify", "-m", "observer: governing files, untracked"], tree);
-    }
-    const start = git(["rev-parse", "HEAD"], tree).trim();
+    lockText = await git(["show", `${base}:${SKILL_LOCK_FILE}`]);
+  } catch {
+    lockText = null;
+  }
+  const vendored = vendoredSkills(lockText);
 
-    let lockText: string | null = null;
-    try {
-      lockText = git(["show", `${base}:${SKILL_LOCK_FILE}`], tree);
-    } catch {
-      lockText = null;
-    }
-    const vendored = vendoredSkills(lockText);
+  const findingFile = join(ctx.workspace.scratch, `finding-${opts.slot}.md`);
+  await files.write(findingFile, `${findingText(finding)}\n## Evidence\n\n${opts.evidence}\n`);
+  await ctx.agent.run({
+    worktreeDir: checkout.dir,
+    promptFile: EDIT_PROMPT_FILE,
+    promptArgs: {
+      FINDING_FILE: findingFile,
+      FINDING_CATEGORY: finding.category,
+      FINDING_TARGET: finding.target,
+      ALLOWED_PATHS: ALLOWLIST_TEXT.map((line) => `- ${line}`).join("\n"),
+      VENDORED_SKILLS:
+        vendored === null
+          ? `every skill under the skills directory, because \`${SKILL_LOCK_FILE}\` does not parse`
+          : vendored.size === 0
+            ? "(none)"
+            : [...vendored].map((name) => `\`${name}\``).join(", "),
+      SEEDED_PATHS: seeded.length === 0 ? "(none)" : seeded.map((path) => `\`${path}\``).join(", "),
+    },
+  });
 
-    const findingFile = join(scratch, `finding-${opts.slot}.md`);
-    writeFileSync(findingFile, `${findingText(finding)}\n## Evidence\n\n${opts.evidence}\n`);
-    await ctx.agent.run({
-      worktreeDir: tree,
-      promptFile: EDIT_PROMPT_FILE,
-      promptArgs: {
-        FINDING_FILE: findingFile,
-        FINDING_CATEGORY: finding.category,
-        FINDING_TARGET: finding.target,
-        ALLOWED_PATHS: ALLOWLIST_TEXT.map((line) => `- ${line}`).join("\n"),
-        VENDORED_SKILLS:
-          vendored === null
-            ? `every skill under the skills directory, because \`${SKILL_LOCK_FILE}\` does not parse`
-            : vendored.size === 0
-              ? "(none)"
-              : [...vendored].map((name) => `\`${name}\``).join(", "),
-        SEEDED_PATHS:
-          seeded.length === 0 ? "(none)" : seeded.map((path) => `\`${path}\``).join(", "),
-      },
-    });
-
-    git(["reset", "--quiet", "--soft", start], tree);
-    git(["add", "--all"], tree);
-    const changed = git(["diff", "--cached", "--name-only", "--no-renames", "-z", start], tree)
-      .split("\0")
-      .filter((path) => path !== "");
-    const verdict = checkEdit(changed, {
-      vendored,
-      tracked: (path) => tracked(tree, base, path),
-    });
-    if (verdict.action === "issue") {
-      if (verdict.reason === "empty") return { action: "issue", attempt: { reason: "empty" } };
-      if (verdict.reason === "outside") {
-        return {
-          action: "issue",
-          attempt: { reason: "outside", changed: verdict.changed, outside: verdict.outside },
-        };
-      }
-      const diff = git(["diff", "--cached", "--no-renames", start], tree);
+  await git(["reset", "--quiet", "--soft", start]);
+  await git(["add", "--all"]);
+  const changed = (await git(["diff", "--cached", "--name-only", "--no-renames", "-z", start]))
+    .split("\0")
+    .filter((path) => path !== "");
+  const verdict = checkEdit(changed, { vendored, tracked: (path) => tracked.has(path) });
+  if (verdict.action === "issue") {
+    if (verdict.reason === "empty") return { action: "issue", attempt: { reason: "empty" } };
+    if (verdict.reason === "outside") {
       return {
         action: "issue",
-        attempt: { reason: "untracked", untracked: verdict.untracked, diff },
+        attempt: { reason: "outside", changed: verdict.changed, outside: verdict.outside },
       };
     }
-
-    git(["reset", "--quiet", "--soft", base], tree);
-    if (seeded.length > 0) git(["reset", "--quiet", "--", ...seeded], tree);
-    git(["commit", "--quiet", "--no-verify", "-m", opts.commitSubject], tree);
-    ctx.origin.fetch();
-    const expected = originSha(repoDir, opts.branch) ?? "";
-    git(
-      [
-        "push",
-        "--quiet",
-        `--force-with-lease=refs/heads/${opts.branch}:${expected}`,
-        "origin",
-        `HEAD:refs/heads/${opts.branch}`,
-      ],
-      tree,
-    );
-    const number = ctx.github.createPullRequest({
-      head: opts.branch,
-      base: defaultBranch,
-      title: opts.title,
-      body: `${opts.body}\n${opts.requestsBench ? BENCH_REQUESTED : BENCH_HINT}`,
-    });
-    return { action: "pr", number, branch: opts.branch };
-  } finally {
-    removeEditTree(tree, repoDir, (line) => ctx.log(line));
+    const diff = await git(["diff", "--cached", "--no-renames", start]);
+    return {
+      action: "issue",
+      attempt: { reason: "untracked", untracked: verdict.untracked, diff },
+    };
   }
+
+  await git(["reset", "--quiet", "--soft", base]);
+  if (seeded.length > 0) await git(["reset", "--quiet", "--", ...seeded]);
+  await git(["commit", "--quiet", "--no-verify", "-m", opts.commitSubject]);
+  await checkout.push(opts.branch);
+  const number = ctx.github.createPullRequest({
+    head: opts.branch,
+    base: ctx.config.defaultBranch,
+    title: opts.title,
+    body: `${opts.body}\n${opts.requestsBench ? BENCH_REQUESTED : BENCH_HINT}`,
+  });
+  return { action: "pr", number, branch: opts.branch };
 }
