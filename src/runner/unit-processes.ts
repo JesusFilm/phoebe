@@ -4,6 +4,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 type RunningProcess = { readonly pid: number; readonly parent: number; readonly session: number };
 
+/**
+ * The variable that names the run a process belongs to. A process inherits it, so
+ * it still tells the run after the parent has exited.
+ */
+export const RUN_VARIABLE = "PHOEBE_RUN";
+
 const MAX_ROUNDS = 100;
 const ROUND_MS = 20;
 
@@ -28,6 +34,17 @@ function processesOf(uid: number): RunningProcess[] {
     .filter((found) => found !== null);
 }
 
+function runOf(pid: number): string | null {
+  let environment: string;
+  try {
+    environment = readFileSync(`/proc/${pid}/environ`, "utf8");
+  } catch {
+    return null;
+  }
+  const prefix = `${RUN_VARIABLE}=`;
+  return environment.split("\0").find((entry) => entry.startsWith(prefix)) ?? null;
+}
+
 function kill(pid: number): void {
   try {
     process.kill(pid, "SIGKILL");
@@ -36,19 +53,25 @@ function kill(pid: number): void {
 
 function without(all: readonly RunningProcess[], leaders: ReadonlySet<number>): RunningProcess[] {
   const byPid = new Map(all.map((found) => [found.pid, found]));
-  const isUnderALeader = (found: RunningProcess | undefined): boolean => {
-    for (let at = found; at !== undefined; at = byPid.get(at.parent)) {
-      if (leaders.has(at.pid) || leaders.has(at.session)) return true;
+  const sparedRuns = new Set([...leaders].map(runOf).filter((run) => run !== null));
+  const isInASparedRun = ({ pid }: RunningProcess): boolean => {
+    const run = runOf(pid);
+    return run !== null && sparedRuns.has(run);
+  };
+  const isSpared = (found: RunningProcess): boolean => {
+    for (let at: RunningProcess | undefined = found; at !== undefined; at = byPid.get(at.parent)) {
+      if (leaders.has(at.pid) || leaders.has(at.session) || isInASparedRun(at)) return true;
     }
     return false;
   };
-  return all.filter((found) => !isUnderALeader(found));
+  return all.filter((found) => !isSpared(found));
 }
 
 /**
  * Kill everything this process's own user runs, apart from this process and what
- * is in a session, or a descendant, of one of `leaders`. For a process that has a
- * user to itself: with no leaders, whatever else shares the user is killed too.
+ * is in a session, a descendant, or of the run of one of `leaders`. For a process
+ * that has a user to itself: with no leaders, whatever else shares the user is
+ * killed too.
  */
 export function killTheRestOfOwnUser(leaders: readonly number[]): void {
   if (leaders.length === 0) return kill(-1);

@@ -337,6 +337,10 @@ export const DEPLOYMENT_FACTS: readonly { name: string; why: string }[] = [
     why: "The loopback port the host overlay publishes; `phoebe start` exports it from `remote.port`, which is its one home.",
   },
   {
+    name: "PHOEBE_RUN",
+    why: "Names the run a unit's process belongs to; the runner sets it on each command so that stopping one run spares the others.",
+  },
+  {
     name: "PHOEBE_RUNNER_KEY",
     why: "The key a tenant's runner shares with that tenant's engine: a credential, read by the runner alone.",
   },

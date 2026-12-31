@@ -66,6 +66,9 @@ async function pidFrom(child: UnitProcess): Promise<number> {
 const startsAChildInItsOwnSession = (then: string): string =>
   `setsid sh -c 'echo $$; exec sleep 60 >/dev/null 2>&1' & ${then}`;
 
+const leavesAnOrphan = (then: string): string =>
+  `setsid sh -c 'sleep 60 >/dev/null 2>&1 & echo $!'; ${then}`;
+
 const processStatus = (pid: number, field: string): string =>
   new RegExp(`^${field}:\\s+(.*)$`, "m").exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1] ??
   "";
@@ -206,6 +209,17 @@ describe.runIf(IN_THE_TEST_IMAGE)("in a container, with a user for each unit", (
       const stopped = startIn(unit, startsAChildInItsOwnSession("wait"));
       const left = await pidFrom(stopped);
       const kept = await pidFrom(startIn(unit, startsAChildInItsOwnSession("wait")));
+      stopped.kill("SIGTERM");
+      await expectGone(left);
+      expect(isRunning(kept)).toBe(true);
+    });
+
+    test("stopping a run ends its orphans and leaves those of the unit's other run", async () => {
+      const { connection } = await runnerInUse();
+      const unit = await connection.openUnit(PLACE);
+      const stopped = startIn(unit, leavesAnOrphan("sleep 60"));
+      const left = await pidFrom(stopped);
+      const kept = await pidFrom(startIn(unit, leavesAnOrphan("sleep 60")));
       stopped.kill("SIGTERM");
       await expectGone(left);
       expect(isRunning(kept)).toBe(true);

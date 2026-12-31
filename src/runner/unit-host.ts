@@ -21,7 +21,7 @@ import {
 } from "./protocol.ts";
 import { readyHome } from "./unit-home.ts";
 import { REFUSED_EXIT_CODE, UNIT_STREAM_FD } from "./unit-host-process.ts";
-import { killTheRestOfOwnUser } from "./unit-processes.ts";
+import { killTheRestOfOwnUser, RUN_VARIABLE } from "./unit-processes.ts";
 
 const IN_MEMORY_DIR = "/dev/shm";
 const HOST_OOM_SCORE = 500;
@@ -89,7 +89,7 @@ function serveUnit(stream: Duplex, backend: ExecutionBackend, env: NodeJS.Proces
     if (execution === null) throw new Error("The unit is not open.");
     const child = execution.start({
       ...command,
-      env: { ...command.env, ...env },
+      env: { ...command.env, ...env, [RUN_VARIABLE]: String(id) },
       stderr: "pipe",
     });
     processes.set(id, child);
