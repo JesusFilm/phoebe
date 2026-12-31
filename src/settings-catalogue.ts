@@ -342,7 +342,15 @@ export const DEPLOYMENT_FACTS: readonly { name: string; why: string }[] = [
   },
   {
     name: "PHOEBE_RUNNER_KEY",
-    why: "The key a tenant's runner shares with that tenant's engine: a credential, read by the runner alone.",
+    why: "The key a tenant's runner shares with that tenant's engine: a credential, worked out by `phoebe start` and the bootstrapper.",
+  },
+  {
+    name: "PHOEBE_RUNNER_HOST",
+    why: "Where an engine finds its tenant's runner; the bootstrapper sets it on that engine alone.",
+  },
+  {
+    name: "PHOEBE_CONTAINER_SECRET",
+    why: "The deployment secret every tenant's runner key comes from: a credential that `phoebe start` keeps in the deployment's `.env`.",
   },
   {
     name: "PHOEBE_RUNNER_PORT",

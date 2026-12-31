@@ -11,12 +11,19 @@ name: runner-container
 # it. A small image stands in for the orchestrator's. provider-images.yml checks
 # the real CLIs.
 #
+# The `tenant-containers` job starts two tenants the way `phoebe start` does
+# (#1315) and works a unit with a scripted agent in one of them, from inside a
+# stand-in for the orchestrator's container. It installs Docker Compose, because
+# the one on GitHub's runners is older than the oldest that Phoebe takes.
+#
 # To run them on a machine with Docker, after `vp install`:
 # scripts/runner-container/test.sh
 # PHOEBE_DOCKER_TEST=1 vp test src/tenant-image.docker.test.ts
+# PHOEBE_DOCKER_TEST=1 vp test src/tenant-containers.docker.test.ts
 #
 # Path-filtered to the runner, the code it runs units with, the code that builds
-# a tenant's image, the tests, and what builds the image.
+# a tenant's image and starts its container, the tests, and what builds the
+# images.
 
 on:
   pull_request:
@@ -30,8 +37,15 @@ on:
       - "src/local-backend.ts"
       - "src/local-files.ts"
       - "src/contracts/agent-providers.ts"
-      - "src/tenant-image*.ts"
+      - "src/tenant-*.ts"
+      - "src/runner-session.ts"
+      - "src/container-*.ts"
+      - "src/issue-run-harness.ts"
+      - "src/deployment-compose.ts"
+      - "src/start.ts"
+      - "src/stop.ts"
       - "scripts/runner-container/**"
+      - "scripts/tenant-containers/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "vite.config.ts"
@@ -40,8 +54,12 @@ on:
     branches: [main]
     paths:
       - "src/runner/**"
-      - "src/tenant-image*.ts"
+      - "src/tenant-*.ts"
+      - "src/runner-session.ts"
+      - "src/start.ts"
+      - "src/stop.ts"
       - "scripts/runner-container/**"
+      - "scripts/tenant-containers/**"
       - ".github/workflows/runner-container.yml"
   workflow_dispatch:
 
@@ -84,5 +102,35 @@ jobs:
       - run: vp install --frozen-lockfile --ignore-scripts
 
       - run: vp test src/tenant-image.docker.test.ts
+        env:
+          PHOEBE_DOCKER_TEST: "1"
+
+  tenant-containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: voidzero-dev/setup-vp@v1
+        with:
+          cache: true
+
+      - run: vp install --frozen-lockfile --ignore-scripts
+
+      - name: Install Docker Compose
+        env:
+          VERSION: v5.8.1
+          SHA256: cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
+        run: |
+          set -euo pipefail
+          plugins="$HOME/.docker/cli-plugins"
+          mkdir -p "$plugins"
+          curl -fsSL -o "$plugins/docker-compose" \
+            "https://github.com/docker/compose/releases/download/$VERSION/docker-compose-linux-x86_64"
+          echo "$SHA256  $plugins/docker-compose" | sha256sum --check
+          chmod +x "$plugins/docker-compose"
+          docker compose version
+
+      - run: vp test src/tenant-containers.docker.test.ts
         env:
           PHOEBE_DOCKER_TEST: "1"

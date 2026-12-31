@@ -8,4 +8,5 @@ if ! problem=$("$node" --version 2>&1); then
   exit 1
 fi
 
+export PATH="/opt/phoebe/bin${PATH:+:$PATH}"
 exec "$node" /opt/phoebe/src/runner/main.ts

@@ -4,6 +4,7 @@ import { isSet } from "./credential-arm.ts";
 import { gitIdentityEnv, type GitIdentity } from "./git-identity.ts";
 import { type MintedCredentials } from "./tenants.ts";
 import { deploymentGlobalEnvNames } from "../src/settings-catalogue.ts";
+import { withRunnerEnv } from "../src/tenant-keys.ts";
 
 /**
  * Hardcoded base allowlist: process essentials plus the deployment-global git
@@ -151,6 +152,7 @@ export const MINTED_ENV_ALLOWED_KEYS: ReadonlySet<keyof MintedCredentials> = new
  *   4. tenantEnv  (tenant's parsed .env)
  *   5. secretStore  (the tenant secret store — the top tier, #504)
  *   6. scrubKeys  (subtracted: keys a sibling pipeline declared and this one did not)
+ *   7. runner  (this tenant's key to its own container, which no layer above can set)
  */
 export function buildEngineChildEnv(opts: {
   base: Record<string, string | undefined>;
@@ -159,7 +161,9 @@ export function buildEngineChildEnv(opts: {
   configIdentity?: GitIdentity | null;
   scrubKeys?: readonly string[];
   secretStore?: Readonly<Record<string, string>>;
+  runner?: { readonly secret: string | null; readonly slug: string | null };
 }): Record<string, string> {
+  const { runner = { secret: null, slug: null } } = opts;
   const { base, tenantEnv, mintedEnv, configIdentity, scrubKeys = [], secretStore = {} } = opts;
   const env: Record<string, string> = {};
   for (const key of [...ENGINE_CHILD_BASE_KEYS, ...ENGINE_CHILD_DEPLOYMENT_KNOBS]) {
@@ -190,5 +194,5 @@ export function buildEngineChildEnv(opts: {
     delete env.PHOEBE_DEPLOYMENT_NAME;
   }
   for (const key of scrubKeys) delete env[key];
-  return env;
+  return withRunnerEnv(env, runner);
 }

@@ -3,8 +3,8 @@ import type { PhoebeUserConfig } from "./config-schema.ts";
 
 /**
  * The tenant's `container` block: units run in a container built from the
- * repository's own Dockerfile. Accepted and validated, but not ready for use. A
- * tenant that sets it starts no units.
+ * repository's own Dockerfile, which `phoebe start` builds and starts. Not ready
+ * for general use yet.
  */
 export type ContainerField = {
   /** The Dockerfile to build, relative to the repository root. */
@@ -32,11 +32,18 @@ const DOCKERFILE_REFUSALS: Record<ConfigDirProblem, string> = {
 const STAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const GROUP_NAME = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 
-/** What the engine and `phoebe doctor` say about a tenant whose `container` block is accepted. */
+/** What `phoebe doctor` says about a tenant whose `container` block is accepted. */
 export const CONTAINER_NOT_READY =
-  "`container` is set, so this tenant starts no units. Running units in a tenant's own " +
-  "container is not ready for use. Remove `container` from phoebe.config.ts to run them in " +
-  "the shared container.";
+  "`container` is set, so this tenant's units run in a container of its own, which `phoebe start` " +
+  "starts. That is not ready for general use yet. Remove `container` from phoebe.config.ts to run " +
+  "them in the shared container.";
+
+/** What an engine says when the bootstrapper gave it no key to its tenant's container. */
+export const CONTAINER_HAS_NO_KEY =
+  "`container` is set, and this engine got no key to the tenant's container, so this tenant starts " +
+  "no units. On the host, run `phoebe stop` and then `phoebe start`. If that changes nothing, the " +
+  "installed Phoebe is too old for this setting, so upgrade it first. Remove `container` from " +
+  "phoebe.config.ts to run units in the shared container.";
 
 /** Whether a loaded config opts its tenant in to a container of its own, well-formed or not. */
 export function declaresContainer(user: { container?: unknown }): boolean {

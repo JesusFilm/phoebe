@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import type { ContainerTenant } from "./container-tenants.ts";
-import type { FailedTenantImage } from "./contracts/start-outcome.ts";
+import type { FailedTenant } from "./contracts/start-outcome.ts";
 import type { VerbIo } from "./contracts/verb-io.ts";
 import type { CommandRunner } from "./deployment-compose.ts";
 import { gitHubAuthEnv, stripUrlCredentials } from "./git-auth.ts";
@@ -233,8 +233,8 @@ async function bringUpToDate(
  * and the provider CLIs on top. Each is built by itself, so one that fails does
  * not stop the next. Returns those that failed.
  */
-export async function buildTenantImages(opts: TenantImageBuild): Promise<FailedTenantImage[]> {
-  const failed: FailedTenantImage[] = [];
+export async function buildTenantImages(opts: TenantImageBuild): Promise<FailedTenant[]> {
+  const failed: FailedTenant[] = [];
   for (const tenant of opts.tenants) {
     const folder = mkdtempSync(join(tmpdir(), "phoebe-tenant-image-"));
     try {

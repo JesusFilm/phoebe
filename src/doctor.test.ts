@@ -571,10 +571,10 @@ describe("the container check (#1307)", () => {
     expect(containerCheck({}, null)).toBeNull();
   });
 
-  test("an accepted block warns that no unit starts", () => {
+  test("an accepted block warns that it is not ready for general use", () => {
     const check = containerCheck({ container }, { workspace: {}, deployment: { slotCap: 2 } });
     expect(check).toMatchObject({ id: "container", state: "warn" });
-    expect(check?.detail).toContain("starts no units");
+    expect(check?.detail).toContain("not ready for general use yet");
   });
 
   test("a refused block fails with the fix, and the root's lifecycle commands count", () => {

@@ -111,6 +111,7 @@ import { resolveDataBase } from "../src/paths.ts";
 import { tenantSecrets, tenantStateDir, type SecretValues } from "../src/secret-store.ts";
 import type { InventoryTenant } from "../src/secret-inventory.ts";
 import { declaresContainer } from "../src/tenant-container.ts";
+import { takeContainerSecret, withRunnerEnv } from "../src/tenant-keys.ts";
 import { createSecretInventory, type SecretInventoryRunner } from "./secret-inventory-runner.ts";
 import type { DeploymentArm, SlotReport } from "../src/contracts/deployment.ts";
 import { readGitIdentity, soloIdentityEnv, type GitIdentity } from "./git-identity.ts";
@@ -902,6 +903,7 @@ function runFleet(opts: {
   credentialProxy: CredentialProxy;
   output: OutputTap;
   redactor: Redactor;
+  containerSecret: string | null;
 }): Promise<EngineExit> {
   const { broker, deployment, doctor } = opts;
   const credentialCache: CredentialCache = new Map();
@@ -916,6 +918,7 @@ function runFleet(opts: {
       tenantEnv: readTenantEnv(tenant.envPath),
       secretStore: tenantSecretStore(tenant),
       scrubKeys: siblingOnlyEnvKeys(pipeline),
+      runner: { secret: opts.containerSecret, slug: tenant.slug },
     });
     learnChildSecrets(opts.redactor, pipeline, env, tenantSecretStore(tenant));
     let settle!: (exit: EngineExit) => void;
@@ -1555,6 +1558,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
   output.install();
   const redactor = createRedactor();
   redactor.learnEnv(process.env);
+  const containerSecret = takeContainerSecret(process.env);
 
   const configDir = process.cwd();
   const configPath = resolveConfigPath(undefined, configDir);
@@ -1817,6 +1821,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
         credentialProxy,
         output,
         redactor,
+        containerSecret,
         heldTenants,
         discover: workspaceDiscover(configDir, configPath, workspace, appMint, (holding) => {
           discoveryHolds = holding;
@@ -1889,9 +1894,12 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
       ...otelEnvKeys(process.env),
       ...relayEnvKeys(rootConfig).filter((key) => process.env[key] !== undefined),
     ];
-    const childEnv =
+    let childEnv =
       env ??
-      (scrubKeys.length > 0 || storeKeys.length > 0 || supervisorKeys.length > 0
+      (scrubKeys.length > 0 ||
+      storeKeys.length > 0 ||
+      supervisorKeys.length > 0 ||
+      containerSecret !== null
         ? { ...process.env }
         : null);
     if (childEnv !== null) {
@@ -1899,6 +1907,7 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
         if (store[key] !== "") childEnv[key] = store[key];
       }
       for (const key of [...scrubKeys, ...supervisorKeys]) delete childEnv[key];
+      childEnv = withRunnerEnv(childEnv, { secret: containerSecret, slug: soloTenant.slug });
     }
     learnChildSecrets(redactor, pipeline, childEnv ?? process.env, store);
     if (soloIdentity !== null && overridden.length > 0) {

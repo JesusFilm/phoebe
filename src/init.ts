@@ -91,9 +91,12 @@ export type PlannedOutput = {
     | { kind: "gitignore"; entries: readonly string[] };
 };
 
-const SOLO_GITIGNORE_ENTRIES = [".env", "node_modules/"] as const;
+/** The Compose file that `phoebe start` generates, as `.gitignore` names it. */
+export const TENANTS_COMPOSE_IGNORED = "container/compose.tenants.yml";
 
-const WORKSPACE_GITIGNORE_ENTRIES = [".env", "node_modules/"] as const;
+const SOLO_GITIGNORE_ENTRIES = [".env", "node_modules/", TENANTS_COMPOSE_IGNORED] as const;
+
+const WORKSPACE_GITIGNORE_ENTRIES = [".env", "node_modules/", TENANTS_COMPOSE_IGNORED] as const;
 
 const TENANT_GITIGNORE_ENTRIES = [".env"] as const;
 

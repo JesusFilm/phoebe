@@ -192,14 +192,14 @@ type OpenRelay = NonNullable<UnitExecution["openRelay"]>;
 
 type Scripted = <E extends UnitExecution>(place: UnitPlace, execution: E) => E;
 
-function scriptedAgents(agent: SpawnAgent, units: OpenedUnit[]): Scripted {
+function scriptedAgents(agent: SpawnAgent | null, units: OpenedUnit[]): Scripted {
   return (place, execution) => {
     const unit: OpenedUnit = { place, commands: [], closed: false };
     units.push(unit);
     return {
       ...execution,
       start: (command: UnitCommand) => {
-        if (unit.closed || !agentFiles.has(command.file)) {
+        if (agent === null || unit.closed || !agentFiles.has(command.file)) {
           const child = execution.start(command);
           unit.commands.push(command);
           return child;
@@ -321,6 +321,7 @@ export async function work(
     custom?: AnyWorkKindDefinition;
     builtIn?: "checks" | "conflicts" | "reviews";
     backend?: HarnessBackend;
+    runner?: RunnerConnection;
     issueBody?: string;
     github?: GitHubStubOverrides;
     badRuns?: number;
@@ -337,6 +338,7 @@ export async function work(
   const records: UnitRecordInput[] = [];
   const writes: string[] = [];
   const lines: string[] = [];
+  const inContainer = opts.backend === "runner" || opts.runner !== undefined;
   const name =
     opts.custom?.name ?? opts.builtIn ?? (opts.dependencies === true ? "dependencies" : "issues");
   const config = resolveConfig(
@@ -357,7 +359,7 @@ export async function work(
           ...opts.kind,
         },
       },
-      ...(opts.backend === "runner" ? { container: { dockerfile: "Dockerfile" } } : {}),
+      ...(inContainer ? { container: { dockerfile: "Dockerfile" } } : {}),
       ...opts.config,
     },
     { dataBase: w.root },
@@ -375,7 +377,7 @@ export async function work(
         ? [{ name, options: undefined, definition: opts.custom }]
         : [];
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 1));
-  const giveUpAt = Date.now() + 10_000;
+  const giveUpAt = Date.now() + (opts.runner === undefined ? 10_000 : 60_000);
   let offered = true;
   let claimed = false;
   const issue: Issue = {
@@ -463,8 +465,9 @@ export async function work(
       branch === w.pr.head && w.pr.body !== null ? [gradeFacts()] : [],
     ...opts.github,
   };
-  const script = scriptedAgents(scripted(turns, runs), units);
-  const connection = opts.backend === "runner" ? await connectRunnerOf(w) : null;
+  const agent = opts.runner === undefined ? scripted(turns, runs) : null;
+  const script = scriptedAgents(agent, units);
+  const connection = opts.runner ?? (opts.backend === "runner" ? await connectRunnerOf(w) : null);
   const engine = createEngine({
     config,
     registry: buildRegistry(config, customs),
@@ -515,7 +518,7 @@ export async function work(
     Object.assign(console, original);
     if (connection !== null) {
       while (units.some(({ closed }) => !closed) && Date.now() < giveUpAt) await tick();
-      await connection.close();
+      if (opts.runner === undefined) await connection.close();
     }
   }
   if (records[0] === undefined) throw new Error(`no unit was recorded:\n${lines.join("\n")}`);

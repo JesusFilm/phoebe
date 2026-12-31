@@ -104,7 +104,7 @@ function startRunnerIn(image: string, key: string): { log: () => string; port: (
 }
 
 async function said(execution: RunnerExecution, script: string): Promise<string> {
-  const child = startIn(execution, script, { cwd: "/" });
+  const child = startIn(execution, script, { cwd: "/", env: {} });
   let output = "";
   child.stdout.on("data", (chunk) => (output += chunk.toString()));
   await closed(child);
@@ -138,7 +138,7 @@ describe.runIf(HAS_DOCKER)("a tenant's image, built by Docker", () => {
     const unit = await (await connected({ port: runner.port(), key })).openUnit(PLACE);
     expect(await said(unit, "cat /tool.txt")).toBe("from the repository");
     expect(await said(unit, "git --version")).toContain("git version");
-    expect(await said(unit, "/opt/phoebe/bin/claude")).toBe("stand-in for claude");
+    expect(await said(unit, "claude")).toBe("stand-in for claude");
     expect(await said(unit, "command -v node || echo no node on PATH")).toBe("no node on PATH");
     expect(Number(await said(unit, "id -u"))).toBeGreaterThanOrEqual(20_000);
     expect(await said(unit, "ls -A /from-phoebe")).toBe("package.json\nsrc");
