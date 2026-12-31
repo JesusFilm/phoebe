@@ -805,7 +805,7 @@ export function hasNewNonPhoebeReviewActivity(opts: {
   watermark: ReviewsHandledWatermark | null;
 }): boolean {
   for (const thread of opts.threads) {
-    if (thread.isResolved || thread.isOutdated) {
+    if (thread.isResolved) {
       continue;
     }
     for (const comment of thread.comments) {

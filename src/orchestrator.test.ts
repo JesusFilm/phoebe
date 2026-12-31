@@ -2109,12 +2109,28 @@ describe("hasNewNonPhoebeReviewActivity", () => {
     ).toBe(false);
   });
 
-  test("ignores resolved and outdated threads", () => {
+  test.each([{ isOutdated: false }, { isOutdated: true }])(
+    "ignores a resolved thread, isOutdated: $isOutdated",
+    ({ isOutdated }) => {
+      const threads = [
+        reviewThread({
+          isResolved: true,
+          isOutdated,
+          comments: [{ authorLogin: "reviewer", createdAt: "2026-06-03T12:00:00Z" }],
+        }),
+      ];
+      expect(
+        hasNewNonPhoebeReviewActivity({
+          threads,
+          phoebeLogin,
+          watermark: null,
+        }),
+      ).toBe(false);
+    },
+  );
+
+  test("detects new comment on unresolved, outdated thread", () => {
     const threads = [
-      reviewThread({
-        isResolved: true,
-        comments: [{ authorLogin: "reviewer", createdAt: "2026-06-03T12:00:00Z" }],
-      }),
       reviewThread({
         isOutdated: true,
         comments: [{ authorLogin: "reviewer", createdAt: "2026-06-03T12:00:00Z" }],
@@ -2124,9 +2140,9 @@ describe("hasNewNonPhoebeReviewActivity", () => {
       hasNewNonPhoebeReviewActivity({
         threads,
         phoebeLogin,
-        watermark: null,
+        watermark: { latest: "2026-06-01T00:00:00Z" },
       }),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   test("no watermark treats any non-Phoebe unresolved activity as new", () => {
@@ -2278,6 +2294,53 @@ describe("the reviews pick", () => {
     expect(
       reviewsPick(prs, { issueBodies: new Map(), blockerStates: new Map() }, phoebeLogin),
     ).toBeNull();
+  });
+
+  test("picks a PR whose only new activity is on an unresolved, outdated thread", () => {
+    const prs = [
+      reviewsPr({
+        prNumber: 110,
+        threads: [
+          reviewThread({
+            isOutdated: true,
+            comments: [{ authorLogin: "reviewer", createdAt: "2026-06-03T12:00:00Z" }],
+          }),
+        ],
+      }),
+    ];
+    expect(
+      reviewsPick(prs, { issueBodies: new Map(), blockerStates: new Map() }, phoebeLogin)?.prNumber,
+    ).toBe(110);
+  });
+
+  test("an outdated thread a run left open waits for a new comment", () => {
+    const handledComment = { authorLogin: "reviewer", createdAt: "2026-06-03T12:00:00Z" };
+    const threads = [reviewThread({ isOutdated: true, comments: [handledComment] })];
+    const handledWatermark = parseReviewsHandledWatermark(
+      buildReviewsHandledComment({
+        latestActivityAt: newestReviewThreadCommentCreatedAt(threads),
+        failed: false,
+      }),
+    );
+    const context = { issueBodies: new Map(), blockerStates: new Map() };
+
+    expect(
+      reviewsPick([reviewsPr({ prNumber: 110, threads, handledWatermark })], context, phoebeLogin),
+    ).toBeNull();
+
+    const threadsWithNewComment = [
+      reviewThread({
+        isOutdated: true,
+        comments: [handledComment, { authorLogin: "reviewer", createdAt: "2026-06-04T12:00:00Z" }],
+      }),
+    ];
+    expect(
+      reviewsPick(
+        [reviewsPr({ prNumber: 110, threads: threadsWithNewComment, handledWatermark })],
+        context,
+        phoebeLogin,
+      )?.prNumber,
+    ).toBe(110);
   });
 
   test("human PR with null issue number and reviewer activity is eligible", () => {
