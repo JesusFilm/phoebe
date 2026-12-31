@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import type { InstallDirectoryFacts, LocalInstall } from "phoebe-agent/contracts";
 import { TENANT_CONFIG_FILE } from "../../../bootstrap/tenants.ts";
 import { fingerprintOf } from "../../../src/config-edit.ts";
+import { editConfigGetFieldAt } from "../../../src/config-handle.ts";
 import {
   defaultCommandRunner,
   findPhoebeService,
@@ -216,6 +217,7 @@ export function directoryFacts(
       configText: text,
       configFingerprint: text === null ? null : fingerprintOf(text),
       ...(text === null ? {} : { configFields: configFieldsOf(text, "tenant", OFFER) }),
+      ...ownContainerIn(text),
     };
   });
 
@@ -232,11 +234,18 @@ export function directoryFacts(
             OFFER,
           ),
         }),
+    ...ownContainerIn(configText),
     envPresent: exists(path.join(root, ".env")),
     bootstrapperRunning: install.state === "running",
     ...(install.workspace === undefined ? {} : { tenants }),
     ...harnessPinsOf(root, exists, read),
   };
+}
+
+function ownContainerIn(configText: string | null): { ownContainer?: true } {
+  if (configText === null) return {};
+  const container = editConfigGetFieldAt(configText, ["container"]);
+  return container.ok && container.found ? { ownContainer: true } : {};
 }
 
 function harnessPinsOf(

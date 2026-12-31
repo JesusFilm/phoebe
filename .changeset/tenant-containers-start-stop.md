@@ -10,6 +10,6 @@
 - **Removing the block.** The next `phoebe start` removes the container, with any unit still in it, and keeps the volume.
 - **New files.** `phoebe start` writes `container/compose.tenants.yml`, which holds no secret values, and adds `PHOEBE_CONTAINER_SECRET` to the deployment's `.env`. It adds both files to `.gitignore` and leaves `compose.yml` alone.
 
-Start these deployments with `phoebe start`, not `docker compose up -d`. The companion cannot start these containers yet.
+Start these deployments with `phoebe start`, not `docker compose up -d`.
 
 The provider CLIs that Phoebe adds to a tenant's image are now on the `PATH` of the units in it.

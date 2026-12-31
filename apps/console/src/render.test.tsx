@@ -14,6 +14,7 @@ import {
   install,
   localReport,
   NOW,
+  outage,
   report,
   tenant,
 } from "./test-fixture.ts";
@@ -689,6 +690,61 @@ describe("the two local writes on screen (#557)", () => {
   });
 });
 
+describe("a tenant whose own container is unavailable (#1319)", () => {
+  const children = [{ dir: "/repos/ws/a", name: "a", slug: "acme/a" }];
+  const page = (
+    own: Parameters<typeof outage>[0] = {},
+    facts: Parameters<typeof install>[0] = {},
+  ): string => {
+    const workspace = install({
+      dir: "/repos/ws",
+      name: "ws",
+      state: "running",
+      workspace: { children },
+      ...facts,
+    });
+    const body = report({
+      fleet: {
+        tenants: [tenant({ id: "/w/a", path: "/w/a", slug: "acme/a", container: outage(own) })],
+        cells: [],
+        updatedAt: ago(12),
+      },
+    });
+    const event = localReport({
+      facts: workspace,
+      report: { schema: DEPLOYMENT_SCHEMA, receivedAt: ago(2), report: body },
+    });
+    const shared = { install: workspace, bridge: bridge(), report: event, now: NOW };
+    return [
+      <TenantPage {...shared} key="t" tenant="/repos/ws/a" onWorkspace={() => undefined} />,
+      <InstallPage
+        {...shared}
+        key="i"
+        onForget={() => undefined}
+        onUpdate={() => Promise.resolve()}
+      />,
+    ]
+      .map((element) => renderToStaticMarkup(element))
+      .join("PAGE");
+  };
+
+  test("shows the reason, the fix and a start on its page and on the workspace's", () => {
+    for (const markup of page().split("PAGE")) {
+      expect(markup).toContain('aria-label="The container of acme/a is unavailable"');
+      expect(markup).toContain("Its container does not answer.");
+      expect(markup).toContain("Run `phoebe start` on the host.");
+      expect(markup).toContain(">Start the container<");
+    }
+  });
+
+  test("offers a stop and a start where a start is not enough, and neither in WSL", () => {
+    expect(page({ reason: "key" })).toContain(">Stop and start Phoebe<");
+    const wsl = page({}, { wsl: { distro: "Ubuntu", dir: "/w" } });
+    expect(wsl).toContain("Its container does not answer.");
+    expect(wsl).not.toContain(">Start the container<");
+  });
+});
+
 describe("a tenant's own config page", () => {
   const workspace = install({
     dir: "/repos/ws",
@@ -743,6 +799,7 @@ describe("a tenant's own config page", () => {
         tenant={tenant}
         bridge={bridge()}
         report={report}
+        now={NOW}
         onWorkspace={() => undefined}
       />,
     );

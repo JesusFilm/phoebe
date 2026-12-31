@@ -792,4 +792,29 @@ describe("Claude Code not signed in", () => {
     expect(markup).toContain("subscription has lapsed");
     expect(markup).not.toContain(">Sign in to Claude<");
   });
+
+  test.each(["not-logged-in", "token-expired", "invalid-key", "subscription-lapsed"] as const)(
+    "a tenant with its own container is told to set a key, and offered no sign-in: %s (#1319)",
+    (state) => {
+      const refused = report({ auth: [{ slug: "acme/one", state, text: "refused" }] });
+      const markup = renderToStaticMarkup(
+        <ClaudeSignIn
+          install={solo}
+          event={event()}
+          readings={claudeAuthReading(refused, (slug) => slug === "acme/one")}
+          bridge={bridge()}
+          busy={false}
+          onStart={() => undefined}
+        />,
+      );
+
+      expect(markup).toContain("Claude Code needs a key");
+      expect(markup).toContain("ANTHROPIC_API_KEY");
+      expect(markup).not.toContain("Sign in to Claude");
+      expect(markup).not.toContain("Claude sign-in token");
+      expect(claudeAuthProblem(refused, () => true)).toEqual([
+        { level: "error", text: "Claude Code on acme/one has no key it accepts" },
+      ]);
+    },
+  );
 });

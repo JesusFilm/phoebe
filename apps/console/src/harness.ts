@@ -669,60 +669,54 @@ export type ClaudeAuthReading = {
   text: string;
   /** Whether a fresh sign-in token is the fix; a lapsed subscription needs more than that. */
   signIn: boolean;
+  /** The tenant runs in a container of its own. */
+  ownContainer: boolean;
 };
 
 /**
  * Claude Code's refusals on the install, read off the last check. Each is one
  * tenant's; the remedy is the same for all but a lapsed subscription, which a
- * new token does not renew.
+ * new token does not renew, and a tenant with a container of its own, which is
+ * offered no sign-in.
  */
-export function claudeAuthReading(report: HarnessReport | null): ClaudeAuthReading[] {
+export function claudeAuthReading(
+  report: HarnessReport | null,
+  hasOwnContainer: (slug: string) => boolean = () => false,
+): ClaudeAuthReading[] {
   if (report === null) return [];
   return report.auth.map((facts) => {
-    switch (facts.state) {
-      case "subscription-lapsed":
-        return {
-          slug: facts.slug,
-          state: facts.state,
-          said: facts.text,
-          signIn: false,
-          text: `Claude Code on ${facts.slug} says its subscription has lapsed, so every unit on the claude provider fails. Renew the subscription, or point the provider at an API key (providerEnv.claude in its config, and ANTHROPIC_API_KEY as a secret).`,
-        };
-      case "token-expired":
-        return {
-          slug: facts.slug,
-          state: facts.state,
-          said: facts.text,
-          signIn: true,
-          text: `Claude Code on ${facts.slug} says its sign-in token has expired, so every unit on the claude provider fails. Sign in again and set the new token.`,
-        };
-      case "invalid-key":
-        return {
-          slug: facts.slug,
-          state: facts.state,
-          said: facts.text,
-          signIn: true,
-          text: `Claude Code on ${facts.slug} rejects the credential it was given, so every unit on the claude provider fails. Set a valid ANTHROPIC_API_KEY, or sign in for a subscription token and point providerEnv.claude at ${CLAUDE_TOKEN_KEY}.`,
-        };
-      case "not-logged-in":
-        return {
-          slug: facts.slug,
-          state: facts.state,
-          said: facts.text,
-          signIn: true,
-          text: `Claude Code on ${facts.slug} is not logged in, so every unit on the claude provider fails. It has no token: ${CLAUDE_TOKEN_KEY} is unset for this tenant, or the compose file does not pass it in. Sign in and set the token here.`,
-        };
-    }
+    const { slug, state, text: said } = facts;
+    const ownContainer = hasOwnContainer(slug);
+    const signIn = state !== "subscription-lapsed" && !ownContainer;
+    const text = ownContainer
+      ? `Claude Code on ${slug} has no key it accepts, so every unit on the claude provider fails. This tenant runs in a container of its own, where a login file does not count. Set the variable that providerEnv.claude names in its config, ANTHROPIC_API_KEY by default, as a secret of this tenant.`
+      : SHARED_CONTAINER_TEXT[state](slug);
+    return { slug, state, said, text, signIn, ownContainer };
   });
 }
 
+const SHARED_CONTAINER_TEXT: Record<ClaudeAuthState, (slug: string) => string> = {
+  "subscription-lapsed": (slug) =>
+    `Claude Code on ${slug} says its subscription has lapsed, so every unit on the claude provider fails. Renew the subscription, or point the provider at an API key (providerEnv.claude in its config, and ANTHROPIC_API_KEY as a secret).`,
+  "token-expired": (slug) =>
+    `Claude Code on ${slug} says its sign-in token has expired, so every unit on the claude provider fails. Sign in again and set the new token.`,
+  "invalid-key": (slug) =>
+    `Claude Code on ${slug} rejects the credential it was given, so every unit on the claude provider fails. Set a valid ANTHROPIC_API_KEY, or sign in for a subscription token and point providerEnv.claude at ${CLAUDE_TOKEN_KEY}.`,
+  "not-logged-in": (slug) =>
+    `Claude Code on ${slug} is not logged in, so every unit on the claude provider fails. It has no token: ${CLAUDE_TOKEN_KEY} is unset for this tenant, or the compose file does not pass it in. Sign in and set the token here.`,
+};
+
 /** The same, as the lines a rail badge and the console's header carry. */
-export function claudeAuthProblem(report: HarnessReport | null): RailProblem[] {
-  return claudeAuthReading(report).map((reading) => ({
+export function claudeAuthProblem(
+  report: HarnessReport | null,
+  hasOwnContainer?: (slug: string) => boolean,
+): RailProblem[] {
+  return claudeAuthReading(report, hasOwnContainer).map(({ slug, state, ownContainer }) => ({
     level: "error",
-    text:
-      reading.state === "subscription-lapsed"
-        ? `Claude Code on ${reading.slug}: the subscription has lapsed`
-        : `Claude Code on ${reading.slug} is not signed in`,
+    text: ownContainer
+      ? `Claude Code on ${slug} has no key it accepts`
+      : state === "subscription-lapsed"
+        ? `Claude Code on ${slug}: the subscription has lapsed`
+        : `Claude Code on ${slug} is not signed in`,
   }));
 }

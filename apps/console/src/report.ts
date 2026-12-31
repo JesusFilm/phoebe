@@ -4,7 +4,9 @@ import type {
   DeploymentReport,
   FleetCell,
   HistorySummary,
+  DoctorCheck,
   StoredReport,
+  TenantDoctorRow,
   TenantFacts,
 } from "phoebe-agent/contracts";
 
@@ -41,6 +43,20 @@ export function tenantsOf(report: DeploymentReport): TenantFacts[] {
   const fleet = report.fleet;
   if (!isRecord(fleet) || !Array.isArray(fleet.tenants)) return [];
   return fleet.tenants.filter(isRecord) as TenantFacts[];
+}
+
+/**
+ * The checks of one tenant's last doctor run that still say something. The
+ * report follows a tenant's own container as it goes down and comes back, so
+ * the check doctor made of it, up to six hours ago, is left out.
+ */
+export function currentChecks(report: DeploymentReport, row: TenantDoctorRow): DoctorCheck[] {
+  const tenant = tenantsOf(report).find(
+    ({ slug, path }) => (row.slug !== null && row.slug === slug) || row.path === path,
+  );
+  return tenant?.container === undefined
+    ? row.checks
+    : row.checks.filter(({ id }) => id !== "container-state");
 }
 
 /**

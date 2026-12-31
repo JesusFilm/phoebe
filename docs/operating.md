@@ -1567,6 +1567,10 @@ uses the same facts:
 - **not on its network.** The container runs, but it or the deployment's container is not on the
   network that links them. The message says which one, and how to connect it.
 
+[The companion](console.md#the-companion) shows the same reason and fix on the tenant's page and on
+the deployment's Overview. It raises one alert for the tenant after five minutes, and clears it
+when the container is back.
+
 A unit that was running is recorded as `lost`. Phoebe removes `processingLabel` right away, so
 the ticket is back in the queue, and the unit starts from scratch. A unit that had resumed after
 an answer starts again from its pause and keeps the answer. Phoebe deletes what the cut-off run

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -100,6 +101,7 @@ function realGitAndFakeDocker(opts: { failing?: readonly string[] } = {}) {
     tenants: readonly ContainerTenant[],
     rebuild = false,
     env?: NodeJS.ProcessEnv,
+    packageRoot?: string,
   ): Promise<{ failed: FailedTenant[]; built: string[] }> => {
     const before = builds.length;
     const failed = await buildTenantImages({
@@ -108,6 +110,7 @@ function realGitAndFakeDocker(opts: { failing?: readonly string[] } = {}) {
       rebuild,
       runner,
       ...(env === undefined ? {} : { env }),
+      ...(packageRoot === undefined ? {} : { packageRoot }),
       io: { stdout: (line) => out.push(line), stderr: (line) => out.push(line) },
     });
     return { failed, built: builds.slice(before).map(({ tag }) => tag) };
@@ -141,6 +144,22 @@ test("the image keeps a record of the file, the stage and the blob it was made f
     target: "dev",
     files: { [DOCKERFILE]: git("rev-parse", `main:${DOCKERFILE}`).trim() },
   });
+});
+
+test("a caller that is a bundle names the folder that Phoebe's part is built from", async () => {
+  const { url } = repository({ [DOCKERFILE]: "FROM debian:12" });
+  const packageRoot = mkdtempSync(join(tmpdir(), "phoebe-package-"));
+  onTestFinished(() => rmSync(packageRoot, { recursive: true, force: true }));
+  writeFileSync(join(packageRoot, "package.json"), "{}");
+  const image = join("src", "runner", "image");
+  cpSync(join(import.meta.dirname, "runner", "image"), join(packageRoot, image), {
+    recursive: true,
+  });
+  const host = realGitAndFakeDocker();
+  expect((await host.build([tenantOf(url)], false, undefined, packageRoot)).built).toEqual(
+    WHOLE_BUILD,
+  );
+  expect(host.builds.at(-1)!.args.at(-1)).toBe(packageRoot);
 });
 
 describe("what a tenant's image is built from", () => {

@@ -10,10 +10,12 @@ export function alertTag(input: {
   arm: AlertSubject["arm"];
   id: string;
   pipeline: string | null;
+  tenant?: string | undefined;
   condition: string;
 }): string {
-  const pipeline = input.pipeline === null ? "" : `/${input.pipeline}`;
-  return `${input.arm}/${input.id}${pipeline}:${input.condition}`;
+  const about = input.pipeline ?? input.tenant;
+  const subject = about === undefined ? "" : `/${about}`;
+  return `${input.arm}/${input.id}${subject}:${input.condition}`;
 }
 
 /** One banner, ready for whatever is going to show it. */
@@ -52,7 +54,13 @@ export function notificationFor(input: {
   const id = alert.deployment.keyFingerprint;
   const pipeline = alert.pipeline ?? null;
   return {
-    tag: alertTag({ arm: input.arm, id, pipeline, condition: alert.condition }),
+    tag: alertTag({
+      arm: input.arm,
+      id,
+      pipeline,
+      tenant: alert.tenant,
+      condition: alert.condition,
+    }),
     title: name,
     body: withoutPrefix(alert.text, `${name}: `),
     subject:

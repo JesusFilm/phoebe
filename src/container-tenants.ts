@@ -5,7 +5,7 @@ import { TENANT_CONFIG_FILE, TENANT_ENV_FILE } from "../bootstrap/tenants.ts";
 import { readDeploymentLimits, type ContainerLimits } from "./container-limits.ts";
 import { resolveConfig } from "./config-schema.ts";
 import type { FailedTenant } from "./contracts/start-outcome.ts";
-import { applyEnvOverlay, loadUserConfig } from "./load-config.ts";
+import { applyEnvOverlay, loadUserConfig, type LoadConfig } from "./load-config.ts";
 import {
   declaresContainer,
   lifecycleCommandsProblem,
@@ -43,12 +43,17 @@ function envIn(envPath: string): Record<string, string> {
 /**
  * The tenants of the deployment at `configDir` that set `container`: the
  * children of a workspace, or the deployment's own config when it runs alone.
+ * A process that reads them more than once passes a `load` that reads the files
+ * again, because Node keeps the first import of each.
  */
-export async function readContainerTenants(configDir: string): Promise<ContainerTenants> {
+export async function readContainerTenants(
+  configDir: string,
+  load: LoadConfig = loadUserConfig,
+): Promise<ContainerTenants> {
   const rootConfigPath = join(configDir, TENANT_CONFIG_FILE);
   if (!existsSync(rootConfigPath)) return { tenants: [], refused: [], skipped: [] };
-  const root = await loadUserConfig(rootConfigPath);
-  const workspace = await enumerateWorkspaceTenants({ configDir });
+  const root = await load(rootConfigPath);
+  const workspace = await enumerateWorkspaceTenants({ configDir, load });
   const candidates = workspace?.tenants ?? [
     { dir: configDir, configPath: rootConfigPath, envPath: join(configDir, TENANT_ENV_FILE) },
   ];
@@ -61,7 +66,7 @@ export async function readContainerTenants(configDir: string): Promise<Container
   const tenants: ContainerTenant[] = [];
   const refused: FailedTenant[] = [];
   for (const { dir, configPath, envPath } of candidates) {
-    const user = await loadUserConfig(configPath);
+    const user = await load(configPath);
     if (!declaresContainer(user)) continue;
     try {
       const problem = lifecycleCommandsProblem(root, "the root config");

@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { EditReceipt } from "phoebe-agent/contracts";
+import { ContainerOutages, type ContainerFix } from "./container-outage.tsx";
 import { age } from "./facts.ts";
 import { NeedsALook, PipelineBreakdown, PipelineWeek, WeekCard } from "./history-glance.tsx";
 import { spendViewOf } from "./spend.ts";
@@ -26,6 +27,7 @@ export function DeploymentTabPanel({
   empty,
   writes = {},
   overview,
+  containerFix,
   history,
   onTab,
   frozen = false,
@@ -38,6 +40,7 @@ export function DeploymentTabPanel({
   empty: ReactNode;
   writes?: { config?: ReactNode; secrets?: ReactNode; doctor?: ReactNode };
   overview?: ReactNode;
+  containerFix?: ContainerFix;
   history?: { reader: HistoryReader; scope: string; observe?: ObserveRunner };
   onTab?: (tab: DeploymentTab) => void;
   frozen?: boolean;
@@ -82,6 +85,11 @@ export function DeploymentTabPanel({
       case "overview":
         return (
           <>
+            <ContainerOutages
+              report={reading.report}
+              now={now}
+              {...(containerFix === undefined ? {} : { fix: containerFix })}
+            />
             <OverviewHistory
               reading={reading}
               now={now}

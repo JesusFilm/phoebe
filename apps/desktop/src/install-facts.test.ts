@@ -215,6 +215,17 @@ describe("what the folder says with no container", () => {
     expect(facts.tenants?.[1]).toMatchObject({ dir: b, configText: null, configFingerprint: null });
   });
 
+  test("a config that sets container says that its tenant runs in one of its own (#1319)", () => {
+    const of = (text: string) =>
+      directoryFacts(RUNNING, { exists: folder("phoebe.config.ts"), read: () => text })
+        .ownContainer;
+
+    expect(of('export default defineConfig({ container: { dockerfile: "Dockerfile" } })\n')).toBe(
+      true,
+    );
+    expect(of("export default defineConfig({})\n")).toBeUndefined();
+  });
+
   test("a child whose root is a pointer brings the config it runs on, and the .env beside it (#663)", async () => {
     const a = path.join(DIR, "a");
     const governing = path.join(a, ".phoebe", "phoebe.config.ts");

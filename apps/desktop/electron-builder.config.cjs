@@ -25,6 +25,8 @@ module.exports = {
     { from: "../../console", to: "console" },
     { from: "../../templates", to: "phoebe-agent/templates" },
     { from: "../../prompts", to: "phoebe-agent/prompts" },
+    { from: "../../package.json", to: "phoebe-agent/package.json" },
+    { from: "../../src", to: "phoebe-agent/src", filter: ["**/*", "!**/*.test.ts"] },
   ],
 
   publish: {
