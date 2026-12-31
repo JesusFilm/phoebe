@@ -51,6 +51,7 @@ import {
 import { resolveBenchOptions } from "./options.ts";
 import { defaultRunSettingsChild, type RunSettingsChild } from "./sides.ts";
 import { FREE_TITLES } from "../../src/pr-title.ts";
+import { stubExecution } from "../../src/execution-stub.ts";
 
 const saved: Record<string, string | undefined> = {};
 let root: string;
@@ -477,6 +478,7 @@ function harness(opts: {
     inFlight: new Set(),
     quarantined: new Set(),
     log: (line) => logged.push(line),
+    execution: stubExecution(),
     workspace: { mode: "scratch", dir: scratch, scratch },
     signal: new AbortController().signal,
     agent: { ...NO_AGENT, recordRun: (run) => recordedRuns.push(run) },

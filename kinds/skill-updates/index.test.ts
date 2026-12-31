@@ -28,6 +28,7 @@ import { resolveSkillUpdatesOptions } from "./options.ts";
 import { parseMarker, type SourcePr } from "./plan.ts";
 import type { SkillPrs } from "./prs.ts";
 import { CONVENTIONAL_TYPES, FREE_TITLES, type TitleConvention } from "../../src/pr-title.ts";
+import { stubExecution } from "../../src/execution-stub.ts";
 
 const DAY = 86_400_000;
 const SOURCE = "acme/skills";
@@ -298,6 +299,7 @@ function harness(
       inFlight: new Set(),
       quarantined: new Set(),
       log: (line) => logged.push(line),
+      execution: stubExecution(),
       workspace: { mode: "scratch", dir: scratch, scratch },
       signal: new AbortController().signal,
       agent: {

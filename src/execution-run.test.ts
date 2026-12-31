@@ -4,13 +4,17 @@ import { describe, expect, test, vi } from "vite-plus/test";
 import { CANDIDATES_FILE } from "../kinds/dependencies/sources/agent.ts";
 import { realSources } from "../kinds/dependencies/sources/assemble.ts";
 import { runSources, type SourcesOutcome } from "../kinds/dependencies/sources/run.ts";
-import { asBranchRef } from "./branded.ts";
-import { inShell } from "./execution-backend.ts";
+import { asBranchRef, asPrNumber } from "./branded.ts";
+import { inShell, OutsideUnitError } from "./execution-backend.ts";
 import { gitSubcommand } from "./git-auth.ts";
 import { BRANCH, git, pushedLog, work, world, type Turn, type World } from "./issue-run-harness.ts";
 import { derivePaths } from "./paths.ts";
 import { COMMITLINT_TIMEOUT_MS } from "./pr-title.ts";
-import { defineWorkKind } from "./work-kinds/definition.ts";
+import {
+  defineWorkKind,
+  type AnyWorkKindDefinition,
+  type WorkKindRunCtx,
+} from "./work-kinds/definition.ts";
 
 const commit: Turn = (run) => run.commit({ "b.ts": "export const b = 1;\n" }, "work");
 const noObjections: Turn = async (run) => {
@@ -311,6 +315,165 @@ describe("a unit's title check (#1302)", () => {
     await until(() => !git(repoDir, "worktree", "list").includes("issue-7"));
     expect(said.mock.calls.join("\n")).not.toContain("Could not check PR #70's title");
     said.mockRestore();
+  });
+});
+
+describe("a custom kind's commands and files (#1305)", () => {
+  const kindRunning = (
+    run: (ctx: WorkKindRunCtx) => Promise<void>,
+    more: Partial<Pick<AnyWorkKindDefinition, "workspace" | "requiredEnv">> = {},
+  ): AnyWorkKindDefinition =>
+    defineWorkKind({
+      name: "mine",
+      oneShotEligible: true,
+      promptFile: "issue.md",
+      workspace: "worktree",
+      usesExecutionBackend: true,
+      report: { noun: "unit(s)", describe: () => "a unit" },
+      fetch: () => Promise.resolve({}),
+      select: () => ({ unit: { ref: "u" }, skipped: [], total: 1 }),
+      run: (_unit, ctx) => run(ctx),
+      ...more,
+    });
+
+  test("a command runs in the workspace through the unit, and answers with how it ended", async () => {
+    const ends: unknown[] = [];
+    let dir = "";
+    const custom = kindRunning(async (ctx) => {
+      ends.push(
+        await ctx.execution.run({ file: "cat", args: ["app.ts"] }),
+        await ctx.execution.run({ ...inShell("cat; echo no >&2; exit 3"), input: "typed" }),
+        await ctx.execution.run({ file: "pwd", args: ["-P"], cwd: ctx.workspace.scratch }),
+      );
+      dir = ctx.workspace.dir;
+      await expect(ctx.execution.run({ file: "no-such-command" })).rejects.toThrow("ENOENT");
+      await expect(
+        ctx.execution.run({ file: "sleep", args: ["60"], timeoutMs: 20 }),
+      ).rejects.toThrow("sleep took more than 0.02 seconds.");
+    });
+    const { record, units } = await work(world(), [], { custom });
+    expect(record).toMatchObject({ outcome: "completed" });
+    expect(ends).toEqual([
+      { code: 0, stdout: "export const a = 1;\n", stderr: "" },
+      { code: 3, stdout: "typed", stderr: "no\n" },
+      { code: 0, stdout: expect.stringContaining("scratch"), stderr: "" },
+    ]);
+    expect(units[0]!.commands[0]).toMatchObject({ file: "cat", cwd: dir });
+  });
+
+  test("a command holds no credential the kind did not hand it", async () => {
+    const custom = kindRunning(
+      async (ctx) => {
+        await ctx.execution.run({ file: "true" });
+        await ctx.execution.run({ file: "true", env: { KIND_KEY: ctx.env["KIND_KEY"]! } });
+      },
+      { requiredEnv: ["KIND_KEY"] },
+    );
+    const env = { ANTHROPIC_API_KEY: "sk-test", KIND_KEY: "kind-key" };
+    const { units } = await work(world(), [], { custom, env });
+    const [plain, handed] = units[0]!.commands.filter(({ file }) => file === "true");
+    for (const key of ["GH_TOKEN", "ANTHROPIC_API_KEY", "KIND_KEY"]) {
+      expect(plain!.env).not.toHaveProperty(key);
+    }
+    expect(plain!.env).toHaveProperty("PATH");
+    expect(handed!.env).toMatchObject({ KIND_KEY: "kind-key" });
+  });
+
+  test("files are read, written, listed and removed in the workspace and the scratch", async () => {
+    const w = world();
+    const custom = kindRunning(async ({ workspace, execution: { files } }) => {
+      const notes = join(workspace.scratch, "notes");
+      expect(String(await files.read(join(workspace.dir, "app.ts")))).toBe("export const a = 1;\n");
+      await files.write(join(notes, "b.md"), "b");
+      await files.write(join(notes, "a.md"), "a");
+      expect(await files.list(notes)).toEqual([
+        { name: "a.md", kind: "file" },
+        { name: "b.md", kind: "file" },
+      ]);
+      await files.remove(join(notes, "a.md"));
+      expect(await files.list(notes)).toEqual([{ name: "b.md", kind: "file" }]);
+      expect(await files.read(join(notes, "a.md"))).toBeNull();
+      await expect(files.read(join(w.root, "issue.md"))).rejects.toThrow(OutsideUnitError);
+    });
+    const { record } = await work(w, [], { custom });
+    expect(record).toMatchObject({ outcome: "completed", detail: null });
+  });
+
+  test("the engine's workspace is refused, and a temporary folder is the unit's once opened", async () => {
+    const custom = kindRunning(
+      async ({ workspace, engineWorkspace, execution }) => {
+        const { files } = execution;
+        expect(await files.list(workspace.dir)).toContainEqual({ name: "app.ts", kind: "file" });
+        for (const dir of [engineWorkspace!.dir, engineWorkspace!.scratch]) {
+          await expect(files.list(dir)).rejects.toThrow(OutsideUnitError);
+          await expect(files.write(join(dir, "app.ts"), "x")).rejects.toThrow(OutsideUnitError);
+        }
+        const made = await execution.openFolder({ temporary: "phoebe-kind-" });
+        await files.write(join(made, "a.md"), "a");
+        expect(String(await files.read(join(made, "a.md")))).toBe("a");
+        await files.remove(made);
+      },
+      { workspace: "readonly" },
+    );
+    const { record } = await work(world(), [], { custom });
+    expect(record).toMatchObject({ outcome: "completed", detail: null });
+  });
+
+  test("a kind can prepare the worktree a helper made before its agent starts", async () => {
+    const w = world();
+    git(w.origin, "branch", "phoebe/fix", "main");
+    writeFileSync(join(w.root, "issue.md"), "FOLLOW THE PLAN");
+    const custom = kindRunning((ctx) =>
+      ctx.agent.prWorkflow({
+        pr: { prNumber: asPrNumber(70), headRefName: asBranchRef("phoebe/fix") },
+        promptArgs: {},
+        beforeAgent: (dir) => ctx.execution.files.write(join(dir, "plan.md"), "the plan"),
+        onResult: () => {},
+      }),
+    );
+    const seen: string[] = [];
+    const readPlan: Turn = async (run) =>
+      void seen.push(readFileSync(join(run.cwd, "plan.md"), "utf8"));
+    const { record } = await work(w, [readPlan], { custom });
+    expect(record).toMatchObject({ outcome: "completed", detail: null });
+    expect(seen).toEqual(["the plan"]);
+  });
+
+  test("the unit's deadline kills a command and refuses later writes, not removals", async () => {
+    const w = world();
+    const pidFile = join(w.root, "pid");
+    const timers: Array<() => void> = [];
+    const after: unknown[] = [];
+    const custom = kindRunning(
+      async ({ execution, workspace }) => {
+        const left = join(workspace.scratch, "left.md");
+        await execution.run(inShell(`echo $$ > ${pidFile}; sleep 60; true`)).catch((error) => {
+          after.push(error);
+        });
+        await execution.files.write(left, "late").catch((error) => after.push(error));
+        await execution.files.remove(left);
+        after.push("removed");
+      },
+      { workspace: "scratch" },
+    );
+    const working = work(w, [], { custom, onTimer: (fire) => void timers.push(fire) });
+    await expect.poll(() => isRunning(pidFile), { timeout: 5_000 }).toBe(true);
+    timers[0]!();
+    const { record, units } = await working;
+    expect(record).toMatchObject({ outcome: "timed-out" });
+    await expect.poll(() => isRunning(pidFile), { timeout: 5_000 }).toBe(false);
+    await expect.poll(() => units[0]!.closed).toBe(true);
+    expect(after).toEqual([expect.any(Error), expect.any(Error), "removed"]);
+  });
+
+  test("a kind that declares nothing runs on the local backend as before", async () => {
+    const custom = kindRunning(async ({ workspace }) => {
+      writeFileSync(join(workspace.scratch, "own.md"), "node:fs still works");
+      expect(readFileSync(join(workspace.dir, "app.ts"), "utf8")).toContain("a = 1");
+    });
+    delete custom.usesExecutionBackend;
+    const { record } = await work(world(), [], { custom });
+    expect(record).toMatchObject({ outcome: "completed" });
   });
 });
 

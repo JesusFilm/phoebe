@@ -101,6 +101,7 @@ export function issueProducerKind(opts: {
     pausable: true,
     promptFile,
     workspace: "worktree",
+    usesExecutionBackend: true,
     unitKey: "issue",
     unitLabel,
     ...(opts.legacyAgentGitHubToken === true ? { legacyAgentGitHubToken: true } : {}),

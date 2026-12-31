@@ -27,6 +27,7 @@ import flakyTestsKind, {
   type FlakyTestsUnit,
 } from "./index.ts";
 import { renderMarker } from "./suspects.ts";
+import { stubExecution } from "../../src/execution-stub.ts";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -221,6 +222,7 @@ function world(options: Record<string, unknown> = {}) {
     quarantined: new Set(),
     log: (line) => logged.push(line),
     signal: new AbortController().signal,
+    execution: stubExecution(),
     workspace: { mode: "readonly", dir: checkout, scratch },
     agent: {
       run: async ({ promptFile, promptArgs = {} } = {}) => {

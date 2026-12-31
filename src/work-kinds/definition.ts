@@ -1,8 +1,8 @@
 import type { BranchRef, PrNumber, Sha } from "../branded.ts";
 import type { PhoebeConfig, PreReviewOptions, StepUp } from "../config-schema.ts";
 import type { AgentRunRecord } from "../contracts/unit-record.ts";
+import type { OpenExecution, UnitFiles } from "../execution-backend.ts";
 import type { Feature } from "../feature-branch.ts";
-import type { OpenExecution } from "../execution-backend.ts";
 import type { CycleGitHubClient, GitHubClient } from "../github-client.ts";
 import type { ManualRun } from "../manual-run.ts";
 import type { UnitToolOutcome } from "../mcp/shared-tools.ts";
@@ -10,6 +10,7 @@ import type { UnitToolDefinition } from "../mcp/unit-tool.ts";
 import type { PausedAnswer } from "../paused-unit.ts";
 import type { BlockerPrState, Issue } from "../orchestrator.ts";
 import type { TitleConvention } from "../pr-title.ts";
+import type { CommandEnd } from "../run-to-end.ts";
 
 /**
  * The one structural window the engine has into an otherwise opaque unit: the
@@ -357,7 +358,7 @@ export type AgentHelpers = {
     promptArgs: Record<string, string>;
     primeBlockerMerges?: readonly PrNumber[];
     baseBranch?: string;
-    beforeAgent?: (worktreeDir: string) => void;
+    beforeAgent?: (worktreeDir: string) => void | Promise<void>;
     onResult: (outcome: AgentWorkflowOutcome) => void | Promise<void>;
   }): Promise<void>;
   /**
@@ -413,15 +414,66 @@ export type AgentHelpers = {
   regradePr(prNumber: PrNumber): void;
 };
 
+/** One command for {@link WorkKindExecution.run}. It gets no shell of its own. */
+export type WorkKindCommand = {
+  file: string;
+  args?: readonly string[];
+  /** Defaults to the prepared workspace, which this creates when nothing has read it yet. */
+  cwd?: string;
+  /**
+   * Set over the environment the install command gets, which holds no GitHub
+   * credential, no provider key and no key a kind declared. Name a key here to
+   * hand it to this command.
+   */
+  env?: Readonly<Record<string, string>>;
+  /** All of the command's input. Omitted ⇒ empty. */
+  input?: string;
+  /** Kill the command, and everything it started, after this long. */
+  timeoutMs?: number;
+  /** Kill it when this fires. The unit's own budget kills it either way. */
+  signal?: AbortSignal;
+};
+
+/**
+ * Where the unit's work runs: the engine's own container, or the tenant's when
+ * its config has a `container` block. A command or a file that a kind reaches
+ * with `node:child_process` or `node:fs` is always in the engine's container.
+ */
+export type WorkKindExecution = {
+  /**
+   * Run a command until it has ended. Resolves with its exit code and output
+   * whatever the code is, so check `code`: it is `null` when a signal ended the
+   * command. Rejects when the command cannot be started, times out or is killed
+   * by `signal` or the unit's budget.
+   */
+  run(command: WorkKindCommand): Promise<CommandEnd>;
+  /**
+   * The unit's files, by absolute path, inside `ctx.workspace.dir`,
+   * `ctx.workspace.scratch` or a worktree a `ctx.agent` helper hands over. Any
+   * other path is refused, and so is a link that leads out of those folders.
+   * `openFolder` adds a folder to them. Once the unit's budget expires, only
+   * `remove` still works.
+   */
+  files: UnitFiles;
+  /**
+   * Start a process and get it while it runs, to stream its output or to stop
+   * it with a signal of your choice. Unlike `run`, it gets exactly the `cwd`
+   * and `env` it is given, and the unit's budget does not stop it at once: what
+   * is still running is ended with the unit.
+   */
+  start: OpenExecution["start"];
+  /**
+   * Make one more folder the unit's own, by its path or as a new temporary one,
+   * and answer with its path. Remove a temporary folder when done with it.
+   */
+  openFolder: OpenExecution["openFolder"];
+};
+
 /** {@link WorkKindCtx} widened for `run`, once the workspace exists. */
 export type WorkKindRunCtx = WorkKindCtx & {
   workspace: WorkspaceHandle;
-  /**
-   * Where this unit's processes run and its files are. A kind starts the
-   * tenant's tools here, and reads here what a unit can write. Absent outside
-   * the engine loop.
-   */
-  execution?: OpenExecution;
+  /** Commands and files where the unit's work runs. See {@link WorkKindDefinition.usesExecutionBackend}. */
+  execution: WorkKindExecution;
   /**
    * A checkout of the default branch and an empty directory that belong to the
    * engine, for a tool that runs beside the engine's secrets. No unit process
@@ -525,6 +577,15 @@ export type WorkKindDefinition<G = unknown, U extends WorkUnitShape = WorkUnitSh
    * kind.
    */
   legacyAgentGitHubToken?: boolean;
+  /**
+   * Says that everything this kind's `run` does with a command, a checkout or a
+   * unit's files goes through `ctx.execution` and `ctx.agent`. Phoebe refuses a
+   * kind without it for a tenant with a `container` block, whose units have
+   * their files in another container. Any other tenant runs the kind either
+   * way. It does not isolate the kind: its own code stays in the engine's
+   * process, beside the engine's secrets.
+   */
+  usesExecutionBackend?: boolean;
   /**
    * Definition-level agent defaults, sitting at the repo-defaults rung of the
    * resolution ladder: per-kind env → `workKinds` block → global env → these →

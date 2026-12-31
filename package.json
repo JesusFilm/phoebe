@@ -23,8 +23,10 @@
     "!**/*.test.ts",
     "!src/test-setup.ts",
     "!src/execution-backend-suite.ts",
+    "!src/execution-stub.ts",
     "!src/github-stub.ts",
     "!src/issue-run-harness.ts",
+    "!src/rewriting-backend.ts",
     "!src/providers/scripted-acp-agent.ts"
   ],
   "type": "module",

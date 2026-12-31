@@ -57,8 +57,8 @@ export function sharedClients(): RegistryClients {
 export function realSources(clients: RegistryClients, native: NativePass): CreateSources {
   return async (ctx, names) => {
     const { execution, engineWorkspace } = ctx;
-    if (execution === undefined || engineWorkspace === undefined) {
-      throw new Error("the dependency sources need a unit's execution and the engine's workspace.");
+    if (engineWorkspace === undefined) {
+      throw new Error("the dependency sources need the engine's workspace.");
     }
     const log = (line: string) => ctx.log(line);
     const now = ctx.clock.now();

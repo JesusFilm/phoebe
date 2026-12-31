@@ -16,9 +16,9 @@ import {
   renderBenchReport,
 } from "./bench-report.ts";
 import {
+  assertBenchable,
   benchRoot,
   DEFAULT_GH_SHIM_PATH,
-  defaultRunGate,
   issuesPipelineConfig,
   parseBenchConfig,
   parseSuite,
@@ -48,6 +48,7 @@ import { detectAppCredentials, mintInstallationToken } from "./gh-app.ts";
 import { defaultGit, type GitRunner } from "./git-model.ts";
 import { withGitHubAuth } from "./git-auth.ts";
 import { createGitHubClient } from "./github-client.ts";
+import { createLocalBackend } from "./local-backend.ts";
 import { applyEnvOverlay, loadUserConfig, resolveConfigPath } from "./load-config.ts";
 import { ensureOriginClone } from "./origin-hub.ts";
 import { resolveDataBase } from "./paths.ts";
@@ -479,15 +480,6 @@ export async function resolveBenchTenant(opts: {
   return { config, env, configPath };
 }
 
-/** Refuse a bench whose trials would run a tenant's code outside the container it asked for. */
-export function assertBenchable({ config, configPath }: BenchTenant): void {
-  if (config.container === undefined) return;
-  throw new Error(
-    `${config.repoSlug} sets \`container\`, and the bench runs its trials in the shared ` +
-      `container. Remove \`container\` from ${configPath} to bench this tenant.`,
-  );
-}
-
 /**
  * Make sure `env` carries a `GH_TOKEN`: a token already set wins; otherwise an
  * App deployment mints an installation token for this repo, as the engine does
@@ -579,7 +571,7 @@ export async function runBenchSelectInContainer(
     processEnv,
     ...(parsed.tenant !== undefined ? { tenant: parsed.tenant } : {}),
   });
-  assertBenchable(tenant);
+  assertBenchable(tenant.config, tenant.configPath);
   const { config } = tenant;
   const token = await benchGitHubToken(tenant.env, config.repoSlug);
   const git = withGitHubAuth(deps.git ?? defaultGit, token);
@@ -610,7 +602,7 @@ export async function runBenchSelectInContainer(
             dir: join(workRoot, `issue-${fixture.issue.number}`),
             signal: new AbortController().signal,
             git,
-            runGate: deps.run?.runGate ?? defaultRunGate,
+            executionBackend: deps.run?.executionBackend ?? createLocalBackend(),
             ghShimPath: deps.run?.ghShimPath ?? DEFAULT_GH_SHIM_PATH,
             log: (line) => io.stderr(line),
           });
@@ -680,7 +672,7 @@ export async function runBenchRunInContainer(
     processEnv,
     ...(parsed.tenant !== undefined ? { tenant: parsed.tenant } : {}),
   });
-  assertBenchable(tenant);
+  assertBenchable(tenant.config, tenant.configPath);
   const { config } = tenant;
   const token = await benchGitHubToken(tenant.env, config.repoSlug);
   const suite = parseSuite(readOperatorFile(cwd, parsed.suitePath!, "suite"), config.repoSlug);

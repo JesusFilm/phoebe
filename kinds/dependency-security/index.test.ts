@@ -14,6 +14,7 @@ import type { SourceRun } from "../dependencies/sources/run.ts";
 import dependencySecurityKind, { createDependencySecurityKind, SCAN_REF } from "./index.ts";
 import { resolveDependencySecurityOptions } from "./options.ts";
 import { FREE_TITLES } from "../../src/pr-title.ts";
+import { stubExecution } from "../../src/execution-stub.ts";
 
 function userConfig(kindBlock: Record<string, unknown>): PhoebeUserConfig {
   return {
@@ -71,6 +72,7 @@ function ctxFor(github: GitHubStubOverrides, clock: Clock, logged: string[] = []
     inFlight: new Set(),
     quarantined: new Set(),
     log: (line) => logged.push(line),
+    execution: stubExecution(),
     workspace: { mode: "readonly", dir: "/tmp/checkout", scratch: "/tmp/scratch" },
     signal: new AbortController().signal,
     agent: {
