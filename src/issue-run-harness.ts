@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, beforeAll, onTestFinished } from "vite-plus/test";
+import { afterAll, beforeAll, onTestFinished, vi } from "vite-plus/test";
 import { createDependenciesKind } from "../kinds/dependencies-work/index.ts";
 import { asBranchRef, asPrNumber } from "./branded.ts";
 import {
@@ -192,13 +192,20 @@ type OpenRelay = NonNullable<UnitExecution["openRelay"]>;
 
 type Scripted = <E extends UnitExecution>(place: UnitPlace, execution: E) => E;
 
-function scriptedAgents(agent: SpawnAgent | null, units: OpenedUnit[]): Scripted {
+type IsBroken = (command: UnitCommand) => boolean;
+
+function scriptedAgents(
+  agent: SpawnAgent | null,
+  units: OpenedUnit[],
+  isBroken: IsBroken,
+): Scripted {
   return (place, execution) => {
     const unit: OpenedUnit = { place, commands: [], closed: false };
     units.push(unit);
     return {
       ...execution,
       start: (command: UnitCommand) => {
+        if (isBroken(command)) throw new Error(`${command.file} is broken`);
         if (agent === null || unit.closed || !agentFiles.has(command.file)) {
           const child = execution.start(command);
           unit.commands.push(command);
@@ -228,14 +235,28 @@ function localWith(script: Scripted, openRelay: OpenRelay | undefined): Executio
 
 const RUNNER_DIR = "runner";
 
-/** Connect to a runner with no users of its own, which keeps its clones in `w` between runs. */
+/** Everything the runner of `w` keeps between runs, as a container's volume does. */
+export const runnerVolume = (w: World): string => join(w.root, RUNNER_DIR);
+
+function giveUnitsAHome(w: World): void {
+  const home = join(w.root, "home");
+  mkdirSync(home, { recursive: true });
+  vi.stubEnv("HOME", home);
+  onTestFinished(() => void vi.unstubAllEnvs());
+}
+
+/**
+ * Connect to a runner with no users of its own, which keeps its clones in `w`
+ * between runs. Its units have a home in `w` too.
+ */
 export async function connectRunnerOf(w: World): Promise<RunnerConnection> {
+  giveUnitsAHome(w);
   const key = randomBytes(32);
   const runner = await startRunner({
     key,
     port: 0,
     log: () => {},
-    clones: openCloneStore(join(w.root, RUNNER_DIR)),
+    clones: openCloneStore(runnerVolume(w)),
   });
   const connection = await connectToRunner({ host: "127.0.0.1", port: runner.port, key });
   return {
@@ -325,6 +346,7 @@ export async function work(
     issueBody?: string;
     github?: GitHubStubOverrides;
     badRuns?: number;
+    isBroken?: IsBroken;
     onTimer?: (fire: () => void, ms: number) => void;
     env?: NodeJS.ProcessEnv;
     openRelay?: OpenRelay;
@@ -466,7 +488,7 @@ export async function work(
     ...opts.github,
   };
   const agent = opts.runner === undefined ? scripted(turns, runs) : null;
-  const script = scriptedAgents(agent, units);
+  const script = scriptedAgents(agent, units, opts.isBroken ?? (() => false));
   const connection = opts.runner ?? (opts.backend === "runner" ? await connectRunnerOf(w) : null);
   const engine = createEngine({
     config,

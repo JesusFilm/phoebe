@@ -10,16 +10,19 @@ import { linkFolder, linkMissingFile } from "./run-links.ts";
  * the environment the run already has; the store returns what to add to it. The
  * folder is opened through `execution`, and so are the processes that link the
  * CLI's own folders to it, since those links lead outside the unit's folders.
+ * `name` tells one pipeline's or unit's sessions from another's where a CLI files
+ * them by name. It is `dir` unless `dir` is not the same on every run.
  */
 export type SessionStore = (
   dir: string,
   env: Readonly<Record<string, string | undefined>>,
   execution: OpenExecution,
+  name?: string,
 ) => Promise<Record<string, string>>;
 
-/** The project name Claude Code files one session dir's transcripts under, whatever the run's cwd. */
-export function claudeSessionProject(dir: string): string {
-  return `phoebe-${createHash("sha256").update(dir).digest("hex").slice(0, 16)}`;
+/** The project name Claude Code files one session store's transcripts under, whatever the run's cwd. */
+export function claudeSessionProject(name: string): string {
+  return `phoebe-${createHash("sha256").update(name).digest("hex").slice(0, 16)}`;
 }
 
 function nonEmpty(value: string | undefined): string | undefined {
@@ -31,8 +34,8 @@ function nonEmpty(value: string | undefined): string | undefined {
  * tenant's settings stay where every other run reads them. Only this session
  * dir's transcript folder is linked onto the data volume.
  */
-export const claudeSessionStore: SessionStore = async (dir, env, execution) => {
-  const project = claudeSessionProject(dir);
+export const claudeSessionStore: SessionStore = async (dir, env, execution, name = dir) => {
+  const project = claudeSessionProject(name);
   await execution.openFolder({ dir });
   const home = nonEmpty(env["HOME"]);
   const configDir =
