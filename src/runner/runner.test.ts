@@ -201,6 +201,19 @@ describe("connecting to a runner", () => {
     ).rejects.toMatchObject({ problem: "unreachable" });
   });
 
+  test("a try to connect ends in time, however long silence is allowed to last", async () => {
+    const server = createServer((socket) => void socket.on("error", () => {}));
+    await new Promise<void>((done) => server.listen(0, HOST, done));
+    onTestFinished(() => void server.close());
+    const { port } = server.address() as AddressInfo;
+    await expect(
+      connectToRunner({ host: HOST, port, key: randomBytes(32), connectMs: 100 }),
+    ).rejects.toMatchObject({
+      problem: "unreachable",
+      message: expect.stringContaining("longer than 0.1 seconds"),
+    });
+  });
+
   test("units share one connection, beside the one that keeps the engine heard", async () => {
     const key = randomBytes(32);
     const runner = await runnerFor(key);
@@ -228,7 +241,9 @@ describe("losing the connection", () => {
     const child = startIn(execution, "echo up; sleep 60");
     const failed = failure(child);
     await firstOutput(child);
+    expect(await connection.isThere()).toBe(true);
     relay.goSilent();
+    expect(await connection.isThere()).toBe(false);
     expect(await failed).toMatchObject({ problem: "lost" });
     expect(await connection.lost).toMatchObject({ problem: "lost" });
     await execution.close();
@@ -284,6 +299,22 @@ describe("losing the connection", () => {
     const { PATH = "", HOME = "", TMPDIR = "" } = process.env;
     expect(await ask({})).toBe(`${PATH}|${HOME}|${TMPDIR}\n`);
     expect(await ask({ HOME: "/its/own" })).toBe(`${PATH}|/its/own|${TMPDIR}\n`);
+  });
+
+  test("a unit's commands get the image's variables, where they bring no value of their own", async () => {
+    const key = randomBytes(32);
+    const variables = { JAVA_HOME: "/opt/java", HOME: "/root", NODE_OPTIONS: "--no-such-option" };
+    const { port } = await runnerFor(key, { variables });
+    const execution = await (await connected({ port, key })).openUnit(PLACE);
+    const ask = async (env: Record<string, string>): Promise<string> =>
+      await firstOutput(
+        startIn(execution, 'echo "$JAVA_HOME|$HOME|$NODE_OPTIONS|$PHOEBE_IMAGE_VARIABLES"', {
+          env,
+        }),
+      );
+    const { HOME = "" } = process.env;
+    expect(await ask({})).toBe(`/opt/java|${HOME}|--no-such-option|\n`);
+    expect(await ask({ JAVA_HOME: "/its/own" })).toBe(`/its/own|${HOME}|--no-such-option|\n`);
   });
 
   test("an engine that disconnects leaves nothing running", async () => {

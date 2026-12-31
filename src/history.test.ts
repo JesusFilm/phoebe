@@ -291,6 +291,7 @@ describe("summarizeHistory", () => {
         "timed-out": 1,
         abandoned: 1,
         paused: 0,
+        lost: 0,
       },
       quarantined: 1,
       costUsd: { api: 1.5, subscriptionEstimate: 2 },

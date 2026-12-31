@@ -35,7 +35,8 @@ export type UnitEventName =
   | "timed-out"
   | "quarantined"
   | "skipped"
-  | "paused";
+  | "paused"
+  | "lost";
 
 /** One structured unit event (#73 Decision 5). */
 export type UnitEvent = {
@@ -144,7 +145,8 @@ function sameUnit(a: UnitRef, b: UnitRef): boolean {
  * that succeeds; `completed` clears both, because a pipeline that has finished
  * a unit since is not failing now (#1053). `timed-out` stamps `lastTimeoutAt`;
  * `skipped` records nothing, because a unit deferred to its lease holder is not
- * this pipeline's error.
+ * this pipeline's error. `lost` records nothing either: the unit's runner went
+ * away, and the unit starts again by itself.
  *
  * `waitingForSlot` is set by `waiting-for-slot` and cleared only by `started`.
  * Not by the settling events: a sibling finishing while a pass is parked on the
@@ -183,6 +185,7 @@ export function applyUnitEvent(prev: StatusSnapshot, event: UnitEvent): StatusSn
       break;
     case "skipped":
     case "paused":
+    case "lost":
       next.currentUnits = without();
       break;
     case "failed":

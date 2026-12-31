@@ -1,4 +1,7 @@
 #!/bin/sh
+if [ -n "${NODE_OPTIONS+set}" ]; then
+  export PHOEBE_UNIT_NODE_OPTIONS="$NODE_OPTIONS"
+fi
 unset NODE_OPTIONS
 node=/opt/phoebe/node/bin/node
 
@@ -8,4 +11,5 @@ if ! problem=$("$node" --version 2>&1); then
   exit 1
 fi
 
+export PATH="/opt/phoebe/bin${PATH:+:$PATH}"
 exec "$node" /opt/phoebe/src/runner/main.ts

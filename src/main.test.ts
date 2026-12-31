@@ -55,7 +55,7 @@ import type { UnitToolGitHub } from "./mcp/unit-github.ts";
 import type { UnitToolDefinition, UnitToolPause } from "./mcp/unit-tool.ts";
 import type { ExecutionBackend, UnitCommand, UnitProcess } from "./execution-backend.ts";
 import { createLocalBackend } from "./local-backend.ts";
-import { createEngine, type EngineRunOptions } from "./main.ts";
+import { createEngine, type EngineOptions, type EngineRunOptions } from "./main.ts";
 import type { DrainSignal } from "./drain.ts";
 import { GitHubRateLimitError } from "./gh-error.ts";
 import { CredentialRefreshBlockedError, type CredentialClient } from "./credential-client.ts";
@@ -4205,6 +4205,8 @@ function concurrentEngine(opts: {
   deadlineTimers?: DeadlineTimers;
   config?: Partial<PhoebeUserConfig>;
   notices?: NoticeReceiver | undefined;
+  runner?: EngineOptions["runner"];
+  runOnce?: boolean;
 }): {
   drain: ReturnType<typeof manualDrain>;
   lines: string[];
@@ -4264,6 +4266,7 @@ function concurrentEngine(opts: {
     ...(opts.deadlineTimers !== undefined ? { deadlineTimers: opts.deadlineTimers } : {}),
     ...(opts.notices !== undefined ? { noticeTransport: opts.notices.transport } : {}),
     drain,
+    runner: opts.runner ?? null,
     slotClient: opts.slotClient ?? null,
     credentialClient: opts.credentialClient ?? null,
     reportClient: opts.reportClient ?? null,
@@ -4277,7 +4280,7 @@ function concurrentEngine(opts: {
     ),
     ...(opts.recordUnit !== undefined ? { recordUnit: opts.recordUnit } : {}),
     run: {
-      runOnce: false,
+      runOnce: opts.runOnce ?? false,
       dryRun: false,
       pollIntervalMs: 1_000,
       concurrency: opts.concurrency,
@@ -4572,6 +4575,20 @@ describe("a tenant with a container of its own (#1307)", () => {
     expect(said[0]).toContain("Remove `container` from phoebe.config.ts");
     engine.drain.request();
     await loop;
+  });
+
+  test("a one-shot run fails when its container does not answer", async () => {
+    const gated = gatedKind({ refs: [1] });
+    const engine = concurrentEngine({
+      kinds: [gated],
+      concurrency: 1,
+      config: { container: { dockerfile: "Dockerfile" } },
+      runner: { connect: () => Promise.reject(new Error("no answer")) },
+      runOnce: true,
+    });
+    await expect(engine.loop()).rejects.toThrow("no connection to the tenant's container");
+    expect(gated.started).toEqual([]);
+    expect(engine.lines.join("\n")).toContain("no answer");
   });
 });
 

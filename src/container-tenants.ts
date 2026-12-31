@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parseDotenv } from "../bootstrap/engine-child-env.ts";
 import { TENANT_CONFIG_FILE, TENANT_ENV_FILE } from "../bootstrap/tenants.ts";
 import { resolveConfig } from "./config-schema.ts";
-import type { FailedTenantImage } from "./contracts/start-outcome.ts";
+import type { FailedTenant } from "./contracts/start-outcome.ts";
 import { applyEnvOverlay, loadUserConfig } from "./load-config.ts";
 import {
   declaresContainer,
@@ -26,7 +26,7 @@ export type ContainerTenant = {
 export type ContainerTenants = {
   readonly tenants: readonly ContainerTenant[];
   /** Tenants that set `container` in a config that Phoebe refuses. */
-  readonly refused: readonly FailedTenantImage[];
+  readonly refused: readonly FailedTenant[];
   /** Tenants of a workspace that Phoebe passes over, so whether they set `container` is not known. */
   readonly skipped: readonly { readonly dir: string; readonly reason: string }[];
 };
@@ -49,7 +49,7 @@ export async function readContainerTenants(configDir: string): Promise<Container
   ];
 
   const tenants: ContainerTenant[] = [];
-  const refused: FailedTenantImage[] = [];
+  const refused: FailedTenant[] = [];
   for (const { configPath, envPath } of candidates) {
     const user = await loadUserConfig(configPath);
     if (!declaresContainer(user)) continue;

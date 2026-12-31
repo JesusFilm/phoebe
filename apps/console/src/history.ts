@@ -47,6 +47,7 @@ export const HISTORY_OUTCOMES: readonly UnitRecordOutcome[] = [
   "timed-out",
   "abandoned",
   "paused",
+  "lost",
 ];
 
 /** What the tab's four selects hold. An absent field is "every". */

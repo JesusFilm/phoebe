@@ -1358,15 +1358,21 @@ describe("the container block (#1307)", () => {
   test("is absent when undeclared, and resolves to what was declared", () => {
     expect(resolveConfig(minimalUserConfig())).not.toHaveProperty("container");
     expect(resolveConfig(container(full)).container).toEqual(full);
-    expect(resolveConfig(container({ dockerfile: "Dockerfile" })).container).toEqual({
-      dockerfile: "Dockerfile",
-    });
+    const devcontainer = { devcontainer: ".devcontainer/devcontainer.json", group: "node" };
+    for (const block of [{ dockerfile: "Dockerfile" }, devcontainer]) {
+      expect(resolveConfig(container(block)).container).toEqual(block);
+    }
   });
 
   test.each([
     ["Dockerfile", /`container` must be an object/],
     [null, /`container` must be an object/],
-    [{}, /`container.dockerfile` must be a non-empty path/],
+    [{}, /Set `container.dockerfile` or `container.devcontainer`/],
+    [{ dockerfile: "Dockerfile", devcontainer: ".devcontainer.json" }, /Keep the one/],
+    [{ devcontainer: "" }, /`container.devcontainer` must be a non-empty path/],
+    [{ devcontainer: "../devcontainer.json" }, /must stay inside the repository/],
+    [{ devcontainer: ".devcontainer/dev.json" }, /a file called devcontainer.json or/],
+    [{ devcontainer: ".devcontainer.json", target: "dev" }, /`build.target` in .devcontainer.json/],
     [{ dockerfile: " " }, /`container.dockerfile` must be a non-empty path/],
     [{ dockerfile: "/etc/Dockerfile" }, /must be relative to the repository root/],
     [{ dockerfile: "../Dockerfile" }, /must stay inside the repository/],

@@ -2408,7 +2408,7 @@ resolve. Everything arrives on `ctx` (types via `import type` from
 
 `run` gets `ctx.execution`, which runs a command and uses files in the place the
 unit's work runs. That is the engine's own container. For a tenant with a
-[`container` block](configuration.md#a-container-for-one-tenant-container) it will be
+[`container` block](configuration.md#a-container-for-one-tenant-container) it is
 the tenant's container, where `node:child_process` and `node:fs` cannot reach.
 
 ```ts
@@ -2509,7 +2509,7 @@ tenant's own container does not have yet, so for now that step fails there.
 
 **A tenant's container does not isolate a custom kind.** The kind's own code runs in the
 engine's process, beside the engine's secrets, with or without `usesExecutionBackend`.
-Only its agents and the commands it starts through `ctx.execution` will run in the
+Only its agents and the commands it starts through `ctx.execution` run in the
 tenant's container. `fetch`, `select`, `onAnswer` and the handlers in `mcpTools` have no
 `ctx.execution`.
 

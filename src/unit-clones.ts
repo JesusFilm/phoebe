@@ -72,15 +72,23 @@ export type UnitClone = {
   finish(opts?: { discard?: boolean }): Promise<KeptClone | null>;
 };
 
+/** What became of the clones that nobody held. */
+export type ReclaimedClones = {
+  readonly removed: readonly string[];
+  readonly kept: readonly KeptClone[];
+  readonly busy: readonly string[];
+};
+
 /** The unit clones of one tenant. */
 export type UnitClones = {
   /** Make a clone and open the unit in it. Throws when someone holds a clone of the same branch. */
   open(request: CloneRequest): Promise<UnitClone>;
   /**
    * Delete the clones that none of `pipelines` holds. What {@link UnitClone.finish}
-   * would keep is reported and kept here too.
+   * would keep is reported and kept here too, unless its lease says to discard it.
+   * `busy` names the ones that the runner still has a unit in, for a later call.
    */
-  reclaim(pipelines: ReadonlySet<string>): Promise<{ removed: string[]; kept: KeptClone[] }>;
+  reclaim(pipelines: ReadonlySet<string>): Promise<ReclaimedClones>;
 };
 
 const NOT_A_UNITS_REF = /^refs\/(remotes|phoebe)\//;
@@ -262,6 +270,7 @@ export function createUnitClones(opts: {
       if (why === null) await remove(id);
     } catch (error) {
       why = `it could not be checked and deleted (${(error as Error).message})`;
+      if (!built) leases.discard(id);
     }
     return why === null ? null : keep({ id, branch, why });
   };
@@ -343,15 +352,21 @@ export function createUnitClones(opts: {
       };
       const removed: string[] = [];
       const kept: KeptClone[] = [];
+      const busy: string[] = [];
       for (const { id, open } of clones) {
-        if (open || isHeld(id)) continue;
-        const left = await settle(id, records.get(id) ?? { branch: null, built: true });
+        if (isHeld(id)) continue;
+        if (open) {
+          busy.push(id);
+          continue;
+        }
+        const { branch, built, discard } = records.get(id) ?? { branch: null, built: true };
+        const left = await settle(id, { branch, built: built && discard !== true });
         if (left === null) removed.push(id);
         else kept.push(left);
       }
       const there = new Set(clones.map(({ id }) => id));
       for (const id of records.keys()) if (!there.has(id) && !isHeld(id)) leases.forget(id);
-      return { removed, kept };
+      return { removed, kept, busy };
     },
   };
 }

@@ -323,7 +323,7 @@ describe("unitTraceRequest", () => {
     }
   });
 
-  test.each(["failed", "timed-out"] as const)(
+  test.each(["failed", "timed-out", "lost"] as const)(
     "a %s unit is ERROR, with the outcome as error.type",
     (outcome) => {
       const [root] = spansOf(unitRecord({ outcome }));

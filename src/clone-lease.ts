@@ -23,6 +23,8 @@ export type CloneLease = {
   readonly reason: string | null;
   /** False until the clone is complete. No unit has worked in one that is not. */
   readonly built: boolean;
+  /** Set when nothing in the clone is worth keeping, so that it is deleted without a look inside. */
+  readonly discard?: true;
 };
 
 /** The lease records of one tenant's unit clones. */
@@ -35,6 +37,8 @@ export type CloneLeases = {
   markBuilt(id: string): void;
   /** Keep the record and say that nobody holds the clone. */
   release(id: string): void;
+  /** {@link release} a clone, and say that nothing in it is worth keeping. */
+  discard(id: string): void;
   /** Drop the record of a clone that is gone. */
   forget(id: string): void;
   list(): CloneLease[];
@@ -92,6 +96,7 @@ export function createCloneLeases(stateDir: string): CloneLeases {
     },
     markBuilt: (id) => change(id, { built: true }),
     release: (id) => change(id, { reason: null }),
+    discard: (id) => change(id, { reason: null, discard: true }),
     forget: (id) => rmSync(pathOf(id), { force: true }),
     list,
     breakOwn: (pipeline) => {

@@ -1,42 +1,66 @@
+import { posix } from "node:path";
 import { configDirProblem, type ConfigDirProblem } from "../bootstrap/config-dir.ts";
 import type { PhoebeUserConfig } from "./config-schema.ts";
 
-/**
- * The tenant's `container` block: units run in a container built from the
- * repository's own Dockerfile. Accepted and validated, but not ready for use. A
- * tenant that sets it starts no units.
- */
-export type ContainerField = {
+/** Units run in an image that a Dockerfile makes. */
+export type FromDockerfile = {
   /** The Dockerfile to build, relative to the repository root. */
   dockerfile: string;
   /** The build stage to use, for a Dockerfile with several. Omitted ⇒ the last one. */
   target?: string;
+  devcontainer?: undefined;
+};
+
+/** Units run in an image that a `devcontainer.json` makes. */
+export type FromDevcontainer = {
+  /** The `devcontainer.json` to build, relative to the repository root. */
+  devcontainer: string;
+  dockerfile?: undefined;
+  target?: undefined;
+};
+
+/**
+ * The tenant's `container` block: units run in a container built from the
+ * repository's own Dockerfile or `devcontainer.json`, which `phoebe start`
+ * builds and starts. Not ready for general use yet.
+ */
+export type ContainerField = (FromDockerfile | FromDevcontainer) & {
   /** A group from the image that every unit's user joins. */
   group?: string;
 };
 
 const CONTAINER_FIELDS: readonly string[] = [
   "dockerfile",
+  "devcontainer",
   "target",
   "group",
 ] satisfies (keyof ContainerField)[];
 
 const LIFECYCLE_COMMANDS = ["startCommand", "stopCommand", "stopNowCommand"] as const;
 
-const DOCKERFILE_REFUSALS: Record<ConfigDirProblem, string> = {
-  blank: "must be a non-empty path to a Dockerfile, relative to the repository root",
+const PATH_REFUSALS: Record<ConfigDirProblem, string> = {
+  blank: "must be a non-empty path to a file, relative to the repository root",
   absolute: "must be relative to the repository root, not absolute",
   escapes: 'must stay inside the repository, with no ".." segments',
 };
 
+const DEVCONTAINER_NAMES = ["devcontainer.json", ".devcontainer.json"];
+
 const STAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const GROUP_NAME = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 
-/** What the engine and `phoebe doctor` say about a tenant whose `container` block is accepted. */
+/** What `phoebe doctor` says about a tenant whose `container` block is accepted. */
 export const CONTAINER_NOT_READY =
-  "`container` is set, so this tenant starts no units. Running units in a tenant's own " +
-  "container is not ready for use. Remove `container` from phoebe.config.ts to run them in " +
-  "the shared container.";
+  "`container` is set, so this tenant's units run in a container of its own, which `phoebe start` " +
+  "starts. That is not ready for general use yet. Remove `container` from phoebe.config.ts to run " +
+  "them in the shared container.";
+
+/** What an engine says when the bootstrapper gave it no key to its tenant's container. */
+export const CONTAINER_HAS_NO_KEY =
+  "`container` is set, and this engine got no key to the tenant's container, so this tenant starts " +
+  "no units. On the host, run `phoebe stop` and then `phoebe start`. If that changes nothing, the " +
+  "installed Phoebe is too old for this setting, so upgrade it first. Remove `container` from " +
+  "phoebe.config.ts to run units in the shared container.";
 
 /** Whether a loaded config opts its tenant in to a container of its own, well-formed or not. */
 export function declaresContainer(user: { container?: unknown }): boolean {
@@ -46,23 +70,49 @@ export function declaresContainer(user: { container?: unknown }): boolean {
 function shapeProblem(container: unknown): string | null {
   if (typeof container !== "object" || container === null || Array.isArray(container)) {
     return (
-      `phoebe.config.ts \`container\` must be an object with \`dockerfile\` and optional ` +
-      `\`target\` and \`group\` (got ${JSON.stringify(container)}).`
+      `phoebe.config.ts \`container\` must be an object with \`dockerfile\` or \`devcontainer\` ` +
+      `(got ${JSON.stringify(container)}).`
     );
   }
   const unknownField = Object.keys(container).find((key) => !CONTAINER_FIELDS.includes(key));
   if (unknownField !== undefined) {
     return (
       `phoebe.config.ts \`container\` names unknown field "${unknownField}". The block holds ` +
-      `only \`dockerfile\`, \`target\` and \`group\`.`
+      `only \`dockerfile\` with \`target\`, or \`devcontainer\`, and \`group\`.`
     );
   }
-  const { dockerfile, target, group } = container as Record<string, unknown>;
-  const problem = configDirProblem(dockerfile);
+  const { dockerfile, devcontainer, target, group } = container as Record<string, unknown>;
+  if (dockerfile === undefined && devcontainer === undefined) {
+    return (
+      `phoebe.config.ts \`container\` must name the file to build the image from. Set ` +
+      `\`container.dockerfile\` or \`container.devcontainer\`.`
+    );
+  }
+  if (dockerfile !== undefined && devcontainer !== undefined) {
+    return (
+      `phoebe.config.ts \`container\` sets both \`dockerfile\` and \`devcontainer\`. Keep the one ` +
+      `to build the image from.`
+    );
+  }
+  const [field, path] =
+    devcontainer === undefined ? ["dockerfile", dockerfile] : ["devcontainer", devcontainer];
+  const problem = configDirProblem(path);
   if (problem !== null) {
     return (
-      `phoebe.config.ts \`container.dockerfile\` ${DOCKERFILE_REFUSALS[problem]} ` +
-      `(got ${JSON.stringify(dockerfile)}).`
+      `phoebe.config.ts \`container.${field}\` ${PATH_REFUSALS[problem]} ` +
+      `(got ${JSON.stringify(path)}).`
+    );
+  }
+  if (devcontainer !== undefined && !DEVCONTAINER_NAMES.includes(posix.basename(String(path)))) {
+    return (
+      `phoebe.config.ts \`container.devcontainer\` must name a file called devcontainer.json or ` +
+      `.devcontainer.json (got ${JSON.stringify(path)}).`
+    );
+  }
+  if (devcontainer !== undefined && target !== undefined) {
+    return (
+      `phoebe.config.ts \`container.target\` is for a Dockerfile. Remove it, and set ` +
+      `\`build.target\` in ${String(path)}.`
     );
   }
   if (target !== undefined && (typeof target !== "string" || !STAGE_NAME.test(target))) {

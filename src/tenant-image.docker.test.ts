@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vite-plus/test";
 import type { ContainerTenant } from "./container-tenants.ts";
 import { defaultCommandRunner } from "./deployment-compose.ts";
@@ -53,7 +53,10 @@ function repository(files: Record<string, string>): string {
     const who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
     execFileSync("git", [...who, ...args], { cwd: dir, stdio: "pipe" });
   };
-  for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), content);
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), content);
+  }
   git("init", "--quiet", "--initial-branch=main");
   git("add", "--all");
   git("commit", "--quiet", "--message", "first");
@@ -104,7 +107,7 @@ function startRunnerIn(image: string, key: string): { log: () => string; port: (
 }
 
 async function said(execution: RunnerExecution, script: string): Promise<string> {
-  const child = startIn(execution, script, { cwd: "/" });
+  const child = startIn(execution, script, { cwd: "/", env: {} });
   let output = "";
   child.stdout.on("data", (chunk) => (output += chunk.toString()));
   await closed(child);
@@ -138,7 +141,7 @@ describe.runIf(HAS_DOCKER)("a tenant's image, built by Docker", () => {
     const unit = await (await connected({ port: runner.port(), key })).openUnit(PLACE);
     expect(await said(unit, "cat /tool.txt")).toBe("from the repository");
     expect(await said(unit, "git --version")).toContain("git version");
-    expect(await said(unit, "/opt/phoebe/bin/claude")).toBe("stand-in for claude");
+    expect(await said(unit, "claude")).toBe("stand-in for claude");
     expect(await said(unit, "command -v node || echo no node on PATH")).toBe("no node on PATH");
     expect(Number(await said(unit, "id -u"))).toBeGreaterThanOrEqual(20_000);
     expect(await said(unit, "ls -A /from-phoebe")).toBe("package.json\nsrc");
@@ -150,6 +153,38 @@ describe.runIf(HAS_DOCKER)("a tenant's image, built by Docker", () => {
     expect(await build(tenant)).toEqual([]);
     expect(imageId(image)).toBe(built);
     expect(imageId(ORCHESTRATOR)).toBe(orchestrator);
+  });
+
+  test("a devcontainer.json's features and containerEnv reach a unit's command", SLOW, async () => {
+    const feature = { id: "hello", version: "1.0.0", name: "Hello" };
+    const tenant = tenantOf("devcontainer", {
+      Dockerfile: TENANT_DOCKERFILE,
+      "tool.txt": "from the repository",
+      ".devcontainer/hello/devcontainer-feature.json": JSON.stringify({
+        ...feature,
+        containerEnv: { FROM_FEATURE: "set by a feature" },
+      }),
+      ".devcontainer/hello/install.sh": "echo installed > /from-feature",
+      ".devcontainer/devcontainer.json": JSON.stringify({
+        build: { dockerfile: "../Dockerfile", context: "..", target: "dev" },
+        features: { "./hello": {} },
+        containerEnv: { NODE_OPTIONS: "--max-old-space-size=512", ODD: 'a "b" $HOME\nc' },
+        postCreateCommand: "false",
+      }),
+    });
+    const devcontainer = ".devcontainer/devcontainer.json";
+    expect(await build({ ...tenant, container: { devcontainer } })).toEqual([]);
+
+    const key = randomBytes(32);
+    const runner = startRunnerIn(tenantImageName(tenant.slug), key.toString("hex"));
+    await expect.poll(runner.log, { timeout: 30_000 }).toContain("Listening on port");
+    const unit = await (await connected({ port: runner.port(), key })).openUnit(PLACE);
+    expect(await said(unit, "cat /tool.txt /from-feature")).toBe("from the repositoryinstalled");
+    expect(await said(unit, 'echo "$FROM_FEATURE|$NODE_OPTIONS"')).toBe(
+      "set by a feature|--max-old-space-size=512",
+    );
+    expect(await said(unit, 'echo "$ODD"')).toBe('a "b" $HOME\nc');
+    expect(await said(unit, "claude")).toBe("stand-in for claude");
   });
 
   test(

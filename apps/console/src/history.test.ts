@@ -215,6 +215,7 @@ describe("a summed cost (#932)", () => {
         "timed-out": 2,
         abandoned: 3,
         paused: 0,
+        lost: 0,
       }),
     ).toBe(10);
   });

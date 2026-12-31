@@ -20,8 +20,10 @@ import {
   runCompose,
   wasKilledAfterGrace,
   type CommandRunner,
+  type ComposePsRow,
   type DeploymentCompose,
 } from "./deployment-compose.ts";
+import { runningTenantContainers, stopTenantContainers } from "./tenant-containers.ts";
 import { PROCESS_IO, SILENT_IO } from "./verb-io.ts";
 
 export type { StopOutcome };
@@ -61,6 +63,9 @@ Usage:
 Resolves the deployment from the current directory (the one holding
 phoebe.config.ts and container/compose.yml). Passes the deployment .env to
 Compose only when it exists. Refuses inside the container — run this on the host.
+
+Tenants with a container of their own keep it until the deployment has stopped,
+so that their units can finish. Phoebe then stops those containers too.
 
 When phoebe.config.ts carries a "deployment" block, deployment.stopCommand
 (or stopNowCommand for --now) runs instead and none of the Compose plumbing
@@ -140,6 +145,29 @@ export async function runStop(opts: { now: boolean; deps?: StopDeps }): Promise<
   const remote = opts.deps?.remote;
 
   const rows = await composePs(deployment, opts.deps?.runner, remote);
+  const outcome = await stopOrchestrator({ ...opts, deployment, rows, io });
+  const names = runningTenantContainers(rows);
+  if (names.length > 0) {
+    io.stdout(`[phoebe] Stopping ${names.length} container(s) of tenants that have their own.`);
+    await stopTenantContainers({
+      names,
+      ...(opts.now ? { timeoutSec: STOP_NOW_TIMEOUT_SEC } : {}),
+      ...(opts.deps?.runner !== undefined ? { runner: opts.deps.runner } : {}),
+    });
+    io.stdout("[phoebe] Stopped the tenants' containers.");
+  }
+  return outcome;
+}
+
+async function stopOrchestrator(opts: {
+  now: boolean;
+  deployment: DeploymentCompose;
+  rows: readonly ComposePsRow[];
+  io: VerbIo;
+  deps?: StopDeps;
+}): Promise<StopOutcome> {
+  const { deployment, rows, io } = opts;
+  const remote = opts.deps?.remote;
   const service = findPhoebeService(rows);
 
   if (service === undefined) {

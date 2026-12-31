@@ -147,13 +147,13 @@ up. When the unit ends, Phoebe kills whatever its install, prompt blocks and age
 left running. A process that starts its own session, for example with `setsid`, has
 left the group and keeps running.
 
-A second way to run a unit's processes is being built, for tenants with a container of
-their own ([ADR 0009](adr/0009-unit-work-runs-behind-an-execution-backend.md)). A runner
+There is a second way to run a unit's processes, for tenants with a container of their
+own ([ADR 0009](adr/0009-unit-work-runs-behind-an-execution-backend.md)). A runner
 (`src/runner/main.ts`) listens in that container. The engine opens one HTTP/2 connection
 to it (`src/runner/connect.ts`), over TLS 1.3 with a key both sides share, and starts and
 stops processes over it. When either side hears nothing for 30 seconds it drops the
 connection, and the runner stops everything that connection started. The runner logs
-connections and runs that have too many calls open, never what a unit runs or prints. Nothing starts a runner yet.
+connections and runs that have too many calls open, never what a unit runs or prints.
 
 The engine runs git in the hub synchronously, so its main thread says nothing while a fetch
 runs. A thread of its own therefore holds a second connection to the runner
@@ -216,9 +216,21 @@ The engine writes one lease record per clone in `state/clone.leases/`
 (`src/clone-lease.ts`). It deletes a clone when its unit ends. It reports a clone with
 uncommitted files, or with commits that are not on GitHub, and keeps it. No other unit gets
 that clone's user while the clone is there, so no other unit can read it. When a pipeline
-starts, it gives up the leases it still held and goes through the clones that no pipeline
-holds, by the same rule. A readonly workspace and a merge that failed are deleted whatever
-they hold.
+starts, it gives up the leases it still held. Each time it connects to the runner, it goes
+through the clones that no pipeline holds, by the same rule. A readonly workspace, a merge that
+failed and the clone of a lost unit are deleted whatever they hold.
+
+The engine opens the connection itself and keeps it open (`src/runner/keep-connected.ts`).
+When the connection is lost or refused, the engine tries again five seconds later, and it
+gives each try ten seconds. While there is no connection, the pipeline takes no slot and
+starts no unit. Its sweeps, such as the one that clears stale labels, still run on every pass.
+
+When a unit's run throws, the engine sends the runner a ping. If no answer comes, the
+run was cut off, and its record says `lost`. The engine removes the processing label at once,
+and marks the clone's lease so that the clone is deleted when the runner is back. It counts
+the losses of each unit in `state/<pipeline>/lost-units.json` (`src/lost-units.ts`). The count
+is not in the comments, because the first two losses post none. If GitHub refuses to release the label,
+the entry stays open and the next pass tries again.
 
 When a unit pauses there, the engine fetches its checkpoint into the hub, under the ref the
 checkpoint has in the clone, and then deletes the clone. If the fetch fails, the unit fails and
@@ -228,8 +240,8 @@ next to the paused unit's file and never opens it. On resume the engine makes a 
 earlier one's name, because a saved session holds paths into it, and unpacks the archive there.
 
 `phoebe start` builds the image of such a container (`src/tenant-image.ts`). The first
-build is the tenant's own Dockerfile, from a download of its default branch. The second is
-`src/runner/image/Dockerfile`, which copies the runner, Node 26 and the provider CLIs to
+build is the tenant's own Dockerfile or `devcontainer.json`, from a download of its default
+branch. The second is `src/runner/image/Dockerfile`, which copies the runner, Node 26 and the provider CLIs to
 `/opt/phoebe`. No `RUN` step runs in the tenant's image, so it needs nothing from there.
 Node 26 links against `libatomic.so.1`, which most base images lack. A stage of its own
 copies that library beside Node and sets Node's library path to it with `patchelf`. The CLIs
@@ -240,13 +252,45 @@ images. A label on the image holds a hash of what it was made from, and `phoebe 
 compares that to decide whether to build. The scripts in `/opt/phoebe/bin` start each CLI by
 its full path, and Codex and Pi with Phoebe's Node, which is not on `PATH`. The container
 starts `src/runner/image/start.sh`, which reports a system that cannot run that Node. The
-runner itself reports a missing git, `bash` or CA certificates.
+runner itself reports a missing git, `bash` or CA certificates. It gives units the variables the
+image sets, but does not use the image's `NODE_OPTIONS` itself.
+
+For a `devcontainer.json`, the first build runs the Dev Containers CLI
+(`src/devcontainer-build.ts`). Phoebe reads the file itself (`src/devcontainer-file.ts`) and
+writes a copy with only the fields it uses over the downloaded one, so the CLI never sees a
+command or a `${localEnv:NAME}`. The CLI puts `containerEnv` in an image only when the file has
+Features, so Phoebe leaves it out of that copy and sets it in the second build. The CLI's version
+is a constant in the source. `package.json` pins the same one for the tests, which run the real
+CLI, and one of them fails when the two differ.
+
+`phoebe start` then starts the containers (`src/tenant-containers.ts`). It writes
+`container/compose.tenants.yml` first (`src/tenant-compose.ts`) and passes it to Compose
+after `compose.yml`. The tenants' services are behind a Compose profile, so the `up` that
+starts the orchestrator does not start them. Phoebe starts each with an `up --no-deps` of its
+own. A tenant has two networks. The first is internal, in Docker's `isolated` gateway mode,
+and holds only the tenant's container and the orchestrator. The second gives the container
+the internet. The orchestrator's service does not list the first one, because Compose
+would then replace the orchestrator for every new tenant. `phoebe start` attaches it with
+`docker network connect` instead. With the Tailscale sidecar, the orchestrator uses the
+sidecar's network, so the sidecar is attached.
+
+Each tenant has a key of its own, which is an HMAC of its slug under the deployment's
+`PHOEBE_CONTAINER_SECRET` (`src/tenant-keys.ts`). `phoebe start` works it out for the
+container. `phoebe boot` takes the secret out of its own environment, works out the same key
+and gives each engine only the one of its tenant. A label on the orchestrator holds a hash of
+the secret, and `phoebe start` compares it to see whether the orchestrator has to restart.
+
+An engine takes the runner's address and key out of its environment when it starts
+(`src/runner-session.ts`). When it loses the connection it does not exit, because a tenant that
+runs alone would take the whole deployment down with it.
 
 Only root can show most of this, so `src/runner/container.test.ts` runs in a container of
 its own, in the `runner-container` workflow. With Docker, run it after `vp install` with
 `scripts/runner-container/test.sh`. The same workflow builds a tenant's image from a small
 repository and runs a command in it. The command for that is
-`PHOEBE_DOCKER_TEST=1 vp test src/tenant-image.docker.test.ts`.
+`PHOEBE_DOCKER_TEST=1 vp test src/tenant-image.docker.test.ts`. A third job starts two tenants
+with `phoebe start`, works a unit with a scripted agent in one, and checks that they cannot reach
+each other. Run it with `PHOEBE_DOCKER_TEST=1 vp test src/tenant-containers.docker.test.ts`.
 
 The child sees a **deliberately narrow env allowlist** (`src/agent-env.ts`):
 `PATH`, `HOME`, the git identity vars, `CI=true`, and **only the active

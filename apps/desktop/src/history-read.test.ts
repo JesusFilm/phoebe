@@ -22,6 +22,7 @@ const PAGE: HistoryPage = {
       "timed-out": 0,
       abandoned: 0,
       paused: 0,
+      lost: 0,
     },
     quarantined: 0,
     costUsd: { api: 0, subscriptionEstimate: 0 },
