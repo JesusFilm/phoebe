@@ -225,6 +225,11 @@ When the connection is lost or refused, the engine tries again five seconds late
 gives each try ten seconds. While there is no connection, the pipeline takes no slot and
 starts no unit. Its sweeps, such as the one that clears stale labels, still run on every pass.
 
+The engine also works out why the container cannot be used (`src/container-outage.ts`) and tells
+the bootstrapper over IPC, which puts the reason in the deployment report. Each start of the
+runner has an id that it sends when the engine connects, so the engine can count restarts. On the
+host, `phoebe status` and `phoebe doctor` ask Docker as well (`src/tenant-container-state.ts`).
+
 When a unit's run throws, the engine sends the runner a ping. If no answer comes, the
 run was cut off, and its record says `lost`. The engine removes the processing label at once,
 and marks the clone's lease so that the clone is deleted when the runner is back. It counts
@@ -250,7 +255,9 @@ images. A label on the image holds a hash of what it was made from, and `phoebe 
 compares that to decide whether to build. The scripts in `/opt/phoebe/bin` start each CLI by
 its full path, and Codex and Pi with Phoebe's Node, which is not on `PATH`. The container
 starts `src/runner/image/start.sh`, which reports a system that cannot run that Node. The
-runner itself reports a missing git, `bash` or CA certificates. It gives units the variables the
+runner itself finds a missing git, `bash`, CA certificates or group. It does not exit then,
+because Docker would restart it over and over. It listens and tells the engine what is missing,
+and runs no units. It gives units the variables the
 image sets, but does not use the image's `NODE_OPTIONS` itself.
 
 For a `devcontainer.json`, the first build runs the Dev Containers CLI

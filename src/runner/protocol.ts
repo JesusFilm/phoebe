@@ -4,7 +4,10 @@ import { OutsideUnitError, type UnitEntry, type UnitFolder } from "../execution-
 import type { OpenedFolder } from "../local-files.ts";
 
 /** The version a runner says it has. It goes up with each addition to the protocol, and nothing is ever taken out. */
-export const RUNNER_VERSION = 4;
+export const RUNNER_VERSION = 5;
+
+/** The oldest runner that an engine works with. */
+export const OLDEST_RUNNER = 4;
 
 /** The port a runner listens on unless it is told another. */
 export const DEFAULT_RUNNER_PORT = 7464;
@@ -16,7 +19,13 @@ export const DEFAULT_RUNNER_DIR = "/data";
 export const SILENCE_MS = 30_000;
 
 /** What a runner answers to {@link HELLO_PATH}. */
-export type Hello = { readonly version: number };
+export type Hello = {
+  readonly version: number;
+  /** Tells one start of the runner from the next. Version 4 does not say. */
+  readonly start?: string;
+  /** What units need and the image does not have. Such a runner answers nothing but this. */
+  readonly missing?: readonly string[];
+};
 
 export const HELLO_PATH = "/hello";
 

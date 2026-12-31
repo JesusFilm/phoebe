@@ -73,10 +73,18 @@ import { resolveDataBase } from "./paths.ts";
 import { readSecretStore, secretStorePath, tenantStateDir } from "./secret-store.ts";
 import { followConfigPointer } from "./config-pointer.ts";
 import { enumerateDeclaredEnv, enumerateScheduledKinds } from "./pipeline-enumerate.ts";
+import {
+  containerHealthInside,
+  containerHealthOnHost,
+  containerStateCheck,
+  type ContainerHealth,
+  type HostOfContainers,
+} from "./container-health.ts";
 import { containerKindProblems } from "./work-kinds/container-kinds.ts";
 import {
   cannotSeeLoginFiles,
   credentialPosture,
+  type CredentialPosture,
   describeMissingKey,
   describeUncarriedKey,
   loginFileLabel,
@@ -784,6 +792,8 @@ export type DoctorDeps = {
   deadline?: Deadline;
   /** The `remote` check's probes (map #690), injectable for tests. */
   remote?: RemoteGatherDeps;
+  /** How Docker is asked about tenants' own containers from the host (#1318). */
+  docker?: Pick<HostOfContainers, "runner" | "dockerAvailable">;
 };
 
 const PROBE_TIMEOUT_MS = 30_000;
@@ -1526,7 +1536,7 @@ export function containerKindsCheck(scan: ContainerKindScan | null): DoctorCheck
  * `proxied` behind the bootstrapper's loopback proxy, `direct-file-login` in a
  * login file under the agent's `HOME`, or `direct-env` in the agent's own
  * environment. A direct posture warns, because a prompt-injected agent can
- * read that credential. A provider that cannot sign in at all is the
+ * read that credential, and the detail names the providers of each. A provider that cannot sign in at all is the
  * `provider-key` check's finding, not this one's.
  */
 export function credentialIsolationCheck(scan: ProviderKeyScan | null): DoctorCheck | null {
@@ -1545,13 +1555,27 @@ export function credentialIsolationCheck(scan: ProviderKeyScan | null): DoctorCh
       detail: `${detail} (proxied runs need a supervising bootstrapper; without one the agent holds the key directly)`,
     };
   }
+  const withPosture = (wanted: CredentialPosture): string[] => [
+    ...new Set(direct.flatMap(({ use, posture }) => (posture === wanted ? [use.provider] : []))),
+  ];
+  const inEnv = withPosture("direct-env");
+  const inFile = withPosture("direct-file-login");
   return {
     id: "credential-isolation",
     state: "warn",
-    detail:
-      `${detail}. ${direct.map(({ use }) => use.provider).join(", ")} ` +
-      `${direct.length === 1 ? "hands its agent" : "hand their agents"} a real credential; ` +
-      `see docs/trust.md#credential-proxy`,
+    detail: [
+      `${detail}.`,
+      ...(inEnv.length === 0
+        ? []
+        : [
+            `${inEnv.join(", ")} ${inEnv.length === 1 ? "holds its" : "hold their"} key in the ` +
+              `agent's environment, where the agent can read it.`,
+          ]),
+      ...(inFile.length === 0
+        ? []
+        : [`${inFile.join(", ")} can sign in from a login file that the agent can read.`]),
+      `See docs/trust.md#credential-proxy`,
+    ].join(" "),
   };
 }
 
@@ -1865,6 +1889,7 @@ export async function tenantRow(fields: {
   providerKeys?: ProviderKeyScan | null;
   stepUps?: StepUpScan | null;
   containerKinds?: ContainerKindScan | null;
+  containerHealth?: ContainerHealth;
   dataBase?: string;
   env?: NodeJS.ProcessEnv;
   git?: GitRunner;
@@ -1942,7 +1967,12 @@ export async function tenantRow(fields: {
         detail: "tenant is disabled — no agent work will start until `disabled` is removed",
       });
     }
-    if (container !== null) checks.push(container);
+    if (container !== null) {
+      checks.push(container);
+      if (container.state !== "fail" && fields.containerHealth !== undefined) {
+        checks.push(containerStateCheck(fields.slug, fields.containerHealth));
+      }
+    }
     if (legacyAgentGitHubToken) checks.push(LEGACY_AGENT_GITHUB_TOKEN_CHECK);
     const noticeFinding = noticeCheck(notice, fields.env ?? process.env);
     if (noticeFinding !== null) checks.push(noticeFinding);
@@ -2119,6 +2149,14 @@ export async function tenantRow(fields: {
   }
 
   return { path: fields.path, slug: fields.slug, checks };
+}
+
+async function healthBefore(deadline: Deadline, host: HostOfContainers): Promise<ContainerHealth> {
+  const cancel = new AbortController();
+  const asked = await deadline.race(containerHealthOnHost({ ...host, signal: cancel.signal }));
+  if (asked.done) return asked.value;
+  cancel.abort();
+  return { reported: new Map(), seen: new Map(), whyUnknown: DEADLINE_DETAIL };
 }
 
 /**
@@ -2372,6 +2410,9 @@ export async function runDoctor(
   const inContainer = isInsideContainer();
   const loginFile = inContainer ? loginFileProbe(env["HOME"]) : cannotSeeLoginFiles;
   const home = inContainer ? env["HOME"] : undefined;
+  const containerHealth = inContainer
+    ? containerHealthInside(dataBase)
+    : await healthBefore(deadline, { ...deps.docker, configDir: opts.configDir });
   const enumeration = await enumerateWorkspaceTenants({ configDir: opts.configDir });
   if (enumeration !== null) {
     const dotenvByTenant = new Map<string, Record<string, string>>();
@@ -2427,6 +2468,7 @@ export async function runDoctor(
           providerKeys: providerKeysByTenant.get(tenant.id) ?? null,
           stepUps: stepUpsByTenant.get(tenant.id) ?? null,
           containerKinds: containerKindsByTenant.get(tenant.id) ?? null,
+          containerHealth,
           path: tenant.dir,
           slug: tenant.slug,
           arm: resolveCredentialArm({ GH_TOKEN: own }, deps.env),
@@ -2474,6 +2516,7 @@ export async function runDoctor(
             }),
         stepUps: deadline.expired() ? null : await scanStepUps({ configPath, env: soloEnv }),
         containerKinds: deadline.expired() ? null : await scanContainerKinds({ configPath }),
+        containerHealth,
         arm: resolveCredentialArm(soloEnv),
         token: credential.token,
         leased: credential.leased,
@@ -2536,7 +2579,9 @@ repo, no open member of a retired feature left wearing one, every env key a
 scheduled work kind declares set in that tenant's .env, the provider key each
 scheduled kind's agent signs in with (the var providerEnv names) set, an https
 notice URL when the config has a \`notice\` block (nothing is sent to it), a
-\`container\` block that Phoebe refuses or cannot run units in yet, and
+\`container\` block that Phoebe refuses or cannot run units in yet, a tenant's own
+container that cannot be used, with the reason and the fix (on the host this
+asks Docker too, and tells a missing network from a stopped container), and
 (when the issues prompt is overridden) that it includes the blocker-recording
 rule.
 

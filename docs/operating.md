@@ -965,6 +965,14 @@ The rest run per tenant:
   Doctor run from the host cannot see those files, so
   there a missing key for one of the three is a warn. Doctor never tests whether a key works,
   and never prints one.
+- **credential-isolation.** Where each provider's credential is. A provider that holds its
+  key in the agent's environment is named, because the agent can read the key there. See
+  [`trust.md`](trust.md#credential-proxy).
+- **container-state.** Only for a tenant with a
+  [`container` block](configuration.md#a-container-for-one-tenant-container). Fails when the
+  tenant's container cannot be used, with
+  [the reason and the fix](#when-a-tenants-own-container-goes-down). On the host it also asks
+  Docker.
 - **step-ups.** Shown when a kind sets `stepUps`. It warns about each entry that
   can never run because `maxUnproductiveRuns` quarantines the unit first, and
   about each field that a set per-kind environment name such as
@@ -1354,7 +1362,7 @@ and work goes on. A ceiling holding reads `spend ceiling: …; held until about
 
 **`--check` for a cron.** Exit 1 when something needs a look: a wedged pipeline,
 a crash-looping one, a failing check in the report's doctor section, a held
-tenant, a spend ceiling holding a pipeline, a bootstrapper that is not running,
+tenant, a tenant whose own container cannot be used, a spend ceiling holding a pipeline, a bootstrapper that is not running,
 or no report at all. Doctor _warnings_, spend warning limits and stale pipeline
 directories deliberately do not trip it. It names
 the findings on stderr, so the cron mail says which one fired.
@@ -1515,9 +1523,37 @@ ready for general use yet.
 While the container is down, the tenant starts no units and holds no slots, so other tenants
 can use them. Its units never move to the shared container. Work that needs no container,
 such as clearing stale labels, goes on. The engine tries to connect again at least every 30
-seconds, and units start again once it succeeds. If the container does not come up by itself,
-run `phoebe start` on the host. A paused unit whose question was answered waits for the
-container too.
+seconds, and units start again once it succeeds. A paused unit whose question was answered
+waits for the container too.
+
+`phoebe status` and `phoebe doctor` say why the container cannot be used. They take the reason
+from the deployment report, where it is `fleet.tenants[].container` with a `reason`, a
+`problem`, a `fix` and the time it went down. There are five reasons:
+
+| Reason                     | `reason`        | What to do                                                                                                                                          |
+| -------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| not answering              | `not-answering` | Run `phoebe status` on the host to see what Docker says. `phoebe start` starts a container that is down.                                            |
+| keeps restarting           | `restarting`    | Read `docker logs` for the container and correct what stops it. Then run `phoebe stop` and `phoebe start`.                                          |
+| key does not match         | `key`           | Run `phoebe stop` and then `phoebe start`, which gives both sides the same key.                                                                     |
+| runner is too old          | `too-old`       | Upgrade the installed Phoebe on the host with `npm install -g phoebe-agent@latest`. Then run `phoebe stop` and `phoebe start`.                      |
+| image is missing something | `image`         | Add what the message names in the Dockerfile or `devcontainer.json`. Once that is on the default branch, run `phoebe stop` and then `phoebe start`. |
+
+The engine cannot ask Docker. It says that a container keeps restarting only when it
+connected to one that had started again three times in ten minutes. One that stops before
+the engine can connect, as an Alpine image does, is "not answering" there. On the host, both
+commands ask Docker too and tell the difference.
+
+On the host, `phoebe status` prints a `docker` line for each such tenant, and `phoebe doctor`
+uses the same facts:
+
+- **missing.** Docker has no container for the tenant.
+- **stopped.** The line has the exit code.
+- **frozen.** Somebody ran `docker pause`. `docker unpause` ends it.
+- **out of memory.** Docker's flag for it is set and the exit code is 137. The flag alone is not
+  enough, because Docker also sets it when only a process inside the container was killed.
+- **restarting.** Docker is between two starts of the container.
+- **not on its network.** The container runs, but it or the deployment's container is not on the
+  network that links them. The message says which one, and how to connect it.
 
 A unit that was running is recorded as `lost`. Phoebe removes `processingLabel` right away, so
 the ticket is back in the queue, and the unit starts from scratch. A unit that had resumed after
