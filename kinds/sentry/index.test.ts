@@ -1,6 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, test } from "vite-plus/test";
 import { resolveConfig, type PhoebeUserConfig } from "../../src/config-schema.ts";
 import { stubGitHub, type GitHubStubOverrides } from "../../src/github-stub.ts";
@@ -8,6 +6,7 @@ import { validateWorkKindDefinition } from "../../src/work-kinds/validate.ts";
 import type { WorkKindCtx, WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
 import type { SentryEvent, SentryGroup, SentrySource } from "./adapter.ts";
 import sentryKind, { createSentryKind, SENTRY_PROMPT_FILE, type SentryUnit } from "./index.ts";
+import { SEARCH_OPEN_ISSUES_TOOL } from "./issue-search.ts";
 import { resolveSentryOptions } from "./options.ts";
 import { parseMarker, renderMarker } from "./watermark.ts";
 import { FREE_TITLES } from "../../src/pr-title.ts";
@@ -111,10 +110,19 @@ describe("the definition", () => {
     expect(definition.oneShotEligible).toBe(true);
     expect(definition.requiredEnv).toEqual(["SENTRY_AUTH_TOKEN"]);
     expect(definition.agentEnv).toBeUndefined();
+    expect(definition.legacyAgentGitHubToken).toBeUndefined();
+    expect(definition.usesExecutionBackend).toBe(true);
+    expect(definition.mcpTools?.map((tool) => tool.name)).toEqual([SEARCH_OPEN_ISSUES_TOOL]);
     expect(definition.promptFile).toBe(SENTRY_PROMPT_FILE);
     expect(existsSync(SENTRY_PROMPT_FILE)).toBe(true);
     expect(definition.effort).toBe("high");
     expect(definition.model).toBe("claude-opus-5-6");
+  });
+
+  test("the prompt names the search tool and never `gh`", () => {
+    const prompt = readFileSync(SENTRY_PROMPT_FILE, "utf8");
+    expect(prompt).toContain(`\`${SEARCH_OPEN_ISSUES_TOOL}\``);
+    expect(prompt).not.toMatch(/\bgh\b/);
   });
 
   test("a bad options block fails at the factory, naming the config path", () => {
@@ -268,9 +276,12 @@ describe("select", () => {
 });
 
 describe("run", () => {
+  const CHECKOUT = "/only-in-the-container/checkout";
+  const SCRATCH = "/only-in-the-container/scratch";
+
   type RunHarness = {
     ctx: WorkKindRunCtx;
-    scratch: string;
+    files: Map<string, string>;
     created: Array<{ title: string; body: string }>;
     labels: string[];
     createdLabels: string[];
@@ -288,7 +299,8 @@ describe("run", () => {
       labelError?: Error;
     } = {},
   ): RunHarness {
-    const scratch = mkdtempSync(join(tmpdir(), "phoebe-sentry-run-"));
+    const files = new Map<string, string>();
+    const stubbed = stubExecution();
     const created: RunHarness["created"] = [];
     const labels: string[] = [];
     const createdLabels: string[] = [];
@@ -324,13 +336,23 @@ describe("run", () => {
     const ctx: WorkKindRunCtx = {
       ...base,
       log: (line) => logged.push(line),
-      execution: stubExecution(),
-      workspace: { mode: "readonly", dir: scratch, scratch },
+      execution: {
+        ...stubbed,
+        files: {
+          ...stubbed.files,
+          read: async (path) => {
+            const held = files.get(path);
+            return held === undefined ? null : Buffer.from(held);
+          },
+          write: async (path, data) => void files.set(path, String(data)),
+        },
+      },
+      workspace: { mode: "readonly", dir: CHECKOUT, scratch: SCRATCH },
       signal: new AbortController().signal,
       agent: {
         run: async (runOpts) => {
           promptArgs = runOpts?.promptArgs;
-          if (opts.draft !== undefined) writeFileSync(join(scratch, "triage.json"), opts.draft);
+          if (opts.draft !== undefined) files.set(`${SCRATCH}/triage.json`, opts.draft);
         },
         prWorkflow: async () => {
           throw new Error("unused");
@@ -340,12 +362,13 @@ describe("run", () => {
         },
         recordRun: () => {},
         cleanMerge: () => Promise.resolve("failed"),
+        withCheckout: () => Promise.reject(new Error("unused")),
         regradePr: () => {},
       },
     };
     return {
       ctx,
-      scratch,
+      files,
       created,
       labels,
       createdLabels,
@@ -372,14 +395,12 @@ describe("run", () => {
       draft: JSON.stringify({ verdict: "ready", cause: "src/a.ts:3 — x", change: "y", test: "z" }),
     });
     await kind().run(unit, h.ctx);
-    expect(JSON.parse(readFileSync(join(h.scratch, "group.json"), "utf8"))).toEqual({ id: "9" });
-    expect(JSON.parse(readFileSync(join(h.scratch, "event.json"), "utf8"))).toEqual({
-      release: "app@2.0.0",
-    });
+    expect(JSON.parse(h.files.get(`${SCRATCH}/group.json`)!)).toEqual({ id: "9" });
+    expect(JSON.parse(h.files.get(`${SCRATCH}/event.json`)!)).toEqual({ release: "app@2.0.0" });
     expect(h.promptArgs).toMatchObject({
       SENTRY_TITLE: "Boom",
       SENTRY_RELEASE: "app@2.0.0",
-      TRIAGE_JSON: join(h.scratch, "triage.json"),
+      TRIAGE_JSON: `${SCRATCH}/triage.json`,
       REGRESSION_NOTE: "",
     });
     expect(h.created).toHaveLength(1);

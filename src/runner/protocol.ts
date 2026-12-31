@@ -4,7 +4,7 @@ import { OutsideUnitError, type UnitEntry, type UnitFolder } from "../execution-
 import type { OpenedFolder } from "../local-files.ts";
 
 /** The version a runner says it has. It goes up with each addition to the protocol, and nothing is ever taken out. */
-export const RUNNER_VERSION = 2;
+export const RUNNER_VERSION = 3;
 
 /** The port a runner listens on unless it is told another. */
 export const DEFAULT_RUNNER_PORT = 7464;
@@ -79,7 +79,22 @@ export function isCloneId(id: string): boolean {
   return CLONE_ID.test(id);
 }
 
-/** What the engine sends on a unit's stream. A runner skips a type it does not know. */
+/**
+ * One stream on this path is one agent run's relay. The runner opens as many
+ * loopback ports as it is asked for and tells of each call that arrives. The
+ * engine ends its side to close the ports.
+ */
+export const RELAY_PATH = "/relay";
+
+/** One stream on this path carries the bytes of the call that {@link CALL_HEADER} names. */
+export const CALL_PATH = "/call";
+
+export const CALL_HEADER = "phoebe-call";
+
+/** How many calls one agent run may have open at once. */
+export const MAX_CALLS_PER_RUN = 64;
+
+/** What the engine sends on a unit's or a relay's stream. A runner skips a type it does not know. */
 export const ToRunner = {
   open: 1,
   start: 2,
@@ -87,10 +102,11 @@ export const ToRunner = {
   inputEnd: 4,
   kill: 5,
   drop: 6,
-  files: 7,
+  listen: 7,
+  files: 8,
 } as const;
 
-/** What the runner sends on a unit's stream. An engine skips a type it does not know. */
+/** What the runner sends on a unit's or a relay's stream. An engine skips a type it does not know. */
 export const ToEngine = {
   opened: 1,
   refused: 2,
@@ -100,8 +116,10 @@ export const ToEngine = {
   close: 6,
   error: 7,
   closed: 8,
-  filesDone: 9,
-  filesFailed: 10,
+  listening: 9,
+  call: 10,
+  filesDone: 11,
+  filesFailed: 12,
 } as const;
 
 /** A use of the unit's files, as a `files` frame carries it. What to write comes after it. */
@@ -118,13 +136,22 @@ export type FileAnswer = {
 };
 
 /**
- * One message on a unit's stream. `process` is the engine's number for a
- * process, its number for a use of files, or 0 for the unit.
+ * One message on a unit's or a relay's stream. `process` is the engine's number
+ * for a process, its number for a use of files, or 0 for the unit or the relay.
  */
 export type Frame = { readonly type: number; readonly process: number; readonly body: Buffer };
 
 /** How a process ended, as `exit` and `close` carry it. */
 export type ProcessEnd = { readonly code: number | null; readonly signal: NodeJS.Signals | null };
+
+/** How many ports a relay needs, as `listen` carries it. The runner is not told what they are for. */
+export type Listen = { readonly count: number };
+
+/** The ports a relay has, as `listening` carries them. */
+export type Listening = { readonly ports: readonly number[] };
+
+/** A call that arrived, as `call` carries it. `portIndex` counts in {@link Listening.ports}. */
+export type ArrivedCall = { readonly id: string; readonly portIndex: number };
 
 type SentError = { readonly message: string; readonly code?: string; readonly outside?: string };
 
@@ -208,6 +235,11 @@ export function partsOf<T extends FileRequest | FileAnswer>({
 }: Frame): { json: T; bytes: Buffer } {
   const end = body.indexOf(NEWLINE);
   return { json: JSON.parse(body.toString("utf8", 0, end)) as T, bytes: body.subarray(end + 1) };
+}
+
+/** The error that a `refused`, `error` or `filesFailed` frame carries. */
+export function errorOf({ body }: Frame): Error {
+  return receivedError(body.toString("utf8"));
 }
 
 /**

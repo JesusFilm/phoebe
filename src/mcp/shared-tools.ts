@@ -33,10 +33,15 @@ export const SHARED_UNIT_TOOL_NAMES = [
 export const ASK_HUMAN_TOOL_NAME = "ask_human";
 
 /**
- * The title, body and review tour the agent asked for, which the engine uses
- * when it opens or updates the PR. The tour's stops are unchecked.
+ * The title, body, review tour and labels the agent asked for, which the engine
+ * uses when it opens or updates the PR. The tour's stops are unchecked.
  */
-export type PrDescription = { title: string; body: string; tour?: readonly TourStop[] };
+export type PrDescription = {
+  title: string;
+  body: string;
+  tour?: readonly TourStop[];
+  labels?: readonly string[];
+};
 
 /** How a reviews run ended, as `finish_review` reported it. */
 export type ReviewFinish = { handled: boolean };

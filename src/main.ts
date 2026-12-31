@@ -149,6 +149,7 @@ import type { PausedVerbAsk, PausedVerbResult, PausedVerbServer } from "./paused
 import { createEngineIpc, processChannel } from "./engine-ipc.ts";
 import { mergeOrderPlan } from "./merge-order.ts";
 import { agentCredential, type AgentCredential } from "./agent-credential.ts";
+import { openAgentRelay, type AgentRelay } from "./agent-relay.ts";
 import type { ProxyClient } from "./credential-proxy-client.ts";
 import { createFailureStreak, type FailureHold } from "./failure-hold.ts";
 import { describeSpendHold } from "./spend.ts";
@@ -209,7 +210,7 @@ import {
   type OriginHub,
 } from "./origin-hub.ts";
 import { formatLeaseReason, WorktreeLeasedError } from "./worktree-lease.ts";
-import { engineOwned, unitDir, unitOwner } from "./unit-scope.ts";
+import { engineOwned, kindCheckoutDir, unitDir, unitOwner } from "./unit-scope.ts";
 import { prefixedWriter, runCommandPrefixed } from "./prefixed-output.ts";
 import { withCloneLock } from "./clone-lock.ts";
 import { CHECKOUT_WORKTREES_SEGMENT, READONLY_WORKTREES_SEGMENT } from "./paths.ts";
@@ -308,6 +309,7 @@ import {
 import type {
   AgentHelpers,
   AgentWorkflowOutcome,
+  KindCheckout,
   WorkKindCtx,
   WorkKindCheckout,
   WorkKindRunCtx,
@@ -686,6 +688,7 @@ export function createEngine(options: EngineOptions): Engine {
     echo: (line: string) => void;
     hub: OriginHub;
     folders: Set<string>;
+    checkoutsMade: number;
     agentRuns: (AgentRunTrack | AgentRunRecord)[];
     head: { branch: string | null; sha: string | null } | null;
     toolOutcome: UnitToolOutcome;
@@ -722,6 +725,7 @@ export function createEngine(options: EngineOptions): Engine {
       echo,
       hub: unitHub,
       folders: new Set(),
+      checkoutsMade: 0,
       agentRuns: [],
       head: null,
       toolOutcome: emptyUnitToolOutcome(),
@@ -1928,7 +1932,8 @@ export function createEngine(options: EngineOptions): Engine {
       scope.echo(`Provider ${provider.name} cannot take MCP servers; this run has no unit tools.`);
     }
     const unit = `${scope.ref.kind} ${scope.ref.id}`;
-    let credential: AgentCredential;
+    let credential: AgentCredential | null = null;
+    let relay: AgentRelay;
     try {
       credential = await agentCredential({
         provider,
@@ -1937,10 +1942,16 @@ export function createEngine(options: EngineOptions): Engine {
         agentEnv: opts.agentEnv,
         providerKeys: providerKeyNames(config.providerEnv),
         client: proxyClient,
+        ownContainer: opts.execution.openRelay !== undefined,
         unit,
         log: (line) => log.say(line),
       });
+      relay = await openAgentRelay(opts.execution, {
+        model: credential.credentialProxy?.baseUrl,
+        mcp: session?.url,
+      });
     } catch (error) {
+      credential?.release();
       session?.close();
       throw error;
     }
@@ -1974,7 +1985,12 @@ export function createEngine(options: EngineOptions): Engine {
           session === null ? credential.env : { ...credential.env, [MCP_TOKEN_ENV]: session.token },
         keyVariable: config.providerEnv[provider.name],
         ...(credential.credentialProxy !== undefined
-          ? { credentialProxy: credential.credentialProxy }
+          ? {
+              credentialProxy: {
+                ...credential.credentialProxy,
+                baseUrl: relay.urlFor("model"),
+              },
+            }
           : {}),
         ...(session === null
           ? {}
@@ -1983,7 +1999,7 @@ export function createEngine(options: EngineOptions): Engine {
                 {
                   name: MCP_SERVER_NAME,
                   transport: "http",
-                  url: session.url,
+                  url: relay.urlFor("mcp"),
                   bearerTokenEnvVar: MCP_TOKEN_ENV,
                 },
               ],
@@ -1995,7 +2011,7 @@ export function createEngine(options: EngineOptions): Engine {
         pipeline,
         unit,
         ...(opts.resumeSessionId !== undefined ? { resumeSessionId: opts.resumeSessionId } : {}),
-        spawn: options.spawnAgent ?? spawnThrough(opts.execution.start),
+        spawn: options.spawnAgent ?? spawnThrough(relay.start),
         execution: opts.execution,
       });
       if (result.exitCode !== 0) log.say(`Agent exited with code ${result.exitCode}.`);
@@ -2008,6 +2024,7 @@ export function createEngine(options: EngineOptions): Engine {
     } finally {
       credential.release();
       session?.close();
+      await relay.close();
     }
   }
 
@@ -2783,6 +2800,15 @@ export function createEngine(options: EngineOptions): Engine {
           log.warn(`Could not write the pre-review on PR #${prNumber} — ${errorText(error)}`);
         }
       };
+      const addDescribedLabels = (prNumber: PrNumber): void => {
+        for (const label of described?.labels ?? []) {
+          try {
+            github.addUnitLabel({ objectType: "pr", id: prNumber }, label);
+          } catch (error) {
+            log.warn(`Could not label PR #${prNumber} "${label}": ${errorText(error)}`);
+          }
+        }
+      };
       const describeOpenPr = (prNumber: PrNumber): void => {
         if (described === null) return showPreReview(prNumber);
         const body = github.prBody(prNumber);
@@ -2792,6 +2818,7 @@ export function createEngine(options: EngineOptions): Engine {
           describedBodyAtHead(described, prNumber, section, riskLineOf(body)),
         );
         if (describedTitle !== null) github.retitlePr(prNumber, describedTitle);
+        addDescribedLabels(prNumber);
         log.say(`Updated PR #${prNumber} with the agent's description.`);
       };
 
@@ -2836,6 +2863,7 @@ export function createEngine(options: EngineOptions): Engine {
               body: describedBodyAtHead(described, null, preReview, risk ?? null),
             });
             log.say(`Opened PR #${prNumber} for #${issueNumber} with the agent's description.`);
+            addDescribedLabels(prNumber);
             github.postUnitComment(
               { objectType: "issue", id: issueNumber },
               addressedByPhoebeComment(prNumber),
@@ -2948,15 +2976,55 @@ export function createEngine(options: EngineOptions): Engine {
         }),
       cleanMerge: (branch, blockerPrNumbers = [], baseBranch) =>
         tryCleanMerge(scope, execution, branch, blockerPrNumbers, baseBranch),
+      withCheckout: (work, opts) => withKindCheckout({ scope, signal, work, ...opts }),
       regradePr: (prNumber) => scope.risk?.regrade(prNumber),
     };
   }
 
-  function prepareDetachedWorktree(scope: UnitScope, worktreeDir: string): string {
+  function prepareDetachedWorktree(
+    scope: UnitScope,
+    worktreeDir: string,
+    branch = config.defaultBranch,
+  ): string {
     releaseWorktree(worktreeDir, scope);
-    scope.hub.addWorktreeDetached({ worktreeDir, ref: `origin/${config.defaultBranch}` });
+    scope.hub.addWorktreeDetached({ worktreeDir, ref: `origin/${branch}` });
     scope.hub.lockWorktree(worktreeDir, scope.leaseReason);
     return worktreeDir;
+  }
+
+  function readonlyDirOf(scope: UnitScope): string {
+    return unitDir(join(config.paths.worktreesDir, READONLY_WORKTREES_SEGMENT), scope.ref);
+  }
+
+  async function withKindCheckout<T>(opts: {
+    scope: UnitScope;
+    signal: AbortSignal;
+    work: (checkout: KindCheckout) => Promise<T>;
+    branch?: string;
+  }): Promise<T> {
+    const { scope, signal, work } = opts;
+    signal.throwIfAborted();
+    scope.checkoutsMade += 1;
+    const dir = kindCheckoutDir(readonlyDirOf(scope), scope.checkoutsMade);
+    scope.hub.fetch();
+    try {
+      prepareDetachedWorktree(scope, dir, opts.branch);
+      scope.folders.add(dir);
+      return await work({
+        dir,
+        fetch: async () => scope.hub.fetch(),
+        push: async (branch, { fastForward = false } = {}) => {
+          if (!fastForward) scope.hub.fetch();
+          scope.hub.pushHead(dir, asBranchRef(branch), { fastForward });
+        },
+      });
+    } finally {
+      try {
+        releaseWorktree(dir, scope);
+      } catch (error) {
+        log.warn(`Could not remove the checkout at ${dir} — ${errorText(error)}`);
+      }
+    }
   }
 
   async function warnIfReadonlyTreeTouched(scope: UnitScope, git: CheckoutGit): Promise<void> {
@@ -2994,10 +3062,7 @@ export function createEngine(options: EngineOptions): Engine {
     const mode = picked.definition.workspace;
     const branch = asBranchRef(`${config.branchPrefix}workspace`);
     const baseRef = `origin/${config.defaultBranch}`;
-    const readonlyDir = unitDir(
-      join(config.paths.worktreesDir, READONLY_WORKTREES_SEGMENT),
-      scope.ref,
-    );
+    const readonlyDir = readonlyDirOf(scope);
     const scratchDir = unitDir(config.paths.scratchDir, scope.ref);
     const once = (make: () => string): { read: () => string; made: () => string | null } => {
       let made: string | null = null;

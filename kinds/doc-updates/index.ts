@@ -1,4 +1,3 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { asPrNumber } from "../../src/branded.ts";
 import type { PhoebeConfig } from "../../src/config-schema.ts";
@@ -7,6 +6,7 @@ import { readUnitHistory } from "../../src/history.ts";
 import { commitSubject, prTitle } from "../../src/pr-title.ts";
 import {
   defineWorkKind,
+  type KindCheckout,
   type WorkKindCtx,
   type WorkKindDefinition,
   type WorkKindRunCtx,
@@ -15,7 +15,7 @@ import {
 import { observerBranches } from "../observer/edit.ts";
 import { observerGate } from "../observer/evidence.ts";
 import { shortRef } from "../skill-updates/body.ts";
-import { git, originSha } from "../skill-updates/upstream.ts";
+import { originSha } from "../skill-updates/upstream.ts";
 import {
   NEW_BODY,
   parseMarker,
@@ -57,6 +57,7 @@ import {
   writeDocUpdatesState,
   type DocUpdatesState,
 } from "./state.ts";
+import { originHead, unitGit, type UnitGit } from "./unit-git.ts";
 
 export const DOC_UPDATES_KIND_NAME = "doc-updates";
 
@@ -74,10 +75,17 @@ export type DocUpdatesDeps = {
   readHistory?: (dir: string) => UnitRecord[];
 };
 
-type OpenPulls = {
+type HeldFiles = ReadonlyMap<string, number>;
+
+type Work = {
+  ctx: WorkKindRunCtx;
+  prs: DocPrs;
+  checkout: KindCheckout;
+  git: UnitGit;
   own: BranchPull | null;
-  held: ReadonlyMap<string, number>;
 };
+
+type NextState = Omit<DocUpdatesState, "finishedAt">;
 
 type Start = {
   head: string;
@@ -95,14 +103,15 @@ function pipelineOf(config: PhoebeConfig): string {
   throw new Error(`kinds.${DOC_UPDATES_KIND_NAME}: no pipeline declares the doc-updates kind.`);
 }
 
-function changedPaths(repoDir: string, base: string, branch: string): string[] {
-  return git(["diff", "--name-only", "--no-renames", "-z", `${base}...${branch}`], repoDir)
+async function changedPaths(git: UnitGit, base: string, branch: string): Promise<string[]> {
+  const range = `${base}...${branch}`;
+  return (await git.run(["diff", "--name-only", "--no-renames", "-z", range]))
     .split("\0")
     .filter((path) => path !== "");
 }
 
-function stagedEdits(tree: string, start: string): Edit[] {
-  const fields = git(["diff", "--cached", "--raw", "--no-renames", "-z", start], tree)
+async function stagedEdits(git: UnitGit, start: string): Promise<Edit[]> {
+  const fields = (await git.run(["diff", "--cached", "--raw", "--no-renames", "-z", start]))
     .split("\0")
     .filter((field) => field !== "");
   const edits: Edit[] = [];
@@ -149,8 +158,7 @@ export function createDocUpdatesKind(
     return observerGate(history, DOC_UPDATES_KIND_NAME, every, now).due;
   }
 
-  function headOf(repoDir: string): string {
-    const head = originSha(repoDir, config.defaultBranch);
+  function onOrigin(head: string | null): string {
     if (head === null) throw new Error(`origin has no ${config.defaultBranch} branch.`);
     return head;
   }
@@ -161,15 +169,18 @@ export function createDocUpdatesKind(
     return open.find(isOwn) ?? null;
   }
 
-  function openPulls(ctx: WorkKindCtx, prs: DocPrs): OpenPulls {
-    const repoDir = ctx.config.paths.repoDir;
-    const open = prs.open(config.branchPrefix);
+  async function heldFiles({ prs, checkout, git }: Work): Promise<HeldFiles> {
     const held = new Map<string, number>();
-    for (const pr of open.filter(({ branch }) => branch.startsWith(heldBranches))) {
-      const paths = changedPaths(repoDir, `origin/${config.defaultBranch}`, `origin/${pr.branch}`);
-      for (const path of paths) held.set(path, pr.number);
+    const holding = prs
+      .open(config.branchPrefix)
+      .filter(({ branch }) => branch.startsWith(heldBranches));
+    if (holding.length === 0) return held;
+    await checkout.fetch([config.defaultBranch, ...holding.map(({ branch }) => branch)]);
+    for (const { branch, number } of holding) {
+      const paths = await changedPaths(git, `origin/${config.defaultBranch}`, `origin/${branch}`);
+      for (const path of paths) held.set(path, number);
     }
-    return { own: ownPull(open), held };
+    return held;
   }
 
   function conflictedPull(ctx: WorkKindCtx, head: string): { pr: number; tips: string } | null {
@@ -179,21 +190,24 @@ export function createDocUpdatesKind(
     return { pr: own.number, tips: `${originSha(repoDir, own.branch)}..${head}` };
   }
 
-  function planStart(ctx: WorkKindCtx, prs: DocPrs, held: OpenPulls["held"]): Start {
-    const repoDir = ctx.config.paths.repoDir;
-    const head = headOf(repoDir);
+  async function planStart({ ctx, prs, git }: Work, held: HeldFiles): Promise<Start> {
+    const head = onOrigin(await originHead(git, config.defaultBranch));
     const state = savedState(ctx);
     const pulls = prs.all(branches);
     const marked = pulls.map(({ body }) => parseMarker(body)).find((commit) => commit !== null);
     const saved = state?.commit ?? marked ?? null;
-    const known = [state?.commit, marked]
-      .filter((commit) => typeof commit === "string")
-      .filter((commit) => isIn(repoDir, commit, head))
-      .map((commit) => onFirstParent(repoDir, head, commit));
+    const known: Position[] = [];
+    for (const commit of [state?.commit, marked]) {
+      if (typeof commit !== "string" || !(await isIn(git, commit, head))) continue;
+      known.push(await onFirstParent(git, head, commit));
+    }
 
     let position: Position;
     if (known.length > 0) {
-      position = known.reduce((a, b) => (b === null ? a : later(repoDir, a, b)));
+      position = known[0]!;
+      for (const other of known.slice(1)) {
+        if (other !== null) position = await later(git, position, other);
+      }
     } else {
       ctx.log(
         (saved === null
@@ -202,16 +216,15 @@ export function createDocUpdatesKind(
           `, so this run goes back ${options.lookback}.`,
       );
       const cutoff = ctx.clock.now().getTime() - everyMs(options.lookback);
-      position = positionBefore(repoDir, head, cutoff);
+      position = await positionBefore(git, head, cutoff);
     }
 
-    const behind = new Map(
-      Object.entries(state?.behind ?? {})
-        .filter(([, at]) => isIn(repoDir, at, head))
-        .map(([file, at]) => [file, onFirstParent(repoDir, head, at)]),
-    );
-    const reading = planReading({
-      repoDir,
+    const behind = new Map<string, Position>();
+    for (const [file, at] of Object.entries(state?.behind ?? {})) {
+      if (await isIn(git, at, head)) behind.set(file, await onFirstParent(git, head, at));
+    }
+    const reading = await planReading({
+      git,
       head,
       position,
       behind: new Map([...behind].filter(([file]) => !held.has(file))),
@@ -221,40 +234,35 @@ export function createDocUpdatesKind(
     return { head, position, behind, reading };
   }
 
-  function finish(
-    ctx: WorkKindCtx,
-    prs: DocPrs,
+  function stateAfter(
+    { git }: Work,
     start: Start,
     covered: ReadonlySet<string>,
-    pulls: OpenPulls,
-  ): void {
-    const state = advance({
-      repoDir: ctx.config.paths.repoDir,
-      position: start.position,
-      behind: start.behind,
-      until: start.reading.until,
-      covered,
-      held: pulls.held,
-      finishedAt: ctx.clock.now().toISOString(),
-    });
-    writeDocUpdatesState(statePath, state);
-    if (pulls.own === null) return;
-    const { number } = pulls.own;
+    held: HeldFiles,
+  ): Promise<NextState> {
+    const { position, behind, reading } = start;
+    return advance({ git, position, behind, until: reading.until, covered, held });
+  }
+
+  function finish({ ctx, prs, own }: Work, next: NextState): void {
+    writeDocUpdatesState(statePath, { ...next, finishedAt: ctx.clock.now().toISOString() });
+    if (own === null) return;
+    const { number } = own;
     try {
       const body = prs.body(number);
-      if (parseMarker(body) === state.commit) return;
-      prs.editBody(number, withMarker(body, state.commit));
+      if (parseMarker(body) === next.commit) return;
+      prs.editBody(number, withMarker(body, next.commit));
     } catch (error) {
       ctx.log(`could not move the marker on #${number}; the next run does. ${message(error)}`);
     }
   }
 
   async function askAgent(
-    ctx: WorkKindRunCtx,
-    tree: string,
+    { ctx, checkout }: Work,
     reading: Reading,
     editable: readonly string[],
   ): Promise<Report> {
+    const { files } = ctx.execution;
     const scratch = ctx.workspace.scratch;
     const mergesFile = join(scratch, "merges.json");
     const docsFile = join(scratch, "docs.txt");
@@ -263,10 +271,10 @@ export function createDocUpdatesKind(
       const onlyFor = reading.onlyFor(sha);
       return { merge: sha, pr, title, ...(onlyFor === null ? {} : { onlyFor }), changes };
     });
-    writeFileSync(mergesFile, `${JSON.stringify(merges, null, 2)}\n`);
-    writeFileSync(docsFile, `${editable.join("\n")}\n`);
+    await files.write(mergesFile, `${JSON.stringify(merges, null, 2)}\n`);
+    await files.write(docsFile, `${editable.join("\n")}\n`);
     await ctx.agent.run({
-      worktreeDir: tree,
+      worktreeDir: checkout.dir,
       promptArgs: {
         MERGE_COUNT: String(merges.length),
         MERGES_FILE: mergesFile,
@@ -275,10 +283,11 @@ export function createDocUpdatesKind(
       },
     });
     ctx.signal.throwIfAborted();
-    if (!existsSync(reportFile)) {
+    const report = await files.read(reportFile);
+    if (report === null) {
       throw new Error(`the agent left no ${REPORT_FILE}, so none of its edits can be checked.`);
     }
-    return parseReport(readFileSync(reportFile, "utf8"));
+    return parseReport(report.toString("utf8"));
   }
 
   function checkConflicts(ctx: WorkKindCtx, report: Report, reading: Reading): CheckedConflict[] {
@@ -293,78 +302,77 @@ export function createDocUpdatesKind(
     });
   }
 
-  function commitKept(ctx: WorkKindRunCtx, tree: string, start: string, run: RunReport): void {
+  async function commitKept({ ctx, git }: Work, start: string, run: RunReport): Promise<void> {
     const kept = run.judged.kept.map(({ path }) => path);
-    const edited = git(["write-tree"], tree).trim();
-    git(["reset", "--quiet", "--hard", start], tree);
-    if (kept.length === 0) return;
-    git(["--literal-pathspecs", "checkout", edited, "--", ...kept], tree);
+    const edited = (await git.run(["write-tree"])).trim();
+    await git.run(["reset", "--quiet", "--hard", start]);
+    await git.run(["--literal-pathspecs", "checkout", edited, "--", ...kept]);
     const subject = commitSubject(ctx.origin.titleConvention(), PR_INTENT, PR_TITLE);
     const messageFile = join(ctx.workspace.scratch, "commit-message.txt");
-    writeFileSync(messageFile, `${subject}\n\n${proofList(run)}\n\n${KIND_TRAILER}\n`);
-    git(["commit", "--quiet", "--no-verify", "--file", messageFile], tree);
+    const text = `${subject}\n\n${proofList(run)}\n\n${KIND_TRAILER}\n`;
+    await ctx.execution.files.write(messageFile, text);
+    await git.run(["commit", "--quiet", "--no-verify", "--file", messageFile]);
   }
 
-  function newBranch(repoDir: string, until: string): string {
+  async function newBranch({ checkout, git }: Work, until: string): Promise<string> {
     const name = `${branches}${until.slice(0, 12)}`;
-    let branch = name;
-    for (let n = 2; originSha(repoDir, branch) !== null; n++) branch = `${name}-${n}`;
-    return branch;
+    for (let n = 1; ; n++) {
+      const branch = n === 1 ? name : `${name}-${n}`;
+      await checkout.fetch([branch]);
+      if ((await originHead(git, branch)) === null) return branch;
+    }
   }
 
-  function mergeInto(tree: string, commit: string, subject: string): void {
+  async function mergeInto(git: UnitGit, commit: string, subject: string): Promise<void> {
     try {
-      git(["merge", "--quiet", "--no-ff", "--no-verify", "-m", subject, commit], tree);
+      await git.run(["merge", "--quiet", "--no-ff", "--no-verify", "-m", subject, commit]);
     } catch (error) {
       throw new Error(`could not merge ${shortRef(commit)} into the branch. ${message(error)}`);
     }
   }
 
-  function openPull(
-    ctx: WorkKindRunCtx,
-    prs: DocPrs,
-    tree: string,
-    start: Start,
-    run: RunReport,
-  ): number {
-    const repoDir = ctx.config.paths.repoDir;
-    const commit = later(repoDir, start.position, start.reading.until);
-    const branch = newBranch(repoDir, commit);
-    git(["push", "--quiet", "origin", `HEAD:refs/heads/${branch}`], tree);
+  async function openPull(work: Work, commit: string, run: RunReport): Promise<number> {
+    const { ctx, prs, checkout } = work;
+    const branch = await newBranch(work, commit);
+    const title = prTitle(ctx.origin.titleConvention(), PR_INTENT, PR_TITLE);
+    await checkout.push(branch, { fastForward: true });
     return prs.create({
       branch,
       base: config.defaultBranch,
-      title: prTitle(ctx.origin.titleConvention(), PR_INTENT, PR_TITLE),
+      title,
       body: withMarker(withRun(NEW_BODY, run), commit),
     });
   }
 
-  function reachedOrigin(ctx: WorkKindCtx, tree: string, branch: string): boolean {
-    ctx.origin.fetch();
-    const remote = originSha(ctx.config.paths.repoDir, branch);
-    return remote !== null && isIn(tree, git(["rev-parse", "HEAD"], tree).trim(), remote);
+  async function reachedOrigin(work: Work, branch: string, commit: string): Promise<boolean> {
+    const { ctx, checkout, git } = work;
+    try {
+      await checkout.fetch([branch]);
+      if (ctx.origin.branchHead(branch) === commit) return true;
+      return await isIn(git, commit, `origin/${branch}`);
+    } catch (error) {
+      ctx.log(`could not check whether the push to ${branch} landed. ${message(error)}`);
+      return false;
+    }
   }
 
-  function addToPull(
-    ctx: WorkKindRunCtx,
-    prs: DocPrs,
-    tree: string,
-    own: BranchPull,
-    run: RunReport,
-  ): void {
+  async function addToPull(work: Work, own: BranchPull, run: RunReport): Promise<void> {
+    const { ctx, prs, checkout, git } = work;
     if (!prs.isOpen(own.number)) {
       throw new Error(`pull request #${own.number} closed while the run was going; not pushed.`);
     }
-    const remote = originSha(ctx.config.paths.repoDir, own.branch);
-    if (remote !== null && !isIn(tree, remote, "HEAD")) {
-      mergeInto(tree, remote, `Merge remote-tracking branch 'origin/${own.branch}'`);
+    await checkout.fetch([own.branch]);
+    const remote = await originHead(git, own.branch);
+    if (remote !== null && !(await isIn(git, remote, "HEAD"))) {
+      await mergeInto(git, remote, `Merge remote-tracking branch 'origin/${own.branch}'`);
     }
+    const pushed = (await git.run(["rev-parse", "HEAD"])).trim();
     const body = prs.body(own.number);
     prs.editBody(own.number, withRun(body, run));
     try {
-      git(["push", "--quiet", "origin", `HEAD:refs/heads/${own.branch}`], tree);
+      await checkout.push(own.branch, { fastForward: true });
     } catch (error) {
-      if (!reachedOrigin(ctx, tree, own.branch)) {
+      if (!(await reachedOrigin(work, own.branch, pushed))) {
         prs.editBody(own.number, body);
         throw error;
       }
@@ -394,42 +402,33 @@ export function createDocUpdatesKind(
     }
   }
 
-  async function correct(
-    ctx: WorkKindRunCtx,
-    prs: DocPrs,
-    tree: string,
-    pulls: OpenPulls,
-    start: Start,
-  ): Promise<string> {
-    const repoDir = ctx.config.paths.repoDir;
+  async function correct(work: Work, start: Start, heldAtStart: HeldFiles): Promise<string> {
+    const { ctx, git, own } = work;
     const { head, reading } = start;
-    const { own } = pulls;
-    if (own !== null) {
-      mergeInto(tree, head, `Merge branch '${config.defaultBranch}' into ${own.branch}`);
-    }
-    const base = git(["rev-parse", "HEAD"], tree).trim();
-    const docs: CoveredDocs = coveredDocs(tree, base, options.paths);
-    const editable = [...docs.files].filter((path) => !pulls.held.has(path));
+    if (own === null) await git.run(["checkout", "--quiet", "--detach", head]);
+    else await mergeInto(git, head, `Merge branch '${config.defaultBranch}' into ${own.branch}`);
+    const base = (await git.run(["rev-parse", "HEAD"])).trim();
+    const docs: CoveredDocs = await coveredDocs(git, base, options.paths);
+    const editable = [...docs.files].filter((path) => !heldAtStart.has(path));
     if (editable.length === 0) {
-      finish(ctx, prs, start, docs.files, pulls);
+      finish(work, await stateAfter(work, start, docs.files, heldAtStart));
       return "no covered file to correct";
     }
 
-    const report = await askAgent(ctx, tree, reading, editable);
-    git(["reset", "--quiet", "--soft", base], tree);
-    git(["add", "--all"], tree);
-    ctx.origin.fetch();
-    const held = new Map([...pulls.held, ...openPulls(ctx, prs).held]);
-    const judged = judgeEdits(stagedEdits(tree, base), {
+    const report = await askAgent(work, reading, editable);
+    await git.run(["reset", "--quiet", "--soft", base]);
+    await git.run(["add", "--all"]);
+    const held = new Map([...heldAtStart, ...(await heldFiles(work))]);
+    const judged = await judgeEdits(await stagedEdits(git, base), {
       report,
       merges: reading.merges,
       onlyFor: reading.onlyFor,
       refusal: docs.refusal,
       held,
-      onDefaultBranch: (path) => hasPath(repoDir, head, path),
-      textOf: (path) => ({
-        before: git(["show", `${base}:${path}`], tree),
-        after: git(["show", `:${path}`], tree),
+      onDefaultBranch: (path) => hasPath(git, head, path),
+      textOf: async (path) => ({
+        before: await git.run(["show", `${base}:${path}`]),
+        after: await git.run(["show", `:${path}`]),
       }),
     });
     const run: RunReport = {
@@ -439,21 +438,37 @@ export function createDocUpdatesKind(
       held: [...held].filter(([path]) => docs.files.has(path)).map(([path, pr]) => ({ path, pr })),
     };
     logRun(ctx, run);
-    commitKept(ctx, tree, base, run);
+    const next = await stateAfter(work, start, docs.files, held);
     if (judged.kept.length === 0) {
-      finish(ctx, prs, start, docs.files, { own, held });
+      finish(work, next);
       return `nothing to correct${run.conflicts.length > 0 ? `, ${run.conflicts.length} broken rule(s) logged` : ""}`;
     }
+    await commitKept(work, base, run);
     const corrected = `${judged.kept.length} file(s) corrected in`;
     if (own !== null) {
-      addToPull(ctx, prs, tree, own, run);
-      finish(ctx, prs, start, docs.files, { own, held });
+      await addToPull(work, own, run);
+      finish(work, next);
       return `${corrected} PR #${own.number}`;
     }
-    const number = openPull(ctx, prs, tree, start, run);
-    finish(ctx, prs, start, docs.files, { own, held });
-    label(ctx, prs, number);
+    const number = await openPull(work, next.commit, run);
+    finish(work, next);
+    label(ctx, work.prs, number);
     return `${corrected} new PR #${number}`;
+  }
+
+  async function readAndCorrect(work: Work): Promise<string> {
+    const { ctx, git } = work;
+    const held = await heldFiles(work);
+    const start = await planStart(work, held);
+    const { merges, left } = start.reading;
+    if (merges.length === 0) {
+      const { files } = await coveredDocs(git, start.head, options.paths);
+      finish(work, await stateAfter(work, start, files, held));
+      return "no merges to read";
+    }
+    ctx.log(`reading ${merges.length} merge(s); ${left} left for the next run.`);
+    const outcome = await correct(work, start, held);
+    return `${outcome}; ${merges.length} merge(s) read, ${left} left`;
   }
 
   return defineWorkKind<DocUpdatesGathered, DocUpdatesUnit>({
@@ -461,7 +476,8 @@ export function createDocUpdatesKind(
     oneShotEligible: true,
     wakeEvents: [],
     promptFile: DOC_UPDATES_PROMPT_FILE,
-    workspace: "scratch",
+    workspace: "readonly",
+    usesExecutionBackend: true,
     unitKey: "none",
     report: {
       noun: "doc-updates run(s)",
@@ -473,7 +489,7 @@ export function createDocUpdatesKind(
       if (!isDue(state, ctx)) return { unit: null };
       const repoDir = ctx.config.paths.repoDir;
       ctx.origin.fetch();
-      const head = headOf(repoDir);
+      const head = onOrigin(originSha(repoDir, config.defaultBranch));
       try {
         const conflicted = conflictedPull(ctx, head);
         if (conflicted !== null) {
@@ -508,37 +524,15 @@ export function createDocUpdatesKind(
 
     async run(unit, ctx): Promise<WorkKindRunResult> {
       lastRevision = unit.revision;
-      const repoDir = ctx.config.paths.repoDir;
       const prs = makePrs(ctx);
-      ctx.origin.fetch();
-      const pulls = openPulls(ctx, prs);
-      const start = planStart(ctx, prs, pulls.held);
-      const { head, reading } = start;
-      const { merges, left } = reading;
-      if (merges.length === 0) {
-        finish(ctx, prs, start, coveredDocs(repoDir, head, options.paths).files, pulls);
-        const summary = "no merges to read";
-        ctx.log(`${summary}.`);
-        return { summary };
-      }
-      ctx.log(`reading ${merges.length} merge(s); ${left} left for the next run.`);
-
-      const tree = join(ctx.workspace.scratch, "repo");
-      const from = pulls.own === null ? head : `origin/${pulls.own.branch}`;
-      git(["worktree", "add", "--quiet", "--force", "--detach", tree, from], repoDir);
-      try {
-        const outcome = await correct(ctx, prs, tree, pulls, start);
-        const summary = `${outcome}; ${merges.length} merge(s) read, ${left} left`;
-        ctx.log(`${summary}.`);
-        return { summary };
-      } finally {
-        try {
-          git(["worktree", "remove", "--force", tree], repoDir);
-        } catch {
-          rmSync(tree, { recursive: true, force: true });
-          git(["worktree", "prune"], repoDir);
-        }
-      }
+      const own = ownPull(prs.open(config.branchPrefix));
+      const summary = await ctx.agent.withCheckout(
+        (checkout) =>
+          readAndCorrect({ ctx, prs, checkout, git: unitGit(ctx.execution, checkout.dir), own }),
+        own === null ? {} : { branch: own.branch },
+      );
+      ctx.log(`${summary}.`);
+      return { summary };
     },
   });
 }

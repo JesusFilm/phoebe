@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
 import { asBranchRef, asSha } from "./branded.ts";
 import { createCloneHub, type TransferLimits } from "./clone-hub.ts";
@@ -28,8 +28,10 @@ type Setup = Tenant & {
   restartRunner(): Promise<Setup>;
 };
 
-async function setUp(limits: Partial<TransferLimits> = {}): Promise<Setup> {
-  const dir = runnerDir();
+async function setUp(
+  limits: Partial<TransferLimits> = {},
+  dir: string = runnerDir(),
+): Promise<Setup> {
   const connect = async (): Promise<{ connection: RunnerConnection; stop(): Promise<void> }> => {
     const key = randomBytes(32);
     const clones = openCloneStore(dir);
@@ -169,9 +171,9 @@ describe.skipIf(process.platform !== "linux")("a unit's clone on the runner", ()
       const { clones } = await setUp({ fetchMs: 1_500 });
       const clone = await clones.open(REQUEST);
       const commit = await inClone(clone, COMMIT_WORK);
-      await inClone(clone, "mkfifo .git/refs/heads/stuck");
+      await inClone(clone, "mkfifo .git/packed-refs");
       await expect(clone.fetchBranch(WORK_BRANCH)).rejects.toThrow("timed out after 1500ms");
-      await inClone(clone, "rm .git/refs/heads/stuck");
+      await inClone(clone, "rm .git/packed-refs");
       expect(await clone.fetchBranch(WORK_BRANCH)).toBe(commit);
     });
 
@@ -296,6 +298,45 @@ END
       expect(clonesIn(dir)).toEqual([]);
     });
 
+    test.each(["--assume-unchanged", "--skip-worktree"])(
+      "a change hidden by %s keeps the clone, and leaves its index alone",
+      async (flag) => {
+        const { clones, connection } = await setUp();
+        const clone = await clones.open(REQUEST);
+        await inClone(clone, `git update-index ${flag} README.md; echo changed > README.md`);
+        const look = "git ls-files -v --stage; ls .git";
+        const before = await inClone(clone, look);
+        expect((await clone.finish())?.why).toContain("1 uncommitted file(s)");
+        const kept = await connection.openKeptClone(REQUEST.place, clone.id);
+        expect(await inClone(kept, look)).toBe(before);
+      },
+    );
+
+    test.each(["--assume-unchanged", "--skip-worktree"])(
+      "a flag set by %s on a file nobody changed does not keep the clone",
+      async (flag) => {
+        const { clones } = await setUp();
+        const clone = await clones.open(REQUEST);
+        await inClone(clone, `git update-index ${flag} README.md`);
+        expect(await clone.finish()).toBeNull();
+      },
+    );
+
+    test("files that sparse checkout left out do not keep the clone", async () => {
+      const { clones } = await setUp();
+      const clone = await clones.open(REQUEST);
+      await inClone(clone, "git sparse-checkout set --no-cone /nothing");
+      expect(await inClone(clone, "ls; git ls-files -v")).toBe("S README.md");
+      expect(await clone.finish()).toBeNull();
+    });
+
+    test("a ref to something that is no commit keeps the clone", async () => {
+      const { clones } = await setUp();
+      const clone = await clones.open(REQUEST);
+      await inClone(clone, "git update-ref refs/keep/blob HEAD:README.md");
+      expect((await clone.finish())?.why).toContain("commits the hub does not have");
+    });
+
     test("folders the unit closed to itself go too", async () => {
       const { clones, dir } = await setUp();
       const clone = await clones.open(REQUEST);
@@ -383,6 +424,13 @@ END
       );
     }
     expect(clonesIn(dir)).toEqual([]);
+  });
+
+  test("a runner given a relative folder still makes clones that can borrow", async () => {
+    const { clones } = await setUp({}, relative(process.cwd(), runnerDir()));
+    const clone = await clones.open(REQUEST);
+    expect(await inClone(clone, "git log --format=%s")).toBe("README.md");
+    expect(await clone.finish()).toBeNull();
   });
 
   test("the base branch is compared against even when the unit starts elsewhere", async () => {

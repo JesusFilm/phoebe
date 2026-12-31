@@ -304,6 +304,26 @@ export type AgentWorkflowOutcome = {
   unitTools: Readonly<UnitToolOutcome>;
 };
 
+/** A checkout that {@link AgentHelpers.withCheckout} made. */
+export type KindCheckout = {
+  /** Its folder, which `ctx.execution` and the `worktreeDir` of `ctx.agent.run` take. */
+  dir: string;
+  /**
+   * Have the engine bring the newest commits of `branches` from GitHub into the
+   * checkout, each as `origin/<branch>`. A branch GitHub does not have has no
+   * such ref afterwards. The checked-out files stay as they are.
+   */
+  fetch: (branches: readonly string[]) => Promise<void>;
+  /**
+   * Have the engine push the commit the checkout is at to `branch` on GitHub,
+   * replacing what the branch holds. Rejects when someone pushes to the branch
+   * at the same moment. With `fastForward`, it replaces nothing: it rejects when
+   * the branch holds a commit the checkout does not. Opens no pull request and
+   * grades none.
+   */
+  push: (branch: string, opts?: { fastForward?: boolean }) => Promise<void>;
+};
+
 /**
  * The sanctioned agent-spawning machinery (#349 Q2): `run` is the contract —
  * provider ladder, prompt render, env allowlist, and the run deadline are
@@ -405,6 +425,18 @@ export type AgentHelpers = {
     blockerPrNumbers?: readonly PrNumber[],
     baseBranch?: string,
   ): Promise<"pushed" | "conflicted" | "failed">;
+  /**
+   * Hand `work` a fresh checkout of the default branch, or of `branch`, on no
+   * branch, for a change the kind commits itself. The engine makes the checkout,
+   * does its fetches and pushes and removes it once `work` settles. Everything
+   * else in it, git included, goes through `ctx.execution`, which holds no
+   * GitHub token. Besides the default branch and `branch`, it may lack any
+   * branch that {@link KindCheckout.fetch} was not asked for.
+   */
+  withCheckout<T>(
+    work: (checkout: KindCheckout) => Promise<T>,
+    opts?: { branch?: string },
+  ): Promise<T>;
   /**
    * Put a pull request's risk grade to its new diff, for a kind that pushed to
    * it without one of the helpers here (#1184). The helpers do this

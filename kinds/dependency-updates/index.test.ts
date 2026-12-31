@@ -80,6 +80,7 @@ function ctxFor(github: GitHubStubOverrides, clock: Clock, logged: string[] = []
       issueWorkflow: async () => {},
       recordRun: () => {},
       cleanMerge: () => Promise.resolve("pushed"),
+      withCheckout: () => Promise.reject(new Error("unused")),
       regradePr: () => {},
     },
   };

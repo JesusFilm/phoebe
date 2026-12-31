@@ -13,6 +13,7 @@ import {
   pushBranch,
   pushBranchWithLease,
   pushCommit,
+  pushHead,
   removeWorktree,
   unlockWorktree,
   withOutputPrefix,
@@ -74,6 +75,11 @@ export type OriginHub = {
   pushBranchWithLease(worktreeDir: string, branch: BranchRef): void;
   /** Push a commit the clone holds, from the clone rather than from a unit's checkout. */
   pushCommit(push: CommitPush): void;
+  /**
+   * Push the commit a worktree on no branch is at to `branch`, replacing what the last fetch saw
+   * there. With `fastForward`, a branch that holds a commit the worktree lacks is refused.
+   */
+  pushHead(worktreeDir: string, branch: BranchRef, opts?: { fastForward?: boolean }): void;
 };
 
 export type OriginHubOptions = {
@@ -174,6 +180,9 @@ export function createOriginHub(
     },
     pushCommit(push) {
       pushCommit(repo, push, git);
+    },
+    pushHead(worktreeDir, branch, { fastForward = false } = {}) {
+      pushHead({ repoDir: repo, worktreeDir, branch, fastForward }, git);
     },
     withOutput(echo) {
       return createOriginHub(config, inContainer, withOutputPrefix(rawGit, echo), opts);

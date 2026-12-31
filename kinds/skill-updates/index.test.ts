@@ -392,6 +392,7 @@ function harness(
         issueWorkflow: async () => {},
         recordRun: () => {},
         cleanMerge: () => Promise.resolve("pushed"),
+        withCheckout: () => Promise.reject(new Error("unused")),
         regradePr: (pr) => void agent.regraded.push(pr),
       },
     };

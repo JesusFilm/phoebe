@@ -94,12 +94,12 @@ export type EditChecks = {
   /** Files an open observer pull request changes, and its number. */
   held: ReadonlyMap<string, number>;
   /** Whether the default branch has a file or folder at `path`. */
-  onDefaultBranch(path: string): boolean;
+  onDefaultBranch(path: string): Promise<boolean>;
   /** A file's text before and after the agent's edit. */
-  textOf(path: string): { before: string; after: string };
+  textOf(path: string): Promise<{ before: string; after: string }>;
 };
 
-function checkProof(proof: Proof, checks: EditChecks): CheckedProof | string {
+async function checkProof(proof: Proof, checks: EditChecks): Promise<CheckedProof | string> {
   const { file, code } = proof;
   const merge = findMerge(checks.merges, proof.merge);
   const readFor = merge === null ? [] : checks.onlyFor(merge.sha);
@@ -110,7 +110,7 @@ function checkProof(proof: Proof, checks: EditChecks): CheckedProof | string {
   const removed = merge.changes.some(
     ({ status, path }) => status === "D" && (path === code || path.startsWith(`${code}/`)),
   );
-  if (!removed && !checks.onDefaultBranch(code)) {
+  if (!removed && !(await checks.onDefaultBranch(code))) {
     return (
       `its proof names ${JSON.stringify(code)}, which is not on the default branch and ` +
       "was not removed by that merge"
@@ -135,19 +135,19 @@ function linesHolding(text: string, rule: string): string[] {
   });
 }
 
-function changesReportedRule(path: string, checks: EditChecks): boolean {
+async function changesReportedRule(path: string, checks: EditChecks): Promise<boolean> {
   const rules = checks.report.conflicts
     .filter(({ file, rule }) => file === path && rule !== "")
     .map(({ rule }) => rule);
   if (rules.length === 0) return false;
-  const text = checks.textOf(path);
+  const text = await checks.textOf(path);
   const [before, after] = [flatLines(text.before), flatLines(text.after)];
   return rules.some((rule) =>
     linesHolding(before, rule).some((lines) => !`\n${after}\n`.includes(`\n${lines}\n`)),
   );
 }
 
-function refuse(edit: Edit, checks: EditChecks): string | null {
+async function refuse(edit: Edit, checks: EditChecks): Promise<string | null> {
   const { path } = edit;
   if (edit.status === "A") return "the kind creates no files";
   const refusal = checks.refusal(path);
@@ -156,23 +156,26 @@ function refuse(edit: Edit, checks: EditChecks): string | null {
   if (holder !== undefined) return `the open observer pull request #${holder} changes it`;
   if (edit.status === "D") return "the kind deletes no files";
   if (edit.oldMode !== edit.newMode) return "its file mode changed";
-  if (changesReportedRule(path, checks)) return "it changed a rule reported under Needs a decision";
+  if (await changesReportedRule(path, checks)) {
+    return "it changed a rule reported under Needs a decision";
+  }
   return null;
 }
 
 /** Decide which of the agent's edits stay. An edit stays when at least one proof for its file holds up. */
-export function judgeEdits(edits: readonly Edit[], checks: EditChecks): Judged {
+export async function judgeEdits(edits: readonly Edit[], checks: EditChecks): Promise<Judged> {
   const judged: Judged = { kept: [], reverted: [] };
   for (const edit of edits) {
     const { path } = edit;
-    const refusal = refuse(edit, checks);
+    const refusal = await refuse(edit, checks);
     if (refusal !== null) {
       judged.reverted.push({ path, reason: refusal });
       continue;
     }
-    const results = checks.report.edits
-      .filter(({ file }) => file === path)
-      .map((proof) => checkProof(proof, checks));
+    const results: (CheckedProof | string)[] = [];
+    for (const proof of checks.report.edits) {
+      if (proof.file === path) results.push(await checkProof(proof, checks));
+    }
     const proofs = results.filter((result) => typeof result !== "string");
     if (proofs.length > 0) judged.kept.push({ path, proofs });
     else {

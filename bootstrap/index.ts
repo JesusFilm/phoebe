@@ -17,6 +17,7 @@ export type {
   AgentHelpers,
   AgentWorkflowOutcome,
   CycleServices,
+  KindCheckout,
   WorkKindAnswer,
   WorkKindAnswerCtx,
   WorkKindAnswerResult,
