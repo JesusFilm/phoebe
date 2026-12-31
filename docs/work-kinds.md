@@ -303,7 +303,8 @@ issue number).
    agent's description when there is one, and retitle it when its title breaks
    the rule. An open PR takes a new description even from a run that made no
    commits. A description's `tour` becomes the body's
-   [review tour](#the-review-tour).
+   [review tour](#the-review-tour), and the engine adds its `labels` to the PR. A
+   label GitHub refuses is logged and does not fail the unit.
 6. For stacked work, put the PR into the blocker PR's native stack
    (`stackPrOnto`): join the blocker's stack when the blocker is its top open
    layer, found a stack when it has none. When the PR cannot be stacked — the
@@ -368,9 +369,9 @@ to `pre-review` or `fix`, and their cost counts toward spend limits. Its
 `preReview` field holds the state (`clean`, `objected` or `unfinished`) and the
 number of objections fixed, fixed another way, rejected and unanswered.
 
-A `dependencies` agent opens its own pull request during its run, so there the
-pass runs after the pull request opens. The engine pushes the fix and adds the
-section above the ticket's marker.
+On a `dependencies` pull request the section goes above the ticket's marker. When a
+prompt override has the agent open its own pull request, the pass runs after that, and the
+engine pushes the fix and adds the section.
 
 ### The review tour
 
@@ -800,8 +801,8 @@ unioned, and then:
 
 **Filing reads GitHub, not memory.** Each issue body ends with
 `<!-- phoebe-dependencies bundle=<key> fingerprint=<hex> -->`, and the
-`dependencies` kind copies it into the PR it opens. Each scan runs one search
-for issues carrying it and one for PRs. Then, per bundle, it first drops every
+engine copies it into the PR it opens for the `dependencies` kind. Each scan
+runs one search for issues carrying it and one for PRs. Then, per bundle, it first drops every
 row a closed issue vetoed, then decides what to do with what is left:
 
 | What GitHub holds                                       | Action                                                         |
@@ -991,8 +992,8 @@ the whole ticket, because an override applies to the package everywhere.
 | can't tell   | any of the three is missing                                                                                                                                                        | the fix, as for affected; if it fails the gate the ticket is parked as usual |
 
 **A not-affected verdict is carried out by the scan, not the implementer.** The
-implementer's comment ends with `<!-- phoebe-verdict not-affected -->` and
-`<!-- phoebe-blocked -->`, so the ticket is parked at once. The next scan reads
+implementer hands the verdict to `mark_blocked`, whose comment ends with
+`<!-- phoebe-verdict not-affected -->` and `<!-- phoebe-blocked -->`, so the ticket is parked at once. The next scan reads
 Phoebe's own comments on its open, routed, per-package issues. A comment from
 any other login is ignored, so nobody can dismiss an advisory by pasting the
 marker.
@@ -1121,17 +1122,19 @@ own, and keeping it off is what makes a `deps` pipeline safe beside `work`
 run install, check and test, and read the linked changelog to fix what fails.
 A package that still cannot pass is reverted and recorded under a `## Dropped`
 heading in the PR body, and the agent carries on with the rest. It follows the
-repo's own instructions for the changeset gate, refactors nothing the bump does
-not need, and opens the PR with a title naming the bundle. Each dropped entry is
+repo's own instructions for the changeset gate and refactors nothing the bump
+does not need. It commits, then calls `set_pr_description` with a title naming
+the bundle and any label the changeset gate asks for. The engine pushes, opens
+the PR and links it from the issue, as it does for `issues`. Each dropped entry is
 one line, ``- `<package>@<version>`: <reason>``, followed by the
 failing output in a `<details>` block. `parseDropped` in
 `kinds/dependencies-work/dropped.ts` reads that list back so the detector can
 re-file each drop on its own.
 
-When every bump drops there is no commit and no PR. The agent comments on the
-issue with the same `## Dropped` section and ends the comment with the
-`<!-- phoebe-blocked -->` line, so the stranded sweep parks the ticket under
-`phoebe:blocked` and counts no unproductive run. A bump the package manager
+When every bump drops there is no commit and no PR. The agent calls
+`mark_blocked` with the same `## Dropped` section as the reason. The tool posts
+it on the issue, and the engine parks the ticket under `phoebe:blocked` and
+counts no unproductive run. A bump the package manager
 refused only because the release is younger than its minimum release age (pnpm's
 `minimumReleaseAge`) is tagged ``- `<package>@<version>` (too new): <reason>``.
 A later `dependency-updates` scan lifts the label without a person when it
@@ -1141,10 +1144,14 @@ for a real failure keeps the label until someone removes it. The scan lifts
 the label before it saves a refresh. If the label will not come off, it leaves
 the refresh for the next scan, which tries both again.
 
-The PR body carries the issue's marker on its last line. The agent copies it
-into a PR it opens. When the engine opens the PR instead, the kind passes the
-marker as the body's trailer. Either way the detector can match a PR to the
-bundle it came from.
+The PR body carries the issue's marker on its last line, so the detector can
+match a PR to the bundle it came from. The kind hands the
+marker to the engine, which writes it there. `set_pr_description` refuses a body
+that carries one.
+
+A tenant with a [`container` block](configuration.md#a-container-for-one-tenant-container)
+can schedule `dependencies`. Its agents need no GitHub token, and every command
+and file of its units goes through the execution backend.
 
 ## `skill-updates`, propose newer upstream skills (opt-in)
 
@@ -1293,6 +1300,17 @@ knobs and `PHOEBE_OBSERVER_*` apply as for any kind. The prompt is
 `kinds/observer/prompt.md` in the engine checkout. It needs no credential beyond
 the container's `gh` one.
 
+**What its agents can read.** Neither the grouping run nor an edit run gets a GitHub
+token. Both get a unit tool, `read_issue_or_pr`, which reads any issue or pull request
+of the repository by its number and writes nothing. It returns the title, state, labels,
+body and comments, and for a pull request also the commits, reviews and review threads.
+It returns at most the newest 100 of each. A long answer comes in pages.
+
+**A tenant with its own container.** A tenant with a
+[`container` block](configuration.md#a-container-for-one-tenant-container) can schedule
+the observer. The kind's git, its files and its agents go through the unit's execution,
+and the engine pushes each proposal.
+
 **The model.** The observer has no model default of its own. Its grouping run
 and its edit runs use the tenant's default provider, model and effort unless
 the block names its own:
@@ -1395,7 +1413,7 @@ with more units file first, and the rest past `maxProposals` are skipped.
 
 **PR mode**, the default, files a `convention` or `factory` finding as a PR.
 `ticket` and `engine` findings are always issues. For each PR proposal one
-agent run edits a fresh worktree of the default branch, with the prompt
+agent run edits a fresh checkout of the default branch, with the prompt
 `kinds/observer/edit-prompt.md`. Code then reads every path the edit changed and
 checks it against the allowlist:
 
@@ -1414,7 +1432,7 @@ checks it against the allowlist:
 
 When the repository does not track the governing config or a prompt at those
 paths, as in a workspace whose config lives elsewhere, the kind copies the live
-files from the runtime root into the worktree first. The edit run then changes
+files from the runtime root into the checkout first. The edit run then changes
 the real files, and the diff in the issue applies where they live.
 
 A PR carries one commit with the edit alone, based on the default branch. It
@@ -1817,6 +1835,9 @@ needs a provider that can resume one: `claude`, `codex`, `pi`, `opencode` or `gr
 on its first run or on a step-up, `phoebe pipelines` and the pipeline's boot fail with a
 message that names the provider. `pausable: false` fails them too. The kind never runs under
 `--run-once`, which cannot pause.
+
+A tenant with a [`container` block](configuration.md#a-container-for-one-tenant-container)
+can schedule `plan`.
 
 Do not leave the `readyLabel` on a spec. The `issues` kind would work the spec itself.
 
@@ -2307,8 +2328,8 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   the [variables that read GitHub](configuration.md#prompt-variables-that-read-github)), `recordRun` (below), the two skeletons the
   built-ins share — `prWorkflow` (the PR-fix shape) and `issueWorkflow` (the
   issue-producer shape; a prompt-only producer is a kind whose `run` is one
-  call to it) — `cleanMerge` (the no-agent catch-up merge; `await` its outcome), and `regradePr`
-  (below). Both merge
+  call to it) — `cleanMerge` (the no-agent catch-up merge; `await` its outcome), `withCheckout`
+  (below), and `regradePr` (below). Both merge
   helpers take the branch to catch up _with_: `cleanMerge`'s third argument and
   `prWorkflow`'s `baseBranch`, each defaulting to `defaultBranch`. Pass the
   PR's own base. Each helper passes `ctx.signal` to the agent subprocess
@@ -2324,6 +2345,28 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   holds the issue's claim: the issue is open and carries `processingLabel`, and
   this kind owns it. Without that claim the failure is recorded and nothing is
   counted.
+
+  `withCheckout(work)` is for a kind that commits a change itself. It makes a fresh
+  checkout of the default branch, on no branch, hands it to `work`, and removes it when
+  `work` is done. It resolves with what `work` returned. The checkout has its folder,
+  `dir`, and `push(branch)`, which has the engine push the checkout's current commit to a
+  branch on GitHub and replaces what that branch held. Run git in it with
+  `ctx.execution.run({ file: "git", args, cwd: dir })`, which gets no GitHub token, and an
+  agent with `ctx.agent.run({ worktreeDir: dir })`. `push` opens no pull request:
+
+  ```ts
+  await ctx.agent.withCheckout(async ({ dir, push }) => {
+    const git = async (...args: string[]) => {
+      const { code, stderr } = await ctx.execution.run({ file: "git", args, cwd: dir });
+      if (code !== 0) throw new Error(`git ${args[0]} failed: ${stderr}`);
+    };
+    await ctx.execution.files.write(`${dir}/NOTES.md`, notes);
+    await git("add", "NOTES.md");
+    await git("commit", "-m", title);
+    await push(branch);
+    ctx.github.createPullRequest({ head: branch, base: ctx.config.defaultBranch, title, body });
+  });
+  ```
 
   `regradePr(prNumber)` puts a pull request's [risk grade](#risk-grades) to its
   new diff. Call it after your kind pushes to an open pull request with git of its
@@ -2375,8 +2418,9 @@ async run(unit, ctx) {
 | `list(path)`        | Resolves with a `{ name, kind }` for each thing in a folder, sorted by name. `kind` is `"file"`, `"folder"` or `"other"`, and a link is `"other"`. The list is empty when the folder is not there. |
 | `remove(path)`      | Removes a file, a link or a whole folder. It is not an error when there is nothing to remove.                                                                                                      |
 
-Paths are absolute. They have to be inside `ctx.workspace.dir`, `ctx.workspace.scratch`
-or a worktree that `prWorkflow` hands to `beforeAgent` or `onResult`. Any other path is
+Paths are absolute. They have to be inside `ctx.workspace.dir`, `ctx.workspace.scratch`,
+a worktree that `prWorkflow` hands to `beforeAgent` or `onResult`, or a checkout from
+`withCheckout`. Any other path is
 refused unless you opened it with `openFolder`. A link that leads out of those folders is
 refused too. Once the unit's budget runs out, `read`, `write` and `list` reject, and
 `remove` still works. `beforeAgent` may return a promise, so it can write files before the
@@ -2402,12 +2446,21 @@ engine refuses to start while such a kind is scheduled, and `phoebe doctor` repo
 as `container-kinds`. The same goes for a module that replaces a built-in kind.
 
 A kind that sets `legacyAgentGitHubToken` is refused there as well, because agents in a
-tenant's own container get no GitHub token. Of the kinds Phoebe ships, `dependencies`
-and `observer` set it.
+tenant's own container get no GitHub token. None of the kinds Phoebe ships
+sets it.
 
-A tenant with a `container` block can schedule the five built-in kinds and
-[`sentry`](#sentry-triage-production-errors-opt-in). No other catalog kind declares
-`usesExecutionBackend` yet, so Phoebe refuses the rest there.
+A tenant with a `container` block can schedule these catalog kinds:
+
+- [`observer`](#observer-propose-fixes-for-what-keeps-going-wrong-opt-in)
+- `dependency-updates` and `dependency-security`. Renovate still runs in the engine's
+  container, in `ctx.engineWorkspace`.
+- [`plan`](#plan-turn-a-spec-into-tickets-once-a-person-approves-opt-in)
+- [`flaky-tests`](#flaky-tests-find-tests-that-fail-on-and-off-opt-in)
+- `dependencies`, which works the tickets that `dependency-updates` and
+  `dependency-security` file
+- [`sentry`](#sentry-triage-production-errors-opt-in)
+
+The others do not declare `usesExecutionBackend` yet, so Phoebe refuses them there.
 
 **A tenant's container does not isolate a custom kind.** The kind's own code runs in the
 engine's process, beside the engine's secrets, with or without `usesExecutionBackend`.
@@ -2648,18 +2701,19 @@ Every run gets the shared tools its target allows:
 | `get_check_log` | PR          | One check run's log, by an id `list_checks` gave                                                          |
 | `mark_blocked`  | issue       | Posts the reason with the blocked marker. The engine labels the ticket `phoebe:blocked` once the run ends |
 
-The built-in kinds add write tools of their own. Each one acts only on the unit's
-issue or PR, or on a new issue in the same repository, and the agent no longer needs
-`gh` or `git push` for these writes. The engine pushes after every run. For `issues`
-and `research` it opens the PR as well.
+The built-in kinds and `dependencies` add write tools of their own. Each one acts only
+on the unit's issue or PR, or on a new issue in the same repository, and the agent no longer needs
+`gh` or `git push` for these writes. The engine pushes after every run. For `issues`,
+`dependencies` and `research` it opens the PR as well.
 
-| Kind        | Tools                                                                                                |
-| ----------- | ---------------------------------------------------------------------------------------------------- |
-| `issues`    | `set_pr_description`, `mark_blocked_by`, `comment_on_unit`                                           |
-| `research`  | `resolve_research`, `mark_blocked_by`, `comment_on_unit`                                             |
-| `reviews`   | `list_review_threads`, `reply_to_review_thread`, `resolve_review_thread`, `finish_review`            |
-| `checks`    | `retitle_pr`, `add_pr_label`, `rerun_failed_check`, `file_baseline_failure_issue`, `comment_on_unit` |
-| `conflicts` | `comment_on_unit`, `file_baseline_failure_issue`                                                     |
+| Kind           | Tools                                                                                                |
+| -------------- | ---------------------------------------------------------------------------------------------------- |
+| `issues`       | `set_pr_description`, `mark_blocked_by`, `comment_on_unit`                                           |
+| `dependencies` | `set_pr_description`, `comment_on_unit`                                                              |
+| `research`     | `resolve_research`, `mark_blocked_by`, `comment_on_unit`                                             |
+| `reviews`      | `list_review_threads`, `reply_to_review_thread`, `resolve_review_thread`, `finish_review`            |
+| `checks`       | `retitle_pr`, `add_pr_label`, `rerun_failed_check`, `file_baseline_failure_issue`, `comment_on_unit` |
+| `conflicts`    | `comment_on_unit`, `file_baseline_failure_issue`                                                     |
 
 During a [pre-review](#pre-review-before-the-pull-request) the reviewer gets
 `get_unit`, `get_thread` and `report_objections`, and nothing else. The run that
@@ -2673,8 +2727,9 @@ What each tool refuses, whatever the agent asks:
   under `phoebe:`, `wayfinder:` or `vouch:`. No tool removes a label.
 - `set_pr_description` refuses a body whose closing keywords name any issue but the
   unit's own, a tour note that does the same, and a tour of more than 8 stops. It
-  records the title, the body and the [review tour](#the-review-tour) and writes
-  nothing. The engine uses them when it opens or updates the PR.
+  records the title, the body, the [review tour](#the-review-tour) and the labels and
+  writes nothing. The engine uses them when it opens or updates the PR. It refuses the
+  same labels `add_pr_label` does.
 - `mark_blocked_by` and `resolve_research` edit an issue body by compare-and-swap.
   They read the body, read it again just before writing, write only if nothing moved,
   and read once more to confirm the edit stuck. A try that loses a race starts over,

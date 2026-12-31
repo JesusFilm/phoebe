@@ -24,7 +24,7 @@ Copies of the files that govern Phoebe here, placed at the paths above because t
 
 ## Workflow
 
-1. **Read the finding.** Open `{{FINDING_FILE}}`. Read the issues and PRs its units name (`gh issue view <n>`, `gh pr view <n>`) when the finding alone does not say what went wrong.
+1. **Read the finding.** Open `{{FINDING_FILE}}`. Read the issues and PRs its units name with the `read_issue_or_pr` tool of the `phoebe` MCP server when the finding alone does not say what went wrong.
 2. **Read what the fix touches.** For a `convention` finding that is `AGENTS.md` or a repo-authored skill under `.agents/skills/`. For a `factory` finding it is a prompt under `prompts/` or `phoebe.config.ts`.
 3. **Make the change.** Say what the agent needed and did not have, in the voice the file already uses. Add to what is there rather than rewriting it.
 4. **Leave the change uncommitted**, or commit it locally. Either way code reads the tree as you leave it.

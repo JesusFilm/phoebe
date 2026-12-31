@@ -1,33 +1,54 @@
-import { createSecureServer, type ServerHttp2Session, type ServerHttp2Stream } from "node:http2";
-import type { AddressInfo } from "node:net";
-import { Readable } from "node:stream";
-import type {
-  ExecutionBackend,
-  UnitCommand,
-  UnitExecution,
-  UnitOutput,
-  UnitPlace,
-  UnitProcess,
-} from "../execution-backend.ts";
-import { createLocalBackend } from "../local-backend.ts";
 import {
-  bodyOf,
+  createSecureServer,
+  type IncomingHttpHeaders,
+  type ServerHttp2Session,
+  type ServerHttp2Stream,
+} from "node:http2";
+import type { AddressInfo } from "node:net";
+import { text } from "node:stream/consumers";
+import { STOP_GRACE_MS } from "../execution-backend.ts";
+import { cleanUpAs } from "./clean-up-process.ts";
+import type { CloneStore } from "./clone-store.ts";
+import { createWaitingCalls, serveCall, serveRelay } from "./serve-relay.ts";
+import {
+  CALL_PATH,
+  CLONES_PATH,
   CONNECTION_OPTIONS,
   HELLO_PATH,
-  readFrames,
+  KEPT_CLONE_HEADER,
+  LEFTOVER_PATH,
+  NEW_CLONE_HEADER,
+  OPENED_UNIT_HEADER,
+  RELAY_PATH,
+  REPOSITORY_PATH,
   RUNNER_VERSION,
   sendFrame,
+  sentError,
   SILENCE_MS,
   ToEngine,
-  ToRunner,
   UNIT_PATH,
+  type ClonePlace,
   type Hello,
-  type ProcessEnd,
-  type SentError,
+  type Leftover,
+  type OpenedUnit,
 } from "./protocol.ts";
 import { watchForSilence } from "./silence.ts";
+import { REFUSED_EXIT_CODE, startUnitHost, type UnitHost } from "./unit-host-process.ts";
+import type { UnitUser, UnitUsers } from "./unit-users.ts";
 
-const IN_MEMORY_DIR = "/dev/shm";
+const HOST_EXIT_MAX_MS = STOP_GRACE_MS + 5_000;
+
+const RESETS_NEVER_REACHED = 1_000_000_000;
+
+/**
+ * Node drops a client that cuts many streams in a short time. The only client
+ * here is the engine, and an agent whose calls keep failing must not cost it
+ * the connection: https://nodejs.org/api/http2.html#http2createsecureserveroptions-onrequesthandler
+ */
+const NO_LIMIT_ON_CUT_CALLS = {
+  streamResetBurst: RESETS_NEVER_REACHED,
+  streamResetRate: RESETS_NEVER_REACHED,
+};
 
 export type RunnerOptions = {
   readonly key: Buffer;
@@ -35,7 +56,11 @@ export type RunnerOptions = {
   readonly port: number;
   /** Told what happened to connections, and nothing of what units run or print. */
   readonly log: (line: string) => void;
+  /** Keeps the runner's copy of the repository and the units' clones. */
+  readonly clones: CloneStore;
   readonly silenceMs?: number;
+  /** Gives each open unit a user of its own. Without it, units run as the runner's own user. */
+  readonly users?: UnitUsers;
 };
 
 /** A runner that is listening. */
@@ -45,126 +70,160 @@ export type Runner = {
   close(): Promise<void>;
 };
 
-function sentError(error: unknown): string {
-  const { message, code } = error as NodeJS.ErrnoException;
-  return JSON.stringify({ message, ...(code !== undefined ? { code } : {}) } satisfies SentError);
+type CarriedUnit = {
+  readonly opened: OpenedUnit;
+  stop(): void;
+  readonly allEnded: Promise<void>;
+};
+
+function exitCode({ process: host }: UnitHost): Promise<number | null> {
+  return new Promise((resolve) => {
+    host.on("error", () => resolve(null));
+    host.on("exit", (code) => resolve(code));
+  });
 }
 
-type ServedUnit = { stop(): Promise<void> };
+type UnitClone = ClonePlace & { readonly id: string };
 
-function serveUnit(stream: ServerHttp2Stream, backend: ExecutionBackend): ServedUnit {
-  const processes = new Map<number, UnitProcess>();
-  const running = new Set<number>();
-  const paused = new Set<Readable>();
-  let execution: UnitExecution | null = null;
-  let over = false;
-  let closed = false;
-
-  const stop = async (): Promise<void> => {
-    over = true;
-    await execution?.close();
-  };
-  const endOnceAllIsSaid = (): void => {
-    if (closed && running.size === 0) stream.end();
-  };
-
-  const open = async (place: UnitPlace): Promise<void> => {
-    const opened = await backend.openUnit(place);
-    if (over) return await opened.close();
-    execution = opened;
-    sendFrame(stream, ToEngine.opened, 0);
-  };
-
-  const forward = (type: number, id: number, output: UnitOutput): void => {
-    output.on("data", (chunk) => {
-      if (sendFrame(stream, type, id, Buffer.from(chunk))) return;
-      if (!(output instanceof Readable)) return;
-      output.pause();
-      paused.add(output);
-    });
-  };
-  stream.on("drain", () => {
-    for (const output of paused) output.resume();
-    paused.clear();
-  });
-
-  const start = (id: number, command: UnitCommand): void => {
-    if (execution === null) throw new Error("The unit is not open.");
-    const child = execution.start({ ...command, stderr: "pipe" });
-    processes.set(id, child);
-    running.add(id);
-    const ended = (code: number | null, signal: NodeJS.Signals | null): string =>
-      JSON.stringify({ code, signal } satisfies ProcessEnd);
-    child.stdin.on("error", () => {});
-    forward(ToEngine.stdout, id, child.stdout);
-    forward(ToEngine.stderr, id, child.stderr);
-    child.on("error", (error) => sendFrame(stream, ToEngine.error, id, sentError(error)));
-    child.on("exit", (...end) => sendFrame(stream, ToEngine.exit, id, ended(...end)));
-    child.on("close", (...end) => {
-      sendFrame(stream, ToEngine.close, id, ended(...end));
-      running.delete(id);
-      endOnceAllIsSaid();
-    });
-  };
-
-  readFrames(stream, (frame) => {
-    const { type, process: id, body } = frame;
-    const child = processes.get(id);
-    switch (type) {
-      case ToRunner.open:
-        void (async () => await open(bodyOf<UnitPlace>(frame)))().catch((error: unknown) => {
-          sendFrame(stream, ToEngine.refused, 0, sentError(error));
-        });
-        break;
-      case ToRunner.start:
-        try {
-          start(id, bodyOf<UnitCommand>(frame));
-        } catch (error) {
-          sendFrame(stream, ToEngine.error, id, sentError(error));
-        }
-        break;
-      case ToRunner.input:
-        child?.stdin.write(body.toString("utf8"));
-        break;
-      case ToRunner.inputEnd:
-        child?.stdin.end();
-        break;
-      case ToRunner.kill:
-        child?.kill(body.toString("utf8") === "SIGKILL" ? "SIGKILL" : "SIGTERM");
-        break;
-      case ToRunner.drop:
-        (body.toString("utf8") === "stdout" ? child?.stdout : child?.stderr)?.destroy();
-        break;
+function claimUserAndClone(
+  headers: IncomingHttpHeaders,
+  { users, clones }: Pick<RunnerOptions, "users" | "clones">,
+): { user: UnitUser | null; clone: UnitClone | null } {
+  const [kept, made] = [headers[KEPT_CLONE_HEADER], headers[NEW_CLONE_HEADER]].map((id) =>
+    id === undefined ? null : String(id),
+  );
+  if (kept) {
+    const { owner, ...place } = clones.reopen(kept);
+    try {
+      return { user: users?.takeOwner(owner.uid) ?? null, clone: { ...place, id: kept } };
+    } catch (error) {
+      clones.letGo(kept);
+      throw error;
     }
-  });
-  stream.on("end", () => {
-    void stop().then(() => {
-      sendFrame(stream, ToEngine.closed, 0);
-      closed = true;
-      endOnceAllIsSaid();
-    });
-  });
-  return { stop };
+  }
+  const user = users?.take(clones.owners()) ?? null;
+  if (!made) return { user, clone: null };
+  try {
+    return { user, clone: { ...clones.make(made, user), id: made } };
+  } catch (error) {
+    if (user !== null) void users?.release(user, true);
+    throw error;
+  }
 }
 
-function answer(stream: ServerHttp2Stream, status: number, body: object): void {
+function carryUnit(
+  stream: ServerHttp2Stream,
+  headers: IncomingHttpHeaders,
+  options: Pick<RunnerOptions, "users" | "clones" | "log">,
+): CarriedUnit {
+  const { users, clones, log } = options;
+  const { user, clone } = claimUserAndClone(headers, options);
+  const giveBack = async (reusable: boolean): Promise<void> => {
+    if (user !== null) await users?.release(user, reusable);
+    if (clone !== null) clones.letGo(clone.id);
+  };
+  let host: UnitHost;
+  try {
+    host = startUnitHost(user);
+  } catch (error) {
+    void giveBack(true);
+    throw error;
+  }
+  const exit = exitCode(host);
+  const allCarried = new Promise((resolve) => host.stream.on("close", resolve));
+  let deadline: NodeJS.Timeout | undefined;
+
+  const stop = (): void => {
+    host.stream.end();
+    deadline ??= setTimeout(() => host.process.kill("SIGKILL"), HOST_EXIT_MAX_MS);
+  };
+  host.stream.on("error", () => {});
+  stream.pipe(host.stream);
+  host.stream.pipe(stream, { end: false });
+  stream.on("end", stop);
+  stream.on("close", () => {
+    stop();
+    host.stream.resume();
+  });
+
+  const finish = async (): Promise<void> => {
+    const code = await exit;
+    clearTimeout(deadline);
+    await giveBack(code !== REFUSED_EXIT_CODE);
+    if (code !== 0 && code !== REFUSED_EXIT_CODE) {
+      log("A unit was cut off, because the process that carries it out was killed.");
+      stream.destroy();
+      return;
+    }
+    void allCarried.then(() => {
+      sendFrame(stream, ToEngine.closed, 0);
+      stream.end();
+    });
+  };
+  const place = clone === null ? null : { dir: clone.dir, borrowFrom: clone.borrowFrom };
+  return { opened: { user: user?.uid ?? null, clone: place }, stop, allEnded: finish() };
+}
+
+function answerWith(stream: ServerHttp2Stream, status: number, json: string): void {
+  if (stream.destroyed) return;
   stream.respond({ ":status": status, "content-type": "application/json" });
-  stream.end(JSON.stringify(body));
+  stream.end(json);
+}
+
+const answer = (stream: ServerHttp2Stream, status: number, body: object): void =>
+  answerWith(stream, status, JSON.stringify(body));
+
+const refuse = (stream: ServerHttp2Stream, error: unknown): void =>
+  answerWith(stream, 409, sentError(error));
+
+async function removeLeftover(
+  stream: ServerHttp2Stream,
+  users: UnitUsers | undefined,
+): Promise<void> {
+  const { user, path, folders } = JSON.parse(await text(stream)) as Leftover;
+  const owner = user === null ? null : (users?.known(user) ?? null);
+  if ((owner === null) !== (users === undefined)) throw new Error("No unit had that user.");
+  await cleanUpAs(owner, { remove: path, folders });
+}
+
+function answerOnceDone(stream: ServerHttp2Stream, work: Promise<void>): void {
+  void work.then(
+    () => answer(stream, 200, {}),
+    (error: unknown) => refuse(stream, error),
+  );
 }
 
 /**
  * Listen for the engine and carry out unit work for it. A unit belongs to the
  * connection that opened it, and is stopped when that connection is gone.
- * Commands run as the runner's own user. Output that has to be collected before
- * it is sent is kept in memory, so that none of it is written to disk.
+ * The runner only passes a unit's stream on. A process per unit, which has the
+ * unit's user, reads it and starts the commands.
  */
 export async function startRunner(options: RunnerOptions): Promise<Runner> {
-  const { key, log, silenceMs = SILENCE_MS } = options;
-  const backend = createLocalBackend({ stdoutDir: IN_MEMORY_DIR });
+  const { key, log, clones, users, silenceMs = SILENCE_MS } = options;
   const sessions = new Set<ServerHttp2Session>();
-  const units = new Set<ServedUnit>();
+  const units = new Set<CarriedUnit>();
 
-  const server = createSecureServer({ ...CONNECTION_OPTIONS, pskCallback: () => key });
+  const openUnit = (stream: ServerHttp2Stream, headers: IncomingHttpHeaders): void => {
+    let unit: CarriedUnit;
+    try {
+      unit = carryUnit(stream, headers, options);
+    } catch (error) {
+      return refuse(stream, error);
+    }
+    stream.respond({
+      ":status": 200,
+      [OPENED_UNIT_HEADER]: encodeURIComponent(JSON.stringify(unit.opened)),
+    });
+    units.add(unit);
+    void unit.allEnded.then(() => units.delete(unit));
+  };
+
+  const server = createSecureServer({
+    ...CONNECTION_OPTIONS,
+    ...NO_LIMIT_ON_CUT_CALLS,
+    pskCallback: () => key,
+  });
   server.on("tlsClientError", (error: NodeJS.ErrnoException) => {
     log(`Refused a connection that did not prove it has the key (${error.code ?? error.name}).`);
   });
@@ -180,16 +239,39 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
       sessions.delete(session);
       log("The engine's connection is gone. Stopping what it started.");
     });
+    const waiting = createWaitingCalls();
     session.on("stream", (stream, headers) => {
       stream.on("error", () => {});
-      if (headers[":path"] === HELLO_PATH) {
-        return answer(stream, 200, { version: RUNNER_VERSION } satisfies Hello);
+      const { ":path": path = "", ":method": method } = headers;
+      switch (path) {
+        case HELLO_PATH:
+          return answer(stream, 200, { version: RUNNER_VERSION } satisfies Hello);
+        case UNIT_PATH:
+          return openUnit(stream, headers);
+        case RELAY_PATH:
+          stream.respond({ ":status": 200 });
+          return serveRelay(stream, waiting, log);
+        case CALL_PATH:
+          return serveCall(stream, headers, waiting);
+        case CLONES_PATH:
+          return answer(stream, 200, clones.list());
+        case LEFTOVER_PATH:
+          return answerOnceDone(stream, removeLeftover(stream, users));
+        case REPOSITORY_PATH:
+          stream.respond({ ":status": 200 });
+          return void clones.receive(stream);
       }
-      if (headers[":path"] !== UNIT_PATH) return answer(stream, 404, {});
+      if (!path.startsWith(`${CLONES_PATH}/`)) return answer(stream, 404, {});
+      const id = path.slice(CLONES_PATH.length + 1);
+      if (method === "DELETE") return answerOnceDone(stream, clones.remove(id));
+      let send: ReturnType<CloneStore["sender"]>;
+      try {
+        send = clones.sender(id);
+      } catch (error) {
+        return refuse(stream, error);
+      }
       stream.respond({ ":status": 200 });
-      const unit = serveUnit(stream, backend);
-      units.add(unit);
-      stream.on("close", () => void unit.stop().then(() => units.delete(unit)));
+      void send(stream);
     });
   });
 
@@ -208,7 +290,8 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     close: async () => {
       server.close();
       for (const session of sessions) session.destroy();
-      await Promise.all([...units].map((unit) => unit.stop()));
+      for (const unit of units) unit.stop();
+      await Promise.all([...units].map((unit) => unit.allEnded));
     },
   };
 }

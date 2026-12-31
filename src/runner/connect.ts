@@ -1,28 +1,55 @@
 import { EventEmitter } from "node:events";
-import { connect, type ClientHttp2Session, type ClientHttp2Stream } from "node:http2";
+import {
+  connect,
+  type ClientHttp2Session,
+  type ClientHttp2Stream,
+  type IncomingHttpHeaders,
+  type OutgoingHttpHeaders,
+} from "node:http2";
+import type { Duplex } from "node:stream";
 import { text } from "node:stream/consumers";
 import type {
   UnitCommand,
   UnitExecution,
+  UnitFiles,
   UnitOutput,
   UnitPlace,
   UnitProcess,
+  UnitRelay,
 } from "../execution-backend.ts";
+import type { OpenedFolder } from "../local-files.ts";
+import { openRelay } from "./open-relay.ts";
 import {
   bodyOf,
+  clonePath,
+  CLONES_PATH,
   CONNECTION_OPTIONS,
+  errorOf,
   HELLO_PATH,
+  KEPT_CLONE_HEADER,
+  LEFTOVER_PATH,
+  NEW_CLONE_HEADER,
+  OPENED_UNIT_HEADER,
+  partsOf,
   readFrames,
+  receivedError,
+  REPOSITORY_PATH,
   RUNNER_VERSION,
   sendFrame,
   SILENCE_MS,
   ToEngine,
   ToRunner,
   UNIT_PATH,
+  withBytes,
+  type ClonePlace,
+  type FileAnswer,
+  type FileRequest,
   type Frame,
   type Hello,
+  type Leftover,
+  type ListedClone,
+  type OpenedUnit,
   type ProcessEnd,
-  type SentError,
 } from "./protocol.ts";
 import { watchForSilence } from "./silence.ts";
 
@@ -40,12 +67,26 @@ export class RunnerError extends Error {
   }
 }
 
-/** A unit open on a runner. It has no files yet. */
-export type RunnerExecution = Pick<UnitExecution, "start" | "close">;
+/** A unit open on a runner. */
+export type RunnerExecution = UnitExecution & Required<Pick<UnitExecution, "openRelay">>;
+
+/** A unit that is open in a clone. */
+export type CloneExecution = ClonePlace & { readonly execution: RunnerExecution };
 
 /** One engine's connection to its tenant's runner. */
 export type RunnerConnection = {
   openUnit(place: UnitPlace): Promise<RunnerExecution>;
+  /** Open a unit with a new, empty folder for a clone, which stays when the unit is closed. */
+  openNewClone(place: UnitPlace, id: string): Promise<CloneExecution>;
+  /** Open a unit in a clone that is there, as the user the clone belongs to. */
+  openKeptClone(place: UnitPlace, id: string): Promise<CloneExecution>;
+  listClones(): Promise<readonly ListedClone[]>;
+  /** Remove a clone no unit is open in. One that is not there is fine. */
+  removeClone(id: string): Promise<void>;
+  /** A stream to git's `receive-pack` in the runner's copy of the repository. */
+  pushToRepository(): Promise<Duplex>;
+  /** A stream to git's `upload-pack` in one clone, run as the user the clone belongs to. */
+  fetchFromClone(id: string): Promise<Duplex>;
   /** Resolves once the connection is gone, with why. */
   readonly lost: Promise<RunnerError>;
   /** Drop the connection. The runner stops everything that was started over it. */
@@ -82,9 +123,53 @@ function whyNotConnected(where: string, cause: Error | null): RunnerError {
   );
 }
 
-function errorOf(frame: Frame): Error {
-  const { message, code } = bodyOf<SentError>(frame);
-  return Object.assign(new Error(message), code === undefined ? {} : { code });
+const connectionLost = (): RunnerError =>
+  new RunnerError("lost", "The connection to the runner was lost.");
+
+function headersOf(stream: ClientHttp2Stream, lost = connectionLost): Promise<IncomingHttpHeaders> {
+  return new Promise((resolve, reject) => {
+    const refusal = async (status: number | undefined): Promise<Error> => {
+      const said = await text(stream);
+      return status === 409 ? receivedError(said) : new Error(`The runner answered ${status}.`);
+    };
+    const onClose = (): void => reject(lost());
+    stream.on("error", () => {});
+    stream.on("close", onClose);
+    stream.on("response", (headers) => {
+      if (headers[":status"] === 200) return resolve(headers);
+      stream.off("close", onClose);
+      if (stream.writable) stream.end();
+      refusal(headers[":status"]).then(reject, onClose);
+    });
+  });
+}
+
+function requestOn(
+  session: ClientHttp2Session,
+  headers: OutgoingHttpHeaders,
+  lost = connectionLost,
+): ClientHttp2Stream {
+  if (session.destroyed) throw lost();
+  return session.request(headers);
+}
+
+async function ask(
+  session: ClientHttp2Session,
+  method: "GET" | "POST" | "DELETE",
+  path: string,
+  body?: Leftover,
+): Promise<unknown> {
+  const stream = requestOn(session, { ":method": method, ":path": path });
+  const headers = headersOf(stream);
+  if (body !== undefined) stream.end(JSON.stringify(body));
+  await headers;
+  return JSON.parse(await text(stream));
+}
+
+async function openGitStream(session: ClientHttp2Session, path: string): Promise<Duplex> {
+  const stream = requestOn(session, { ":method": "POST", ":path": path });
+  await headersOf(stream);
+  return stream;
 }
 
 type RemoteProcess = {
@@ -164,53 +249,179 @@ function remoteProcess(stream: ClientHttp2Stream, id: number, command: UnitComma
   };
 }
 
-function openUnit(session: ClientHttp2Session, place: UnitPlace): Promise<RunnerExecution> {
-  const { unit } = place;
-  const connectionLost = (): RunnerError =>
-    new RunnerError("lost", `The connection to the runner of ${unit.kind} ${unit.id} was lost.`);
+type RemoteFiles = {
+  readonly files: UnitFiles;
+  readonly openFolder: UnitExecution["openFolder"];
+  receive(frame: Frame): void;
+  lose(error: Error): void;
+};
 
-  return new Promise((resolve, reject) => {
-    if (session.destroyed) return reject(connectionLost());
-    const stream = session.request({ ":method": "POST", ":path": UNIT_PATH });
+type Waiting = { answer(frame: Frame): void; fail(error: Error): void };
+
+function remoteFiles(opts: {
+  readonly stream: ClientHttp2Stream;
+  readonly assertOpen: (refused: string) => void;
+  readonly isClosed: () => boolean;
+  readonly removeLeftover: (path: string, folders: readonly OpenedFolder[]) => Promise<void>;
+}): RemoteFiles {
+  const { stream, assertOpen, isClosed, removeLeftover } = opts;
+  const waiting = new Map<number, Waiting>();
+  let used = 0;
+  let folders: readonly OpenedFolder[] = [];
+
+  const use = (
+    request: FileRequest,
+    data?: string | Uint8Array,
+  ): Promise<{ json: FileAnswer; bytes: Buffer }> =>
+    new Promise((resolve, reject) => {
+      const id = ++used;
+      waiting.set(id, { answer: (frame) => resolve(partsOf<FileAnswer>(frame)), fail: reject });
+      sendFrame(stream, ToRunner.files, id, withBytes(request, data));
+    });
+
+  return {
+    files: {
+      read: async (path) => {
+        assertOpen(`reading ${path}`);
+        const { json, bytes } = await use({ use: "read", path });
+        return json.found === true ? bytes : null;
+      },
+      write: async (path, data) => {
+        assertOpen(`writing ${path}`);
+        await use({ use: "write", path }, data);
+      },
+      list: async (path) => {
+        assertOpen(`listing ${path}`);
+        return (await use({ use: "list", path })).json.entries ?? [];
+      },
+      remove: async (path) => {
+        if (isClosed()) return await removeLeftover(path, folders);
+        assertOpen(`removing ${path}`);
+        await use({ use: "remove", path });
+      },
+    },
+    openFolder: async (folder) => {
+      assertOpen(
+        "temporary" in folder ? `making a folder for ${folder.temporary}` : `opening ${folder.dir}`,
+      );
+      const { json } = await use({ use: "openFolder", folder });
+      folders = json.folders ?? folders;
+      return json.path!;
+    },
+    receive: (frame) => {
+      const asked = waiting.get(frame.process);
+      waiting.delete(frame.process);
+      if (frame.type === ToEngine.filesDone) asked?.answer(frame);
+      else asked?.fail(errorOf(frame));
+    },
+    lose: (error) => {
+      for (const asked of waiting.values()) asked.fail(error);
+      waiting.clear();
+    },
+  };
+}
+
+type OpenedRemotely = { readonly execution: RunnerExecution; readonly clone: ClonePlace | null };
+
+async function openUnit(
+  session: ClientHttp2Session,
+  place: UnitPlace,
+  headers: OutgoingHttpHeaders = {},
+): Promise<OpenedRemotely> {
+  const { unit } = place;
+  const lost = (): RunnerError =>
+    new RunnerError("lost", `The connection to the runner of ${unit.kind} ${unit.id} was lost.`);
+  const stream = requestOn(session, { ":method": "POST", ":path": UNIT_PATH, ...headers }, lost);
+  const answered = await headersOf(stream, lost);
+  const { user, clone } = JSON.parse(
+    decodeURIComponent(String(answered[OPENED_UNIT_HEADER])),
+  ) as OpenedUnit;
+
+  return await new Promise((resolve, reject) => {
     const processes = new Map<number, RemoteProcess>();
+    const relays: Promise<UnitRelay>[] = [];
     let closing = false;
     let sayClosed: () => void = () => {};
     const closed = new Promise<void>((done) => (sayClosed = done));
+    const assertOpen = (refused: string): void => {
+      if (closing) throw new Error(`${unit.kind} ${unit.id} is over; not ${refused}.`);
+      if (!stream.writable) throw lost();
+    };
+    const { receive, lose, files, openFolder } = remoteFiles({
+      stream,
+      assertOpen,
+      isClosed: () => closing,
+      removeLeftover: async (path, folders) => {
+        await closed;
+        await ask(session, "POST", LEFTOVER_PATH, { user, path, folders });
+      },
+    });
 
     const execution: RunnerExecution = {
       start: (command) => {
-        if (closing) {
-          throw new Error(`${unit.kind} ${unit.id} is over; not starting ${command.file}.`);
-        }
-        if (!stream.writable) throw connectionLost();
+        assertOpen(`starting ${command.file}`);
         const id = processes.size + 1;
         const started = remoteProcess(stream, id, command);
         processes.set(id, started);
         return started.process;
       },
-      close: () => {
+      files,
+      openFolder,
+      openRelay: async (targets) => {
+        assertOpen("opening a relay");
+        const opening = openRelay(session, targets, lost);
+        relays.push(opening);
+        const relay = await opening;
+        if (closing) await relay.close();
+        assertOpen("opening a relay");
+        return relay;
+      },
+      close: async () => {
         closing = true;
         stream.end();
-        return closed;
+        const relaysClosed = relays.map((opening) =>
+          opening.then(
+            (relay) => relay.close(),
+            () => {},
+          ),
+        );
+        await Promise.all([closed, ...relaysClosed]);
       },
     };
 
-    stream.on("error", () => {});
     stream.on("close", () => {
-      reject(connectionLost());
+      reject(lost());
       for (const started of processes.values()) started.lose();
+      lose(lost());
       sayClosed();
     });
     readFrames(stream, (frame) => {
-      if (frame.type === ToEngine.opened) resolve(execution);
-      else if (frame.type === ToEngine.closed) sayClosed();
-      else if (frame.type === ToEngine.refused) {
-        reject(errorOf(frame));
-        stream.end();
-      } else processes.get(frame.process)?.receive(frame);
+      switch (frame.type) {
+        case ToEngine.opened:
+          return resolve({ execution, clone });
+        case ToEngine.closed:
+          return sayClosed();
+        case ToEngine.refused:
+          reject(errorOf(frame));
+          return void stream.end();
+        case ToEngine.filesDone:
+        case ToEngine.filesFailed:
+          return receive(frame);
+        default:
+          processes.get(frame.process)?.receive(frame);
+      }
     });
     sendFrame(stream, ToRunner.open, 0, JSON.stringify({ unit, workspace: place.workspace }));
   });
+}
+
+async function openClone(
+  session: ClientHttp2Session,
+  place: UnitPlace,
+  headers: OutgoingHttpHeaders,
+): Promise<CloneExecution> {
+  const { execution, clone } = await openUnit(session, place, headers);
+  return { execution, ...clone! };
 }
 
 async function sayHello(session: ClientHttp2Session): Promise<Hello> {
@@ -267,7 +478,13 @@ export async function connectToRunner(address: RunnerAddress): Promise<RunnerCon
   }
   connected = true;
   return {
-    openUnit: (place) => openUnit(session, place),
+    openUnit: async (place) => (await openUnit(session, place)).execution,
+    openNewClone: (place, id) => openClone(session, place, { [NEW_CLONE_HEADER]: id }),
+    openKeptClone: (place, id) => openClone(session, place, { [KEPT_CLONE_HEADER]: id }),
+    listClones: async () => (await ask(session, "GET", CLONES_PATH)) as ListedClone[],
+    removeClone: async (id) => void (await ask(session, "DELETE", clonePath(id))),
+    pushToRepository: () => openGitStream(session, REPOSITORY_PATH),
+    fetchFromClone: (id) => openGitStream(session, clonePath(id)),
     lost,
     close: async () => {
       session.destroy();

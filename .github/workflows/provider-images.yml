@@ -11,8 +11,13 @@ name: provider-images
 # Codex's native binary somewhere else fails here instead of on a consumer's
 # first `phoebe start --build`.
 #
+# It then copies the CLI onto a plain Debian image, as `phoebe start` does for a
+# tenant with a container of its own (#1314), and runs it there. That catches a
+# release that moved a file which src/runner/image names.
+#
 # Path-filtered to what decides those blocks: the template, the code that
-# picks and writes them, the CLI that runs init, and this workflow.
+# picks and writes them, the CLI that runs init, what a tenant's image adds, and
+# this workflow.
 
 on:
   pull_request:
@@ -22,11 +27,13 @@ on:
       - "src/provider-install.ts"
       - "src/cli.ts"
       - "bootstrap/cli.ts"
+      - "src/runner/image/**"
       - ".github/workflows/provider-images.yml"
   push:
     branches: [main]
     paths:
       - "templates/container/Dockerfile"
+      - "src/runner/image/**"
       - ".github/workflows/provider-images.yml"
 
 # Least privilege: this job only reads the repo.
@@ -105,3 +112,15 @@ jobs:
               fi
             done
           ' sh "${{ matrix.command }}"
+
+      # The default builder reads the image the step above loaded. The one
+      # setup-buildx-action selects runs in its own container and cannot.
+      - name: Check `${{ matrix.command }}` runs in a tenant's own image
+        run: |
+          docker buildx build --builder default --tag phoebe-tenant:ci \
+            --file src/runner/image/Dockerfile \
+            --build-context tenant=docker-image://debian:bookworm-slim \
+            --build-context "orchestrator=docker-image://phoebe-${{ matrix.provider }}:ci" \
+            .
+          docker run --rm --user nobody --env HOME=/tmp \
+            --entrypoint "/opt/phoebe/bin/${{ matrix.command }}" phoebe-tenant:ci --version

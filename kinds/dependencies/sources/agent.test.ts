@@ -1,5 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import type { Candidate } from "../candidate.ts";
@@ -42,22 +41,36 @@ const docker: Candidate = {
 type Harness = {
   ctx: AgentSourceCtx;
   scratch: string;
+  files: Map<string, string>;
   logged: string[];
   promptArgs: Record<string, string> | undefined;
 };
 
-function harness(opts: { writes?: string; throws?: Error } = {}): Harness {
-  const scratch = mkdtempSync(join(tmpdir(), "phoebe-agent-source-"));
+function harness(opts: { writes?: string; throws?: Error; unreadable?: Error } = {}): Harness {
+  const scratch = "/not-in-the-engine/scratch";
+  const files = new Map<string, string>();
   const logged: string[] = [];
   let promptArgs: Record<string, string> | undefined;
   const ctx: AgentSourceCtx = {
     log: (line) => logged.push(line),
-    workspace: { mode: "readonly", dir: scratch, scratch },
+    workspace: { mode: "readonly", dir: "/not-in-the-engine/checkout", scratch },
+    execution: {
+      files: {
+        read: async (path) => {
+          if (opts.unreadable !== undefined) throw opts.unreadable;
+          const text = files.get(path);
+          return text === undefined ? null : Buffer.from(text);
+        },
+        write: async (path, data) => void files.set(path, Buffer.from(data).toString("utf8")),
+        list: () => Promise.reject(new Error("unused")),
+        remove: () => Promise.reject(new Error("unused")),
+      },
+    },
     agent: {
       run: async (runOpts) => {
         promptArgs = runOpts?.promptArgs;
         if (opts.throws !== undefined) throw opts.throws;
-        if (opts.writes !== undefined) writeFileSync(join(scratch, CANDIDATES_FILE), opts.writes);
+        if (opts.writes !== undefined) files.set(join(scratch, CANDIDATES_FILE), opts.writes);
       },
       prWorkflow: async () => {
         throw new Error("unused");
@@ -67,12 +80,14 @@ function harness(opts: { writes?: string; throws?: Error } = {}): Harness {
       },
       recordRun: () => {},
       cleanMerge: () => Promise.resolve("failed"),
+      withCheckout: () => Promise.reject(new Error("unused")),
       regradePr: () => {},
     },
   };
   return {
     ctx,
     scratch,
+    files,
     logged,
     get promptArgs() {
       return promptArgs;
@@ -92,7 +107,7 @@ describe("runAgentSource", () => {
       CLAIMED_JSON: join(h.scratch, CLAIMED_FILE),
       CANDIDATES_JSON: join(h.scratch, CANDIDATES_FILE),
     });
-    expect(JSON.parse(readFileSync(join(h.scratch, CLAIMED_FILE), "utf8"))).toEqual([
+    expect(JSON.parse(h.files.get(join(h.scratch, CLAIMED_FILE)) ?? "")).toEqual([
       "package.json",
       "pnpm-workspace.yaml",
     ]);
@@ -128,6 +143,14 @@ describe("runAgentSource", () => {
     expect(await runAgentSource(h.ctx, { claimed: [] })).toEqual({
       ok: false,
       problem: "the agent run failed: every provider failed",
+    });
+  });
+
+  test("a file the unit may not read is a failed source", async () => {
+    const h = harness({ unreadable: new Error("outside the unit's own folders") });
+    expect(await runAgentSource(h.ctx, { claimed: [] })).toEqual({
+      ok: false,
+      problem: `${CANDIDATES_FILE} could not be read: outside the unit's own folders`,
     });
   });
 

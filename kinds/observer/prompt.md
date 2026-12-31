@@ -22,11 +22,11 @@ You are Phoebe's **observer**. Group the flagged units into **findings**: recurr
 
 1. **Read the units.** Open `{{FLAGGED_JSON}}`. Look for what several units share: the same error text, the same kind failing the same way, the same timeout on one kind of ticket, the same step in the workflow.
 
-2. **Read enough of the repo to place each problem.** Read the issues and PRs the refs name (`gh issue view <n>`, `gh pr view <n>`) when the `detail` alone does not say why. For a PR flag, the review comments, the commits a person pushed, or the revert usually say what Phoebe got wrong. Read `AGENTS.md`, `prompts/`, the `phoebe.config.ts` if this repository tracks one, and repo-authored skills, to judge whether they cover what went wrong. Review threads from bots (CodeRabbit and the like) and a lone slow merge are weak evidence on their own: read what the threads say before you count them.
+2. **Read enough of the repo to place each problem.** Read the issues and PRs the refs name with the `read_issue_or_pr` tool of the `phoebe` MCP server when the `detail` alone does not say why. For a PR flag, the review comments, the commits a person pushed, or the revert usually say what Phoebe got wrong. Read `AGENTS.md`, `prompts/`, the `phoebe.config.ts` if this repository tracks one, and repo-authored skills, to judge whether they cover what went wrong. Review threads from bots (CodeRabbit and the like) and a lone slow merge are weak evidence on their own: read what the threads say before you count them.
 
 3. **Name the cause in one sentence** for each group. Make one finding per cause. Split symptoms of one cause into separate findings only when their fixes differ.
 
-4. **Leave out what is already fixed.** When a fix for the cause has merged after the last unit that showed it, leave the problem out of `findings`: there is nothing left to propose. List it under `omitted` instead, so a person can check the call. Check with `gh pr view`, `git log` on the checkout, or the state of the issue that tracked it. A fix that merged before a unit ran did not hold, so that unit still counts.
+4. **Leave out what is already fixed.** When a fix for the cause has merged after the last unit that showed it, leave the problem out of `findings`: there is nothing left to propose. List it under `omitted` instead, so a person can check the call. Check with `read_issue_or_pr` on the PR or on the issue that tracked it, or with `git log` on the checkout. A fix that merged before a unit ran did not hold, so that unit still counts.
 
 5. **Name each finding's category.** Exactly one of:
    - `ticket`: the tickets were the problem: missing acceptance criteria, an unstated decision, a scope too big for one run. The fix is better tickets.
