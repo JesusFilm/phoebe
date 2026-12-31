@@ -119,7 +119,7 @@ jobs:
         run: |
           docker buildx build --builder default --tag phoebe-tenant:ci \
             --file src/runner/image/Dockerfile \
-            --build-context tenant=docker-image://debian:bookworm-slim \
+            --build-context tenant=docker-image://debian:trixie-slim \
             --build-context "orchestrator=docker-image://phoebe-${{ matrix.provider }}:ci" \
             .
           docker run --rm --user nobody --env HOME=/tmp \
