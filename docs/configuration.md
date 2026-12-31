@@ -590,8 +590,8 @@ because their prompts still read or write GitHub with `gh`.
 
 ## A container for one tenant (`container`)
 
-> **Not ready for use.** Phoebe accepts and checks this block, and nothing can run
-> units in a tenant's own container yet. A tenant that sets it starts no units. The
+> **Not ready for use.** Phoebe accepts and checks this block and builds the image. Nothing
+> can run units in a tenant's own container yet. A tenant that sets it starts no units. The
 > engine logs that when it starts, and `phoebe doctor` warns about it. Leave the block
 > out until a release says it is ready.
 
@@ -608,6 +608,37 @@ container: { dockerfile: "docker/dev.Dockerfile", target: "dev", group: "node" }
 The block goes in the tenant's own config, for a workspace tenant and for a tenant that
 runs alone. A workspace root cannot declare it, and it has no environment variable.
 Without the block, units run in the shared container as they always have.
+
+**`phoebe start` builds the tenant's image.** Once the deployment is up, it downloads
+`defaultBranch` from `repoUrl` into a temporary folder and builds the Dockerfile there,
+with the repository root as the build context. It never uses your checkout or another
+branch, so whoever can merge to the default branch decides what the build runs on the
+host. The download uses the `GH_TOKEN` in the tenant's `.env`, or your own git sign-in when
+there is none. The host needs git, network access to the repository, and Docker with
+Buildx. Submodules are not downloaded.
+
+Phoebe then adds the runner, a Node of its own and the provider CLIs under `/opt/phoebe`.
+It copies the CLIs from the deployment's image, out of the folders where the scaffolded
+Dockerfile installs them, so `container/Dockerfile` stays the one place that pins their
+versions. Phoebe replaces the image's `ENTRYPOINT` and clears its health check.
+Move any setup the entrypoint did to the Dockerfile or to `installCommand`.
+
+The tenant's image needs glibc 2.28 or newer on x64 or arm64, and git, `bash` and CA
+certificates. Alpine and distroless images do not work. The runner checks this when it
+starts and logs what is missing. An image with no shell at all cannot run that check, so
+Docker reports that `/bin/sh` is missing.
+
+A later `phoebe start` builds the image again in these cases:
+
+- There is no image yet.
+- The Dockerfile changed on the default branch, or `dockerfile` or `target` in this block
+  did.
+- The deployment's image changed, or the installed Phoebe did.
+- You pass `--build`. Do that when only a file that the Dockerfile copies has changed.
+
+Each tenant's image is built by itself. When one fails, the deployment and the other
+tenants' images are not affected. `phoebe start` names the tenant and the reason, and exits
+with 1. The companion does not build these images yet.
 
 **Upgrade the installed Phoebe before you set it.** The installed `phoebe boot` asks the
 engine whether it supports `container`, and it does not start the tenant on an engine that

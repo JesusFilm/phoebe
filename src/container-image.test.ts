@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import { PROVIDER_NAMES, type ProviderName } from "./config-schema.ts";
+import { AGENT_PROVIDERS } from "./contracts/agent-providers.ts";
 import { MINT_DROP_DIR } from "../bootstrap/mint-drop.ts";
 import { providerBlock } from "./provider-install.ts";
 
@@ -310,6 +311,34 @@ describe(".phoebe/container/Dockerfile keeps the pnpm a unit runs out of its rea
     );
     const group = renovate.packageRules?.find((r) => r.matchPackageNames?.includes("pnpm"));
     expect(group?.groupName).toBeDefined();
+  });
+});
+
+describe("a tenant's own image gets the CLIs from where the scaffold installs them", () => {
+  const layer = read("src/runner/image/Dockerfile");
+  const template = read(SCAFFOLD_DOCKERFILE);
+
+  test.each(AGENT_PROVIDERS)("$name", ({ name: provider, command }) => {
+    const launcher = read(`src/runner/image/bin/${command}`);
+    const folder = /\/opt\/phoebe\/cli\/[a-z]+\//.exec(launcher)?.[0];
+    const copy = layer.split("\n").find((line) => line.endsWith(` ${folder}`));
+    const source = copy?.split(" ").at(-2)?.replaceAll(/[[\]]/g, "");
+    const npmPackage = source?.split("/usr/local/lib/node_modules/")[1];
+    expect(providerInstructions(template, provider)).toContain(
+      npmPackage === undefined ? `${source}/` : `"${npmPackage}@`,
+    );
+  });
+
+  test("and skips a CLI that is not there, since the first folder that may be missing is a pattern", () => {
+    const sources = [...layer.matchAll(/--from=orchestrator (\S+)/g)].map(([, source]) => source!);
+    expect(sources).toHaveLength(PROVIDER_NAMES.length);
+    for (const source of sources) {
+      expect(source).toMatch(/^(?:\/opt|\/usr\/local\/lib\/node_modules)\/[^/]*\[.\]/);
+    }
+  });
+
+  test("with no step that needs a tool from the tenant's image", () => {
+    expect(layer).not.toMatch(/^RUN /m);
   });
 });
 
