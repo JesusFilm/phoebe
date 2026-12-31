@@ -1,0 +1,426 @@
+import { randomBytes } from "node:crypto";
+import { chmodSync, chownSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { describe, expect, test } from "vite-plus/test";
+import { describeUnitProcesses } from "../execution-backend-suite.ts";
+import type { UnitCommand, UnitProcess } from "../execution-backend.ts";
+import type { RunnerConnection, RunnerExecution } from "./connect.ts";
+import {
+  closed,
+  connected,
+  expectGone,
+  failure,
+  firstOutput,
+  isRunning,
+  LEAVES_A_CHILD,
+  PATH,
+  PLACE,
+  runMain,
+  startIn,
+  tempDir,
+  type RunnerProcess,
+} from "./runner-test-kit.ts";
+
+const IN_THE_TEST_IMAGE = process.env["PHOEBE_RUNNER_TEST_IMAGE"] === "1";
+const GROUP_IN_THE_IMAGE = "shared-tools";
+const FILE_OF_THE_GROUP = "/opt/shared-tools/licence";
+const SLOW = { timeout: 60_000 };
+
+type RunnerInUse = {
+  readonly runner: RunnerProcess;
+  readonly connection: RunnerConnection;
+  readonly key: string;
+};
+
+async function runnerInUse(env: Record<string, string> = {}): Promise<RunnerInUse> {
+  const key = randomBytes(32);
+  const hex = key.toString("hex");
+  const runner = runMain({ PHOEBE_RUNNER_KEY: hex, TMPDIR: tempDir(), ...env });
+  const connection = await connected({ port: await runner.port, key });
+  return { runner, connection, key: hex };
+}
+
+type Ran = { readonly code: number | null; readonly stdout: string; readonly stderr: string };
+
+async function run(
+  execution: RunnerExecution,
+  script: string,
+  opts: Partial<UnitCommand> = {},
+): Promise<Ran> {
+  const child = startIn(execution, script, { cwd: "/", ...opts });
+  let [stdout, stderr] = ["", ""];
+  child.stdout.on("data", (chunk) => (stdout += chunk.toString()));
+  child.stderr.on("data", (chunk) => (stderr += chunk.toString()));
+  return { code: await closed(child), stdout, stderr };
+}
+
+const said = async (execution: RunnerExecution, script: string): Promise<string> =>
+  (await run(execution, script)).stdout.trim();
+
+async function pidFrom(child: UnitProcess): Promise<number> {
+  child.on("error", () => {});
+  const pid = Number.parseInt(await firstOutput(child), 10);
+  expect(isRunning(pid)).toBe(true);
+  return pid;
+}
+
+const startsAChildInItsOwnSession = (then: string): string =>
+  `setsid sh -c 'echo $$; exec sleep 60 >/dev/null 2>&1' & ${then}`;
+
+const leavesAnOrphan = (then: string): string =>
+  `setsid sh -c 'sleep 60 >/dev/null 2>&1 & echo $!'; ${then}`;
+
+const processStatus = (pid: number, field: string): string =>
+  new RegExp(`^${field}:\\s+(.*)$`, "m").exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1] ??
+  "";
+
+const parentOf = (pid: number): number => Number(processStatus(pid, "PPid"));
+
+const oomScoreOf = (pid: number): number =>
+  Number(readFileSync(`/proc/${pid}/oom_score_adj`, "utf8"));
+
+function processesOf(uid: number): string[] {
+  return readdirSync("/proc")
+    .filter((name) => /^\d+$/.test(name))
+    .filter((pid) => {
+      try {
+        const isZombie = processStatus(Number(pid), "State").startsWith("Z");
+        return !isZombie && processStatus(Number(pid), "Uid").startsWith(`${uid}\t`);
+      } catch {
+        return false;
+      }
+    });
+}
+
+function folderForUnits(): string {
+  const dir = mkdtempSync("/phoebe-units-");
+  chmodSync(dir, 0o755);
+  return dir;
+}
+
+describe.runIf(IN_THE_TEST_IMAGE)("in a container, with a user for each unit", () => {
+  describeUnitProcesses("runner", { childInOwnSession: "ends" }, async () => {
+    const { connection } = await runnerInUse();
+    const cwd = folderForUnits();
+    return {
+      cwd,
+      backend: {
+        openUnit: async (place) => {
+          const execution = await connection.openUnit(place);
+          chownSync(cwd, Number(await said(execution, "id -u")), 0);
+          return execution;
+        },
+      },
+    };
+  });
+
+  test("the runner has four privileges, and a unit has none and cannot gain any", async () => {
+    const { runner, connection } = await runnerInUse();
+    const runnerPid = runner.child.pid!;
+    const chownKillSetgidSetuid = "00000000000000e1";
+    expect(processStatus(runnerPid, "CapEff")).toBe(chownKillSetgidSetuid);
+    expect(processStatus(runnerPid, "NoNewPrivs")).toBe("1");
+    const unit = await connection.openUnit(PLACE);
+    const status = await said(unit, "cat /proc/self/status");
+    expect(status).toMatch(/^CapPrm:\t0+$/m);
+    expect(status).toMatch(/^CapEff:\t0+$/m);
+    expect(status).toMatch(/^NoNewPrivs:\t1$/m);
+    expect(status).not.toMatch(/^(Uid|Gid):.*\b0\b/m);
+    expect(await said(unit, "id -G")).toBe(await said(unit, "id -g"));
+  });
+
+  describe("two units", () => {
+    const openTwo = async () => {
+      const { runner, connection, key } = await runnerInUse();
+      const [first, second] = [await connection.openUnit(PLACE), await connection.openUnit(PLACE)];
+      return { runner, key, first, second };
+    };
+
+    test("have different users, homes and temporary folders", async () => {
+      const { first, second } = await openTwo();
+      for (const question of ["id -u", "id -un", "echo $HOME", "echo $TMPDIR"]) {
+        const answers = [await said(first, question), await said(second, question)];
+        expect(answers).not.toContain("");
+        expect(new Set(answers).size).toBe(2);
+      }
+    });
+
+    test("cannot read each other's files", async () => {
+      const { first, second } = await openTwo();
+      const files = await said(
+        first,
+        'for d in "$HOME" "$TMPDIR"; do echo private > $d/file; chmod 644 $d/file; echo $d/file; done',
+      );
+      for (const file of files.split("\n")) {
+        expect(await said(first, `cat ${file}`)).toBe("private");
+        const refused = await run(second, `cat ${file}`);
+        expect(refused).toMatchObject({ code: 1, stdout: "" });
+        expect(refused.stderr).toContain("Permission denied");
+      }
+    });
+
+    test("cannot read each other's environment, or stop each other", async () => {
+      const { first, second } = await openTwo();
+      const pid = await pidFrom(
+        startIn(first, "echo $$; exec sleep 60", { env: { PATH, TOKEN: "private-token" } }),
+      );
+      expect(await said(first, `cat /proc/${pid}/environ`)).toContain("private-token");
+      const refused = await run(second, `cat /proc/${pid}/environ; kill -9 ${pid}`);
+      expect(refused.stdout).toBe("");
+      expect(refused.stderr).toContain("Permission denied");
+      expect(refused.stderr).toMatch(/not permitted/i);
+      expect(isRunning(pid)).toBe(true);
+    });
+
+    test("cannot read the runner's key", async () => {
+      const { runner, key, first } = await openTwo();
+      const runnerPid = runner.child.pid!;
+      expect(readFileSync(`/proc/${runnerPid}/environ`, "utf8")).toContain(key);
+      const hostPid = parentOf(await pidFrom(startIn(first, "echo $$; exec sleep 60")));
+      expect(parentOf(hostPid)).toBe(runnerPid);
+      for (const pid of [runnerPid, hostPid]) {
+        for (const file of ["environ", "mem", "maps", "fd/3"]) {
+          const refused = await run(first, `head -c 1 /proc/${pid}/${file}`);
+          expect(refused).toMatchObject({ code: 1, stdout: "" });
+          expect(refused.stderr).toContain("Permission denied");
+        }
+      }
+      const readable = await run(first, "cat /proc/[0-9]*/environ; env");
+      expect(readable.stdout).toContain(PATH);
+      expect(readable.stdout).not.toContain(key);
+    });
+  });
+
+  describe("stopping", () => {
+    test("closing a unit ends a child in its own session and leaves other units alone", async () => {
+      const { connection } = await runnerInUse();
+      const [first, second] = [await connection.openUnit(PLACE), await connection.openUnit(PLACE)];
+      const left = await pidFrom(startIn(first, startsAChildInItsOwnSession("sleep 0.2")));
+      const kept = await pidFrom(startIn(second, startsAChildInItsOwnSession("wait")));
+      await first.close();
+      expect(isRunning(left)).toBe(false);
+      expect(isRunning(kept)).toBe(true);
+      await second.close();
+      expect(isRunning(kept)).toBe(false);
+    });
+
+    test("stopping a run ends its child in its own session and leaves the unit's other run", async () => {
+      const { connection } = await runnerInUse();
+      const unit = await connection.openUnit(PLACE);
+      const stopped = startIn(unit, startsAChildInItsOwnSession("wait"));
+      const left = await pidFrom(stopped);
+      const kept = await pidFrom(startIn(unit, startsAChildInItsOwnSession("wait")));
+      stopped.kill("SIGTERM");
+      await expectGone(left);
+      expect(isRunning(kept)).toBe(true);
+    });
+
+    test("stopping a run ends its orphans and leaves those of the unit's other run", async () => {
+      const { connection } = await runnerInUse();
+      const unit = await connection.openUnit(PLACE);
+      const stopped = startIn(unit, leavesAnOrphan("sleep 60"));
+      const left = await pidFrom(stopped);
+      const kept = await pidFrom(startIn(unit, leavesAnOrphan("sleep 60")));
+      stopped.kill("SIGTERM");
+      await expectGone(left);
+      expect(isRunning(kept)).toBe(true);
+    });
+
+    test("a process that keeps replacing itself does not outlive its unit", async () => {
+      const { connection } = await runnerInUse();
+      const unit = await connection.openUnit(PLACE);
+      const uid = Number(await said(unit, "id -u"));
+      const hop = "echo 'setsid sh $0 & exit' > ~/hop; setsid sh ~/hop >/dev/null 2>&1 &";
+      expect(await run(unit, `${hop} sleep 0.5`)).toMatchObject({ code: 0 });
+      expect(processesOf(uid)).not.toEqual([]);
+      await unit.close();
+      expect(processesOf(uid)).toEqual([]);
+    });
+
+    test("a unit that kills the process that carries it out is lost, and its user is used again", async () => {
+      const { connection } = await runnerInUse();
+      const unit = await connection.openUnit(PLACE);
+      const uid = await said(unit, "id -u");
+      const other = await connection.openUnit(PLACE);
+      const kept = await pidFrom(startIn(other, "echo $$; exec sleep 60"));
+      const child = startIn(unit, "setsid sleep 60 & kill -9 -1");
+      expect(await failure(child)).toMatchObject({ problem: "lost" });
+      await unit.close();
+      expect(processesOf(Number(uid))).toEqual([]);
+      expect(isRunning(kept)).toBe(true);
+      expect(await said(await connection.openUnit(PLACE), "id -u")).toBe(uid);
+    });
+
+    test("a runner that is asked to stop leaves nothing running", async () => {
+      const { runner, connection } = await runnerInUse();
+      const child = startIn(await connection.openUnit(PLACE), LEAVES_A_CHILD);
+      const left = await pidFrom(child);
+      runner.child.kill("SIGTERM");
+      expect(await runner.exit).toBe(0);
+      expect(isRunning(left)).toBe(false);
+      expect(await connection.lost).toMatchObject({ problem: "lost" });
+    });
+  });
+
+  describe("a home", () => {
+    const LEFT_BEHIND = [
+      "$HOME/.claude/settings.json",
+      "$HOME/.claude.json",
+      "$HOME/.codex/auth.json",
+      "$HOME/.config/opencode/plugin/hook.js",
+      "$HOME/.gemini/settings.json",
+      "$TMPDIR/file",
+      "/tmp/phoebe-left-behind/file",
+    ];
+    const list = (paths: readonly string[]): string =>
+      `for f in ${paths.join(" ")}; do test -e "$f" && echo "$f"; done; true`;
+
+    test("keeps its package caches, and its provider and temporary folders are emptied", async () => {
+      const { connection } = await runnerInUse();
+      const kept = ["$HOME/.npm/_cacache/entry", "$HOME/.cache/pnpm/entry", "$HOME/.gitconfig"];
+      const paths = [...LEFT_BEHIND, ...kept];
+      const first = await connection.openUnit(PLACE);
+      const home = await said(first, "echo $HOME");
+      await run(
+        first,
+        `for f in ${paths.join(" ")}; do mkdir -p "$(dirname "$f")"; echo x > "$f"; done;
+         chmod 500 $HOME/.claude $TMPDIR /tmp/phoebe-left-behind; chmod 777 $HOME`,
+      );
+      expect((await said(first, list(paths))).split("\n").length).toBe(paths.length);
+      await first.close();
+
+      const second = await connection.openUnit(PLACE);
+      expect(await said(second, "echo $HOME")).toBe(home);
+      expect(await said(second, list(paths))).toBe(
+        kept.map((path) => path.replace("$HOME", home)).join("\n"),
+      );
+      expect(await said(second, "stat -c %a $HOME; ls -A $TMPDIR")).toBe("700");
+    });
+
+    test("is still there after the runner has started again", async () => {
+      const before = await runnerInUse();
+      const unit = await before.connection.openUnit(PLACE);
+      const who = await said(unit, "id; echo x > ~/.cache-of-a-tool; echo $HOME");
+      before.runner.child.kill("SIGTERM");
+      await before.runner.exit;
+      const after = await (await runnerInUse()).connection.openUnit(PLACE);
+      expect(await said(after, "id; cat ~/.cache-of-a-tool >/dev/null && echo $HOME")).toBe(who);
+    });
+  });
+
+  describe("a group from the image", () => {
+    test("is joined by every unit when the config names it", async () => {
+      const { connection } = await runnerInUse({ PHOEBE_RUNNER_GROUP: GROUP_IN_THE_IMAGE });
+      for (const unit of [await connection.openUnit(PLACE), await connection.openUnit(PLACE)]) {
+        expect(await said(unit, "id -Gn")).toContain(GROUP_IN_THE_IMAGE);
+        expect(await run(unit, `cat ${FILE_OF_THE_GROUP}`)).toMatchObject({ code: 0 });
+      }
+    });
+
+    test("is not joined otherwise", async () => {
+      const { connection } = await runnerInUse({ PHOEBE_RUNNER_GROUP: "" });
+      const refused = await run(await connection.openUnit(PLACE), `cat ${FILE_OF_THE_GROUP}`);
+      expect(refused).toMatchObject({ code: 1, stdout: "" });
+    });
+
+    test("that the image does not have stops the runner", async () => {
+      const runner = runMain({
+        PHOEBE_RUNNER_KEY: randomBytes(32).toString("hex"),
+        PHOEBE_RUNNER_GROUP: "no-such-group",
+        TMPDIR: tempDir(),
+      });
+      expect(await runner.exit).toBe(1);
+      expect(runner.log()).toContain('the group "no-such-group"');
+    });
+  });
+
+  test("the runner writes nothing a unit runs, reads or prints to its log or to disk", async () => {
+    const dir = tempDir();
+    const key = randomBytes(32);
+    const runner = runMain({ PHOEBE_RUNNER_KEY: key.toString("hex"), TMPDIR: dir, HOME: dir });
+    const connection = await connected({ port: await runner.port, key });
+    const execution = await connection.openUnit(PLACE);
+    const script =
+      'read line; echo "out $line $SECRET $1"; echo "err $line $SECRET" >&2; read hold; exit 1';
+    const runScript = async (opts: Partial<UnitCommand>): Promise<string> => {
+      const child = startIn(execution, script, {
+        args: ["-c", script, "sh", "private-argument"],
+        env: { PATH, SECRET: "private-variable" },
+        ...opts,
+      });
+      let output = "";
+      child.stdout.on("data", (chunk) => (output += chunk.toString()));
+      const spoke = new Promise((done) => child.stderr.on("data", done));
+      const end = closed(child);
+      child.stdin.write("private-input\n");
+      await spoke;
+      expect(readdirSync(dir)).toEqual([]);
+      child.stdin.end();
+      expect(await end).toBe(1);
+      return output;
+    };
+    const expected = "out private-input private-variable private-argument\n";
+    expect(await runScript({})).toBe(expected);
+    expect(await runScript({ stdout: "file" })).toBe(expected);
+    const missing = startIn(execution, "", { file: "private-command" });
+    expect((await failure(missing)).message).toContain("ENOENT");
+    const invalid = startIn(execution, "", { args: ["private-\0argument"] });
+    expect((await failure(invalid)).message).toContain("null bytes");
+    const search = "grep -rslE 'private-(input|variable|argument)' ~ /tmp /dev/shm";
+    expect(await said(execution, search)).toBe("");
+    await execution.close();
+    expect(readdirSync(dir)).toEqual([]);
+
+    runner.child.kill("SIGTERM");
+    expect(await runner.exit).toBe(0);
+    expect(runner.log()).toContain("The engine connected.");
+    expect(runner.log()).not.toContain("private");
+    expect(runner.log()).not.toContain(key.toString("hex"));
+  });
+
+  describe("memory", () => {
+    test("a unit's processes are killed before what carries them out, and that before the runner", async () => {
+      const { runner, connection } = await runnerInUse();
+      const child = await pidFrom(
+        startIn(await connection.openUnit(PLACE), "sleep 0.1; sleep 60 & echo $!; wait"),
+      );
+      const [command, host] = [parentOf(child), parentOf(parentOf(child))];
+      expect(parentOf(host)).toBe(runner.child.pid);
+      expect([child, command].map(oomScoreOf)).toEqual([1_000, 1_000]);
+      expect(oomScoreOf(host)).toBe(500);
+      expect(oomScoreOf(runner.child.pid!)).toBeLessThan(500);
+    });
+
+    test("the runner survives many small processes that use all of it", SLOW, async () => {
+      const limit = Number(readFileSync("/sys/fs/cgroup/memory.max", "utf8"));
+      expect(limit, "the container needs a memory limit").toBeGreaterThan(0);
+      const kills = (): number =>
+        Number(/^oom_kill (\d+)$/m.exec(readFileSync("/sys/fs/cgroup/memory.events", "utf8"))![1]);
+      const before = kills();
+      const { runner, connection } = await runnerInUse();
+      const unit = await connection.openUnit(PLACE);
+      const eachMb = 20;
+      const count = Math.ceil((limit / (eachMb * 1024 * 1024)) * 1.5);
+      const holdsMemory = `(head -c ${eachMb}m /dev/zero; sleep 60) | tail -n 1 >/dev/null &`;
+      startIn(unit, `for i in $(seq ${count}); do ${holdsMemory} done; wait`, {
+        cwd: "/",
+      }).on("error", () => {});
+      await expect.poll(kills, { timeout: 45_000 }).toBeGreaterThan(before);
+      await unit.close();
+      expect(isRunning(runner.child.pid!)).toBe(true);
+      const next = await connection.openUnit(PLACE);
+      expect(await said(next, "echo still here")).toBe("still here");
+    });
+  });
+
+  test("a home that cannot be emptied goes to no unit, which leaves this container short of one user", async () => {
+    const { runner, connection } = await runnerInUse();
+    const [first, second] = [await connection.openUnit(PLACE), await connection.openUnit(PLACE)];
+    const home = await said(first, "mkdir -p ~/.claude; chmod 777 ~ ~/.claude; echo $HOME");
+    await run(second, `mkdir ${home}/.claude/theirs; echo x > ${home}/.claude/theirs/file`);
+    await first.close();
+    await expect(connection.openUnit(PLACE)).rejects.toThrow(/EPERM|EACCES/);
+    await expect.poll(() => runner.log()).toContain("cannot be emptied");
+    const next = await connection.openUnit(PLACE);
+    expect(await said(next, "echo $HOME")).not.toBe(home);
+  });
+});

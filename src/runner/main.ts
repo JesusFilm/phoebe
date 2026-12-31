@@ -1,5 +1,6 @@
 import { DEFAULT_RUNNER_PORT, parseRunnerKey } from "./protocol.ts";
 import { startRunner } from "./serve.ts";
+import { createUnitUsers } from "./unit-users.ts";
 
 const log = (line: string): void => console.log(`[phoebe-runner] ${line}`);
 
@@ -24,7 +25,14 @@ const port = setting(() => {
   throw new Error("PHOEBE_RUNNER_PORT must be a port number.");
 });
 
-const runner = await startRunner({ key, port, log });
+const users = setting(() => {
+  if (process.getuid?.() !== 0) {
+    throw new Error("The runner has to start as root, so that it can give each unit its own user.");
+  }
+  return createUnitUsers({ group: process.env["PHOEBE_RUNNER_GROUP"] || undefined, log });
+});
+
+const runner = await startRunner({ key, port, log, users });
 const stop = (): void => void runner.close().then(() => process.exit(0));
 process.once("SIGTERM", stop);
 process.once("SIGINT", stop);

@@ -435,6 +435,11 @@ The loopback ports one agent run gets in a tenant's own container to call the cr
 proxy and the MCP server, which the engine joins to them over its connection to the runner.
 _Avoid_: tunnel, forwarder, webhook relay (that brings GitHub's deliveries in)
 
+**Unit user**:
+The Linux user that a work unit's processes run as in a tenant's own container. No two open
+units have the same one.
+_Avoid_: agent user, slot user, sandbox user
+
 **Unit clone**:
 A work unit's own copy of the target repository in a tenant's own container, separate from
 the origin hub.
