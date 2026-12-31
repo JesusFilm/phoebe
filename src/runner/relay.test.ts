@@ -162,6 +162,14 @@ describe("an agent's relay", () => {
     await expect(unit.execution.openRelay({ model })).rejects.toThrow();
   });
 
+  test("that is still opening when the unit closes is over before the close is", async () => {
+    const { execution } = await openUnit();
+    let refused: unknown;
+    execution.openRelay({ model: await saying("never asked") }).catch((error) => (refused = error));
+    await execution.close();
+    expect(refused).toBeInstanceOf(Error);
+  });
+
   test("a runner cannot name a target, only one of the ports it was asked for", async () => {
     const key = randomBytes(32);
     const reached: string[] = [];

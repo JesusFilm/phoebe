@@ -170,7 +170,7 @@ function openUnit(session: ClientHttp2Session, place: UnitPlace): Promise<Runner
     if (session.destroyed) return reject(connectionLost());
     const stream = session.request({ ":method": "POST", ":path": UNIT_PATH });
     const processes = new Map<number, RemoteProcess>();
-    const relays: UnitRelay[] = [];
+    const relays: Promise<UnitRelay>[] = [];
     let closing = false;
     let sayClosed: () => void = () => {};
     const closed = new Promise<void>((done) => (sayClosed = done));
@@ -190,8 +190,9 @@ function openUnit(session: ClientHttp2Session, place: UnitPlace): Promise<Runner
       },
       openRelay: async (targets) => {
         assertOpen("opening a relay");
-        const relay = await openRelay(session, targets, connectionLost);
-        relays.push(relay);
+        const opening = openRelay(session, targets, connectionLost);
+        relays.push(opening);
+        const relay = await opening;
         if (closing) await relay.close();
         assertOpen("opening a relay");
         return relay;
@@ -199,7 +200,13 @@ function openUnit(session: ClientHttp2Session, place: UnitPlace): Promise<Runner
       close: async () => {
         closing = true;
         stream.end();
-        await Promise.all([closed, ...relays.map((relay) => relay.close())]);
+        const relaysClosed = relays.map((opening) =>
+          opening.then(
+            (relay) => relay.close(),
+            () => {},
+          ),
+        );
+        await Promise.all([closed, ...relaysClosed]);
       },
     };
 
