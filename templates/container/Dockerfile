@@ -321,7 +321,7 @@ RUN set -eux; \
 # version. The platform package holds the binary as one Brotli file, which the
 # image's own node unpacks.
 #
-# The digests are the `sha256sum` of each tarball, computed on 2026-12-29 from
+# The digests are the `sha256sum` of each tarball, computed on 2026-12-31 from
 # tarballs that matched the SHA-512 npm publishes. To bump by hand: run
 # `npm view @xai-official/grok version` for the newest version, because the
 # platform packages' own `latest` tag points at an old one. Download both
@@ -340,9 +340,9 @@ RUN set -eux; \
 #
 # The ENV keeps Grok on this version when a person runs it in the container. The
 # engine sets the same variable on every agent run.
-ARG GROK_VERSION=1.0.121
-ARG GROK_SHA256_X64=f285176a2325e41c3c00a358cbd8611537858b64e9921e02331e8c22664c9c3e
-ARG GROK_SHA256_ARM64=86be3784791f67201caeabc228f888ac33679e901680d03f4500185199f08bf1
+ARG GROK_VERSION=1.0.122
+ARG GROK_SHA256_X64=56249b3fdb0e9b197ea609b9f09d9bc1c22648619962662091b1eca554d0cf09
+ARG GROK_SHA256_ARM64=e4bcb025d7c8231737aa2263b3017f7ee817ccea9aee8bfa96143faa3e91f381
 ENV GROK_DISABLE_AUTOUPDATER=1
 # Set by BuildKit; the fallback keeps the classic builder working.
 ARG TARGETARCH
