@@ -2,7 +2,7 @@ import type { SecureServerOptions } from "node:http2";
 import type { Duplex } from "node:stream";
 
 /** The version a runner says it has. It goes up with each addition to the protocol, and nothing is ever taken out. */
-export const RUNNER_VERSION = 1;
+export const RUNNER_VERSION = 2;
 
 /** The port a runner listens on unless it is told another. */
 export const DEFAULT_RUNNER_PORT = 7464;
@@ -22,10 +22,33 @@ export const HELLO_PATH = "/hello";
  */
 export const UNIT_PATH = "/unit";
 
-/** What the engine sends on a unit's stream. A runner skips a type it does not know. */
-export const ToRunner = { open: 1, start: 2, input: 3, inputEnd: 4, kill: 5, drop: 6 } as const;
+/**
+ * One stream on this path is one agent run's relay. The runner opens as many
+ * loopback ports as it is asked for and tells of each call that arrives. The
+ * engine ends its side to close the ports.
+ */
+export const RELAY_PATH = "/relay";
 
-/** What the runner sends on a unit's stream. An engine skips a type it does not know. */
+/** One stream on this path carries the bytes of the call that {@link CALL_HEADER} names. */
+export const CALL_PATH = "/call";
+
+export const CALL_HEADER = "phoebe-call";
+
+/** How many calls one agent run may have open at once. */
+export const MAX_CALLS_PER_RUN = 64;
+
+/** What the engine sends on a unit's or a relay's stream. A runner skips a type it does not know. */
+export const ToRunner = {
+  open: 1,
+  start: 2,
+  input: 3,
+  inputEnd: 4,
+  kill: 5,
+  drop: 6,
+  listen: 7,
+} as const;
+
+/** What the runner sends on a unit's or a relay's stream. An engine skips a type it does not know. */
 export const ToEngine = {
   opened: 1,
   refused: 2,
@@ -35,13 +58,27 @@ export const ToEngine = {
   close: 6,
   error: 7,
   closed: 8,
+  listening: 9,
+  call: 10,
 } as const;
 
-/** One message on a unit's stream. `process` is the engine's number for a process, or 0 for the unit. */
+/**
+ * One message on a unit's or a relay's stream. `process` is the engine's number
+ * for a process, or 0 for the unit or the relay.
+ */
 export type Frame = { readonly type: number; readonly process: number; readonly body: Buffer };
 
 /** How a process ended, as `exit` and `close` carry it. */
 export type ProcessEnd = { readonly code: number | null; readonly signal: NodeJS.Signals | null };
+
+/** How many ports a relay needs, as `listen` carries it. The runner is not told what they are for. */
+export type Listen = { readonly count: number };
+
+/** The ports a relay has, as `listening` carries them. */
+export type Listening = { readonly ports: readonly number[] };
+
+/** A call that arrived, as `call` carries it. `portIndex` counts in {@link Listening.ports}. */
+export type ArrivedCall = { readonly id: string; readonly portIndex: number };
 
 /** An error, as `refused` and `error` carry it. */
 export type SentError = { readonly message: string; readonly code?: string };
@@ -94,6 +131,18 @@ export function readFrames(stream: Duplex, onFrame: (frame: Frame) => void): voi
 /** A frame's body, for the types that carry JSON. */
 export function bodyOf<T>({ body }: Frame): T {
   return JSON.parse(body.toString("utf8")) as T;
+}
+
+/** `error` as a frame's body. */
+export function sentError(error: unknown): string {
+  const { message, code } = error as NodeJS.ErrnoException;
+  return JSON.stringify({ message, ...(code !== undefined ? { code } : {}) } satisfies SentError);
+}
+
+/** The error that a `refused` or `error` frame carries. */
+export function errorOf(frame: Frame): Error {
+  const { message, code } = bodyOf<SentError>(frame);
+  return Object.assign(new Error(message), code === undefined ? {} : { code });
 }
 
 /**

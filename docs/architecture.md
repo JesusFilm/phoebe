@@ -153,7 +153,18 @@ their own ([ADR 0009](adr/0009-unit-work-runs-behind-an-execution-backend.md)). 
 to it (`src/runner/connect.ts`), over TLS 1.3 with a key both sides share, and starts and
 stops processes over it. When either side hears nothing for 30 seconds it drops the
 connection, and the runner stops everything that connection started. The runner logs
-connections, never what a unit runs or prints. Nothing starts a runner yet.
+connections and runs that have too many calls open, never what a unit runs or prints. Nothing starts a runner yet.
+
+An agent behind a runner cannot reach the credential proxy or the MCP server, because both
+listen on loopback in the engine's container. Each agent run gets an **agent relay**
+(`src/agent-relay.ts`). The runner opens one loopback port for each listener in the
+tenant's container, and the engine joins calls to that port to the listener over the
+runner's connection. The runner says only at which of its ports a
+call arrived, and the engine knows which listener that port stands for. The ports close
+when the agent exits. The install and the prompt's shell blocks get none, and a run may
+have 64 calls open at once. A run behind a relay fails when the credential proxy issues
+no token for a provider that can use it, where a run in the engine's container would get
+the real key.
 
 The child sees a **deliberately narrow env allowlist** (`src/agent-env.ts`):
 `PATH`, `HOME`, the git identity vars, `CI=true`, and **only the active

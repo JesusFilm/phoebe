@@ -10,24 +10,39 @@ import type {
   UnitProcess,
 } from "../execution-backend.ts";
 import { createLocalBackend } from "../local-backend.ts";
+import { createWaitingCalls, serveCall, serveRelay } from "./serve-relay.ts";
 import {
   bodyOf,
+  CALL_PATH,
   CONNECTION_OPTIONS,
   HELLO_PATH,
   readFrames,
+  RELAY_PATH,
   RUNNER_VERSION,
   sendFrame,
+  sentError,
   SILENCE_MS,
   ToEngine,
   ToRunner,
   UNIT_PATH,
   type Hello,
   type ProcessEnd,
-  type SentError,
 } from "./protocol.ts";
 import { watchForSilence } from "./silence.ts";
 
 const IN_MEMORY_DIR = "/dev/shm";
+
+const RESETS_NEVER_REACHED = 1_000_000_000;
+
+/**
+ * Node drops a client that cuts many streams in a short time. The only client
+ * here is the engine, and an agent whose calls keep failing must not cost it
+ * the connection: https://nodejs.org/api/http2.html#http2createsecureserveroptions-onrequesthandler
+ */
+const NO_LIMIT_ON_CUT_CALLS = {
+  streamResetBurst: RESETS_NEVER_REACHED,
+  streamResetRate: RESETS_NEVER_REACHED,
+};
 
 export type RunnerOptions = {
   readonly key: Buffer;
@@ -44,11 +59,6 @@ export type Runner = {
   /** Take no more connections, drop those there are, and stop everything they started. */
   close(): Promise<void>;
 };
-
-function sentError(error: unknown): string {
-  const { message, code } = error as NodeJS.ErrnoException;
-  return JSON.stringify({ message, ...(code !== undefined ? { code } : {}) } satisfies SentError);
-}
 
 type ServedUnit = { stop(): Promise<void> };
 
@@ -164,7 +174,11 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
   const sessions = new Set<ServerHttp2Session>();
   const units = new Set<ServedUnit>();
 
-  const server = createSecureServer({ ...CONNECTION_OPTIONS, pskCallback: () => key });
+  const server = createSecureServer({
+    ...CONNECTION_OPTIONS,
+    ...NO_LIMIT_ON_CUT_CALLS,
+    pskCallback: () => key,
+  });
   server.on("tlsClientError", (error: NodeJS.ErrnoException) => {
     log(`Refused a connection that did not prove it has the key (${error.code ?? error.name}).`);
   });
@@ -180,10 +194,16 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
       sessions.delete(session);
       log("The engine's connection is gone. Stopping what it started.");
     });
+    const waiting = createWaitingCalls();
     session.on("stream", (stream, headers) => {
       stream.on("error", () => {});
       if (headers[":path"] === HELLO_PATH) {
         return answer(stream, 200, { version: RUNNER_VERSION } satisfies Hello);
+      }
+      if (headers[":path"] === CALL_PATH) return serveCall(stream, headers, waiting);
+      if (headers[":path"] === RELAY_PATH) {
+        stream.respond({ ":status": 200 });
+        return serveRelay(stream, waiting, log);
       }
       if (headers[":path"] !== UNIT_PATH) return answer(stream, 404, {});
       stream.respond({ ":status": 200 });
