@@ -12,5 +12,4 @@ What a unit gets in a tenant's own container:
 
 - No command gets a GitHub token. A prompt shell block that calls `gh` fails, and the message names the prompt variable to use, such as `{{ISSUE_JSON}}`.
 - `PATH`, `HOME` and the temporary folder come from that container.
-- Agents are not offered `ask_human`, because units cannot pause there yet.
 - `ctx.agent.withCheckout`, `ctx.execution.openCheckout` and the `ctx.workspace.dir` of a `worktree` kind throw an error that says they do not work there yet.

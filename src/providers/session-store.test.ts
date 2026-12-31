@@ -60,6 +60,16 @@ describe("claudeSessionStore", () => {
     expect(claudeSessionProject(join(root, "a"))).toBe(claudeSessionProject(join(root, "a")));
   });
 
+  test("files transcripts under the same project at another path when it is given a name", async () => {
+    const root = scratch();
+    const projects = [];
+    for (const dir of [join(root, "a"), join(root, "b")]) {
+      const env = await claudeSessionStore(dir, { HOME: root }, localExecution(), "a unit");
+      projects.push(env["CLAUDE_CODE_PROJECT_DIR_NAME"]);
+    }
+    expect(projects).toEqual([claudeSessionProject("a unit"), claudeSessionProject("a unit")]);
+  });
+
   test("links under a config dir the run already names", async () => {
     const root = scratch();
     const config = join(root, "config");

@@ -8,7 +8,7 @@ const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
 const CHECK_OBJECTS = ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true"];
 const OVER_THE_STREAM = "fd::3";
 
-/** The longest a unit's branch may take to arrive. */
+/** The longest one ref of a unit's clone may take to arrive. */
 export const FETCH_TIMEOUT_MS = 120_000;
 
 /** The longest a push into the runner's copy may take. The first one carries the whole repository. */
@@ -26,8 +26,8 @@ export type CloneHub = {
   commitAt(ref: string): Sha;
   /** Push commits to the runner's copy, each to the ref it is listed under. */
   sendCommits(stream: Duplex, commits: ReadonlyMap<string, Sha>): Promise<void>;
-  /** Fetch one branch of a clone into the hub's own ref `into`, and answer with its commit. */
-  fetchBranch(stream: Duplex, opts: { branch: BranchRef; into: string }): Promise<Sha>;
+  /** Fetch one ref of a clone, by its full name, into the hub's own ref `into`, and answer with its commit. */
+  fetchRef(stream: Duplex, opts: { from: string; into: string }): Promise<Sha>;
   /**
    * How many commits that `tips` lead to are not on GitHub, as of the hub's last
    * fetch. Null when the hub does not have them all, or when a tip is no commit.
@@ -115,7 +115,7 @@ export function createCloneHub(opts: {
         { cwd: repoDir, stream, timeoutMs: pushMs },
       );
     },
-    fetchBranch: async (stream, { branch, into }) => {
+    fetchRef: async (stream, { from, into }) => {
       const options = [
         "--quiet",
         "--no-tags",
@@ -124,14 +124,7 @@ export function createCloneHub(opts: {
         "--no-auto-maintenance",
       ];
       await runOverStream(
-        [
-          ...NO_HOOKS,
-          ...CHECK_OBJECTS,
-          "fetch",
-          ...options,
-          OVER_THE_STREAM,
-          `+refs/heads/${branch}:${into}`,
-        ],
+        [...NO_HOOKS, ...CHECK_OBJECTS, "fetch", ...options, OVER_THE_STREAM, `+${from}:${into}`],
         { cwd: repoDir, stream, timeoutMs: fetchMs },
       );
       return commitAt(into);

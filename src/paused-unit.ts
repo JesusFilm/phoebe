@@ -119,6 +119,12 @@ export type PausedUnitState = {
   stepUp?: number;
   sessionId: string | null;
   /**
+   * Set when the unit paused in a tenant's own container. Its session is then in
+   * the file at {@link pausedSessionPath}, and in the engine's own folder for
+   * sessions otherwise. `clone` names the clone its agent worked in, if any.
+   */
+  container?: { clone: string | null };
+  /**
    * The conversation totals the session had reported when it paused. A
    * resumed run reports totals for the whole conversation, so its record
    * subtracts these.
@@ -163,6 +169,11 @@ export function pausedStatePath(stateDir: string, pipeline: string, unit: UnitRe
   return join(pausedDirFor(stateDir, pipeline), unit.kind, `${encodeUnitRef(unit.id)}.json`);
 }
 
+/** The file that holds the session of a unit that paused in a tenant's own container. */
+export function pausedSessionPath(stateDir: string, pipeline: string, unit: UnitRef): string {
+  return join(pausedDirFor(stateDir, pipeline), unit.kind, `${encodeUnitRef(unit.id)}.session.tar`);
+}
+
 function refSegment(value: string): string {
   return encodeUnitRef(value).replaceAll(".", "%2E");
 }
@@ -172,18 +183,33 @@ export function checkpointRefFor(pipeline: string, unit: UnitRef): string {
   return [CHECKPOINT_REF_ROOT, pipeline, refSegment(unit.kind), refSegment(unit.id)].join("/");
 }
 
-/** Write a paused unit's file, whole or not at all. */
-export function writePausedState(stateDir: string, state: PausedUnitState): void {
-  const path = pausedStatePath(stateDir, state.pipeline, state.unit);
+function writeWhole(path: string, data: string | Uint8Array): void {
   mkdirSync(dirname(path), { recursive: true });
   const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(temp, data, { mode: 0o600 });
   renameSync(temp, path);
 }
 
-/** Drop a paused unit's file; a no-op when there is none. */
+/** Write a paused unit's file, whole or not at all. */
+export function writePausedState(stateDir: string, state: PausedUnitState): void {
+  const path = pausedStatePath(stateDir, state.pipeline, state.unit);
+  writeWhole(path, `${JSON.stringify(state, null, 2)}\n`);
+}
+
+/** Write a paused unit's session next to its file, whole or not at all. */
+export function writePausedSession(
+  stateDir: string,
+  pipeline: string,
+  unit: UnitRef,
+  session: Uint8Array,
+): void {
+  writeWhole(pausedSessionPath(stateDir, pipeline, unit), session);
+}
+
+/** Drop a paused unit's file, and its session if one is next to it. A no-op when there is none. */
 export function deletePausedState(stateDir: string, pipeline: string, unit: UnitRef): void {
   rmSync(pausedStatePath(stateDir, pipeline, unit), { force: true });
+  rmSync(pausedSessionPath(stateDir, pipeline, unit), { force: true });
 }
 
 function isAnswerOrNull(value: unknown): boolean {
