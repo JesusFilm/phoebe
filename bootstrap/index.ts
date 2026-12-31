@@ -24,6 +24,7 @@ export type {
   WorkKindCommand,
   WorkKindCtx,
   WorkKindDefinition,
+  WorkKindCheckout,
   WorkKindExecution,
   WorkKindGitHub,
   WorkKindOrigin,

@@ -394,3 +394,37 @@ export function pushBranchWithLease(
 ): void {
   git(["push", "--force-with-lease", "origin", branch], { cwd: worktreeDir, stdio: "inherit" });
 }
+
+/** A whole commit id, as git prints it. */
+export const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** A commit to push, and where origin's branch has to be for the push to go through. */
+export type CommitPush = {
+  readonly commit: Sha;
+  readonly branch: BranchRef;
+  /** The commit origin's branch has to be at, or null when origin must not have it. */
+  readonly expected: Sha | null;
+};
+
+/** The longest {@link pushCommit} may take. */
+export const PUSH_COMMIT_TIMEOUT_MS = 5 * 60_000;
+
+/** Push a commit that is in the clone to a branch on origin, from the clone rather than a checkout. */
+export function pushCommit(
+  repoDir: string,
+  { commit, branch, expected }: CommitPush,
+  git: GitRunner = defaultGit,
+): void {
+  if (!FULL_SHA.test(commit)) {
+    throw new Error(`Refusing to push ${JSON.stringify(commit)}: it is not a commit id.`);
+  }
+  git(
+    [
+      "push",
+      `--force-with-lease=refs/heads/${branch}:${expected ?? ""}`,
+      "origin",
+      `${commit}:refs/heads/${branch}`,
+    ],
+    { cwd: repoDir, stdio: "inherit", timeout: PUSH_COMMIT_TIMEOUT_MS },
+  );
+}

@@ -1,11 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { asPrNumber } from "../../src/branded.ts";
+import { asBranchRef, asPrNumber, asSha } from "../../src/branded.ts";
 import type { PhoebeConfig } from "../../src/config-schema.ts";
 import { parseSkillLock } from "../../src/skill-lock.ts";
 import {
   defineWorkKind,
+  type WorkKindCheckout,
   type WorkKindCtx,
   type WorkKindDefinition,
   type WorkKindRunCtx,
@@ -26,6 +27,7 @@ import {
 } from "./plan.ts";
 import { ghSkillPrs, type SkillPrs } from "./prs.ts";
 import { hashMismatches, protectedPaths, syncSource } from "./sync.ts";
+import { unitDisk, unitGit, type UnitSkillDisk, type UnitGit } from "./unit-disk.ts";
 import {
   branchLog,
   checkoutUpstream,
@@ -203,47 +205,53 @@ export function createSkillUpdatesKind(
     unit: SkillUnit,
     ctx: WorkKindRunCtx,
     prs: SkillPrs,
-    tree: string,
+    checkout: WorkKindCheckout,
+    engineScratch: string,
   ): Promise<void> {
     const { lockPath } = options;
     const scratch = ctx.workspace.scratch;
-    const base = git(["rev-parse", "HEAD"], tree).trim();
+    const tree = checkout.dir;
+    const treeGit = unitGit(ctx.execution, tree);
+    const disk = unitDisk(ctx.execution, tree);
+    const inCheckout = { disk, repoDir: tree, lockPath };
+    const base = (await treeGit(["rev-parse", "HEAD"])).trim();
 
     const upstream = checkoutUpstream({
       url: unit.url,
       target: unit.tag ? { tag: unit.to } : { commit: unit.to },
       lockedCommit: unit.lockedCommit,
-      dir: join(scratch, "upstream"),
+      dir: join(engineScratch, "upstream"),
     });
-    const report = syncSource({
-      repoDir: tree,
-      lockPath,
+    const report = await syncSource({
+      checkout: inCheckout,
       source: unit.source,
       tag: unit.tag ? unit.to : null,
       ignore: options.ignore,
       upstream,
     });
-    const guarded = protectedPaths(tree, lockPath);
-    git(["add", "--all", "--", ...guarded.filter((p) => existsSync(join(tree, p)))], tree);
-    if (git(["diff", "--cached", "--name-only"], tree).trim() === "") {
+    const guarded = await protectedPaths(inCheckout);
+    const present: string[] = [];
+    for (const path of guarded) if (await disk.exists(join(tree, path))) present.push(path);
+    await treeGit(["add", "--all", "--", ...present]);
+    if ((await treeGit(["diff", "--cached", "--name-only"])).trim() === "") {
       ctx.log(`${unit.source}@${shortRef(unit.to)} changes nothing here; no PR.`);
       return;
     }
     const convention = ctx.origin.titleConvention();
-    commit(
-      tree,
+    await commit(
+      treeGit,
       commitSubject(
         convention,
         bumpIntent(unit.source, unit.to),
         `Phoebe: update ${unit.source} skills to ${shortRef(unit.to)}`,
       ),
     );
-    const synced = git(["rev-parse", "HEAD"], tree).trim();
+    const synced = (await treeGit(["rev-parse", "HEAD"])).trim();
 
     const diffFile = join(scratch, "upstream.diff");
     const summaryFile = join(scratch, "summary.md");
     const flagsFile = join(scratch, "flags.md");
-    writeFileSync(diffFile, git(["diff", base, synced], tree));
+    await disk.write(diffFile, await treeGit(["diff", base, synced]));
     await ctx.agent.run({
       worktreeDir: tree,
       promptArgs: {
@@ -264,16 +272,16 @@ export function createSkillUpdatesKind(
       },
     });
 
-    const reverted = revertGuarded(tree, synced, guarded);
+    const reverted = await revertGuarded({ git: treeGit, disk, tree }, synced, guarded);
     if (reverted.length > 0) {
       ctx.log(
         `put back ${reverted.length} vendored path(s) the agent changed: ${reverted.join(", ")}`,
       );
     }
-    git(["add", "--all"], tree);
-    if (git(["diff", "--cached", "--name-only", synced], tree).trim() !== "") {
-      commit(
-        tree,
+    await treeGit(["add", "--all"]);
+    if ((await treeGit(["diff", "--cached", "--name-only", synced])).trim() !== "") {
+      await commit(
+        treeGit,
         commitSubject(
           convention,
           {
@@ -286,9 +294,8 @@ export function createSkillUpdatesKind(
       );
     }
 
-    const mismatched = hashMismatches(
-      tree,
-      lockPath,
+    const mismatched = await hashMismatches(
+      inCheckout,
       report.synced.map((s) => s.name),
     );
     if (mismatched.length > 0) {
@@ -297,6 +304,8 @@ export function createSkillUpdatesKind(
       );
     }
 
+    const flags = await readText(ctx, flagsFile);
+    const summary = await readText(ctx, summaryFile);
     ctx.origin.fetch();
     const repoDir = ctx.config.paths.repoDir;
     const open = prs.list(unit.branch).find((pr) => pr.state === "open") ?? null;
@@ -304,19 +313,12 @@ export function createSkillUpdatesKind(
       notify(unit, open.number, prs, ctx);
       return;
     }
-    const expected = originSha(repoDir, unit.branch) ?? "";
-    git(
-      [
-        "push",
-        "--quiet",
-        `--force-with-lease=refs/heads/${unit.branch}:${expected}`,
-        "origin",
-        `HEAD:refs/heads/${unit.branch}`,
-      ],
-      tree,
-    );
+    const onOrigin = originSha(repoDir, unit.branch);
+    await checkout.push({
+      branch: asBranchRef(unit.branch),
+      expected: onOrigin === null ? null : asSha(onOrigin),
+    });
 
-    const flags = readText(flagsFile);
     const title = bumpTitle(convention, unit.source, unit.to);
     const body = renderBody({
       source: unit.source,
@@ -324,7 +326,7 @@ export function createSkillUpdatesKind(
       to: unit.to,
       lockPath,
       report,
-      summary: readText(summaryFile),
+      summary,
       flags,
       reverted,
     });
@@ -352,6 +354,7 @@ export function createSkillUpdatesKind(
     wakeEvents: [],
     promptFile: SKILL_UPDATES_PROMPT_FILE,
     workspace: "scratch",
+    usesExecutionBackend: true,
     unitKey: "none",
     report: {
       noun: "skill source(s)",
@@ -394,53 +397,44 @@ export function createSkillUpdatesKind(
         notify(unit, unit.pr!.number, prs, ctx);
         return;
       }
-      const repoDir = ctx.config.paths.repoDir;
-      const tree = join(ctx.workspace.scratch, "repo");
-      ctx.origin.fetch();
-      git(
-        ["worktree", "add", "--quiet", "--detach", tree, `origin/${ctx.config.defaultBranch}`],
-        repoDir,
-      );
-      try {
-        await bump(unit, ctx, prs, tree);
-      } finally {
-        try {
-          git(["worktree", "remove", "--force", tree], repoDir);
-        } catch {
-          rmSync(tree, { recursive: true, force: true });
-          git(["worktree", "prune"], repoDir);
-        }
+      if (ctx.engineWorkspace === undefined) {
+        throw new Error(`${SKILL_UPDATES_KIND_NAME} needs the engine's workspace.`);
       }
+      const checkout = await ctx.execution.openCheckout();
+      await bump(unit, ctx, prs, checkout, ctx.engineWorkspace.scratch);
     },
   });
 }
 
-function commit(tree: string, subject: string): void {
-  git(["commit", "--quiet", "--no-verify", "-m", subject], tree);
+async function commit(git: UnitGit, subject: string): Promise<void> {
+  await git(["commit", "--quiet", "--no-verify", "-m", subject]);
 }
 
-function readText(path: string): string | null {
-  if (!existsSync(path)) return null;
-  const text = readFileSync(path, "utf8").trim();
+async function readText(ctx: WorkKindRunCtx, path: string): Promise<string | null> {
+  const text = (await ctx.execution.files.read(path))?.toString("utf8").trim() ?? "";
   return text === "" ? null : text;
 }
 
-function revertGuarded(tree: string, synced: string, guarded: readonly string[]): string[] {
-  git(["reset", "--quiet", "--soft", synced], tree);
-  git(["add", "--all"], tree);
-  const changed = git(["diff", "--cached", "--name-only", "-z", synced], tree)
+async function revertGuarded(
+  { git, disk, tree }: { git: UnitGit; disk: UnitSkillDisk; tree: string },
+  synced: string,
+  guarded: readonly string[],
+): Promise<string[]> {
+  await git(["reset", "--quiet", "--soft", synced]);
+  await git(["add", "--all"]);
+  const changed = (await git(["diff", "--cached", "--name-only", "-z", synced]))
     .split("\0")
     .filter((p) => p !== "");
   const touched = guarded.filter((g) => changed.some((p) => p === g || p.startsWith(`${g}/`)));
   for (const path of touched) {
-    git(["rm", "--quiet", "-r", "--cached", "--ignore-unmatch", "--", path], tree);
-    rmSync(join(tree, path), { recursive: true, force: true });
+    await git(["rm", "--quiet", "-r", "--cached", "--ignore-unmatch", "--", path]);
+    await disk.remove(join(tree, path));
     try {
-      git(["cat-file", "-e", `${synced}:${path}`], tree);
+      await git(["cat-file", "-e", `${synced}:${path}`]);
     } catch {
       continue;
     }
-    git(["checkout", synced, "--", path], tree);
+    await git(["checkout", synced, "--", path]);
   }
   return changed.filter((p) => touched.some((g) => p === g || p.startsWith(`${g}/`)));
 }

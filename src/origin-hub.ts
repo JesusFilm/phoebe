@@ -12,11 +12,13 @@ import {
   originBranchSha,
   pushBranch,
   pushBranchWithLease,
+  pushCommit,
   removeWorktree,
   unlockWorktree,
   withOutputPrefix,
   worktreeDirForBranch,
   worktreeLease,
+  type CommitPush,
   type GitRunner,
 } from "./git-model.ts";
 import { type BranchRef, type Sha } from "./branded.ts";
@@ -70,6 +72,8 @@ export type OriginHub = {
   listWorktrees(): WorktreeEntry[];
   pushBranch(worktreeDir: string, branch: BranchRef): void;
   pushBranchWithLease(worktreeDir: string, branch: BranchRef): void;
+  /** Push a commit the clone holds, from the clone rather than from a unit's checkout. */
+  pushCommit(push: CommitPush): void;
 };
 
 export type OriginHubOptions = {
@@ -167,6 +171,9 @@ export function createOriginHub(
     },
     pushBranchWithLease(worktreeDir, branch) {
       pushBranchWithLease(worktreeDir, branch, git);
+    },
+    pushCommit(push) {
+      pushCommit(repo, push, git);
     },
     withOutput(echo) {
       return createOriginHub(config, inContainer, withOutputPrefix(rawGit, echo), opts);

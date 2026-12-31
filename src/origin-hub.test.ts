@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
-import { asBranchRef } from "./branded.ts";
+import { asBranchRef, asSha } from "./branded.ts";
 import { resolveConfig } from "./config-schema.ts";
+import { gitSubcommand } from "./git-auth.ts";
 import { defaultGit, type GitRunner } from "./git-model.ts";
 import {
   branchHeadOnOrigin,
@@ -285,14 +286,26 @@ describe("per-command GitHub auth (#1140)", () => {
     h.fetch();
     h.pushBranch("/w", FEATURE);
     h.pushBranchWithLease("/w", FEATURE);
+    h.pushCommit({ commit: asSha("a".repeat(40)), branch: FEATURE, expected: null });
     h.listWorktrees();
-    expect(calls.map((call) => [call.args[0], call.header])).toEqual([
+    expect(calls.map((call) => [gitSubcommand(call.args), call.header])).toEqual([
       ["fetch", true],
+      ["push", true],
       ["push", true],
       ["push", true],
       ["worktree", false],
     ]);
     expect(JSON.stringify(calls.map((call) => call.args))).not.toContain("ghs_fakeTokenForTests");
+  });
+
+  test("a commit to push has to be named by its whole id", () => {
+    const { calls, hub: h } = recordingHub(() => "ghs_fakeTokenForTests");
+    for (const commit of ["refs/heads/main", "HEAD", "", "abc1234"]) {
+      expect(() =>
+        h.pushCommit({ commit: asSha(commit), branch: FEATURE, expected: null }),
+      ).toThrow("it is not a commit id");
+    }
+    expect(calls).toEqual([]);
   });
 
   test("a unit's output view keeps the auth", () => {

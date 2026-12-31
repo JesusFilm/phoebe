@@ -17,6 +17,7 @@ export function stubExecution(): WorkKindExecution {
       throw unexpectedCall(`start(${file})`);
     },
     openFolder: () => unexpected("openFolder"),
+    openCheckout: () => unexpected("openCheckout"),
     run: ({ file }) => unexpected(`run(${file})`),
     files: {
       read: (path) => unexpected(`files.read(${path})`),

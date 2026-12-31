@@ -8,7 +8,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 let results;
 try {
-  results = verifySkills(ROOT);
+  results = await verifySkills(ROOT);
 } catch (error) {
   console.error(`verify-skills: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);

@@ -112,9 +112,9 @@ non-alphanumerics collapsed to `-`, so they are filesystem-safe and collision-
 resistant. A failed unit never kills the engine: `prepareWorktree` clears any
 stale worktree on the next attempt, breaking its own leftover lease as it goes.
 
-The two directories keyed by the unit rather than the branch — the plain
-`scratch/` workspace and the detached `worktrees/readonly/` tree — are
-`<kind>/<ref>`, with the kind-owned ref percent-encoded (`src/unit-scope.ts`).
+The three directories keyed by the unit rather than the branch are the plain
+`scratch/` workspace, the detached `worktrees/readonly/` tree and the
+`worktrees/checkouts/` tree that a kind opens for itself. Each is `<kind>/<ref>`, with the kind-owned ref percent-encoded (`src/unit-scope.ts`).
 Children a unit spawns write through a prefix rather than inheriting the
 engine's stdout, so a pipeline running several units at once produces a stream an
 operator can attribute line by line.

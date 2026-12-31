@@ -67,6 +67,19 @@ describe("kinds of a tenant with a container of its own (#1305)", () => {
     expect(problem).toMatch(/unit tools and remove `legacyAgentGitHubToken` from its definition/);
   });
 
+  test("the shipped skill-updates kind may run there", async () => {
+    const block = { path: `${CATALOG_KIND_PREFIX}kinds/skill-updates` };
+    const config = tenant({
+      container,
+      pipelines: { apart: { kinds: { "skill-updates": block } } },
+    });
+    const scheduled = await enumerateScheduledKinds(config, import.meta.dirname);
+    expect(scheduled.map((entry) => entry.kind)).toContain("skill-updates");
+    expect(
+      containerKindProblems(scheduled.map(({ kind: name, ...rest }) => ({ name, ...rest }))),
+    ).toEqual([]);
+  });
+
   test.each([
     ["dependencies", "kinds/dependencies-work", {}],
     ["observer", "kinds/observer", {}],
