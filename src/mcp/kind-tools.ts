@@ -23,6 +23,9 @@ export const COMPARE_AND_SWAP_ATTEMPTS = 3;
 
 const TITLE_MAX = 256;
 const BODY_MAX = 60_000;
+const LABEL_MAX = 50;
+const LABEL_PURPOSE =
+  "for a policy check the repository's docs say a label satisfies (a skip-changeset label, say). Phoebe's own control labels are refused.";
 const TOUR_PATH_MAX = 1_024;
 const TOUR_NOTE_MAX = 500;
 const CONTROL_LABEL_PREFIXES = ["phoebe:", "wayfinder:", "vouch:"] as const;
@@ -217,11 +220,19 @@ function tourStops(tour: unknown, repo: string, issueNumber: number): TourStop[]
   });
 }
 
-function setPrDescription({ outcome }: KindToolDeps): ServedUnitTool {
+function refuseControlLabel(label: string, policy: KindToolPolicy): void {
+  if (isControlLabel(label, policy)) {
+    throw new UnitToolRefusal(
+      `"${label}" is one of Phoebe's control labels; only a person or the engine sets those`,
+    );
+  }
+}
+
+function setPrDescription({ outcome, policy }: KindToolDeps): ServedUnitTool {
   return {
     name: "set_pr_description",
     description:
-      "Give the title and body for this issue's pull request. Do not push and do not open the PR yourself: once the run ends, the engine pushes your local commits and opens the PR (or updates the one already open) with this title and body, adds `Closes #<issue>` if the body lacks it, and links the PR from the issue. An optional tour becomes the body's Review tour section, with each stop linked at the commit the engine pushed. A later call replaces an earlier one. With no commits, no PR is opened.",
+      "Give the title and body for this issue's pull request. Do not push and do not open the PR yourself: once the run ends, the engine pushes your local commits and opens the PR (or updates the one already open) with this title and body, adds `Closes #<issue>` if the body lacks it, and links the PR from the issue. An optional tour becomes the body's Review tour section, with each stop linked at the commit the engine pushed. Optional labels go on the PR once it is open. A later call replaces an earlier one. With no commits, no PR is opened.",
     inputSchema: {
       type: "object",
       properties: {
@@ -250,6 +261,11 @@ function setPrDescription({ outcome }: KindToolDeps): ServedUnitTool {
             additionalProperties: false,
           },
         },
+        labels: {
+          type: "array",
+          description: `Labels to add to the PR, ${LABEL_PURPOSE}`,
+          items: { type: "string" },
+        },
       },
       required: ["title", "body"],
       additionalProperties: false,
@@ -262,7 +278,17 @@ function setPrDescription({ outcome }: KindToolDeps): ServedUnitTool {
       checkClosingReferences(body, ctx.repo, target.id);
       const tour =
         args["tour"] === undefined ? undefined : tourStops(args["tour"], ctx.repo, target.id);
-      outcome.prDescription = { title, body, ...(tour !== undefined ? { tour } : {}) };
+      const labels = (args["labels"] as readonly string[] | undefined)?.map((given, i) => {
+        const label = line({ given }, "given", LABEL_MAX, `labels[${i}]`);
+        refuseControlLabel(label, policy);
+        return label;
+      });
+      outcome.prDescription = {
+        title,
+        body,
+        ...(tour !== undefined ? { tour } : {}),
+        ...(labels !== undefined ? { labels } : {}),
+      };
       return `Recorded the PR description for ${describeTarget(target)}. The engine pushes and opens or updates the PR once this run ends.`;
     },
   };
@@ -583,8 +609,7 @@ function retitlePr({ github }: KindToolDeps): ServedUnitTool {
 function addPrLabel({ github, policy }: KindToolDeps): ServedUnitTool {
   return {
     name: "add_pr_label",
-    description:
-      "Add one label to this pull request, for a policy check the repository's docs say a label satisfies (a skip-changeset label, say). Phoebe's own control labels are refused.",
+    description: `Add one label to this pull request, ${LABEL_PURPOSE}`,
     inputSchema: {
       type: "object",
       properties: { label: { type: "string", description: "The label name." } },
@@ -594,12 +619,8 @@ function addPrLabel({ github, policy }: KindToolDeps): ServedUnitTool {
     timeoutMs: UNIT_TOOL_WRITE_TIMEOUT_MS,
     async handler(args, ctx) {
       const target = requireKind(ctx, "pr");
-      const label = line(args, "label", 50);
-      if (isControlLabel(label, policy)) {
-        throw new UnitToolRefusal(
-          `"${label}" is one of Phoebe's control labels; only a person or the engine sets those`,
-        );
-      }
+      const label = line(args, "label", LABEL_MAX);
+      refuseControlLabel(label, policy);
       await github.addLabels(target.id, [label], ctx.signal);
       return `Labelled ${describeTarget(target)} "${label}".`;
     },
@@ -728,6 +749,7 @@ const KIND_TOOLS: Readonly<
   Record<string, { target: UnitToolTarget["objectType"]; tools: readonly KindToolName[] }>
 > = {
   issues: { target: "issue", tools: ["set_pr_description", "mark_blocked_by", "comment_on_unit"] },
+  dependencies: { target: "issue", tools: ["set_pr_description", "comment_on_unit"] },
   research: { target: "issue", tools: ["resolve_research", "mark_blocked_by", "comment_on_unit"] },
   reviews: {
     target: "pr",
@@ -751,14 +773,14 @@ const KIND_TOOLS: Readonly<
   conflicts: { target: "pr", tools: ["comment_on_unit", "file_baseline_failure_issue"] },
 };
 
-/** The kind tools a built-in kind's runs get, which no custom tool on that kind may reuse. */
+/** The kind tools a built-in or catalog kind's runs get, which no custom tool on that kind may reuse. */
 export function kindUnitToolNames(kind: string): readonly string[] {
   return Object.hasOwn(KIND_TOOLS, kind) ? KIND_TOOLS[kind]!.tools : [];
 }
 
 /**
- * The write tools a built-in kind's run gets beside the shared ones, bound to
- * the unit's target: none for a kind without any, or for a unit whose target
+ * The write tools a built-in or catalog kind's run gets beside the shared ones,
+ * bound to the unit's target: none for a kind without any, or for a unit whose target
  * is not the kind's object type.
  */
 export function kindUnitTools(opts: {

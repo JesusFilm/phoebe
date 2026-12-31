@@ -60,9 +60,9 @@ describe("verdictIssues", () => {
 describe("the shipped prompt", () => {
   const prompt = readFileSync(DEPENDENCIES_PROMPT_FILE, "utf8");
 
-  test("writes the marker the scan reads, with the blocked marker after it", () => {
-    expect(prompt).toContain(`${VERDICT_MARKER}\n  <!-- phoebe-blocked -->`);
-    expect(hasLiveVerdict([`## Verdict\n\n${VERDICT_MARKER}`])).toBe(true);
+  test("ends the verdict it hands `mark_blocked` with the marker the scan reads", () => {
+    expect(prompt).toContain("Call `mark_blocked` with a reason in exactly this shape");
+    expect(prompt).toContain(`${VERDICT_MARKER}\n  \`\`\``);
   });
 
   test("says when a verdict is owed, what each requires, and to leave the issue alone", () => {

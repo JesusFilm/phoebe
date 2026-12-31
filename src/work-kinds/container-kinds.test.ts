@@ -46,6 +46,20 @@ const problemsWith = async (overrides: Partial<PhoebeUserConfig>): Promise<strin
   return problems(config, await createWorkKindRegistry(config, import.meta.dirname));
 };
 
+const catalogProblems = async (
+  name: string,
+  path: string,
+  options: Record<string, unknown> = {},
+): Promise<string[]> => {
+  const block = { path: `${CATALOG_KIND_PREFIX}${path}`, ...options };
+  const config = tenant({ container, pipelines: { apart: { kinds: { [name]: block } } } });
+  const scheduled = await enumerateScheduledKinds(config, import.meta.dirname);
+  expect(scheduled.map(({ kind: scheduledName }) => scheduledName)).toContain(name);
+  return containerKindProblems(
+    scheduled.map(({ kind: scheduledName, ...rest }) => ({ name: scheduledName, ...rest })),
+  );
+};
+
 describe("kinds of a tenant with a container of its own (#1305)", () => {
   test("every built-in kind may run there", async () => {
     expect(await problemsWith({ container })).toEqual([]);
@@ -68,19 +82,17 @@ describe("kinds of a tenant with a container of its own (#1305)", () => {
   });
 
   test.each([
-    ["dependencies", "kinds/dependencies-work", {}],
     ["observer", "kinds/observer", {}],
     ["sentry", "kinds/sentry", { org: "acme", project: 123 }],
   ])("the shipped %s kind is refused for its token", async (name, path, options) => {
-    const block = { path: `${CATALOG_KIND_PREFIX}${path}`, ...options };
-    const config = tenant({ container, pipelines: { apart: { kinds: { [name]: block } } } });
-    const scheduled = await enumerateScheduledKinds(config, import.meta.dirname);
-    const [problem, ...others] = containerKindProblems(
-      scheduled.map(({ kind: scheduledName, ...rest }) => ({ name: scheduledName, ...rest })),
-    );
+    const [problem, ...others] = await catalogProblems(name, path, options);
     expect(others).toEqual([]);
     expect(problem).toContain(`kinds.${name} sets \`legacyAgentGitHubToken\``);
     expect(problem).toContain("Set `disabled: true` in its block, or remove `container`.");
+  });
+
+  test("the shipped dependencies kind may run there", async () => {
+    expect(await catalogProblems("dependencies", "kinds/dependencies-work")).toEqual([]);
   });
 
   test("a module that replaces a built-in has to declare it too", () => {
