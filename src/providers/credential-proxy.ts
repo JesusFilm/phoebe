@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { providerKeySource } from "../agent-env.ts";
 import type { ProxyAuthHeader } from "../credential-proxy-client.ts";
-import type { CredentialProxyWiring } from "./types.ts";
+import type { CredentialProxyWiring, ProxiedCredential } from "./types.ts";
 
 /** Where Claude Code sends model calls when `ANTHROPIC_BASE_URL` is unset. */
 export const ANTHROPIC_DEFAULT_UPSTREAM = "https://api.anthropic.com";
@@ -71,6 +71,22 @@ export const claudeCredentialProxy: CredentialProxyWiring = {
     args: [],
   }),
 };
+
+/**
+ * {@link CredentialProxyWiring.credential} for an agent in a tenant's own
+ * container. Claude Code settings in the engine's `HOME` do not reach that
+ * agent, so a gateway they pin gives way to an `ANTHROPIC_BASE_URL` in `env`.
+ */
+export function credentialInContainer(
+  wiring: CredentialProxyWiring,
+  key: string,
+  env: Readonly<Record<string, string | undefined>>,
+): ProxiedCredential | null {
+  return wiring.credential(
+    key,
+    isSet(env["ANTHROPIC_BASE_URL"]) ? { ...env, HOME: undefined } : env,
+  );
+}
 
 export const codexCredentialProxy: CredentialProxyWiring = {
   proxies: () => true,

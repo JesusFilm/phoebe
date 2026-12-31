@@ -366,4 +366,28 @@ describe("a tenant with a container of its own (#1307)", () => {
       boot({ ...base, providerEnv: token, container }, { CLAUDE_CODE_OAUTH_TOKEN: "a-token" }),
     ).not.toThrow();
   });
+
+  test("a key under a variable the proxy does not carry is refused with the ones it does", () => {
+    const other = { ...base, providerEnv: { ...base.providerEnv, claude: "MY_CLAUDE_KEY" } };
+    const env = { MY_CLAUDE_KEY: "a-key" };
+    expect(() => boot(other, env)).not.toThrow();
+    expect(() => boot({ ...other, container }, env)).toThrow(
+      /names MY_CLAUDE_KEY.*ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or CLAUDE_CODE_OAUTH_TOKEN.*set providerEnv\.claude/s,
+    );
+    expect(() => boot({ ...other, container }, {})).toThrow(/MY_CLAUDE_KEY, which is unset/);
+  });
+
+  test("a gateway only the engine's Claude settings name is refused until the env names it", () => {
+    const home = mkdtempSync(join(tmpdir(), "phoebe-provider-key-"));
+    mkdirSync(join(home, ".claude"));
+    const settings = { env: { ANTHROPIC_BASE_URL: "https://gateway.example.com" } };
+    writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify(settings));
+    const env = { ANTHROPIC_API_KEY: "a-key", HOME: home };
+    expect(() => boot(base, env)).not.toThrow();
+    expect(() => boot({ ...base, container }, env)).toThrow(
+      /settings\.json.*Set ANTHROPIC_BASE_URL to that gateway/s,
+    );
+    const named = { ...env, ANTHROPIC_BASE_URL: "https://gateway.example.com" };
+    expect(() => boot({ ...base, container }, named)).not.toThrow();
+  });
 });

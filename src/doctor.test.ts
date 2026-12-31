@@ -1253,6 +1253,20 @@ ${extra}};
     expect(uses[0]?.kinds).toContain("work/issues");
   });
 
+  test("a key no agent in the tenant's own container could use fails with the fix (#1312)", async () => {
+    const scan = await scanProviderKeys({
+      configPath: write(
+        `  providerEnv: { claude: "MY_CLAUDE_KEY" },\n  container: { dockerfile: "Dockerfile" },\n`,
+      ),
+      env: { MY_CLAUDE_KEY: "a-key" },
+      loginFile: () => false,
+    });
+    const check = providerKeyCheck(scan, "the tenant's .env");
+    expect(check.state).toBe("fail");
+    expect(check.detail).toMatch(/names MY_CLAUDE_KEY.*set providerEnv\.claude to that name/);
+    expect(check.detail).not.toContain("a-key");
+  });
+
   test("providerEnv decides the key", async () => {
     const scan = await scanProviderKeys({
       configPath: write(`  providerEnv: { claude: "CLAUDE_CODE_OAUTH_TOKEN" },\n`),

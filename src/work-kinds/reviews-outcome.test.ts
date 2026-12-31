@@ -72,7 +72,7 @@ function run(opts: {
           originShaBefore: BEFORE,
           originShaAfter: opts.pushedByAgent ? AFTER : BEFORE,
           localCommitCount: 0,
-          push: () => {},
+          push: () => Promise.resolve(),
           unitTools: { ...emptyUnitToolOutcome(), review: opts.review ?? null },
         });
       },

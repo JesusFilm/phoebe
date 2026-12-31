@@ -2346,7 +2346,9 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   helpers take the branch to catch up _with_: `cleanMerge`'s third argument and
   `prWorkflow`'s `baseBranch`, each defaulting to `defaultBranch`. Pass the
   PR's own base. Each helper passes `ctx.signal` to the agent subprocess
-  automatically.
+  automatically. `prWorkflow` hands `onResult` a `push()` that has the engine push the
+  commits to the PR branch. Write `await push()`. It returns a promise, and in a tenant's own
+  container it rejects when the push fails.
 
   `recordRun(run)` is for a kind that starts an agent without these helpers. It
   adds an `AgentRunRecord` (from `phoebe-agent/contracts`) to the unit's record,
@@ -2392,6 +2394,11 @@ resolve. Everything arrives on `ctx` (types via `import type` from
   `withCheckout` needs the origin hub, the engine's own clone. A pipeline whose kinds all declare the
   `scratch` workspace has none, so declare `readonly` or `worktree`.
 
+  `withCheckout` and `ctx.execution.openCheckout` do not work in a tenant's own container yet.
+  They throw an error that says so. The same goes for reading `ctx.workspace.dir` in a kind
+  that declares the `worktree` workspace. Its `prWorkflow`, `issueWorkflow` and `cleanMerge`
+  calls do work there.
+
   `regradePr(prNumber)` puts a pull request's [risk grade](#risk-grades) to its
   new diff. Call it after your kind pushes to an open pull request with git of its
   own. The helpers here regrade after their own pushes, and `ctx.github` grades a
@@ -2400,7 +2407,7 @@ resolve. Everything arrives on `ctx` (types via `import type` from
 ### Commands and files: `ctx.execution`
 
 `run` gets `ctx.execution`, which runs a command and uses files in the place the
-unit's work runs. Today that is always the engine's own container. For a tenant with a
+unit's work runs. That is the engine's own container. For a tenant with a
 [`container` block](configuration.md#a-container-for-one-tenant-container) it will be
 the tenant's container, where `node:child_process` and `node:fs` cannot reach.
 
@@ -2494,6 +2501,9 @@ A tenant with a `container` block can schedule these catalog kinds:
 - [`sentry`](#sentry-triage-production-errors-opt-in)
 - [`doc-updates`](#doc-updates-correct-docs-that-merged-code-made-false-opt-in)
 - [`skill-updates`](#skill-updates-propose-newer-upstream-skills-opt-in)
+
+`observer`, `doc-updates` and `skill-updates` make their pull requests from a checkout that a
+tenant's own container does not have yet, so for now that step fails there.
 
 `bench` does not declare `usesExecutionBackend` yet, so Phoebe refuses it there.
 

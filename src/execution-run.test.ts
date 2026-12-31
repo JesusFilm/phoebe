@@ -58,7 +58,9 @@ describe("a unit's execution (#1299)", () => {
     const [unit] = units;
     expect(unit!.place).toMatchObject({ unit: record.unit });
     expect(unit!.closed).toBe(true);
-    const commands = unit!.commands.filter(({ file }) => file !== "git");
+    const commands = unit!.commands.filter(
+      ({ file, args }) => file !== "git" && !args.some((arg) => arg.includes("index")),
+    );
     expect(commands.map(({ file, args }) => ({ file, args }))).toEqual([
       inShell("echo installing"),
       inShell("echo the issue"),

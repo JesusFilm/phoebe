@@ -2,13 +2,7 @@ import { spawn } from "node:child_process";
 import type { Duplex } from "node:stream";
 import { asSha, type BranchRef, type Sha } from "./branded.ts";
 import { withGitHubAuth } from "./git-auth.ts";
-import {
-  BranchNotOnOriginError,
-  defaultGit,
-  FULL_SHA,
-  originBranchSha,
-  type GitRunner,
-} from "./git-model.ts";
+import { defaultGit, FULL_SHA, type GitRunner } from "./git-model.ts";
 
 const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
 const CHECK_OBJECTS = ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true"];
@@ -30,8 +24,6 @@ export type TransferLimits = { readonly fetchMs: number; readonly pushMs: number
 export type CloneHub = {
   /** The commit `ref` names in the hub. Throws when there is none. */
   commitAt(ref: string): Sha;
-  /** The commit a branch is at on GitHub, as of the hub's last fetch, or null. */
-  originHead(branch: BranchRef): Sha | null;
   /** Push commits to the runner's copy, each to the ref it is listed under. */
   sendCommits(stream: Duplex, commits: ReadonlyMap<string, Sha>): Promise<void>;
   /** Fetch one branch of a clone into the hub's own ref `into`, and answer with its commit. */
@@ -45,6 +37,8 @@ export type CloneHub = {
   publish(opts: { commit: Sha; branch: BranchRef; withLease?: boolean }): void;
   /** Drop one of the hub's own refs. */
   dropRef(ref: string): void;
+  /** What git's config says in the hub, or null when it says nothing. */
+  configured(key: string): string | null;
 };
 
 function runOverStream(
@@ -114,14 +108,6 @@ export function createCloneHub(opts: {
 
   return {
     commitAt,
-    originHead: (branch) => {
-      try {
-        return originBranchSha(repoDir, branch, git);
-      } catch (error) {
-        if (error instanceof BranchNotOnOriginError) return null;
-        throw error;
-      }
-    },
     sendCommits: async (stream, commits) => {
       const refspecs = [...commits].map(([ref, commit]) => `+${commit}:${ref}`);
       await runOverStream(
@@ -173,5 +159,6 @@ export function createCloneHub(opts: {
       );
     },
     dropRef: (ref) => void ask(["update-ref", "-d", ref]),
+    configured: (key) => ask(["config", "--default", "", "--get", key]) || null,
   };
 }

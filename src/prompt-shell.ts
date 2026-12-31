@@ -21,11 +21,13 @@ export class PromptShellTimeoutError extends Error {
  * whichever comes first, so a command that ignores SIGTERM cannot hold up the
  * caller's cleanup. It rejects with the abort reason on an interrupt, with
  * `PromptShellTimeoutError` on the timeout, and with an error naming the exit
- * code when the command fails. stderr goes to this process's stderr.
+ * code when the command fails. stderr goes to this process's stderr. `prelude`
+ * is shell lines to run ahead of `command`, which no error repeats.
  */
 export function runPromptShell(opts: {
   start: StartProcess;
   command: string;
+  prelude?: string;
   cwd: string;
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
@@ -38,7 +40,7 @@ export function runPromptShell(opts: {
 
   return new Promise<string>((resolve, reject) => {
     const child = opts.start({
-      ...inShell(command),
+      ...inShell(`${opts.prelude ?? ""}${command}`),
       cwd: opts.cwd,
       env: opts.env,
       stdin: "none",

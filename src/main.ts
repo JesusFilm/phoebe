@@ -42,6 +42,12 @@ import {
   type ObjectionAnswer,
   type PreReviewReport,
 } from "./pre-review.ts";
+import { openCloneCheckout, type CheckoutRequest, type UnitCheckout } from "./unit-checkouts.ts";
+import { createUnitClones, type UnitClones } from "./unit-clones.ts";
+import { createCloneHub, type CloneHub } from "./clone-hub.ts";
+import { createCloneLeases } from "./clone-lease.ts";
+import { acrossCheckouts, envInContainer, inTenantContainer } from "./container-execution.ts";
+import type { CloneExecution, RunnerConnection } from "./runner/connect.ts";
 import { restoreWorktree, snapshotWorktree, type WorktreeSnapshot } from "./worktree-snapshot.ts";
 import {
   ASK_HUMAN_STOP_GRACE_MS,
@@ -192,7 +198,7 @@ import {
   executionDecision,
   isInsideContainer,
 } from "./execution-gate.ts";
-import { defaultGit, type GitRunner } from "./git-model.ts";
+import { defaultGit, withOutputPrefix, type GitRunner } from "./git-model.ts";
 import {
   appendTrailerToCommits,
   checkoutGit,
@@ -200,6 +206,7 @@ import {
   dirtyFileCount,
   readCheckoutHead,
   type CheckoutGit,
+  type CheckoutPlace,
 } from "./checkout-git.ts";
 import {
   branchHeadOnOrigin,
@@ -245,9 +252,15 @@ import {
   renderPrompt,
   type PromptShell,
 } from "./prompt.ts";
-import { withGitHubPromptArgs } from "./prompt-github.ts";
+import { ghNotAvailable, REFUSE_GH, withGitHubPromptArgs } from "./prompt-github.ts";
 import { runPromptShell } from "./prompt-shell.ts";
-import type { ExecutionBackend, StartProcess, UnitExecution } from "./execution-backend.ts";
+import type {
+  AgentExecution,
+  ExecutionBackend,
+  StartProcess,
+  UnitExecution,
+  UnitPlace,
+} from "./execution-backend.ts";
 import { createLocalBackend } from "./local-backend.ts";
 import { spawnThrough } from "./providers/agent-process.ts";
 import {
@@ -316,6 +329,7 @@ import type {
   WorkKindRunResult,
   WorkKindAnswerResult,
   WorkspaceHandle,
+  WorkspaceMode,
   WorkUnitGitHubTarget,
   WorkUnitShape,
 } from "./work-kinds/definition.ts";
@@ -386,6 +400,30 @@ function promptShell(
     });
 }
 
+function tokenlessPromptShell(
+  start: StartProcess,
+  cwd: string,
+  env: () => NodeJS.ProcessEnv,
+): PromptShell {
+  return async (command, signal) => {
+    try {
+      return await runPromptShell({
+        start,
+        command,
+        prelude: REFUSE_GH,
+        cwd,
+        env: env(),
+        timeoutMs: SHELL_COMMAND_TIMEOUT_MS,
+        ...(signal !== undefined ? { signal } : {}),
+      });
+    } catch (error) {
+      const hint = signal?.aborted === true ? null : ghNotAvailable(command);
+      if (hint === null) throw error;
+      throw new Error(`${errorText(error)}\n${hint}`, { cause: error });
+    }
+  };
+}
+
 function loadPromptTemplate(relativePath: string): string {
   return loadPromptTemplateFromRoot(relativePath, process.cwd());
 }
@@ -393,6 +431,16 @@ function loadPromptTemplate(relativePath: string): string {
 function unitRefOf(picked: PickedWorkUnit): UnitRef {
   return { kind: picked.kind, id: picked.unit.ref };
 }
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+const notInContainer = (what: string): Error =>
+  new Error(
+    `${what} is not available in a tenant's own container yet. Set \`disabled: true\` in this ` +
+      `kind's block, or remove \`container\` from phoebe.config.ts.`,
+  );
 
 class UnitPausedError extends Error {
   constructor(question: string) {
@@ -553,6 +601,12 @@ export type EngineOptions = {
    */
   executionBackend?: ExecutionBackend;
   /**
+   * The connection to the runner in this tenant's own container. With one, every
+   * unit of a tenant with a `container` block runs through it. Without one,
+   * such a tenant starts no units.
+   */
+  runner?: RunnerConnection | null;
+  /**
    * How an agent child is spawned. Defaults to the unit's execution. A cycle
    * test hands in a fake so what the engine puts on an agent's lines — its
    * tenant, its pipeline, its unit — is assertable without an agent CLI on the
@@ -618,6 +672,7 @@ export function createEngine(options: EngineOptions): Engine {
   const registry = options.registry ?? buildRegistry(config);
   const git = options.git ?? defaultGit;
   const clock = options.clock ?? defaultClock;
+  const runner = config.container === undefined ? null : (options.runner ?? null);
   const backend = options.executionBackend ?? createLocalBackend();
   const github = options.github ?? createGitHubClient({ config, env, tag: log.tag });
 
@@ -654,24 +709,60 @@ export function createEngine(options: EngineOptions): Engine {
 
   const inContainer = options.inContainer ?? isInsideContainer();
   const gitHubToken = (): string | undefined => env["GH_TOKEN"];
+  const hubRepoDir = inContainer ? config.paths.repoDir : process.cwd();
   const hub =
     options.originHub ??
     createOriginHub(config, inContainer, git, {
       warn: (line) => log.warn(line),
       token: gitHubToken,
     });
-  const gitIn = (execution: UnitExecution, dir: string): CheckoutGit =>
-    checkoutGit({
-      start: execution.start,
-      dir,
-      env: () => buildCheckoutGitEnv(env, providerKeyNames(config.providerEnv), childHiddenEnv),
-    });
+  const placeOf = (execution: AgentExecution, dir: string): CheckoutPlace => ({
+    start: execution.start,
+    dir,
+    env: () => buildCheckoutGitEnv(env, providerKeyNames(config.providerEnv), childHiddenEnv),
+  });
+  const gitIn = (execution: AgentExecution, dir: string): CheckoutGit =>
+    checkoutGit(placeOf(execution, dir));
 
   const unitCommandEnv = (): NodeJS.ProcessEnv =>
     buildInstallCommandEnv(env, providerKeyNames(config.providerEnv), childHiddenEnv);
 
-  const tokenlessGitIn = (execution: UnitExecution, dir: string): CheckoutGit =>
+  const tokenlessGitIn = (execution: AgentExecution, dir: string): CheckoutGit =>
     checkoutGit({ start: execution.start, dir, env: unitCommandEnv });
+
+  const promptShellIn = ({ start }: AgentExecution, dir: string): PromptShell =>
+    runner === null
+      ? promptShell(start, dir, env, providerKeyNames(config.providerEnv), childHiddenEnv)
+      : tokenlessPromptShell(start, dir, unitCommandEnv);
+
+  const cloneHub = (runGit: GitRunner): CloneHub =>
+    createCloneHub({ repoDir: hubRepoDir, token: gitHubToken, git: runGit });
+  const cloneLeases = createCloneLeases(config.paths.stateDir);
+  const container = runner === null ? null : inContainerOf(runner);
+  const clones =
+    container === null
+      ? null
+      : createUnitClones({
+          connection: container,
+          hub: cloneHub(git),
+          leases: cloneLeases,
+          repoUrl: config.repoUrl,
+          report: (line) => log.warn(line),
+        });
+
+  function inContainerOf(connection: RunnerConnection): RunnerConnection {
+    const fit = <E extends AgentExecution>(execution: E): E => inTenantContainer(execution, env);
+    const fitClone = (clone: CloneExecution): CloneExecution => ({
+      ...clone,
+      execution: fit(clone.execution),
+    });
+    return {
+      ...connection,
+      openUnit: async (place) => fit(await connection.openUnit(place)),
+      openNewClone: async (place, id) => fitClone(await connection.openNewClone(place, id)),
+      openKeptClone: async (place, id) => fitClone(await connection.openKeptClone(place, id)),
+    };
+  }
 
   const riskGrader = createRiskGrader({ config, env, github });
 
@@ -688,6 +779,8 @@ export function createEngine(options: EngineOptions): Engine {
     echo: (line: string) => void;
     hub: OriginHub;
     folders: Set<string>;
+    place: UnitPlace;
+    checkouts: Map<string, AgentExecution>;
     checkoutsMade: number;
     agentRuns: (AgentRunTrack | AgentRunRecord)[];
     head: { branch: string | null; sha: string | null } | null;
@@ -713,6 +806,7 @@ export function createEngine(options: EngineOptions): Engine {
       settings: () => ProviderSelection;
       pausable: boolean;
       resume: PausedUnitState | null;
+      workspace: WorkspaceMode;
     },
   ): UnitScope {
     const owner = unitOwner(pipeline, ref);
@@ -725,6 +819,8 @@ export function createEngine(options: EngineOptions): Engine {
       echo,
       hub: unitHub,
       folders: new Set(),
+      place: { unit: ref, workspace: opts.workspace },
+      checkouts: new Map(),
       checkoutsMade: 0,
       agentRuns: [],
       head: null,
@@ -747,7 +843,6 @@ export function createEngine(options: EngineOptions): Engine {
 
   const pausingAllowed = !runOnce && !dryRun;
   const maxPauseAgeMs = parseDurationMs(config.maxPauseAge) ?? DEFAULT_MAX_PAUSE_AGE_MS;
-  const hubRepoDir = inContainer ? config.paths.repoDir : process.cwd();
   const pausedUnits = new Map<string, { unit: UnitRef; targets: WorkUnitGitHubTarget[] }>();
 
   function markPaused(state: Pick<PausedUnitState, "unit" | "target" | "linkedTargets">): void {
@@ -797,6 +892,7 @@ export function createEngine(options: EngineOptions): Engine {
 
   function whyNoAskHuman(scope: UnitScope, provider: Provider): string | null {
     if (!pausingAllowed) return "a --run-once engine never keeps paused units";
+    if (clones !== null) return "a unit in a tenant's own container cannot pause yet";
     if (!scope.pausable) return `the ${scope.ref.kind} kind is not pausable`;
     if (!provider.capabilities.sessionResume) return `${provider.name} cannot resume a session`;
     if (provider.capabilities.mcpInjection === "none") return `${provider.name} has no unit tools`;
@@ -1296,7 +1392,7 @@ export function createEngine(options: EngineOptions): Engine {
   type TitleCheck = {
     convention: TitleConvention;
     scope: UnitScope;
-    execution: UnitExecution;
+    execution: AgentExecution;
     worktreeDir: string;
     signal: AbortSignal;
   };
@@ -1708,22 +1804,70 @@ export function createEngine(options: EngineOptions): Engine {
     return worktreeDir;
   }
 
-  async function prepareWorktree(opts: {
-    branch: BranchRef;
-    baseRef?: string;
-    scope: UnitScope;
-    execution: UnitExecution;
-  }): Promise<string> {
-    const { scope } = opts;
-    const worktreeDir = addUnitWorktree(opts);
+  function worktreeCheckout(
+    { branch, start }: CheckoutRequest,
+    scope: UnitScope,
+    execution: AgentExecution,
+  ): UnitCheckout {
+    const dir = addUnitWorktree({
+      branch,
+      ...(start !== undefined ? { baseRef: start } : {}),
+      scope,
+    });
+    return {
+      dir,
+      execution,
+      bring: () => Promise.resolve(),
+      push: (pushed, { withLease = false } = {}) => {
+        if (withLease) scope.hub.pushBranchWithLease(dir, pushed);
+        else scope.hub.pushBranch(dir, pushed);
+        return Promise.resolve();
+      },
+      release: () => {
+        releaseWorktree(dir, scope);
+        return Promise.resolve();
+      },
+    };
+  }
+
+  async function cloneCheckout(
+    unitClones: UnitClones,
+    request: CheckoutRequest,
+    scope: UnitScope,
+  ): Promise<UnitCheckout> {
+    const checkout = await openCloneCheckout(request, {
+      clones: unitClones,
+      place: scope.place,
+      owner: scope.owner,
+      base: asBranchRef(config.defaultBranch),
+      publish: (push) => cloneHub(withOutputPrefix(git, scope.echo)).publish(push),
+    });
+    scope.checkouts.set(checkout.dir, checkout.execution);
+    return {
+      ...checkout,
+      release: async (how) => {
+        scope.checkouts.delete(checkout.dir);
+        await checkout.release(how);
+      },
+    };
+  }
+
+  async function openCheckout(
+    opts: CheckoutRequest & { scope: UnitScope; execution: AgentExecution },
+  ): Promise<UnitCheckout> {
+    const { scope, execution, ...request } = opts;
+    const checkout =
+      clones === null
+        ? worktreeCheckout(request, scope, execution)
+        : await cloneCheckout(clones, request, scope);
     try {
-      await restorePausedWork(scope, gitIn(opts.execution, worktreeDir), opts.branch);
+      await restorePausedWork(scope, checkout, opts.branch);
     } catch (error) {
       scope.restoreFailed = true;
-      releaseWorktree(worktreeDir, scope);
+      await checkout.release({ discard: true });
       throw error;
     }
-    return worktreeDir;
+    return checkout;
   }
 
   function checkpointToRestore(scope: UnitScope, branch: string): PausedCheckpoint | null {
@@ -1733,12 +1877,13 @@ export function createEngine(options: EngineOptions): Engine {
 
   async function restorePausedWork(
     scope: UnitScope,
-    git: CheckoutGit,
+    { dir, execution, bring }: UnitCheckout,
     branch: string,
   ): Promise<void> {
     const checkpoint = checkpointToRestore(scope, branch);
     if (checkpoint === null) return;
-    await restoreCheckpoint(git, checkpoint);
+    await bring([checkpoint.ref]);
+    await restoreCheckpoint(gitIn(execution, dir), checkpoint);
     scope.restored = true;
     scope.echo(
       `Restored the paused work on ${branch} from ${checkpoint.ref} (${checkpoint.sha.slice(0, 12)}` +
@@ -1897,7 +2042,7 @@ export function createEngine(options: EngineOptions): Engine {
   async function runAgentPass(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
-    execution: UnitExecution;
+    execution: AgentExecution;
     worktreeDir: string;
     provider: Provider;
     model: string;
@@ -1962,7 +2107,7 @@ export function createEngine(options: EngineOptions): Engine {
       costBasis: costBasisFor(
         provider.name,
         opts.agentEnv,
-        loginFileProbe(opts.agentEnv["HOME"])(provider.name) === true,
+        clones === null && loginFileProbe(opts.agentEnv["HOME"])(provider.name) === true,
       ),
       meter: provider.meterUsage(),
       endedAt: null,
@@ -2028,10 +2173,18 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
+  function agentEnvIn(
+    { env: place }: AgentExecution,
+    opts: Pick<Parameters<typeof buildAgentEnv>[0], "provider" | "gitHubToken" | "agentEnv">,
+  ): Record<string, string> {
+    const built = buildAgentEnv({ ...opts, parentEnv: env, providerEnv: config.providerEnv });
+    return place === undefined ? built : envInContainer(built, { engine: env, place });
+  }
+
   async function runAgentInWorktree(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
-    execution: UnitExecution;
+    execution: AgentExecution;
     worktreeDir: string;
     promptFile: string;
     promptArgs: Record<string, string>;
@@ -2052,22 +2205,14 @@ export function createEngine(options: EngineOptions): Engine {
           { ...buildDefaultPromptArgs(config, titleConvention()), ...opts.promptArgs },
           github,
         ),
-        promptShell(
-          opts.execution.start,
-          worktreeDir,
-          env,
-          providerKeyNames(config.providerEnv),
-          childHiddenEnv,
-        ),
+        promptShellIn(opts.execution, worktreeDir),
         signal,
       );
     const resume = scope.resume !== null && !scope.resumeTaken ? scope.resume : null;
     scope.resumeTaken = true;
     const askHumanOff = whyNoAskHuman(scope, provider);
-    const baseAgentEnv = buildAgentEnv({
-      parentEnv: env,
+    const baseAgentEnv = agentEnvIn(opts.execution, {
       provider: provider.name,
-      providerEnv: config.providerEnv,
       gitHubToken: agentHoldsToken(opts.picked),
       ...(opts.picked.definition.agentEnv !== undefined
         ? { agentEnv: opts.picked.definition.agentEnv }
@@ -2075,7 +2220,9 @@ export function createEngine(options: EngineOptions): Engine {
     });
     const agentEnv = {
       ...baseAgentEnv,
-      ...((askHumanOff === null || resume !== null) && provider.persistSessions !== undefined
+      ...(clones === null &&
+      (askHumanOff === null || resume !== null) &&
+      provider.persistSessions !== undefined
         ? await provider.persistSessions(
             sessionsDirFor(config.paths.stateDir, pipeline, provider.name),
             baseAgentEnv,
@@ -2119,7 +2266,8 @@ export function createEngine(options: EngineOptions): Engine {
       if (
         resume.sessionId !== null &&
         resume.provider === provider.name &&
-        provider.capabilities.sessionResume
+        provider.capabilities.sessionResume &&
+        clones === null
       ) {
         scope.echo(`Resuming ${provider.name} session ${resume.sessionId} with the answer.`);
         resumed = await pass({
@@ -2145,7 +2293,7 @@ export function createEngine(options: EngineOptions): Engine {
         }
       } else {
         scope.echo(
-          resume.sessionId === null
+          resume.sessionId === null || clones !== null
             ? "The paused run left no session to resume; starting a fresh run with the answer."
             : `The paused session belongs to ${resume.provider}, and this run is on ` +
                 `${provider.name}; starting a fresh run with the answer.`,
@@ -2209,7 +2357,7 @@ export function createEngine(options: EngineOptions): Engine {
   async function runPreReviewer(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
-    execution: UnitExecution;
+    execution: AgentExecution;
     worktreeDir: string;
     issueNumber: number;
     baseBranch: string;
@@ -2238,20 +2386,12 @@ export function createEngine(options: EngineOptions): Engine {
           },
           github,
         ),
-        promptShell(
-          opts.execution.start,
-          worktreeDir,
-          env,
-          providerKeyNames(config.providerEnv),
-          childHiddenEnv,
-        ),
+        promptShellIn(opts.execution, worktreeDir),
         signal,
       ),
       promptSha: promptShaOf(template),
-      agentEnv: buildAgentEnv({
-        parentEnv: env,
+      agentEnv: agentEnvIn(opts.execution, {
         provider: selection.provider,
-        providerEnv: config.providerEnv,
         gitHubToken: false,
       }),
       signal,
@@ -2267,7 +2407,7 @@ export function createEngine(options: EngineOptions): Engine {
   async function runObjectionFix(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
-    execution: UnitExecution;
+    execution: AgentExecution;
     worktreeDir: string;
     issueNumber: number;
     implementer: ImplementerRun;
@@ -2333,7 +2473,7 @@ export function createEngine(options: EngineOptions): Engine {
   async function preReviewIssue(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
-    execution: UnitExecution;
+    execution: AgentExecution;
     worktreeDir: string;
     issueNumber: number;
     baseBranch: string;
@@ -2375,7 +2515,7 @@ export function createEngine(options: EngineOptions): Engine {
     try {
       let committed: WorktreeSnapshot;
       try {
-        committed = await snapshotWorktree(git, worktreeDir);
+        committed = await snapshotWorktree(placeOf(opts.execution, worktreeDir));
       } catch (error) {
         scope.echo(`Not pre-reviewing: could not record the worktree — ${errorText(error)}.`);
         return reported(null);
@@ -2392,7 +2532,7 @@ export function createEngine(options: EngineOptions): Engine {
           },
         }),
       );
-      const putBack = await restoreWorktree(git, worktreeDir, committed);
+      const putBack = await restoreWorktree(placeOf(opts.execution, worktreeDir), committed);
       if (putBack === "restored") {
         scope.echo("The pre-review changed the worktree or its branch; put both back.");
       } else if (putBack === "partial") {
@@ -2417,7 +2557,7 @@ export function createEngine(options: EngineOptions): Engine {
         }),
       );
       if (signal.aborted || (await commitsMade()) === 0) {
-        await restoreWorktree(git, worktreeDir, committed);
+        await restoreWorktree(placeOf(opts.execution, worktreeDir), committed);
         scope.toolOutcome.prDescription = prDescription;
         scope.echo("Dropped what the run that answers the pre-review left.");
         answers = null;
@@ -2439,24 +2579,25 @@ export function createEngine(options: EngineOptions): Engine {
 
   async function tryCleanMerge(
     scope: UnitScope,
-    execution: UnitExecution,
+    execution: AgentExecution,
     branch: BranchRef,
     mergedBlockerPrNumbers: readonly PrNumber[] = [],
     baseBranch: string = config.defaultBranch,
   ): Promise<CleanMergeOutcome> {
-    let worktreeDir: string;
+    let checkout: UnitCheckout;
     try {
-      worktreeDir = await prepareWorktree({ branch, scope, execution });
+      checkout = await openCheckout({ branch, refs: [`origin/${baseBranch}`], scope, execution });
     } catch {
       return "failed";
     }
-    const git = gitIn(execution, worktreeDir);
+    const git = gitIn(checkout.execution, checkout.dir);
+    const discard = (): Promise<void> => checkout.release({ discard: true });
 
     try {
-      await runMergeOrder(scope, git, mergedBlockerPrNumbers, baseBranch);
-      scope.hub.pushBranch(worktreeDir, branch);
+      await runMergeOrder(scope, checkout, mergedBlockerPrNumbers, baseBranch);
+      await checkout.push(branch);
       scope.risk?.regrade({ branch });
-      releaseWorktree(worktreeDir, scope);
+      await checkout.release();
       return "pushed";
     } catch {
       try {
@@ -2465,37 +2606,39 @@ export function createEngine(options: EngineOptions): Engine {
         });
         if (unmerged.trim()) {
           await git(["merge", "--abort"], { timeoutMs: MERGE_TIMEOUT_MS });
-          releaseWorktree(worktreeDir, scope);
+          await discard();
           return "conflicted";
         }
       } catch {}
       try {
         await git(["merge", "--abort"], { timeoutMs: MERGE_TIMEOUT_MS });
       } catch {}
-      releaseWorktree(worktreeDir, scope);
+      await discard();
       return "failed";
     }
   }
 
   async function attemptBlockerFirstMerges(
     scope: UnitScope,
-    git: CheckoutGit,
+    checkout: UnitCheckout,
     mergedBlockerPrNumbers: readonly PrNumber[],
     baseBranch: string = config.defaultBranch,
   ): Promise<void> {
     try {
-      await runMergeOrder(scope, git, mergedBlockerPrNumbers, baseBranch);
+      await runMergeOrder(scope, checkout, mergedBlockerPrNumbers, baseBranch);
     } catch {}
   }
 
   async function runMergeOrder(
     scope: UnitScope,
-    git: CheckoutGit,
+    checkout: UnitCheckout,
     mergedBlockerPrNumbers: readonly PrNumber[],
     baseBranch: string,
   ): Promise<void> {
     const plan = mergeOrderPlan(mergedBlockerPrNumbers, baseBranch);
     scope.hub.fetchForMerge(plan.fetchArgs);
+    await checkout.bring(plan.mergeTargets);
+    const git = gitIn(checkout.execution, checkout.dir);
     for (const target of plan.mergeTargets) {
       await git(["merge", target], { timeoutMs: MERGE_TIMEOUT_MS });
     }
@@ -2504,7 +2647,7 @@ export function createEngine(options: EngineOptions): Engine {
   async function runAgentWorkflow(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
-    execution: UnitExecution;
+    execution: AgentExecution;
     pr: { prNumber: PrNumber; headRefName: BranchRef };
     promptFile: string;
     promptArgs: Record<string, string>;
@@ -2524,11 +2667,17 @@ export function createEngine(options: EngineOptions): Engine {
       return;
     }
 
-    const worktreeDir = await prepareWorktree({ branch, scope, execution: opts.execution });
-    const git = gitIn(opts.execution, worktreeDir);
+    const checkout = await openCheckout({
+      branch,
+      refs: opts.baseBranch === undefined ? [] : [`origin/${opts.baseBranch}`],
+      scope,
+      execution: opts.execution,
+    });
+    const { dir: worktreeDir, execution } = checkout;
+    const git = gitIn(execution, worktreeDir);
     try {
       await runShellCommand(
-        opts.execution.start,
+        execution.start,
         config.installCommand,
         worktreeDir,
         env,
@@ -2538,14 +2687,14 @@ export function createEngine(options: EngineOptions): Engine {
         opts.signal,
       );
       if (opts.primeBlockerMerges !== undefined) {
-        await attemptBlockerFirstMerges(scope, git, opts.primeBlockerMerges, opts.baseBranch);
+        await attemptBlockerFirstMerges(scope, checkout, opts.primeBlockerMerges, opts.baseBranch);
       }
       await opts.beforeAgent?.(worktreeDir);
 
       await runAgentInWorktree({
         picked: opts.picked,
         scope,
-        execution: opts.execution,
+        execution,
         worktreeDir,
         promptFile: opts.promptFile,
         promptArgs: opts.promptArgs,
@@ -2561,6 +2710,7 @@ export function createEngine(options: EngineOptions): Engine {
         );
         return;
       }
+      await checkout.bring([`origin/${branch}`]);
       const localCommitCount = await commitCount(git, `origin/${branch}..HEAD`);
       if (
         localCommitCount === 0 &&
@@ -2570,6 +2720,7 @@ export function createEngine(options: EngineOptions): Engine {
         scope.risk?.regrade(opts.pr.prNumber);
       }
 
+      const pushes: Promise<void>[] = [];
       await opts.onResult({
         worktreeDir,
         branch,
@@ -2577,13 +2728,15 @@ export function createEngine(options: EngineOptions): Engine {
         originShaAfter,
         localCommitCount,
         push: () => {
-          scope.hub.pushBranch(worktreeDir, branch);
-          scope.risk?.regrade(opts.pr.prNumber);
+          const pushed = checkout.push(branch).then(() => scope.risk?.regrade(opts.pr.prNumber));
+          pushes.push(pushed.catch((error: unknown) => scope.echo(errorText(error))));
+          return pushed;
         },
         unitTools: scope.toolOutcome,
       });
+      await Promise.all(pushes);
     } finally {
-      releaseWorktree(worktreeDir, scope);
+      await checkout.release();
     }
   }
 
@@ -2666,7 +2819,7 @@ export function createEngine(options: EngineOptions): Engine {
   async function runOneIssue(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
-    execution: UnitExecution;
+    execution: AgentExecution;
     issueNumber: number;
     issueTitle: string;
     worktreeBase: string;
@@ -2703,16 +2856,18 @@ export function createEngine(options: EngineOptions): Engine {
           `not resetting to ${worktreeBase}.`,
       );
     }
-    const worktreeDir = await prepareWorktree({
+    const checkout = await openCheckout({
       branch: agentBranch,
-      baseRef: startRef,
+      start: startRef,
+      refs: [`origin/${intendedPrBase}`, worktreeBase],
       scope,
       execution: opts.execution,
     });
-    const git = gitIn(opts.execution, worktreeDir);
+    const { dir: worktreeDir, execution } = checkout;
+    const git = gitIn(execution, worktreeDir);
     try {
       await runShellCommand(
-        opts.execution.start,
+        execution.start,
         config.installCommand,
         worktreeDir,
         env,
@@ -2725,7 +2880,7 @@ export function createEngine(options: EngineOptions): Engine {
       const implementer = await runAgentInWorktree({
         picked: opts.picked,
         scope,
-        execution: opts.execution,
+        execution,
         worktreeDir,
         promptFile,
         promptArgs: { ISSUE_NUMBER: String(issueNumber), PR_BASE: intendedPrBase },
@@ -2737,7 +2892,7 @@ export function createEngine(options: EngineOptions): Engine {
       const preReview = await preReviewIssue({
         picked: opts.picked,
         scope,
-        execution: opts.execution,
+        execution,
         worktreeDir,
         issueNumber,
         baseBranch: intendedPrBase,
@@ -2752,7 +2907,7 @@ export function createEngine(options: EngineOptions): Engine {
       const check: TitleCheck = {
         convention: titleConvention(),
         scope,
-        execution: opts.execution,
+        execution,
         worktreeDir,
         signal: opts.signal,
       };
@@ -2832,7 +2987,7 @@ export function createEngine(options: EngineOptions): Engine {
         if (config.creditIssueAuthor) {
           await stampIssueAuthorCredit({ issueNumber, git, baseRef: newCommitsSince });
         }
-        scope.hub.pushBranchWithLease(worktreeDir, agentBranch);
+        await checkout.push(agentBranch, { withLease: true });
         const existingPr = github.findIssuePr(issueNumber);
         if (existingPr === null) {
           const title =
@@ -2909,25 +3064,26 @@ export function createEngine(options: EngineOptions): Engine {
         }
       }
     } finally {
-      releaseWorktree(worktreeDir, scope);
+      await checkout.release();
     }
   }
 
   function createAgentHelpers(
     picked: PickedWorkUnit,
     scope: UnitScope,
-    execution: UnitExecution,
+    execution: AgentExecution,
     workspaceDir: () => string,
     signal: AbortSignal,
   ): AgentHelpers {
     const defaultPromptFile = picked.definition.promptFile;
     return {
       run: async (opts = {}) => {
+        const worktreeDir = opts.worktreeDir ?? workspaceDir();
         await runAgentInWorktree({
           picked,
           scope,
-          execution,
-          worktreeDir: opts.worktreeDir ?? workspaceDir(),
+          execution: scope.checkouts.get(worktreeDir) ?? execution,
+          worktreeDir,
           promptFile: opts.promptFile ?? defaultPromptFile,
           promptArgs: opts.promptArgs ?? {},
           signal: opts.signal !== undefined ? AbortSignal.any([signal, opts.signal]) : signal,
@@ -3003,6 +3159,7 @@ export function createEngine(options: EngineOptions): Engine {
     branch?: string;
   }): Promise<T> {
     const { scope, signal, work } = opts;
+    if (clones !== null) throw notInContainer("ctx.agent.withCheckout");
     signal.throwIfAborted();
     scope.checkoutsMade += 1;
     const dir = kindCheckoutDir(readonlyDirOf(scope), scope.checkoutsMade);
@@ -3046,10 +3203,64 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
+  type ContainerWorkspace = {
+    readonly execution: UnitExecution;
+    readonly dir: string | null;
+    readonly scratch: string;
+  };
+
+  async function openInContainer(
+    scope: UnitScope,
+    connection: RunnerConnection,
+    unitClones: UnitClones,
+  ): Promise<ContainerWorkspace> {
+    const { place } = scope;
+    const openReadonly = async (): Promise<{ execution: UnitExecution; dir: string }> => {
+      scope.hub.fetch();
+      const base = asBranchRef(config.defaultBranch);
+      const clone = await unitClones.open({
+        place,
+        owner: scope.owner,
+        branch: null,
+        start: `origin/${base}`,
+        base,
+      });
+      const close = async (): Promise<void> => void (await clone.finish({ discard: true }));
+      return { dir: clone.dir, execution: { ...clone.execution, close } };
+    };
+    const { execution, dir } =
+      place.workspace === "readonly"
+        ? await openReadonly()
+        : { execution: await connection.openUnit(place), dir: null };
+    let scratch: string;
+    try {
+      scratch = await execution.openFolder({ temporary: "phoebe-scratch-" });
+    } catch (error) {
+      await execution.close();
+      throw error;
+    }
+    return {
+      dir: place.workspace === "scratch" ? scratch : dir,
+      scratch,
+      execution: {
+        ...execution,
+        close: async () => {
+          try {
+            await execution.files.remove(scratch);
+          } catch (error) {
+            log.warn(`Could not remove ${scratch} — ${errorText(error)}`);
+          }
+          await execution.close();
+        },
+      },
+    };
+  }
+
   function lazyWorkspace(
     picked: PickedWorkUnit,
     scope: UnitScope,
-    execution: UnitExecution,
+    execution: AgentExecution,
+    inPlace: ContainerWorkspace | null,
   ): {
     handle: WorkspaceHandle;
     engine: NonNullable<WorkKindRunCtx["engineWorkspace"]>;
@@ -3078,6 +3289,7 @@ export function createEngine(options: EngineOptions): Engine {
       return made;
     };
     const scratch = once(() => forUnit(prepareScratchDir(scratchDir)));
+    const readScratch = (): string => inPlace?.scratch ?? scratch.read();
     const engineScratch = once(() => prepareScratchDir(engineOwned(scratchDir)));
     const engineDir = once(() => {
       fetchOnce();
@@ -3091,6 +3303,10 @@ export function createEngine(options: EngineOptions): Engine {
 
     let dir: string | null = null;
     const materialize = (): string => {
+      if (inPlace !== null) {
+        if (inPlace.dir === null) throw notInContainer("ctx.workspace of a `worktree` kind");
+        return inPlace.dir;
+      }
       if (mode === "scratch") return scratch.read();
       if (dir === null) {
         fetchOnce();
@@ -3108,7 +3324,7 @@ export function createEngine(options: EngineOptions): Engine {
           return materialize();
         },
         get scratch(): string {
-          return scratch.read();
+          return readScratch();
         },
       },
       engine: {
@@ -3121,6 +3337,7 @@ export function createEngine(options: EngineOptions): Engine {
         },
       },
       checkout: () => {
+        if (inPlace !== null) throw notInContainer("ctx.execution.openCheckout");
         const made = checkoutDir.read();
         return {
           dir: made,
@@ -3133,13 +3350,15 @@ export function createEngine(options: EngineOptions): Engine {
       },
       dir: materialize,
       restorePaused: async () => {
-        if (mode !== "worktree" || checkpointToRestore(scope, branch) === null) return;
+        if (inPlace !== null || mode !== "worktree") return;
+        if (checkpointToRestore(scope, branch) === null) return;
         fetchOnce();
-        dir = await prepareWorktree({ branch, baseRef, scope, execution });
+        dir = (await openCheckout({ branch, start: baseRef, refs: [], scope, execution })).dir;
       },
       inspect: async () => {
-        if (mode !== "readonly" || dir === null) return;
-        await warnIfReadonlyTreeTouched(scope, gitIn(execution, dir));
+        const made = inPlace?.dir ?? dir;
+        if (mode !== "readonly" || made === null) return;
+        await warnIfReadonlyTreeTouched(scope, gitIn(execution, made));
       },
       remove: () => {
         for (const made of [scratch.made(), engineScratch.made()]) {
@@ -3176,11 +3395,12 @@ export function createEngine(options: EngineOptions): Engine {
     ctx: WorkKindCtx,
     scope: UnitScope,
   ): Promise<void | WorkKindRunResult> {
-    const execution = await backend.openUnit({
-      unit: scope.ref,
-      workspace: picked.definition.workspace,
-    });
-    const workspace = lazyWorkspace(picked, scope, execution);
+    const inPlace =
+      container === null || clones === null
+        ? null
+        : await openInContainer(scope, container, clones);
+    const execution = inPlace?.execution ?? (await backend.openUnit(scope.place));
+    const workspace = lazyWorkspace(picked, scope, execution, inPlace);
     let running: Promise<unknown> = Promise.resolve();
     let stoppedByDeadline = false;
     try {
@@ -3225,7 +3445,7 @@ export function createEngine(options: EngineOptions): Engine {
             engineWorkspace: workspace.engine,
             signal,
             execution: kindExecution({
-              execution,
+              execution: acrossCheckouts(execution, scope.checkouts),
               folders: () => scope.folders,
               workspaceDir: workspace.dir,
               checkout: workspace.checkout,
@@ -3496,7 +3716,12 @@ export function createEngine(options: EngineOptions): Engine {
     resume: PausedUnitState | null,
   ): Promise<UnitOutcome> {
     const ref = unitRefOf(picked);
-    const scope = unitScope(ref, { settings, pausable: unitPausable(picked), resume });
+    const scope = unitScope(ref, {
+      settings,
+      pausable: unitPausable(picked),
+      resume,
+      workspace: picked.definition.workspace,
+    });
     const record = (
       outcome: UnitRecordOutcome,
       detail: string | null,
@@ -3640,7 +3865,12 @@ export function createEngine(options: EngineOptions): Engine {
       );
       recordSettledUnit({
         picked,
-        scope: unitScope(ref, { settings, pausable: false, resume: null }),
+        scope: unitScope(ref, {
+          settings,
+          pausable: false,
+          resume: null,
+          workspace: picked.definition.workspace,
+        }),
         startedAt,
         outcome,
         detail,
@@ -4091,10 +4321,6 @@ export function createEngine(options: EngineOptions): Engine {
     return state;
   }
 
-  function errorText(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
-  }
-
   function findPausedForVerb(questionId: string): PausedUnitState | PausedVerbResult {
     let state: PausedUnitState | null;
     try {
@@ -4525,6 +4751,18 @@ export function createEngine(options: EngineOptions): Engine {
     return { cycle, ...selection };
   }
 
+  async function reclaimClones(unitClones: UnitClones): Promise<void> {
+    try {
+      for (const id of cloneLeases.breakOwn(pipeline)) {
+        log.say(`Broke a stale lease on unit clone ${id} — it was this pipeline's own.`);
+      }
+      const { removed } = await unitClones.reclaim(new Set(Object.keys(config.pipelines)));
+      for (const id of removed) log.say(`Removed unit clone ${id}, which an earlier run left.`);
+    } catch (error) {
+      log.warn(`Could not go through the unit clones earlier runs left — ${errorText(error)}`);
+    }
+  }
+
   async function runPasses(): Promise<void> {
     if (inContainer && !dryRun && usesRepoWorkspace) {
       try {
@@ -4545,6 +4783,10 @@ export function createEngine(options: EngineOptions): Engine {
             `${error instanceof Error ? error.message : String(error)}`,
         );
       }
+    }
+
+    if (clones !== null && inContainer && !dryRun && usesRepoWorkspace) {
+      await reclaimClones(clones);
     }
 
     if (inContainer && !dryRun && !runOnce) options.forgetInherited?.();
@@ -4656,7 +4898,7 @@ export function createEngine(options: EngineOptions): Engine {
 
       const paused = syncPausedUnits();
 
-      if (config.container !== undefined) {
+      if (config.container !== undefined && runner === null) {
         if (!containerHoldSaid) log.warn(CONTAINER_NOT_READY);
         containerHoldSaid = true;
         if (runOnce || dryRun) break;

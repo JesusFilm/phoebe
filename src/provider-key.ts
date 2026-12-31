@@ -12,6 +12,7 @@ import {
   PROVIDER_LOGIN_COMMANDS,
   PROVIDER_LOGIN_FILES,
 } from "./providers/login-files.ts";
+import { CLAUDE_PROXIED_KEYS, credentialInContainer } from "./providers/credential-proxy.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 
 /**
@@ -92,6 +93,13 @@ export type ProviderKeyUse = {
    * not work, so none was looked for. Absent otherwise.
    */
   ownContainer?: true;
+  /**
+   * Why the credential proxy cannot carry the key, for a provider whose key
+   * never goes into a tenant's own container: it does not know the variable, or
+   * Claude Code settings in the engine's `HOME` send calls to a gateway that
+   * the tenant's env does not name. Absent when it can.
+   */
+  notCarried?: "variable" | "gateway";
 };
 
 const noLoginFile: LoginFileProbe = () => false;
@@ -105,12 +113,14 @@ const noLoginFile: LoginFileProbe = () => false;
  * pre-review runs on. Throws what that resolution throws on a provider name
  * outside the closed set.
  *
- * Never reads a value further than asking whether it is blank.
+ * Never reads a value further than asking whether it is blank. `home` is the
+ * engine's `HOME`, left out when the caller cannot see it.
  */
 export function providerKeyUses(opts: {
   kinds: readonly ProviderKeyKind[];
   env: Readonly<Record<string, string | undefined>>;
   loginFile: LoginFileProbe;
+  home?: string | undefined;
 }): ProviderKeyUse[] {
   const uses = new Map<string, ProviderKeyUse>();
   for (const { label, ...scheduled } of opts.kinds) {
@@ -124,6 +134,10 @@ export function providerKeyUses(opts: {
         continue;
       }
       const source = providerKeySource(key, opts.env);
+      const problem =
+        config.container === undefined
+          ? null
+          : whyNotCarried(provider, key, { ...opts.env, HOME: opts.home });
       uses.set(id, {
         provider,
         key,
@@ -134,11 +148,46 @@ export function providerKeyUses(opts: {
           config.container === undefined ? opts.loginFile : noLoginFile,
         ),
         ...(config.container === undefined ? {} : { ownContainer: true as const }),
+        ...(problem === null ? {} : { notCarried: problem }),
         ...(source === key ? {} : { legacyKey: source }),
       });
     }
   }
   return [...uses.values()];
+}
+
+function whyNotCarried(
+  provider: ProviderName,
+  key: string,
+  env: Readonly<Record<string, string | undefined>>,
+): ProviderKeyUse["notCarried"] | null {
+  const { capabilities, credentialProxy: wiring } = PROVIDERS[provider];
+  const isUnset = (env[providerKeySource(key, env)] ?? "").trim() === "";
+  if (isUnset || !capabilities.credentialProxy || wiring === undefined) return null;
+  if (credentialInContainer(wiring, key, env) !== null) return null;
+  return wiring.proxies(key) ? "gateway" : "variable";
+}
+
+/**
+ * One line naming a key that is set and that no agent in a tenant's own
+ * container could use, and how to change that. Shared by boot and doctor.
+ */
+export function describeUncarriedKey(use: ProviderKeyUse, envLabel: string): string {
+  const what =
+    `providerEnv.${use.provider} names ${use.key} (used by ${use.kinds.join(", ")}). An agent in ` +
+    `a tenant's own container never gets the real key`;
+  if (use.notCarried === "gateway") {
+    return (
+      `${what}, and ~/.claude/settings.json sends its calls to a gateway that the credential ` +
+      `proxy is not told about. Set ANTHROPIC_BASE_URL to that gateway in ${envLabel}`
+    );
+  }
+  const carried = Object.keys(CLAUDE_PROXIED_KEYS);
+  return (
+    `${what}, and the credential proxy does not know how to send that variable. Put the ` +
+    `credential in ${carried.slice(0, -1).join(", ")} or ${carried.at(-1)}, whichever it is, in ` +
+    `${envLabel}, and set providerEnv.${use.provider} to that name`
+  );
 }
 
 function providersOf(
@@ -219,7 +268,16 @@ export function assertProviderKeysPresent(opts: {
   env: Readonly<Record<string, string | undefined>>;
   loginFile: LoginFileProbe;
 }): void {
-  const missing = providerKeyUses(opts).filter((use) => use.state === "missing");
+  const uses = providerKeyUses({ ...opts, home: opts.env["HOME"] });
+  const uncarried = uses.filter((use) => use.notCarried !== undefined);
+  if (uncarried.length > 0) {
+    throw new Error(
+      `Tenant ${opts.repoSlug} pipeline ${opts.pipeline} sets \`container\` and has a provider ` +
+        `key that its agents cannot use:\n` +
+        uncarried.map((use) => `  ${describeUncarriedKey(use, "this tenant's .env")}.`).join("\n"),
+    );
+  }
+  const missing = uses.filter((use) => use.state === "missing");
   if (missing.length === 0) return;
   throw new Error(
     `Tenant ${opts.repoSlug} pipeline ${opts.pipeline} has no provider key:\n` +

@@ -658,6 +658,11 @@ Phoebe refuses the block in these cases, and each message says what to change:
 - A provider that the tenant's kinds run on has no key or token. A login file does not
   count, because it does not work in the tenant's container. The message names the
   variable to set.
+- The Claude key is one that the [credential proxy](trust.md#credential-proxy) cannot carry,
+  because an agent in the tenant's container never gets the real key. `providerEnv.claude` has
+  to name `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`. If
+  `~/.claude/settings.json` in the engine's container sets a gateway as `ANTHROPIC_BASE_URL`,
+  set the same `ANTHROPIC_BASE_URL` in the tenant's `.env`.
 - A scheduled custom or catalog kind does not set
   [`usesExecutionBackend`](work-kinds.md#commands-and-files-ctxexecution) on its
   definition, or sets `legacyAgentGitHubToken` there. The five built-in kinds are fine.
@@ -665,9 +670,14 @@ Phoebe refuses the block in these cases, and each message says what to change:
 - The engine does not support the setting. Move `engine` to a version that does.
 
 `phoebe boot` leaves such a tenant stopped and logs the reason. The other tenants keep
-running. The missing key and the refused kind are the exceptions, because the engine
+running. A missing or unusable key and a refused kind are the exceptions, because the engine
 finds them when it starts. It exits with the message, as it does for any tenant without a
-provider key. `phoebe doctor` reports both.
+provider key. `phoebe doctor` reports all of them.
+
+Shell blocks in a tenant's prompts get no `GH_TOKEN` there. A block that calls `gh` fails the
+unit, and the message names the
+[prompt variable](#prompt-variables-that-read-github) to use instead. Units cannot pause to ask
+a person there yet, so agents are not offered `ask_human`.
 
 The setting does not isolate a custom kind. A custom kind's own code runs in the engine
 process, beside the engine's secrets, whether or not the tenant sets `container` and

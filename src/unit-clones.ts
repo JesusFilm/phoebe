@@ -4,7 +4,7 @@ import type { BranchRef, Sha } from "./branded.ts";
 import { checkoutGit, type CheckoutGit } from "./checkout-git.ts";
 import type { CloneHub } from "./clone-hub.ts";
 import type { CloneLeases } from "./clone-lease.ts";
-import type { OpenExecution, UnitExecution, UnitPlace } from "./execution-backend.ts";
+import type { AgentExecution, UnitPlace } from "./execution-backend.ts";
 import { stripUrlCredentials } from "./git-auth.ts";
 import type { CloneExecution, RunnerConnection } from "./runner/connect.ts";
 import { clonePins } from "./runner/protocol.ts";
@@ -28,6 +28,8 @@ export type CloneRequest = {
   readonly start: string;
   /** The branch the unit's work is compared against. The clone gets its remote ref. */
   readonly base: BranchRef;
+  /** More of the hub's refs to put in the clone, as {@link UnitClone.bring} does. */
+  readonly refs?: readonly string[];
 };
 
 /** A clone that was not deleted, and what would have been lost. */
@@ -41,14 +43,21 @@ export type KeptClone = {
 export type UnitClone = {
   readonly id: string;
   readonly dir: string;
-  readonly execution: OpenExecution;
+  readonly execution: AgentExecution;
+  /**
+   * Put the clone's `refs` where the hub has them, by full name or as
+   * `origin/<branch>`. One that the hub does not have is left out. Files stay as
+   * they are.
+   */
+  bring(refs: readonly string[]): Promise<void>;
   /** Fetch one of the clone's branches into a private ref in the hub, and answer with its commit. */
   fetchBranch(branch: BranchRef): Promise<Sha>;
   /**
    * End the unit, and delete the clone. One that holds uncommitted files, or
    * commits that are not on GitHub, is reported and kept, and comes back.
+   * `discard` deletes it whatever it holds.
    */
-  finish(): Promise<KeptClone | null>;
+  finish(opts?: { discard?: boolean }): Promise<KeptClone | null>;
 };
 
 /** The unit clones of one tenant. */
@@ -62,6 +71,13 @@ export type UnitClones = {
   reclaim(pipelines: ReadonlySet<string>): Promise<{ removed: string[]; kept: KeptClone[] }>;
 };
 
+const NOT_A_UNITS_REF = /^refs\/(remotes|phoebe)\//;
+const REMOTE_REFS = "refs/remotes/";
+const IDENTITY = ["user.name", "user.email"];
+
+const fullRef = (name: string): string =>
+  name.startsWith("refs/") ? name : `${REMOTE_REFS}${name}`;
+
 const privateRef = (id: string): string => `refs/phoebe/clones/${id}`;
 
 function newCloneId({ branch, place }: CloneRequest): string {
@@ -72,7 +88,7 @@ function newCloneId({ branch, place }: CloneRequest): string {
   return `clone-${slug}-${randomBytes(4).toString("hex")}`;
 }
 
-const gitIn = (execution: UnitExecution, dir: string): CheckoutGit =>
+const gitIn = (execution: AgentExecution, dir: string): CheckoutGit =>
   checkoutGit({ start: execution.start, dir, env: () => GIT_ENV });
 
 function lines(output: string): string[] {
@@ -94,7 +110,7 @@ function flaggedEntries(listing: string): FlaggedEntry[] {
   });
 }
 
-async function changedBehindFlags(execution: UnitExecution, dir: string): Promise<string[]> {
+async function changedBehindFlags(execution: AgentExecution, dir: string): Promise<string[]> {
   const git = gitIn(execution, dir);
   const limit = { timeoutMs: INSPECT_TIMEOUT_MS };
   const flagged = flaggedEntries(await git(["ls-files", "-v", "--stage", "-z"], limit));
@@ -148,18 +164,46 @@ export function createUnitClones(opts: {
     leases.forget(id);
   };
 
+  const inHub = (names: readonly string[]): Map<string, Sha> => {
+    const found = new Map<string, Sha>();
+    for (const ref of names.map(fullRef)) {
+      try {
+        found.set(ref, hub.commitAt(ref));
+      } catch {}
+    }
+    return found;
+  };
+
+  const send = async (
+    id: string,
+    commits: Iterable<Sha>,
+    more: Iterable<readonly [string, Sha]> = [],
+  ): Promise<void> => {
+    const pins = [...new Set(commits)].map((commit) => [`${clonePins(id)}${commit}`, commit]);
+    await hub.sendCommits(
+      await connection.pushToRepository(),
+      new Map([...more, ...(pins as [string, Sha][])]),
+    );
+  };
+
+  const setRefs = async (git: CheckoutGit, refs: ReadonlyMap<string, Sha>): Promise<void> => {
+    for (const [ref, commit] of refs) await git(["update-ref", ref, commit]);
+  };
+
   const checkOut = async (
     { execution, dir, borrowFrom }: CloneExecution,
-    from: { branch: BranchRef | null; start: Sha; remotes: ReadonlyMap<BranchRef, Sha> },
+    from: { branch: BranchRef | null; start: Sha; refs: ReadonlyMap<string, Sha> },
   ): Promise<void> => {
     const git = gitIn(execution, dir);
     await execution.openFolder({ dir });
     await git(["init", "--quiet"]);
     await execution.files.write(join(dir, ".git/objects/info/alternates"), `${borrowFrom}\n`);
     await git(["remote", "add", "origin", repoUrl]);
-    for (const [branch, commit] of from.remotes) {
-      await git(["update-ref", `refs/remotes/origin/${branch}`, commit]);
+    for (const key of IDENTITY) {
+      const value = hub.configured(key);
+      if (value !== null) await git(["config", key, value]);
     }
+    await setRefs(git, from.refs);
     const onto = from.branch === null ? ["--detach"] : ["-B", from.branch];
     await git(["checkout", "--quiet", ...onto, from.start]);
   };
@@ -175,7 +219,7 @@ export function createUnitClones(opts: {
       const changed = new Set([...shown, ...(await changedBehindFlags(execution, dir))]).size;
       const refs = lines(await git(["for-each-ref", "--format=%(objectname) %(refname)"], limit))
         .map((line) => line.split(" "))
-        .filter(([, name]) => name?.startsWith("refs/remotes/") !== true)
+        .filter(([, name]) => !NOT_A_UNITS_REF.test(name!))
         .map(([commit]) => commit!);
       const head = (await git(["rev-parse", "--verify", "HEAD"], limit)).trim();
       const unpublished = hub.countUnpublished([...new Set([head, ...refs])]);
@@ -217,19 +261,12 @@ export function createUnitClones(opts: {
       try {
         const start = hub.commitAt(request.start);
         const baseHead = hub.commitAt(`refs/remotes/origin/${base}`);
-        const branchHead = branch === null ? null : hub.originHead(branch);
-        const remotes = new Map([[base, baseHead]]);
-        if (branch !== null && branchHead !== null) remotes.set(branch, branchHead);
-        const pinned = [...new Set([start, ...remotes.values()])];
-        await hub.sendCommits(
-          await connection.pushToRepository(),
-          new Map([
-            [LATEST_BASE_REF, baseHead],
-            ...pinned.map((commit) => [`${clonePins(id)}${commit}`, commit] as const),
-          ]),
-        );
+        const ownBranch = branch === null ? [] : [`origin/${branch}`];
+        const refs = inHub([...ownBranch, ...(request.refs ?? [])]);
+        refs.set(`${REMOTE_REFS}origin/${base}`, baseHead);
+        await send(id, [start, ...refs.values()], [[LATEST_BASE_REF, baseHead]]);
         opened = await connection.openNewClone(place, id);
-        await checkOut(opened, { branch, start, remotes });
+        await checkOut(opened, { branch, start, refs });
         leases.markBuilt(id);
       } catch (error) {
         await opened?.execution.close();
@@ -247,9 +284,15 @@ export function createUnitClones(opts: {
             branch: wanted,
             into: privateRef(id),
           }),
-        finish: async () => {
+        bring: async (names) => {
+          const refs = inHub(names);
+          if (refs.size === 0) return;
+          await send(id, refs.values());
+          await setRefs(gitIn(execution, dir), refs);
+        },
+        finish: async ({ discard = false } = {}) => {
           await execution.close();
-          return await settle(id, { branch, built: true });
+          return await settle(id, { branch, built: !discard });
         },
       };
     },

@@ -223,7 +223,7 @@ describe("an agent's relay", () => {
           }
         });
       } else if (path === "/hello") stream.end(JSON.stringify({ version: RUNNER_VERSION }));
-      else sendFrame(stream, ToEngine.opened, 0);
+      else sendFrame(stream, ToEngine.opened, 0, "{}");
     });
     server.listen(0, HOST);
     await once(server, "listening");
