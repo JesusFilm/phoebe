@@ -220,6 +220,13 @@ starts, it gives up the leases it still held and goes through the clones that no
 holds, by the same rule. A readonly workspace and a merge that failed are deleted whatever
 they hold.
 
+When a unit pauses there, the engine fetches its checkpoint into the hub, under the ref the
+checkpoint has in the clone, and then deletes the clone. If the fetch fails, the unit fails and
+the clone is kept. The session folder leaves the container as one tar archive
+(`src/container-session.ts`). An agent wrote what is in it, so the engine saves the archive
+next to the paused unit's file and never opens it. On resume the engine makes a clone with the
+earlier one's name, because a saved session holds paths into it, and unpacks the archive there.
+
 `phoebe start` builds the image of such a container (`src/tenant-image.ts`). The first
 build is the tenant's own Dockerfile, from a download of its default branch. The second is
 `src/runner/image/Dockerfile`, which copies the runner, Node 24 and the provider CLIs to

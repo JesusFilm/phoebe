@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import { asBranchRef, asPrNumber, asSha } from "./branded.ts";
 import { createCloneLeases } from "./clone-lease.ts";
@@ -8,9 +8,11 @@ import {
   BRANCH,
   connectRunnerOf,
   git,
+  ISSUE,
   PROVIDER_KEY,
   pushedFile,
   pushedLog,
+  runnerVolume,
   work,
   world,
   type HarnessBackend,
@@ -18,7 +20,14 @@ import {
   type Turn,
   type World,
 } from "./issue-run-harness.ts";
+import type { UnitCommand } from "./execution-backend.ts";
 import { derivePaths } from "./paths.ts";
+import {
+  pausedSessionPath,
+  readPausedState,
+  recordPausedAnswer,
+  type PausedUnitState,
+} from "./paused-unit.ts";
 import { unitOwner } from "./unit-scope.ts";
 import {
   defineWorkKind,
@@ -335,6 +344,218 @@ describe.skipIf(process.platform !== "linux")("whole units (#1312)", () => {
     const w = world();
     await work(w, [commit], { backend: "runner" });
     expect(await clonesLeftIn(w)).toEqual([]);
+  });
+
+  describe("a unit that pauses on a question (#1313)", () => {
+    const UNIT = { kind: "issues", id: `issue:${ISSUE}` } as const;
+    const QUESTION = "Which export should stay?";
+    const stateOf = (w: World): string => derivePaths("acme/widget", w.root).stateDir;
+    const pausedIn = (w: World): PausedUnitState | null =>
+      readPausedState(stateOf(w), "work", UNIT);
+    const sessionOf = (w: World): string => pausedSessionPath(stateOf(w), "work", UNIT);
+    const refsIn = (w: World): string =>
+      git(derivePaths("acme/widget", w.root).repoDir, "for-each-ref", "refs/phoebe");
+
+    const transcriptOf = ({ env }: Run): string =>
+      join(
+        env["CLAUDE_CONFIG_DIR"] ?? join(env["HOME"]!, ".claude"),
+        "projects",
+        env["CLAUDE_CODE_PROJECT_DIR_NAME"]!,
+        "sess-1.jsonl",
+      );
+
+    const ask: Turn = async (run) => {
+      await commit(run);
+      writeFileSync(join(run.cwd, "notes.txt"), "half done");
+      mkdirSync(dirname(transcriptOf(run)), { recursive: true });
+      writeFileSync(transcriptOf(run), "what was said");
+      const reply = await run.call("ask_human", { question: QUESTION });
+      expect(reply.isError).not.toBe(true);
+    };
+    const finish: Turn = (run) => {
+      expect(readFileSync(join(run.cwd, "notes.txt"), "utf8")).toBe("half done");
+      expect(git(run.cwd, "status", "--porcelain")).toBe("?? notes.txt");
+      run.commit({ "c.ts": "export const c = 1;\n" }, "finish");
+    };
+
+    const answerIt = (w: World): void => {
+      const answer = { text: "Keep b.", answeredAt: "2026-08-19T00:00:00.000Z", by: "octocat" };
+      expect(recordPausedAnswer(stateOf(w), "work", UNIT, answer)).toBe(true);
+    };
+
+    const expectFreshRunWithTheWork = (w: World, runs: readonly Run[]): void => {
+      expect(runs).toHaveLength(1);
+      expect(runs[0]!.args).not.toContain("--resume");
+      const { prompt } = runs[0]!;
+      expect(prompt).toContain(`IMPLEMENT #${ISSUE}`);
+      expect(prompt).toContain(`You asked: ${QUESTION}`);
+      expect(prompt).toContain("Keep b.");
+      expect(prompt).toContain("?? notes.txt");
+      expect(pushedLog(w)).toEqual(["finish", "work"]);
+      expect(pausedIn(w)).toBeNull();
+      expect(existsSync(sessionOf(w))).toBe(false);
+      expect(refsIn(w)).toBe("");
+    };
+
+    test("it resumes its session at the same path after its clone and the runner's volume are gone", async () => {
+      const w = world();
+      const asked = await work(w, [ask], { backend: "runner" });
+      expect(asked.record.outcome).toBe("paused");
+      expect(asked.log).not.toContain("Kept unit clone");
+      expect(await clonesLeftIn(w)).toEqual([]);
+      expect(pausedIn(w)).toMatchObject({
+        sessionId: "sess-1",
+        checkpoint: { branch: BRANCH, wip: true },
+        container: { clone: expect.stringMatching(/^clone-/) },
+      });
+      expect(statSync(sessionOf(w)).mode & 0o777).toBe(0o600);
+
+      rmSync(runnerVolume(w), { recursive: true });
+      rmSync(join(w.root, "home"), { recursive: true });
+      answerIt(w);
+      const goOn: Turn = (run) => {
+        expect(readFileSync(transcriptOf(run), "utf8")).toBe("what was said");
+        return finish(run);
+      };
+      const { record, runs } = await work(w, [goOn], { backend: "runner" });
+      expect(record.outcome).toBe("completed");
+      expect(runs[0]!.args.join(" ")).toContain("--resume sess-1");
+      expect(runs[0]!.prompt).toContain("Keep b.");
+      expect(runs[0]!.cwd).toBe(asked.runs[0]!.cwd);
+      expect(pushedLog(w)).toEqual(["finish", "work"]);
+      expect(pausedIn(w)).toBeNull();
+      expect(existsSync(sessionOf(w))).toBe(false);
+      expect(refsIn(w)).toBe("");
+      expect(await clonesLeftIn(w)).toEqual([]);
+    });
+
+    test("it can ask again after it resumed", async () => {
+      const w = world();
+      await work(w, [ask], { backend: "runner" });
+      answerIt(w);
+      const askAgain: Turn = async (run) => {
+        writeFileSync(transcriptOf(run), "what was said, and more");
+        await run.call("ask_human", { question: "And c?" });
+      };
+      expect((await work(w, [askAgain], { backend: "runner" })).record.outcome).toBe("paused");
+      expect(pausedIn(w)).toMatchObject({ questionCount: 2, answer: null });
+      answerIt(w);
+      const goOn: Turn = (run) => {
+        expect(readFileSync(transcriptOf(run), "utf8")).toBe("what was said, and more");
+        return finish(run);
+      };
+      expect((await work(w, [goOn], { backend: "runner" })).record.outcome).toBe("completed");
+      expect(pushedLog(w)).toEqual(["finish", "work"]);
+    });
+
+    const packs = ({ file, args }: UnitCommand): boolean => file === "tar" && args[0] === "-cf";
+    const makesAClone = ({ file, args }: UnitCommand): boolean =>
+      file === "git" && args[0] === "init";
+    const unpacks = ({ file, args }: UnitCommand): boolean => file === "tar" && args[0] !== "-cf";
+
+    test("a session that cannot be copied out leaves the work to a fresh run", async () => {
+      const w = world();
+      const asked = await work(w, [ask], { backend: "runner", isBroken: packs });
+      expect(asked.record.outcome).toBe("paused");
+      expect(asked.log).toContain("Could not copy the session of issues issue:7 out");
+      expect(pausedIn(w)).toMatchObject({ sessionId: null });
+      answerIt(w);
+      const { record, runs } = await work(w, [finish], { backend: "runner" });
+      expect(record.outcome).toBe("completed");
+      expectFreshRunWithTheWork(w, runs);
+    });
+
+    test.each<[string, (w: World) => void, ((command: UnitCommand) => boolean)?]>([
+      ["cannot be unpacked", () => {}, unpacks],
+      ["is damaged", (w) => writeFileSync(sessionOf(w), "x".repeat(2_000))],
+      ["is gone", (w) => rmSync(sessionOf(w))],
+    ])("a saved session that %s leaves the work to a fresh run", async (_what, spoil, isBroken) => {
+      const w = world();
+      await work(w, [ask], { backend: "runner" });
+      answerIt(w);
+      spoil(w);
+      const { record, runs, log } = await work(w, [finish], {
+        backend: "runner",
+        ...(isBroken !== undefined ? { isBroken } : {}),
+      });
+      expect(record.outcome).toBe("completed");
+      expect(log).toContain("Could not copy the paused session into the container");
+      expectFreshRunWithTheWork(w, runs);
+    });
+
+    test("a clone that cannot be made leaves the answered unit for a later pass", async () => {
+      const w = world();
+      await work(w, [ask], { backend: "runner" });
+      answerIt(w);
+      const { record, runs } = await work(w, [], { backend: "runner", isBroken: makesAClone });
+      expect(record.outcome).toBe("failed");
+      expect(runs).toEqual([]);
+      expect(pausedIn(w)).toMatchObject({ sessionId: "sess-1", answer: { text: "Keep b." } });
+      const later = await work(w, [finish], { backend: "runner" });
+      expect(later.record.outcome).toBe("completed");
+      expect(later.runs[0]!.args).toContain("--resume");
+      expect(pushedLog(w)).toEqual(["finish", "work"]);
+    });
+
+    test("a checkpoint that cannot be fetched fails the unit and keeps its clone", async () => {
+      const w = world();
+      const hide: Turn = async (run) => {
+        git(run.cwd, "config", "uploadpack.hideRefs", "refs/phoebe");
+        await ask(run);
+      };
+      const { record, log } = await work(w, [hide], { backend: "runner" });
+      expect(record.outcome).not.toBe("paused");
+      expect(log).toContain("the checkpoint of its work did not reach the hub");
+      expect(pausedIn(w)).toBeNull();
+      const [kept, ...others] = await clonesLeftIn(w);
+      expect(others).toEqual([]);
+      const files = join(runnerVolume(w), "clones", kept!);
+      expect(readFileSync(join(files, "notes.txt"), "utf8")).toBe("half done");
+    });
+
+    test.each<[string, HarnessBackend, HarnessBackend]>([
+      ["in", "local", "runner"],
+      ["out", "runner", "local"],
+    ])(
+      "one that paused before its tenant opted %s goes on as a fresh run with its code",
+      async (_way, before, after) => {
+        const w = world();
+        await work(w, [ask], { backend: before });
+        expect(pausedIn(w)).toMatchObject({ sessionId: "sess-1" });
+        answerIt(w);
+        const { record, runs } = await work(w, [finish], { backend: after });
+        expect(record.outcome).toBe("completed");
+        expectFreshRunWithTheWork(w, runs);
+      },
+    );
+
+    test("a kind with a readonly workspace gets its session back too", async () => {
+      const w = world();
+      const custom = {
+        ...kindRunning("readonly", (ctx) => ctx.agent.run({ promptArgs: { ISSUE_NUMBER: "7" } })),
+        pausable: true,
+      };
+      const unit = { kind: "mine", id: "u" };
+      const say: Turn = async (run) => {
+        mkdirSync(dirname(transcriptOf(run)), { recursive: true });
+        writeFileSync(transcriptOf(run), "what was said");
+        await run.call("ask_human", { question: QUESTION });
+      };
+      const asked = await work(w, [say], { backend: "runner", custom });
+      expect(asked.record.outcome).toBe("paused");
+      expect(await clonesLeftIn(w)).toEqual([]);
+      const answer = { text: "Yes.", answeredAt: "2026-08-19T00:00:00.000Z", by: null };
+      recordPausedAnswer(stateOf(w), "work", unit, answer);
+      const listen: Turn = (run) => {
+        expect(readFileSync(transcriptOf(run), "utf8")).toBe("what was said");
+      };
+      const failed = await work(w, [], { backend: "runner", custom, isBroken: makesAClone });
+      expect(failed.record.outcome).toBe("failed");
+      const { record, runs } = await work(w, [listen], { backend: "runner", custom });
+      expect(record.outcome).toBe("completed");
+      expect(runs[0]!.args).toContain("--resume");
+      expect(runs[0]!.cwd).toBe(asked.runs[0]!.cwd);
+    });
   });
 
   test("a clone whose work is not on GitHub is reported and kept", async () => {

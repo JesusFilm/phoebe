@@ -274,6 +274,69 @@ END
     });
   });
 
+  describe("saving a checkpoint of it", () => {
+    const REF = "refs/phoebe/paused/work/issues/issue%3A7";
+    const checkpointOf = async (clone: Parameters<typeof inClone>[0]) => ({
+      ref: REF,
+      sha: await inClone(
+        clone,
+        `${COMMIT_WORK} >/dev/null; git update-ref ${REF} HEAD; git rev-parse HEAD`,
+      ),
+    });
+
+    test("the checkpoint is in the hub, and the clone goes whatever it holds", async () => {
+      const { clones, hub, dir, reports } = await setUp();
+      const clone = await clones.open(REQUEST);
+      const checkpoint = await checkpointOf(clone);
+      await inClone(clone, "echo new > new.txt");
+      await clone.saveCheckpoint(checkpoint);
+      expect(await clone.finish()).toBeNull();
+      expect(gitIn(hub, "rev-parse", REF)).toBe(checkpoint.sha);
+      expect(clonesIn(dir)).toEqual([]);
+      expect(reports).toEqual([]);
+    });
+
+    test("the clone is kept when the checkpoint cannot be fetched, also when it is discarded", async () => {
+      const { clones, hub, dir, reports, leases } = await setUp();
+      const clone = await clones.open(REQUEST);
+      const checkpoint = await checkpointOf(clone);
+      await inClone(clone, "git config uploadpack.hideRefs refs/phoebe");
+      await expect(clone.saveCheckpoint(checkpoint)).rejects.toThrow("couldn't find remote ref");
+      expect(await clone.finish({ discard: true })).toMatchObject({ id: clone.id });
+      expect(clonesIn(dir)).toEqual([clone.id]);
+      expect(reports).toEqual([expect.stringContaining("did not reach the hub")]);
+      expect(leases.list()).toMatchObject([{ id: clone.id, reason: null }]);
+      expect(gitIn(hub, "for-each-ref", "refs/phoebe")).toBe("");
+    });
+
+    test("another commit under the checkpoint's ref is refused", async () => {
+      const { clones, hub, dir } = await setUp();
+      const clone = await clones.open(REQUEST);
+      const checkpoint = await checkpointOf(clone);
+      await inClone(clone, `git update-ref ${REF} origin/main`);
+      await expect(clone.saveCheckpoint(checkpoint)).rejects.toThrow("moved from");
+      await clone.finish();
+      expect(clonesIn(dir)).toEqual([clone.id]);
+      expect(gitIn(hub, "for-each-ref", "refs/phoebe")).toBe("");
+    });
+  });
+
+  describe("making it again under an earlier name", () => {
+    test("it is at the same path, unless a clone still has that name", async () => {
+      const { clones } = await setUp();
+      const first = await clones.open(REQUEST);
+      await first.finish();
+      const again = await clones.open({ ...REQUEST, id: first.id });
+      expect(again.dir).toBe(first.dir);
+      await inClone(again, COMMIT_WORK);
+      await again.finish();
+      const other = await clones.open({ ...REQUEST, id: first.id });
+      expect(other.id).not.toBe(first.id);
+      expect(existsSync(join(again.dir, "work.txt"))).toBe(true);
+      await other.finish();
+    });
+  });
+
   describe("its lease", () => {
     test("there is one record per clone, which names the holder", async () => {
       const { clones, leases } = await setUp();
