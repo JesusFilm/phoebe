@@ -600,9 +600,8 @@ only ([`work-kinds.md`](work-kinds.md#declared-keys-requiredenv-and-agentenv)).
 
 > **Not ready for general use.** Phoebe builds the image, starts the container and runs the
 > tenant's units in it. Parts are still missing. Some
-> [catalog kinds](work-kinds.md#commands-and-files-ctxexecution) fail there, and the
-> container has no memory or CPU limit. `phoebe doctor` warns about a tenant that sets the
-> block. Leave it out until a release says it is ready.
+> [catalog kinds](work-kinds.md#commands-and-files-ctxexecution) fail there. `phoebe doctor`
+> warns about a tenant that sets the block. Leave it out until a release says it is ready.
 
 ```ts
 container: { dockerfile: "docker/dev.Dockerfile", target: "dev", group: "node" },
@@ -710,6 +709,10 @@ its units' home folders. It is on two networks that no other tenant is on. One r
 internet. The other links it to the deployment's container, or to the Tailscale
 [sidecar](remote.md) if there is one, and cannot reach the host. `/dev/shm` there may
 hold 1 GB, where Docker's default is 64 MB.
+
+The container has no memory or CPU limit unless the root config
+[sets one](#limits-for-tenants-containers-containers). `phoebe doctor` warns when there is no
+memory limit.
 
 **Upgrade the installed Phoebe before you set it.** The installed `phoebe boot` asks the
 engine whether it supports `container`, and it does not start the tenant on an engine that
@@ -1997,7 +2000,8 @@ set by `phoebe boot`; a bare `phoebe run` on your laptop uses your own
 
 Bootstrapper- and host-CLI-only, in two halves: the **lifecycle commands** below,
 read by `phoebe start` / `phoebe stop`, and three **host knobs** read by
-`phoebe boot`. Either half stands alone — a block carrying only knobs leaves
+`phoebe boot`. It also holds the
+[limits for tenants' containers](#limits-for-tenants-containers-containers). Either half stands alone — a block carrying only knobs leaves
 compose driving start and stop, and a block carrying only commands leaves the
 knobs at their defaults. `resolveConfig` drops the whole block, so the engine
 never sees it.
@@ -2021,6 +2025,49 @@ deployment: { slotCap: 3, slotFloorBudget: 0 },
 The knobs are read **once, at boot**. Editing them relaunches nothing by itself;
 they take effect at the next container start. (`slotCap` is also recomputed on a
 reconcile that reshapes pipelines, because the derivation it replaces is.)
+
+### Limits for tenants' containers (`containers`)
+
+`deployment.containers` limits the memory and CPUs of each tenant that has
+[a container of its own](#a-container-for-one-tenant-container). There is no default. Without
+the block, one tenant's units can use all the memory of the machine.
+
+```ts
+deployment: {
+  containers: {
+    memory: "8g",
+    cpus: 4,
+    tenants: { "service-a": { memory: "12g" } },
+  },
+},
+```
+
+| Field     | Default  | Meaning                                                                                                                                             |
+| --------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory`  | no limit | The most memory each tenant's container can use, as a number with `m` or `g`. When it is set, swap is off for the container.                        |
+| `cpus`    | no limit | The most CPUs each tenant's container can use. Fractions such as `1.5` work. Docker refuses more than the machine has.                              |
+| `tenants` | none     | Other limits for single tenants. A field that a tenant's entry leaves out keeps the limit above. In the example, `service-a` gets `12g` and 4 CPUs. |
+
+Name a tenant by its directory, the way `workspace.tenants` does. `phoebe start` and
+`phoebe doctor` warn about a name that is no tenant's directory.
+
+**Only the root config counts.** In a workspace, a tenant's own config cannot set or raise its
+limits. `phoebe start` does not read a `deployment` block there, and Phoebe refuses `memory` and
+`cpus` inside `container`. A tenant that runs alone has one config, and that is the root config.
+The limits have no environment variables.
+
+**`/dev/shm` counts toward the memory limit.** What a container keeps in `/dev/shm`, up to
+1 GB, is part of the memory it uses. Phoebe keeps the output of running commands there. Allow
+for that 1 GB when you choose `memory`.
+
+To change the limits of a container that is running, change the root config and run `phoebe start`.
+It [replaces the container](#a-container-for-one-tenant-container) without cutting off its units.
+
+`phoebe doctor` shows each tenant's limits beside the most units it can run at once, and its
+[disk use](operating.md#checking-the-deployments-health-phoebe-doctor). There is no disk limit.
+
+These limits do not cover Renovate, which a [dependency kind](#the-dependency-kinds) runs in the
+deployment's own container. Set `mem_limit` in `container/compose.yml` for that one.
 
 ### Lifecycle commands
 

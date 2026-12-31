@@ -281,7 +281,9 @@ CLI, and one of them fails when the two differ.
 `container/compose.tenants.yml` first (`src/tenant-compose.ts`) and passes it to Compose
 after `compose.yml`. The tenants' services are behind a Compose profile, so the `up` that
 starts the orchestrator does not start them. Phoebe starts each with an `up --no-deps` of its
-own. A tenant has two networks. The first is internal, in Docker's `isolated` gateway mode,
+own. A tenant's memory and CPU limits come from the root config (`src/container-limits.ts`), which
+finds a tenant by its directory, because a tenant can change the `repoSlug` in its own config.
+A tenant has two networks. The first is internal, in Docker's `isolated` gateway mode,
 and holds only the tenant's container and the orchestrator. The second gives the container
 the internet. The orchestrator's service does not list the first one, because Compose
 would then replace the orchestrator for every new tenant. `phoebe start` attaches it with

@@ -742,11 +742,12 @@ window lives in memory, so a restart scans again at once, and the marker below
 keeps that scan from filing anything twice. The scan stamps the window when it
 starts, so a scan that fails waits for the next window too.
 
-**The `renovate` source needs memory.** Give the container a limit of at least
+**The `renovate` source needs memory.** It runs in the deployment's container, also
+for a tenant with a container of its own. If you limit that container's memory, allow at least
 4 GiB on a repo the size of `JesusFilm/core`. Renovate peaked near 3 GiB there,
 a 2 GiB limit killed it with no report, and 4 GiB passed; nothing between was
 tested ([the spike](research/renovate-extraction-spike.md#4-time-and-memory-on-jesusfilmcore)).
-Below that, take `renovate` out of `sources`.
+Below that, take `renovate` out of `sources`. `phoebe doctor` warns when the limit is lower.
 
 **Renovate gets a checkout of its own.** It runs in the engine, while package
 managers and the agent run in the unit, so a scan with the `renovate` source

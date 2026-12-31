@@ -965,6 +965,17 @@ The rest run per tenant:
   Doctor run from the host cannot see those files, so
   there a missing key for one of the three is a warn. Doctor never tests whether a key works,
   and never prints one.
+- **container-limits.** Shown for a tenant with
+  [a container of its own](configuration.md#a-container-for-one-tenant-container). It gives the
+  container's [memory and CPU limits](configuration.md#limits-for-tenants-containers-containers),
+  the most units the tenant can run at once, and the size of its volume. The number of units comes
+  from the `concurrency` of its pipelines and the slot cap. Only Docker on the host knows the size,
+  so run doctor there to see it. Warns when there is no memory limit, and when the tenant's own
+  config sets limits, which has no effect. The deployment has a check of the same name, which
+  warns about limits for a directory that is no tenant's.
+- **renovate-memory.** Shown when a tenant schedules a dependency kind with the `renovate` source
+  and the deployment's container has a memory limit below 4 GiB. Renovate runs in that container,
+  not in the tenant's own. **Warn, never fail.**
 - **credential-isolation.** Where each provider's credential is. A provider that holds its
   key in the agent's environment is named, because the agent can read the key there. See
   [`trust.md`](trust.md#credential-proxy).

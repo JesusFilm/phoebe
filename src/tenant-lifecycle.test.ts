@@ -291,6 +291,30 @@ describe("phoebe start with tenants that have a container of their own", () => {
     expect(services["phoebe"]).not.toHaveProperty("networks");
   });
 
+  test("writes a tenant's limits, with swap off when memory has one", async () => {
+    const d = deployment();
+    await d.start([{ ...ONE, limits: { memory: "1.5g", cpus: 2.5 } }, TWO]);
+    const { services } = d.composeFile();
+    const [one, two] = [ONE, TWO].map(({ slug }) => services[tenantServiceName(slug)]!);
+    expect(one).toMatchObject({ mem_limit: "1536m", memswap_limit: "1536m", cpus: 2.5 });
+    for (const field of ["mem_limit", "memswap_limit", "cpus"]) {
+      expect(two).not.toHaveProperty(field);
+    }
+  });
+
+  test("a running container with other limits is replaced", async () => {
+    const d = deployment();
+    await d.start([ONE]);
+    await d.start([{ ...ONE, limits: { memory: "8g" } }]);
+    expect(d.said).toContain("[phoebe] Replaced the container of acme/one.");
+  });
+
+  test("names limits that belong to no tenant", async () => {
+    const d = deployment();
+    expect(await d.start([ONE], { unknownLimits: ["servce-a"] })).toEqual({ kind: "started" });
+    expect(d.said.join("\n")).toContain('names "servce-a", and no tenant is in such a directory');
+  });
+
   test("keeps the secret it has, and refuses one that is not valid", async () => {
     const d = deployment();
     await d.start([ONE]);

@@ -105,6 +105,26 @@ export function resolveFloorBudget(
   );
 }
 
+/**
+ * The most units that pipelines with these `concurrency` values can run at once.
+ * A floor grant over the cap goes only to a pipeline that holds no slot, so the
+ * smallest pipelines are counted as the ones that get them.
+ */
+export function mostUnitsAtOnce(
+  concurrencies: readonly number[],
+  limits: { capacity: number; floorBudget: number },
+): number {
+  const largestFirst = [...concurrencies].sort((a, b) => b - a);
+  const starvable = Math.min(limits.floorBudget, largestFirst.length);
+  let most = 0;
+  for (let starved = 0; starved <= starvable; starved += 1) {
+    const others = largestFirst.slice(0, largestFirst.length - starved);
+    const slots = others.reduce((sum, concurrency) => sum + concurrency, 0);
+    most = Math.max(most, Math.min(limits.capacity, slots) + starved);
+  }
+  return most;
+}
+
 const MAX_NAMED_PIPELINES = 3;
 
 function namePipelines(labels: readonly string[]): string {

@@ -11,6 +11,11 @@ import { type CredentialArm, resolveCredentialArm } from "../bootstrap/credentia
 import { deploymentReportPath, readDeploymentReport } from "../bootstrap/deployment-report.ts";
 import { ENGINE_CHILD_DEPLOYMENT_KNOBS, parseDotenv } from "../bootstrap/engine-child-env.ts";
 import { engineBaseDir } from "../bootstrap/engine-base-dir.mjs";
+import {
+  mostUnitsAtOnce,
+  resolveEffectiveCap,
+  resolveFloorBudget,
+} from "../bootstrap/slot-broker.ts";
 import { readEngineSource, type ResolvedEngineSource } from "../bootstrap/engine-source.ts";
 import {
   buildAuthenticatedRepoUrl,
@@ -56,6 +61,7 @@ import {
   CONFIG_DEFAULTS,
   DEFAULT_PIPELINE_NAME,
   DEFAULT_PROMPT_FILE_BY_KIND,
+  readDeploymentHostKnobs,
   readGithubRelayLeniently,
   readRemoteField,
   REMOTE_CONTAINER_PORT,
@@ -65,6 +71,7 @@ import {
   validateNoticeField,
   type NoticeField,
   type PhoebeConfig,
+  type PhoebeUserConfig,
   type ResolvedGithubRelay,
   type ResolvedRemote,
 } from "./config-schema.ts";
@@ -74,6 +81,19 @@ import { readSecretStore, secretStorePath, tenantStateDir } from "./secret-store
 import { followConfigPointer } from "./config-pointer.ts";
 import { enumerateDeclaredEnv, enumerateScheduledKinds } from "./pipeline-enumerate.ts";
 import {
+  describeUnknownNames,
+  readDeploymentLimits,
+  type DeploymentLimits,
+} from "./container-limits.ts";
+import {
+  containerLimitsCheck,
+  renovateMemoryCheck,
+  usageInside,
+  usageOnHost,
+  type ContainerUsage,
+} from "./container-usage.ts";
+import { DEPLOYMENT_ENV_REL_PATH } from "./deployment-compose.ts";
+import {
   containerHealthInside,
   containerHealthOnHost,
   containerStateCheck,
@@ -81,6 +101,7 @@ import {
   type HostOfContainers,
 } from "./container-health.ts";
 import { containerKindProblems } from "./work-kinds/container-kinds.ts";
+import { runsRenovate } from "./work-kinds/renovate-use.ts";
 import {
   cannotSeeLoginFiles,
   credentialPosture,
@@ -793,7 +814,9 @@ export type DoctorDeps = {
   deadline?: Deadline;
   /** The `remote` check's probes (map #690), injectable for tests. */
   remote?: RemoteGatherDeps;
-  /** How Docker is asked about tenants' own containers from the host (#1318). */
+  /** Whether this process is in the deployment's container. */
+  inContainer?: boolean;
+  /** How Docker is asked about tenants' own containers from the host (#1318, #1320). */
   docker?: Pick<HostOfContainers, "runner" | "dockerAvailable">;
 };
 
@@ -1256,10 +1279,11 @@ export async function scanDeclaredEnv(opts: {
 
 async function loadScannedConfig(
   configPath: string,
-): Promise<{ config: PhoebeConfig; configDir: string }> {
+): Promise<{ user: PhoebeUserConfig; config: PhoebeConfig; configDir: string }> {
   const governing = await followConfigPointer(configPath);
   const user = await loadUserConfig(governing);
   return {
+    user,
     config: resolveConfig(user, { dataBase: resolveDataBase(process.env) }),
     configDir: dirname(governing),
   };
@@ -1530,6 +1554,126 @@ export async function scanContainerKinds(opts: { configPath: string }): Promise<
 export function containerKindsCheck(scan: ContainerKindScan | null): DoctorCheck | null {
   if (scan === null || !Array.isArray(scan) || scan.length === 0) return null;
   return { id: "container-kinds", state: "fail", detail: scan.join(" ") };
+}
+
+/** What one tenant asks of the machine (#1320), as its config says. */
+export type TenantLoad = {
+  hasContainer: boolean;
+  /** Whether its own config sets `deployment.containers`. */
+  setsLimits: boolean;
+  runsRenovate: boolean;
+  pipelines: { name: string; concurrency: number; disabled: boolean }[];
+};
+
+/**
+ * What a tenant asks of the machine, or null when its config does not load,
+ * which other checks report. Loads kind modules like {@link scanDeclaredEnv}.
+ */
+export async function scanTenantLoad(configPath: string): Promise<TenantLoad | null> {
+  try {
+    const { user, config, configDir } = await loadScannedConfig(configPath);
+    const kinds = await enumerateScheduledKinds(config, configDir);
+    return {
+      hasContainer: config.container !== undefined,
+      setsLimits: user.deployment?.containers !== undefined,
+      runsRenovate: kinds.some(
+        ({ pipeline, kind, config: rowConfig }) =>
+          !config.disabled &&
+          !config.pipelines[pipeline]?.disabled &&
+          runsRenovate(kind, rowConfig),
+      ),
+      pipelines: Object.entries(config.pipelines).map(([name, { concurrency, disabled }]) => ({
+        name,
+        concurrency,
+        disabled,
+      })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The checks on what tenants' containers may use and do use (#1320), by the
+ * tenant's directory. `solo` is a tenant that runs alone, whose own config is
+ * the root config.
+ */
+export async function containerUseChecks(opts: {
+  tenants: readonly { dir: string; slug: string | null; load: TenantLoad | null }[];
+  solo: boolean;
+  limits: DeploymentLimits | string;
+  rootConfig: Record<string, unknown> | null;
+  env: NodeJS.ProcessEnv;
+  usage: () => Promise<ContainerUsage>;
+}): Promise<Map<string, DoctorCheck[]>> {
+  const { tenants, solo, limits, rootConfig, env } = opts;
+  const checks = new Map<string, DoctorCheck[]>();
+  const inUse = tenants.filter(({ load }) => load?.hasContainer || load?.runsRenovate);
+  if (inUse.length === 0) return checks;
+
+  const knobs = readDeploymentHostKnobs(rootConfig);
+  const fleet = tenants.flatMap(({ dir, load }) =>
+    (load?.pipelines ?? []).map(({ name, concurrency }) => ({
+      id: `${dir}#${name}`,
+      tenantId: dir,
+      priority: 0,
+      concurrency,
+    })),
+  );
+  const { capacity, source } = resolveEffectiveCap(fleet, env, knobs);
+  const floorBudget = resolveFloorBudget(env, knobs);
+  const isCapKnown = source !== "derived" || tenants.every(({ load }) => load !== null);
+  const usage = await opts.usage();
+  for (const { dir, slug, load } of inUse) {
+    const { hasContainer, setsLimits, pipelines } = load!;
+    const running = pipelines.filter(({ disabled }) => !disabled);
+    const renovate = load!.runsRenovate ? renovateMemoryCheck(usage) : null;
+    checks.set(dir, [
+      ...(hasContainer
+        ? [
+            containerLimitsCheck({
+              slug,
+              limits: typeof limits === "string" ? limits : limits.of(dir),
+              mostUnits: isCapKnown
+                ? mostUnitsAtOnce(
+                    running.map(({ concurrency }) => concurrency),
+                    { capacity, floorBudget },
+                  )
+                : null,
+              usage,
+              setsItsOwn: setsLimits && !solo,
+            }),
+          ]
+        : []),
+      ...(renovate === null ? [] : [renovate]),
+    ]);
+  }
+  return checks;
+}
+
+function limitsOrProblem(
+  rootConfig: Record<string, unknown> | null,
+  configDir: string,
+): DeploymentLimits | string {
+  try {
+    return readDeploymentLimits(rootConfig ?? {}, configDir);
+  } catch (error) {
+    return firstErrorLine(error);
+  }
+}
+
+/**
+ * The deployment finding on the root config's limits (#1320): a refused block, or
+ * limits that belong to no tenant. Null when there is neither.
+ */
+export function rootLimitsCheck(
+  limits: DeploymentLimits | string,
+  dirs: readonly string[],
+): DoctorCheck | null {
+  if (typeof limits === "string") return { id: "container-limits", state: "fail", detail: limits };
+  const names = limits.namesOutside(dirs);
+  if (names.length === 0) return null;
+  return { id: "container-limits", state: "warn", detail: describeUnknownNames(names) };
 }
 
 /**
@@ -1915,6 +2059,7 @@ export async function tenantRow(fields: {
   providerKeys?: ProviderKeyScan | null;
   stepUps?: StepUpScan | null;
   containerKinds?: ContainerKindScan | null;
+  containerUse?: readonly DoctorCheck[];
   containerHealth?: ContainerHealth;
   dataBase?: string;
   env?: NodeJS.ProcessEnv;
@@ -2019,6 +2164,7 @@ export async function tenantRow(fields: {
 
   const containerKinds = containerKindsCheck(fields.containerKinds ?? null);
   if (containerKinds !== null) checks.push(containerKinds);
+  checks.push(...(fields.containerUse ?? []));
 
   if (fields.configPath !== undefined && fields.dataBase !== undefined) {
     const { configPath, dataBase, env = process.env } = fields;
@@ -2207,6 +2353,7 @@ export async function runDoctor(
   const token = env["GH_TOKEN"];
   const checks: DoctorCheck[] = [];
   const deadline = deps.deadline ?? createDeadline(DOCTOR_DEADLINE_MS);
+  const inContainer = deps.inContainer ?? isInsideContainer();
   const leases: DoctorLeases = parseDoctorLeases(env[DOCTOR_LEASE_ENV]);
 
   const configPath = join(opts.configDir, TENANT_CONFIG_FILE);
@@ -2327,7 +2474,7 @@ export async function runDoctor(
     checks.push({
       id: "cli",
       state: "unknown",
-      detail: isInsideContainer()
+      detail: inContainer
         ? "baked into the image (npm global lookup does not apply in-container)"
         : "phoebe-agent is not npm-installed globally here (npx run, or a repo checkout?)",
     });
@@ -2349,7 +2496,7 @@ export async function runDoctor(
 
   checks.push(crashLoopCheck(readCrashLoopState(crashLoopStatePath(engineBaseDir(env)))));
 
-  if (isInsideContainer()) {
+  if (inContainer) {
     const cmdline = pidOneCmdline();
     checks.push(
       bootIsMainProcess(cmdline)
@@ -2408,7 +2555,7 @@ export async function runDoctor(
   checks.push(
     configPenCheck({
       configPath: join(opts.configDir, TENANT_CONFIG_FILE),
-      inContainer: isInsideContainer(),
+      inContainer,
       writable: (path) => {
         try {
           accessSync(path, constants.W_OK);
@@ -2426,7 +2573,7 @@ export async function runDoctor(
         rootConfig,
         configDir: opts.configDir,
         dataBase,
-        inContainer: isInsideContainer(),
+        inContainer,
         env,
         ...(deps.remote !== undefined ? { deps: deps.remote } : {}),
       }),
@@ -2439,13 +2586,44 @@ export async function runDoctor(
   if (wake !== null) checks.push(wake);
 
   const tenants: TenantDoctorRow[] = [];
-  const inContainer = isInsideContainer();
   const loginFile = inContainer ? loginFileProbe(env["HOME"]) : cannotSeeLoginFiles;
   const home = inContainer ? env["HOME"] : undefined;
   const containerHealth = inContainer
     ? containerHealthInside(dataBase)
     : await healthBefore(deadline, { ...deps.docker, configDir: opts.configDir });
   const enumeration = await enumerateWorkspaceTenants({ configDir: opts.configDir });
+  const limits = limitsOrProblem(rootConfig, opts.configDir);
+  const containerUse = async (
+    found: readonly { dir: string; slug: string | null; configPath: string }[],
+  ): Promise<Map<string, DoctorCheck[]>> => {
+    const loads: { dir: string; slug: string | null; load: TenantLoad | null }[] = [];
+    for (const { dir, slug, configPath: path } of found) {
+      loads.push({ dir, slug, load: deadline.expired() ? null : await scanTenantLoad(path) });
+    }
+    return await containerUseChecks({
+      tenants: loads,
+      solo: enumeration === null,
+      limits,
+      rootConfig,
+      env: { ...readTenantDotenv(join(opts.configDir, DEPLOYMENT_ENV_REL_PATH)), ...env },
+      usage: async () => {
+        if (inContainer) return usageInside();
+        const cancel = new AbortController();
+        const asked = await deadline.race(
+          usageOnHost({ configDir: opts.configDir, ...deps.docker, signal: cancel.signal }),
+        );
+        if (asked.done) return asked.value;
+        cancel.abort();
+        return { engineMemory: null, volumes: DEADLINE_DETAIL };
+      },
+    });
+  };
+  const knownDirs = [
+    ...(enumeration?.tenants ?? [{ dir: opts.configDir }]),
+    ...(enumeration?.holds ?? []),
+  ].map(({ dir }) => dir);
+  const rootLimits = rootLimitsCheck(limits, knownDirs);
+  if (rootLimits !== null) checks.push(rootLimits);
   if (enumeration !== null) {
     const dotenvByTenant = new Map<string, Record<string, string>>();
     const storeByTenant = new Map<string, TenantSecretStore>();
@@ -2490,6 +2668,7 @@ export async function runDoctor(
         deadline.expired() ? null : await scanContainerKinds({ configPath: tenant.configPath }),
       );
     }
+    const useByTenant = await containerUse(enumeration.tenants);
     tenants.push(
       ...(await mapBounded(enumeration.tenants, TENANT_PROBE_CONCURRENCY, (tenant) => {
         const tenantEnv = dotenvByTenant.get(tenant.id) ?? {};
@@ -2500,6 +2679,7 @@ export async function runDoctor(
           providerKeys: providerKeysByTenant.get(tenant.id) ?? null,
           stepUps: stepUpsByTenant.get(tenant.id) ?? null,
           containerKinds: containerKindsByTenant.get(tenant.id) ?? null,
+          containerUse: useByTenant.get(tenant.dir) ?? [],
           containerHealth,
           path: tenant.dir,
           slug: tenant.slug,
@@ -2529,6 +2709,7 @@ export async function runDoctor(
   } else if (rootConfig !== null && typeof rootConfig["repoSlug"] === "string") {
     const slug = rootConfig["repoSlug"];
     const soloStore = readTenantSecretStore(slug, dataBase, env);
+    const soloUse = await containerUse([{ dir: opts.configDir, slug, configPath }]);
     const soloEnv: NodeJS.ProcessEnv = { ...deps.env, ...soloStore.values };
     const credential = tenantCredential({ own: nonEmpty(soloEnv["GH_TOKEN"]), slug, leases });
     tenants.push(
@@ -2548,6 +2729,7 @@ export async function runDoctor(
             }),
         stepUps: deadline.expired() ? null : await scanStepUps({ configPath, env: soloEnv }),
         containerKinds: deadline.expired() ? null : await scanContainerKinds({ configPath }),
+        containerUse: soloUse.get(opts.configDir) ?? [],
         containerHealth,
         arm: resolveCredentialArm(soloEnv),
         token: credential.token,
@@ -2613,7 +2795,9 @@ scheduled kind's agent signs in with (the var providerEnv names) set, an https
 notice URL when the config has a \`notice\` block (nothing is sent to it), a
 \`container\` block that Phoebe refuses or cannot run units in yet, a tenant's own
 container that cannot be used, with the reason and the fix (on the host this
-asks Docker too, and tells a missing network from a stopped container), and
+asks Docker too, and tells a missing network from a stopped container), the
+memory and CPU limits of that container beside the most units it can run at once
+and its disk use, too little memory for a dependency kind's Renovate source, and
 (when the issues prompt is overridden) that it includes the blocker-recording
 rule.
 
