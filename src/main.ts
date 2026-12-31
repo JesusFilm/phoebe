@@ -244,7 +244,7 @@ import { formatLeaseReason, WorktreeLeasedError } from "./worktree-lease.ts";
 import { engineOwned, kindCheckoutDir, unitDir, unitOwner } from "./unit-scope.ts";
 import { prefixedWriter, runCommandPrefixed } from "./prefixed-output.ts";
 import { withCloneLock } from "./clone-lock.ts";
-import { CHECKOUT_WORKTREES_SEGMENT, READONLY_WORKTREES_SEGMENT } from "./paths.ts";
+import { READONLY_WORKTREES_SEGMENT } from "./paths.ts";
 import { sweepScope, type SweepScope } from "./sweep-scope.ts";
 import { watchForOutage } from "./container-outage.ts";
 import { CONTAINER_HAS_NO_KEY, CONTAINER_IS_STOPPING } from "./tenant-container.ts";
@@ -287,7 +287,7 @@ import type {
   UnitPlace,
 } from "./execution-backend.ts";
 import { createLocalBackend } from "./local-backend.ts";
-import { spawnThrough } from "./providers/agent-process.ts";
+import { AGENT_STOP_MAX_MS, spawnThrough } from "./providers/agent-process.ts";
 import {
   addressedByPhoebeComment,
   buildDescribedPrBody,
@@ -349,7 +349,6 @@ import type {
   AgentWorkflowOutcome,
   KindCheckout,
   WorkKindCtx,
-  WorkKindCheckout,
   WorkKindRunCtx,
   WorkKindRunResult,
   WorkKindAnswerResult,
@@ -795,6 +794,7 @@ export function createEngine(options: EngineOptions): Engine {
     now: () => clock.now().getTime(),
   });
   const stoppedUnits = new Set<Promise<void>>();
+  const heldCheckouts = new Set<string>();
 
   function containerOver(runnerConnection: RunnerConnection): TenantContainer {
     const connection = inContainerOf(runnerConnection);
@@ -914,6 +914,7 @@ export function createEngine(options: EngineOptions): Engine {
     clones: Map<string, UnitClone>;
     sessionDir: string | null;
     checkoutsMade: number;
+    kindCheckouts: Set<() => Promise<void>>;
     agentRuns: (AgentRunTrack | AgentRunRecord)[];
     head: { branch: string | null; sha: string | null } | null;
     toolOutcome: UnitToolOutcome;
@@ -958,6 +959,7 @@ export function createEngine(options: EngineOptions): Engine {
       clones: new Map(),
       sessionDir: null,
       checkoutsMade: 0,
+      kindCheckouts: new Set(),
       agentRuns: [],
       head: null,
       toolOutcome: emptyUnitToolOutcome(),
@@ -2035,11 +2037,16 @@ export function createEngine(options: EngineOptions): Engine {
     return dir;
   }
 
-  function releaseWorktree(worktreeDir: string, scope: UnitScope): void {
+  function ownWorktreeLease(worktreeDir: string, scope: UnitScope): { locked: boolean } {
     const lease = scope.hub.worktreeLease(worktreeDir);
     if (lease.locked && lease.holder !== scope.owner) {
       throw new WorktreeLeasedError(worktreeDir, lease.holder);
     }
+    return lease;
+  }
+
+  function releaseWorktree(worktreeDir: string, scope: UnitScope): void {
+    const lease = ownWorktreeLease(worktreeDir, scope);
     if (lease.locked) scope.hub.unlockWorktree(worktreeDir);
     if (scope.checkpointFailed) {
       log.say(`Keeping ${worktreeDir}: the pause could not checkpoint its work.`);
@@ -3521,7 +3528,7 @@ export function createEngine(options: EngineOptions): Engine {
         }),
       cleanMerge: (branch, blockerPrNumbers = [], baseBranch) =>
         cleanMerge(scope, execution, branch, blockerPrNumbers, baseBranch),
-      withCheckout: (work, opts) => withKindCheckout({ scope, signal, work, ...opts }),
+      withCheckout: (work, opts) => withKindCheckout({ scope, execution, signal, work, ...opts }),
       regradePr: (prNumber) => scope.risk?.regrade(prNumber),
     };
   }
@@ -3541,36 +3548,200 @@ export function createEngine(options: EngineOptions): Engine {
     return unitDir(join(config.paths.worktreesDir, READONLY_WORKTREES_SEGMENT), scope.ref);
   }
 
-  async function withKindCheckout<T>(opts: {
-    scope: UnitScope;
-    signal: AbortSignal;
-    work: (checkout: KindCheckout) => Promise<T>;
-    branch?: string;
-  }): Promise<T> {
-    const { scope, signal, work } = opts;
-    if (ownContainer) throw notInContainer("ctx.agent.withCheckout");
-    signal.throwIfAborted();
-    scope.checkoutsMade += 1;
-    const dir = kindCheckoutDir(readonlyDirOf(scope), scope.checkoutsMade);
-    scope.hub.fetch();
-    try {
-      prepareDetachedWorktree(scope, dir, opts.branch);
-      scope.folders.add(dir);
-      return await work({
-        dir,
-        fetch: async () => scope.hub.fetch(),
-        push: async (branch, { fastForward = false } = {}) => {
-          if (!fastForward) scope.hub.fetch();
-          scope.hub.pushHead(dir, asBranchRef(branch), { fastForward });
-        },
-      });
-    } finally {
+  function scratchDirOf(scope: UnitScope): string {
+    return unitDir(config.paths.scratchDir, scope.ref);
+  }
+
+  type OpenedKindCheckout = {
+    readonly checkout: KindCheckout;
+    release(): Promise<void>;
+  };
+
+  type KindCheckoutRequest = {
+    readonly scope: UnitScope;
+    readonly execution: AgentExecution;
+    readonly signal: AbortSignal;
+    readonly branch?: string;
+  };
+
+  function worktreeForKind({
+    scope,
+    execution,
+    signal,
+    branch,
+  }: KindCheckoutRequest): OpenedKindCheckout {
+    const nextDir = (): string => {
+      scope.checkoutsMade += 1;
+      return kindCheckoutDir(readonlyDirOf(scope), scope.checkoutsMade);
+    };
+    let dir = nextDir();
+    while (heldCheckouts.has(dir)) dir = nextDir();
+    heldCheckouts.add(dir);
+    const scratch = kindCheckoutDir(scratchDirOf(scope), scope.checkoutsMade);
+    const remove = (): void => {
       try {
+        ownWorktreeLease(dir, scope);
+        scope.folders.delete(scratch);
+        rmSync(scratch, { recursive: true, force: true });
         releaseWorktree(dir, scope);
-      } catch (error) {
-        log.warn(`Could not remove the checkout at ${dir} — ${errorText(error)}`);
+      } finally {
+        heldCheckouts.delete(dir);
       }
+    };
+    try {
+      prepareDetachedWorktree(scope, dir, branch);
+      prepareScratchDir(scratch);
+    } catch (error) {
+      try {
+        remove();
+      } catch (left) {
+        warnOfLeftCheckout(dir, left);
+      }
+      throw error;
     }
+    scope.folders.add(dir).add(scratch);
+    return {
+      release: async () => remove(),
+      checkout: {
+        dir,
+        scratch,
+        fetch: async () => scope.hub.fetch(),
+        push: async (to, { expected, fastForward = false } = {}) => {
+          signal.throwIfAborted();
+          const pushed = asBranchRef(to);
+          if (expected === undefined) {
+            if (!fastForward) scope.hub.fetch();
+            return scope.hub.pushHead(dir, pushed, { fastForward });
+          }
+          const git = tokenlessGitIn(execution, dir);
+          const commit = asSha((await git(["rev-parse", "--verify", "HEAD^{commit}"])).trim());
+          signal.throwIfAborted();
+          scope.hub.pushCommit({ commit, branch: pushed, expected });
+        },
+      },
+    };
+  }
+
+  async function cloneForKind(
+    unitClones: UnitClones,
+    { scope, signal, branch = config.defaultBranch }: KindCheckoutRequest,
+  ): Promise<OpenedKindCheckout> {
+    const start = `origin/${branch}`;
+    const clone = await unitClones.open(
+      {
+        place: scope.place,
+        owner: scope.owner,
+        branch: null,
+        start,
+        base: asBranchRef(config.defaultBranch),
+        refs: [start],
+      },
+      { signal },
+    );
+    const { dir, execution } = clone;
+    let scratch: string;
+    try {
+      scratch = await clone.closingOnAbort(signal, () =>
+        execution.openFolder({ temporary: "phoebe-checkout-" }),
+      );
+    } catch (error) {
+      await clone.finish({ discard: true });
+      throw error;
+    }
+    scope.clones.set(dir, clone);
+    for (const folder of [dir, scratch]) scope.checkouts.set(folder, execution);
+    return {
+      release: async () => {
+        for (const folder of [dir, scratch]) scope.checkouts.delete(folder);
+        try {
+          await execution.files.remove(scratch);
+        } finally {
+          await clone.finish({ discard: !scope.checkpointFailed });
+        }
+      },
+      checkout: {
+        dir,
+        scratch,
+        fetch: async (branches) => {
+          scope.hub.fetch();
+          await clone.bring(branches.map((name) => `origin/${name}`));
+        },
+        push: async (to, { expected, fastForward = false } = {}) => {
+          signal.throwIfAborted();
+          const commit = await clone.fetchHead();
+          signal.throwIfAborted();
+          const withLease = expected === undefined && !fastForward;
+          if (withLease) scope.hub.fetch();
+          cloneHub(withOutputPrefix(git, scope.echo)).publish({
+            commit,
+            branch: asBranchRef(to),
+            withLease,
+            ...(expected !== undefined ? { expected } : {}),
+          });
+        },
+      },
+    };
+  }
+
+  function warnOfLeftCheckout(dir: string, error: unknown): void {
+    log.warn(`Could not remove the checkout at ${dir} — ${errorText(error)}`);
+  }
+
+  async function withKindCheckout<T>(
+    opts: KindCheckoutRequest & { work: (checkout: KindCheckout) => Promise<T> },
+  ): Promise<T> {
+    const { scope, signal, work } = opts;
+    signal.throwIfAborted();
+    scope.hub.fetch();
+    const { checkout, release } =
+      scope.container === null
+        ? worktreeForKind(opts)
+        : await cloneForKind(scope.container.clones, opts);
+    let released: Promise<void> | null = null;
+    const releaseOnce = (): Promise<void> => {
+      released ??= (async () => {
+        scope.kindCheckouts.delete(releaseOnce);
+        try {
+          await release();
+        } catch (error) {
+          warnOfLeftCheckout(checkout.dir, error);
+        }
+      })();
+      return released;
+    };
+    scope.kindCheckouts.add(releaseOnce);
+    try {
+      signal.throwIfAborted();
+      return await work(checkout);
+    } finally {
+      await releaseOnce();
+    }
+  }
+
+  async function releaseKindCheckouts(
+    scope: UnitScope,
+    running: Promise<unknown>,
+    stoppedByDeadline: boolean,
+  ): Promise<void> {
+    if (scope.kindCheckouts.size === 0) return;
+    const releaseAll = async (): Promise<void> => {
+      await Promise.all([...scope.kindCheckouts].map((release) => release()));
+    };
+    if (!stoppedByDeadline) return await releaseAll();
+    const settled = running.then(
+      () => {},
+      () => {},
+    );
+    const released = Promise.race([settled, clock.sleep(AGENT_STOP_MAX_MS)]).then(releaseAll);
+    reclaimAfterStopped(scope, released);
+  }
+
+  function reclaimAfterStopped(scope: UnitScope, cleanedUp: Promise<void>): void {
+    const reclaimed = cleanedUp.then(async () => {
+      if (await runnerIsGone(scope)) reclaimDue = usesRepoWorkspace;
+    });
+    stoppedUnits.add(reclaimed);
+    void reclaimed.then(() => stoppedUnits.delete(reclaimed));
   }
 
   async function warnIfReadonlyTreeTouched(scope: UnitScope, git: CheckoutGit): Promise<void> {
@@ -3666,7 +3837,6 @@ export function createEngine(options: EngineOptions): Engine {
   ): {
     handle: WorkspaceHandle;
     engine: NonNullable<WorkKindRunCtx["engineWorkspace"]>;
-    checkout: () => WorkKindCheckout;
     dir: () => string;
     restorePaused: () => Promise<void>;
     inspect: () => Promise<void>;
@@ -3676,7 +3846,7 @@ export function createEngine(options: EngineOptions): Engine {
     const branch = asBranchRef(`${config.branchPrefix}workspace`);
     const baseRef = `origin/${config.defaultBranch}`;
     const readonlyDir = readonlyDirOf(scope);
-    const scratchDir = unitDir(config.paths.scratchDir, scope.ref);
+    const scratchDir = scratchDirOf(scope);
     const once = (make: () => string): { read: () => string; made: () => string | null } => {
       let made: string | null = null;
       return { read: () => (made ??= make()), made: () => made };
@@ -3696,11 +3866,6 @@ export function createEngine(options: EngineOptions): Engine {
     const engineDir = once(() => {
       fetchOnce();
       return prepareDetachedWorktree(scope, engineOwned(readonlyDir));
-    });
-    const checkoutDir = once(() => {
-      fetchOnce();
-      const made = unitDir(join(config.paths.worktreesDir, CHECKOUT_WORKTREES_SEGMENT), scope.ref);
-      return forUnit(prepareDetachedWorktree(scope, made));
     });
 
     let dir: string | null = null;
@@ -3738,18 +3903,6 @@ export function createEngine(options: EngineOptions): Engine {
           return engineScratch.read();
         },
       },
-      checkout: () => {
-        if (inPlace !== null) throw notInContainer("ctx.execution.openCheckout");
-        const made = checkoutDir.read();
-        return {
-          dir: made,
-          push: async ({ branch, expected }) => {
-            const git = tokenlessGitIn(execution, made);
-            const commit = asSha((await git(["rev-parse", "--verify", "HEAD^{commit}"])).trim());
-            scope.hub.pushCommit({ commit, branch, expected });
-          },
-        };
-      },
       dir: materialize,
       restorePaused: async () => {
         if (inPlace !== null || mode !== "worktree") return;
@@ -3766,7 +3919,7 @@ export function createEngine(options: EngineOptions): Engine {
         for (const made of [scratch.made(), engineScratch.made()]) {
           if (made !== null) rmSync(made, { recursive: true, force: true });
         }
-        for (const made of [dir, engineDir.made(), checkoutDir.made()]) {
+        for (const made of [dir, engineDir.made()]) {
           if (made !== null) releaseWorktree(made, scope);
         }
       },
@@ -3791,11 +3944,7 @@ export function createEngine(options: EngineOptions): Engine {
     const settled = closed.catch((error: unknown) => {
       log.warn(`Could not close a stopped unit's execution — ${errorText(error)}`);
     });
-    const reclaimed = settled.then(async () => {
-      if (await runnerIsGone(scope)) reclaimDue = usesRepoWorkspace;
-    });
-    stoppedUnits.add(reclaimed);
-    void reclaimed.then(() => stoppedUnits.delete(reclaimed));
+    reclaimAfterStopped(scope, settled);
   }
 
   async function runPickedUnit(
@@ -3858,7 +4007,6 @@ export function createEngine(options: EngineOptions): Engine {
               execution: acrossCheckouts(execution, scope.checkouts),
               folders: () => scope.folders,
               workspaceDir: workspace.dir,
-              checkout: workspace.checkout,
               env: unitCommandEnv,
               signal,
             }),
@@ -3879,6 +4027,7 @@ export function createEngine(options: EngineOptions): Engine {
       try {
         await closeOnceWorkSettles(scope, execution, running, stoppedByDeadline);
       } finally {
+        await releaseKindCheckouts(scope, running, stoppedByDeadline);
         workspace.remove();
       }
     }

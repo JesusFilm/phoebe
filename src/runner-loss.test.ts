@@ -317,6 +317,39 @@ describe.skipIf(process.platform !== "linux")("a tenant whose runner goes away (
     expect(comments).toEqual([]);
   });
 
+  test("a checkout that a kind asked for goes too, and the unit runs again", async () => {
+    const w = world();
+    const container = containerOf(w);
+    const left: number[] = [];
+    const custom = defineWorkKind({
+      name: "mine",
+      oneShotEligible: true,
+      promptFile: "issue.md",
+      workspace: "readonly",
+      usesExecutionBackend: true,
+      report: { noun: "unit(s)", describe: () => "a unit" },
+      fetch: () => Promise.resolve({}),
+      select: () => ({ unit: { ref: "u" }, skipped: [], total: 1 }),
+      run: (_unit, ctx) =>
+        ctx.agent.withCheckout(async ({ dir }) => {
+          left.push(clonesOf(w).length);
+          await ctx.execution.files.write(join(dir, "half.ts"), "export const half =");
+          if (left.length > 1) return;
+          await container.goDown();
+          await ctx.execution.run({ file: "true", args: [], cwd: dir });
+        }),
+    });
+    const { records } = await work(w, [], {
+      backend: "runner",
+      custom,
+      connect: container.connect,
+      until: settled(2),
+    });
+    expect(outcomes(records)).toEqual(["lost", "completed"]);
+    expect(left).toEqual([2, 2]);
+    expect(clonesOf(w)).toEqual([]);
+  });
+
   test("a unit with no GitHub target is quarantined in memory", async () => {
     const w = world();
     const container = containerOf(w);

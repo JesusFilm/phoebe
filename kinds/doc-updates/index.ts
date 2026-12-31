@@ -263,7 +263,7 @@ export function createDocUpdatesKind(
     editable: readonly string[],
   ): Promise<Report> {
     const { files } = ctx.execution;
-    const scratch = ctx.workspace.scratch;
+    const { scratch } = checkout;
     const mergesFile = join(scratch, "merges.json");
     const docsFile = join(scratch, "docs.txt");
     const reportFile = join(scratch, REPORT_FILE);
@@ -302,13 +302,17 @@ export function createDocUpdatesKind(
     });
   }
 
-  async function commitKept({ ctx, git }: Work, start: string, run: RunReport): Promise<void> {
+  async function commitKept(
+    { ctx, checkout, git }: Work,
+    start: string,
+    run: RunReport,
+  ): Promise<void> {
     const kept = run.judged.kept.map(({ path }) => path);
     const edited = (await git.run(["write-tree"])).trim();
     await git.run(["reset", "--quiet", "--hard", start]);
     await git.run(["--literal-pathspecs", "checkout", edited, "--", ...kept]);
     const subject = commitSubject(ctx.origin.titleConvention(), PR_INTENT, PR_TITLE);
-    const messageFile = join(ctx.workspace.scratch, "commit-message.txt");
+    const messageFile = join(checkout.scratch, "commit-message.txt");
     const text = `${subject}\n\n${proofList(run)}\n\n${KIND_TRAILER}\n`;
     await ctx.execution.files.write(messageFile, text);
     await git.run(["commit", "--quiet", "--no-verify", "--file", messageFile]);

@@ -112,9 +112,11 @@ non-alphanumerics collapsed to `-`, so they are filesystem-safe and collision-
 resistant. A failed unit never kills the engine: `prepareWorktree` clears any
 stale worktree on the next attempt, breaking its own leftover lease as it goes.
 
-The three directories keyed by the unit rather than the branch are the plain
-`scratch/` workspace, the detached `worktrees/readonly/` tree and the
-`worktrees/checkouts/` tree that a kind opens for itself. Each is `<kind>/<ref>`, with the kind-owned ref percent-encoded (`src/unit-scope.ts`).
+The two directories keyed by the unit rather than the branch are the plain
+`scratch/` workspace and the detached `worktrees/readonly/` tree. Each is `<kind>/<ref>`, with
+the kind-owned ref percent-encoded (`src/unit-scope.ts`). A checkout that a kind asks for with
+`ctx.agent.withCheckout` is a detached tree beside the second, `<ref>~checkout-<n>`, and its
+own scratch folder has the same name beside the first.
 Children a unit spawns write through a prefix rather than inheriting the
 engine's stdout, so a pipeline running several units at once produces a stream an
 operator can attribute line by line.
@@ -218,7 +220,12 @@ uncommitted files, or with commits that are not on GitHub, and keeps it. No othe
 that clone's user while the clone is there, so no other unit can read it. When a pipeline
 starts, it gives up the leases it still held. Each time it connects to the runner, it goes
 through the clones that no pipeline holds, by the same rule. A readonly workspace, a merge that
-failed and the clone of a lost unit are deleted whatever they hold.
+failed, a checkout that a kind asked for and the clone of a lost unit are deleted whatever they
+hold.
+
+A kind that commits its own change gets a detached clone from `ctx.agent.withCheckout`. The
+clone has a user and a scratch folder of its own. To push, the engine fetches the clone's
+`HEAD` into the hub the same way it fetches a unit's branch.
 
 The engine opens the connection itself and keeps it open (`src/runner/keep-connected.ts`).
 When the connection is lost or refused, the engine tries again five seconds later, and it

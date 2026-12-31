@@ -6,6 +6,7 @@ import { createCloneLeases } from "./clone-lease.ts";
 import type { GitHubStubOverrides } from "./github-stub.ts";
 import {
   BRANCH,
+  clonesLeftIn,
   connectRunnerOf,
   git,
   ISSUE,
@@ -96,15 +97,6 @@ const kindRunning = (workspace: WorkspaceMode, run: (ctx: WorkKindRunCtx) => Pro
     select: () => ({ unit: { ref: "u" }, skipped: [], total: 1 }),
     run: (_unit, ctx) => run(ctx),
   });
-
-const clonesLeftIn = async (w: World): Promise<string[]> => {
-  const connection = await connectRunnerOf(w);
-  try {
-    return (await connection.listClones()).map(({ id }) => id);
-  } finally {
-    await connection.close();
-  }
-};
 
 describe.skipIf(process.platform !== "linux")("whole units (#1312)", () => {
   describe.each<HarnessBackend>(["local", "runner"])("on the %s backend", (backend) => {
@@ -699,18 +691,12 @@ describe.skipIf(process.platform !== "linux")("whole units (#1312)", () => {
     expect(pushedFile(w, "plan.md")).toBe("the plan");
   });
 
-  test.each<[string, WorkspaceMode, (ctx: WorkKindRunCtx) => Promise<unknown>]>([
-    ["withCheckout", "readonly", (ctx) => ctx.agent.withCheckout(() => Promise.resolve())],
-    ["openCheckout", "scratch", (ctx) => ctx.execution.openCheckout()],
-    ["ctx.workspace", "worktree", (ctx) => Promise.resolve().then(() => ctx.workspace.dir)],
-  ])("%s says that it does not work there yet", async (what, workspace, use) => {
-    const custom = kindRunning(workspace, async (ctx) => void (await use(ctx)));
+  test("the workspace of a worktree kind says that it does not work there yet", async () => {
+    const custom = kindRunning("worktree", async (ctx) => void ctx.workspace.dir);
     const { record } = await work(world(), [], { backend: "runner", custom });
     expect(record).toMatchObject({
       outcome: "failed",
-      detail: expect.stringMatching(
-        new RegExp(`${what}.*not available in a tenant's own container`),
-      ),
+      detail: expect.stringMatching(/ctx\.workspace.*not available in a tenant's own container/),
     });
   });
 });

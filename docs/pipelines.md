@@ -257,9 +257,10 @@ the rest. If you find a locked worktree and no engine, the reason names the pipe
 the unit that left it.
 
 Per-unit paths are the other half. A unit's scratch is `scratch/<kind>/<ref>`, its
-read-only tree is `worktrees/readonly/<kind>/<ref>`, and a checkout its kind opens is
-`worktrees/checkouts/<kind>/<ref>`, with the ref percent-encoded. Each is created when
-first read and removed with the unit. Two units of one kind in flight
+read-only tree is `worktrees/readonly/<kind>/<ref>`, with the ref percent-encoded. Each is
+created when first read and removed with the unit. The `n`th checkout its kind asks for is
+beside the read-only tree, at a path that ends in `~checkout-<n>`, with a scratch folder of
+the same name. Both are removed once the kind is done with them. Two units of one kind in flight
 together never share a path, so one unit's preparation cannot clear the other's
 work. A path that ends in `~engine` is the engine's own copy beside a unit's, which
 Renovate runs in and `skill-updates` fetches upstream skills into. It is made and
