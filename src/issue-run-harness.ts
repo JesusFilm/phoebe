@@ -36,7 +36,7 @@ import { openCloneStore } from "./runner/clone-store.ts";
 import { connectToRunner, type CloneExecution, type RunnerConnection } from "./runner/connect.ts";
 import type { ReportClient } from "./report-client.ts";
 import type { SlotClient } from "./slot-client.ts";
-import { startRunner } from "./runner/serve.ts";
+import { startRunner, type RunnerOptions } from "./runner/serve.ts";
 import type { UnitRecordInput } from "./unit-record.ts";
 import type { AnyWorkKindDefinition } from "./work-kinds/definition.ts";
 import { buildRegistry, type LoadedCustomKind } from "./work-kinds/registry.ts";
@@ -68,8 +68,10 @@ export type Run = {
   session: string | null;
 };
 
-/** What one scripted agent does with its run. A number is its exit code. */
-export type Turn = (run: Run) => Promise<number | void> | number | void;
+/** What one scripted agent does with its run. A number is its exit code, and a signal is what ended it. */
+export type Turn = (run: Run) => Promise<TurnEnd> | TurnEnd;
+
+type TurnEnd = number | "SIGKILL" | void;
 
 /** Run git in `cwd` under a test identity. */
 export function git(cwd: string, ...args: string[]): string {
@@ -142,7 +144,8 @@ function scripted(turns: readonly Turn[], runs: Run[]): SpawnAgent {
       run.tools = ((await rpc("tools/list"))["tools"] as Array<{ name: string }>).map(
         (t) => t.name,
       );
-      const code = await turn(run);
+      const end = await turn(run);
+      if (end === "SIGKILL") return void events.emit("close", null, end);
       if (run.session !== null) {
         line(
           file === "codex"
@@ -163,7 +166,7 @@ function scripted(turns: readonly Turn[], runs: Run[]): SpawnAgent {
           modelUsage: { m: { inputTokens: 100, outputTokens: 10 } },
         });
       }
-      events.emit("close", code ?? 0);
+      events.emit("close", end ?? 0);
     })();
     return {
       stdout: { on: (_event, listener) => events.on("stdout", listener) },
@@ -275,7 +278,10 @@ export type StartedRunner = {
  * Start a runner with no users of its own, which keeps its clones in `w`
  * between runs. Its units have a home in `w` too.
  */
-export async function startRunnerOf(w: World, madeFrom?: string): Promise<StartedRunner> {
+export async function startRunnerOf(
+  w: World,
+  told: Pick<RunnerOptions, "madeFrom" | "memoryKills"> = {},
+): Promise<StartedRunner> {
   giveUnitsAHome(w);
   const key = randomBytes(32);
   const runner = await startRunner({
@@ -283,7 +289,7 @@ export async function startRunnerOf(w: World, madeFrom?: string): Promise<Starte
     port: 0,
     log: () => {},
     clones: openCloneStore(runnerVolume(w)),
-    madeFrom,
+    ...told,
   });
   return {
     connect: () => connectToRunner({ host: "127.0.0.1", port: runner.port, key }),
@@ -366,7 +372,10 @@ const unused = (): never => {
   throw new Error("not in this test");
 };
 
-const unitToolGitHub = new Proxy({} as UnitToolGitHub, { get: () => unused });
+const unitToolGitHubWith = (stubbed: Partial<UnitToolGitHub>): UnitToolGitHub =>
+  new Proxy(stubbed as UnitToolGitHub, {
+    get: (target, name) => target[name as keyof UnitToolGitHub] ?? unused,
+  });
 
 /**
  * Run the engine over `w` until one unit settles, or `until` says so, with
@@ -385,6 +394,7 @@ export async function work(
     runner?: RunnerConnection;
     issueBody?: string;
     github?: GitHubStubOverrides;
+    unitToolGitHub?: Partial<UnitToolGitHub>;
     badRuns?: number;
     isBroken?: IsBroken;
     connect?: () => Promise<RunnerConnection>;
@@ -564,7 +574,7 @@ export async function work(
     },
     inContainer: true,
     github: stubGitHub(github),
-    unitToolGitHub,
+    unitToolGitHub: unitToolGitHubWith(opts.unitToolGitHub ?? {}),
     clock: { sleep: tick, now: () => new Date("2026-08-19T00:00:00Z") },
     drain: {
       get requested() {

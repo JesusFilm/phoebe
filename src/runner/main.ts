@@ -2,6 +2,7 @@ import { IMAGE_RECORD_ENV } from "../image-record.ts";
 import { openCloneStore } from "./clone-store.ts";
 import { imageProblem, missingFromImage } from "./image-requirements.ts";
 import { imageVariables } from "./image-variables.ts";
+import { readMemoryKills } from "./memory-kills.ts";
 import { DEFAULT_RUNNER_DIR, DEFAULT_RUNNER_PORT, parseRunnerKey } from "./protocol.ts";
 import { startRunner, startRunnerWithoutUnits, type Runner } from "./serve.ts";
 import { createUnitUsers } from "./unit-users.ts";
@@ -48,7 +49,16 @@ function startForUnits(): Promise<Runner> {
   });
   const variables = imageVariables(process.env);
   const madeFrom = process.env[IMAGE_RECORD_ENV];
-  return startRunner({ key, port, log, users, clones, variables, madeFrom });
+  return startRunner({
+    key,
+    port,
+    log,
+    users,
+    clones,
+    variables,
+    madeFrom,
+    memoryKills: () => readMemoryKills(),
+  });
 }
 
 if (missing.length > 0) {

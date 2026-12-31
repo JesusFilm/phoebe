@@ -573,8 +573,8 @@ mid-unit. The next process for that pipeline finds it at boot.
 _Avoid_: stranded (that is a claim with no pull request), orphaned, crashed
 
 **Lost unit**:
-A work unit cut off because the connection to its runner was lost. It starts again from
-scratch.
+A work unit cut off because the connection to its runner was lost, or because its agent was
+killed there when memory ran out. It starts again from scratch.
 _Avoid_: abandoned (that is the engine's own process ending), failed, crashed
 
 **Unproductive unit**:

@@ -33,6 +33,7 @@ import {
   HELLO_PATH,
   KEPT_CLONE_HEADER,
   LEFTOVER_PATH,
+  MEMORY_PATH,
   NEW_CLONE_HEADER,
   OLDEST_RUNNER,
   OPENED_UNIT_HEADER,
@@ -54,6 +55,7 @@ import {
   type Hello,
   type Leftover,
   type ListedClone,
+  type MemoryKills,
   type OpenedUnit,
   type ProcessEnd,
 } from "./protocol.ts";
@@ -109,6 +111,12 @@ export type RunnerConnection = {
   readonly lost: Promise<RunnerError>;
   /** Ask the runner for a sign of life. False once the connection is gone. */
   isThere(): Promise<boolean>;
+  /**
+   * Ask for the runner's count of processes that were killed because memory ran
+   * out. Null when it cannot tell. Rejects when the runner is too old to be asked,
+   * and once the connection is gone.
+   */
+  memoryKills(): Promise<MemoryKills | null>;
   /** Drop the connection. The runner stops everything that was started over it. */
   close(): Promise<void>;
 };
@@ -464,6 +472,15 @@ function namesIn(missing: unknown): string[] {
     .map((name) => String(name).replaceAll(NOT_IN_A_NAME, "").slice(0, 60));
 }
 
+function memoryKillsIn(said: unknown): MemoryKills | null {
+  const { kills, limitBytes } = (said ?? {}) as Partial<Record<keyof MemoryKills, unknown>>;
+  if (!Number.isSafeInteger(kills)) return null;
+  return {
+    kills: kills as number,
+    limitBytes: Number.isSafeInteger(limitBytes) ? (limitBytes as number) : null,
+  };
+}
+
 /** Start a connection to a runner, which proves on both sides that they have the key. */
 export function openSession({
   host,
@@ -573,6 +590,7 @@ export async function connectToRunner(address: RunnerAddress): Promise<RunnerCon
         void lost.then(() => resolve(false));
         session.ping((error) => resolve(error === null));
       }),
+    memoryKills: async () => memoryKillsIn(await ask(session, "GET", MEMORY_PATH)),
     close: async () => {
       session.destroy();
       await keepAliveStopped;

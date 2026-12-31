@@ -115,7 +115,7 @@ describe.skipIf(process.platform !== "linux")(
           target: null,
           files: { "app.ts": blobIn(w), "missing.json": null },
         };
-        const runner = await startRunnerOf(w, JSON.stringify(madeFrom));
+        const runner = await startRunnerOf(w, { madeFrom: JSON.stringify(madeFrom) });
         const { record } = await work(w, [commit], {
           backend: "runner",
           connect: runner.connect,

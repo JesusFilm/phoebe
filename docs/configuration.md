@@ -2060,6 +2060,9 @@ The limits have no environment variables.
 1 GB, is part of the memory it uses. Phoebe keeps the output of running commands there. Allow
 for that 1 GB when you choose `memory`.
 
+When a container reaches the limit, the kernel kills a process in it. Phoebe
+[reports that on the unit](operating.md#when-memory-runs-out-in-a-tenants-own-container).
+
 To change the limits of a container that is running, change the root config and run `phoebe start`.
 It [replaces the container](#a-container-for-one-tenant-container) without cutting off its units.
 

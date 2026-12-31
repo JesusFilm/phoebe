@@ -243,6 +243,15 @@ the losses of each unit in `state/<pipeline>/lost-units.json` (`src/lost-units.t
 is not in the comments, because the first two losses post none. If GitHub refuses to release the label,
 the entry stays open and the next pass tries again.
 
+The runner also answers with the kernel's count of processes killed for lack of memory, and
+with the container's memory limit (`src/runner/memory-kills.ts`). The count covers the whole
+container, so it does not say which process was killed. The engine reads it before and after each
+agent run (`src/container-memory.ts`). An agent was killed for memory when a SIGKILL ended it,
+Phoebe had not asked it to stop, and the count went up during the run. The unit is then lost,
+as it is when the connection goes. The engine also reads the count before and after the unit. If it
+went up, the unit's record has the difference in `memoryKills`. A runner from before version 7 does
+not answer, and the engine then reports no memory kills.
+
 When a unit pauses there, the engine fetches its checkpoint into the hub, under the ref the
 checkpoint has in the clone, and then deletes the clone. If the fetch fails, the unit fails and
 the clone is kept. The session folder leaves the container as one tar archive

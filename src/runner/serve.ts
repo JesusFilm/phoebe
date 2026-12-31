@@ -22,6 +22,7 @@ import {
   KEEP_ALIVE_PATH,
   KEPT_CLONE_HEADER,
   LEFTOVER_PATH,
+  MEMORY_PATH,
   NEW_CLONE_HEADER,
   OPENED_UNIT_HEADER,
   RELAY_PATH,
@@ -36,6 +37,7 @@ import {
   type ClonePlace,
   type Hello,
   type Leftover,
+  type MemoryKills,
   type OpenedUnit,
 } from "./protocol.ts";
 import { watchForSilence } from "./silence.ts";
@@ -73,6 +75,8 @@ export type RunnerOptions = {
   readonly variables?: Readonly<Record<string, string>>;
   /** What to tell an engine about the files this runner was made from. */
   readonly madeFrom?: string | undefined;
+  /** Counts the processes that were killed because memory ran out. Without it, the engine is told nothing. */
+  readonly memoryKills?: () => MemoryKills | null;
 };
 
 /** A runner that is listening. */
@@ -368,6 +372,8 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
           return serveCall(stream, headers, waiting);
         case CLONES_PATH:
           return answer(stream, 200, clones.list());
+        case MEMORY_PATH:
+          return answerWith(stream, 200, JSON.stringify(options.memoryKills?.() ?? null));
         case LEFTOVER_PATH:
           return answerOnceDone(stream, removeLeftover(stream, users));
         case REPOSITORY_PATH:

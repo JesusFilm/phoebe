@@ -4,7 +4,7 @@ import { OutsideUnitError, type UnitEntry, type UnitFolder } from "../execution-
 import type { OpenedFolder } from "../local-files.ts";
 
 /** The version a runner says it has. It goes up with each addition to the protocol, and nothing is ever taken out. */
-export const RUNNER_VERSION = 6;
+export const RUNNER_VERSION = 7;
 
 /** The oldest runner that an engine works with. */
 export const OLDEST_RUNNER = 6;
@@ -97,6 +97,17 @@ export type Leftover = {
   readonly user: number | null;
   readonly path: string;
   readonly folders: readonly OpenedFolder[];
+};
+
+/** Answers with the runner's {@link MemoryKills}, or null when it cannot tell. Version 7 added it. */
+export const MEMORY_PATH = "/memory";
+
+/** What the kernel did about memory where units run. */
+export type MemoryKills = {
+  /** How many processes it has killed because memory ran out, whichever unit they were of. */
+  readonly kills: number;
+  /** The most memory that everything there may use together. Null without a limit. */
+  readonly limitBytes: number | null;
 };
 
 /** The refs that keep what a clone started from in the runner's copy. */
