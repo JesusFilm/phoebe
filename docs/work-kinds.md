@@ -539,9 +539,11 @@ PR number). This kind needs the
 bot's own GitHub login (`phoebeLogin`), fetched once per cycle:
 
 1. Scan in-scope open PRs and read all of each one's `reviewThreads`.
-2. A PR qualifies when it has **new, unresolved, non-outdated** thread activity
-   from someone **other than Phoebe and other than the PR author**, newer than
-   the PR's `handled` watermark.
+2. A PR qualifies when an **unresolved** thread has a comment from someone
+   **other than Phoebe and other than the PR author**, newer than the PR's
+   `handled` watermark. An outdated thread counts like any other, because GitHub
+   marks a thread outdated when its lines change, whether or not anyone dealt
+   with the comment.
 3. Skip conflicting PRs and stacked-on-open-blocker PRs.
 4. A feature's **integration PR is never a unit here**. Review activity on it is
    a human reviewing the whole feature, so Phoebe answering it would be Phoebe

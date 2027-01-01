@@ -2,7 +2,7 @@ import { describe, expect, test } from "vite-plus/test";
 import { asBranchRef, asPrNumber, asSha } from "../branded.ts";
 import { REVIEWS_FAILURE_HEADING, resolveConfig } from "../config-schema.ts";
 import { emptyUnitToolOutcome, type ReviewFinish } from "../mcp/shared-tools.ts";
-import { issueBranch } from "../orchestrator.ts";
+import { issueBranch, parseReviewsHandledWatermark } from "../orchestrator.ts";
 import type { AgentHelpers, WorkKindRunCtx } from "./definition.ts";
 import { reviewsKind } from "./reviews.ts";
 
@@ -25,6 +25,7 @@ function run(opts: {
   summaryBodies: string[];
   pushedByAgent: boolean;
   review?: ReviewFinish;
+  isOutdated?: boolean;
 }): Promise<string[]> {
   const posted: string[] = [];
   const ctx = {
@@ -88,7 +89,7 @@ function run(opts: {
       threads: [
         {
           isResolved: false,
-          isOutdated: false,
+          isOutdated: opts.isOutdated ?? false,
           comments: [{ createdAt: "2026-11-11T09:00:00Z", authorLogin: "reviewer" }],
         },
       ],
@@ -142,5 +143,15 @@ describe("reviews: the handled watermark tells a stuck run from a clean one", ()
       review: { handled: false },
     });
     expect(posted[0]).toContain(FAILURE_NOTE);
+  });
+
+  test("the watermark covers the comments on an outdated thread", async () => {
+    const posted = await run({
+      summaryBodies: [],
+      pushedByAgent: false,
+      review: { handled: true },
+      isOutdated: true,
+    });
+    expect(parseReviewsHandledWatermark(posted[0]!)).toEqual({ latest: "2026-11-11T09:00:00Z" });
   });
 });
