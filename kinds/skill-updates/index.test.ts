@@ -294,10 +294,13 @@ function executionElsewhere(realRoot: string): OpenExecution {
   };
 }
 
-type AgentPass = (opts: { worktreeDir: string; promptArgs: Record<string, string> }) => void;
+type AgentPass = (opts: { worktreeDir: string; promptArgs: Record<string, string> }) => unknown;
 
 type Harness = {
-  kind: ReturnType<typeof createSkillUpdatesKind>;
+  statePath: string;
+  relaunch(): void;
+  offered(): Promise<SkillUnit[]>;
+  run(unit: SkillUnit): Promise<void>;
   github: ReturnType<typeof fakeGitHub>;
   logged: string[];
   clock: { now: Date };
@@ -315,11 +318,17 @@ function harness(
   const logged: string[] = [];
   const clock = { now: new Date("2026-11-17T00:00:00Z") };
   const agent: Harness["agent"] = { pass: null, calls: [], regraded: [] };
-  const kind = createSkillUpdatesKind(resolveSkillUpdatesOptions(block, "kinds.skill-updates"), {
-    prs: () => github.seam,
-    sourceUrl: () => `file://${fx.upstream}`,
-  });
-  const config: PhoebeConfig = { ...baseConfig, paths: { ...baseConfig.paths, repoDir: fx.hub } };
+  const stateDir = mkdtempSync(join(root, "state-"));
+  const config: PhoebeConfig = {
+    ...baseConfig,
+    paths: { ...baseConfig.paths, repoDir: fx.hub, stateDir },
+  };
+  const newKind = () =>
+    createSkillUpdatesKind(config, resolveSkillUpdatesOptions(block, "kinds.skill-updates"), {
+      prs: () => github.seam,
+      sourceUrl: () => `file://${fx.upstream}`,
+    });
+  let kind = newKind();
 
   const ctx = (): WorkKindRunCtx => {
     const unitRoot = realpathSync(mkdtempSync(join(root, "unit-")));
@@ -388,7 +397,7 @@ function harness(
           const promptArgs = Object.fromEntries(
             Object.entries(opts.promptArgs ?? {}).map(([name, value]) => [name, toReal(value)]),
           );
-          agent.pass?.({ worktreeDir: toReal(opts.worktreeDir!), promptArgs });
+          await agent.pass?.({ worktreeDir: toReal(opts.worktreeDir!), promptArgs });
         },
         prWorkflow: async () => {},
         issueWorkflow: async () => {},
@@ -402,7 +411,12 @@ function harness(
 
   const h: Harness = {
     stopAfterPush: false,
-    kind,
+    statePath: join(stateDir, "skills", "skill-updates.json"),
+    relaunch: () => {
+      kind = newKind();
+    },
+    offered: async () => (await kind.fetch(ctx())).units,
+    run: async (unit) => void (await kind.run(unit, ctx())),
     github,
     logged,
     clock,
@@ -761,6 +775,99 @@ describe("a tag-pinned source", () => {
     rmSync(fx.upstream, { recursive: true, force: true });
     expect(await h.cycle()).toEqual([]);
     expect(h.logged.some((l) => l.startsWith(`${SOURCE}: scan failed`))).toBe(true);
+  });
+});
+
+describe("a relaunch", () => {
+  const scans = (h: Harness) =>
+    h.logged.filter((line) => line.startsWith(`${SOURCE}: `) && !line.includes("PR #")).length;
+
+  async function offering(): Promise<{ fx: Fixture; h: Harness; unit: SkillUnit }> {
+    const fx = await fixture();
+    fx.release(V1_4_0, "v1.4.0");
+    const h = harness(fx);
+    const [unit] = await h.offered();
+    return { fx, h, unit: unit! };
+  }
+
+  function neverFinishes(h: Harness): Promise<void> {
+    return new Promise((resolve) => {
+      h.agent.pass = () => {
+        resolve();
+        return new Promise(() => {});
+      };
+    });
+  }
+
+  test("inside `every` works what the last scan found, without another scan", async () => {
+    const { h, unit } = await offering();
+    h.relaunch();
+    expect(await h.offered()).toEqual([unit]);
+    expect(await h.cycle()).toEqual([unit]);
+    expect(h.github.prs.map((pr) => pr.title)).toEqual([
+      "Phoebe: update acme/skills skills to v1.4.0",
+    ]);
+
+    h.relaunch();
+    h.clock.now = new Date(h.clock.now.getTime() + DAY - 1);
+    expect(await h.offered()).toEqual([]);
+    expect(scans(h)).toBe(1);
+    h.clock.now = new Date(h.clock.now.getTime() + 1);
+    await h.offered();
+    expect(h.logged.at(-1)).toContain("PR #1 already proposes v1.4.0");
+  });
+
+  test("does not work an update again after its run failed", async () => {
+    const { h, unit } = await offering();
+    h.agent.pass = () => Promise.reject(new Error("the agent failed"));
+    await expect(h.run(unit)).rejects.toThrow("the agent failed");
+    h.relaunch();
+    expect(await h.offered()).toEqual([]);
+    expect(scans(h)).toBe(1);
+  });
+
+  test("offers an update again when it stopped the run, whatever finished meanwhile", async () => {
+    const { h, unit } = await offering();
+    await h.cycle();
+    const pr = { number: 1, state: "open", body: "", isDraft: false } as const;
+    const note: SkillUnit = { ...unit, ref: "skill-updates:acme/other", action: "notify", pr };
+    const saved = JSON.parse(readFileSync(h.statePath, "utf8"));
+    writeFileSync(h.statePath, JSON.stringify({ ...saved, kept: { unfinished: [unit, note] } }));
+
+    h.relaunch();
+    expect(await h.offered()).toEqual([unit, note]);
+    const agentStarted = neverFinishes(h);
+    void h.run(unit);
+    await agentStarted;
+    await h.run(note);
+    expect(await h.offered()).toEqual([]);
+
+    h.relaunch();
+    expect(await h.offered()).toEqual([unit]);
+  });
+
+  test("repeats a scan it stopped partway, because the scan saves nothing until it ends", async () => {
+    const fx = await fixture();
+    const h = harness(fx);
+    const savedDuringScan: boolean[] = [];
+    const { list } = h.github.seam;
+    h.github.seam.list = (branch) => {
+      savedDuringScan.push(existsSync(h.statePath));
+      return list(branch);
+    };
+    await h.offered();
+    expect(savedDuringScan).toEqual([false]);
+    expect(existsSync(h.statePath)).toBe(true);
+  });
+
+  test("scans again when the saved updates are not ones it can work", async () => {
+    const { h, unit } = await offering();
+    const saved = JSON.parse(readFileSync(h.statePath, "utf8"));
+    writeFileSync(h.statePath, JSON.stringify({ ...saved, kept: { unfinished: [{ ref: "x" }] } }));
+    h.relaunch();
+    expect(await h.offered()).toEqual([unit]);
+    expect(scans(h)).toBe(2);
+    expect(h.logged.some((line) => line.startsWith(`could not read ${h.statePath}`))).toBe(true);
   });
 });
 

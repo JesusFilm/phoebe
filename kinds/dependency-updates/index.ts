@@ -1,12 +1,18 @@
 import type { PhoebeConfig } from "../../src/config-schema.ts";
 import type { PhoebeLabel } from "../../src/labels.ts";
-import { defineWorkKind, type WorkKindDefinition } from "../../src/work-kinds/definition.ts";
+import {
+  defineWorkKind,
+  type WorkKindDefinition,
+  type WorkKindRunCtx,
+} from "../../src/work-kinds/definition.ts";
 import {
   applyFiling,
   decideFiling,
   DEPENDENCIES_LABEL,
   readFiled,
 } from "../dependencies/filing.ts";
+import { isRecord } from "../dependencies/options.ts";
+import { createScanInterval } from "../dependencies/scan-interval.ts";
 import { DEPENDENCY_DETECT_PROMPT_FILE } from "../dependencies/sources/agent.ts";
 import {
   realSources,
@@ -55,7 +61,41 @@ export function createDependencyUpdatesKind(
     name: options.label,
     description: "A dependency bundle for Phoebe to update",
   };
-  let lastScanAt: number | null = null;
+  const scans = createScanInterval({
+    config,
+    kind: DEPENDENCY_UPDATES_KIND_NAME,
+    every: options.every,
+    nothing: {},
+    isKept: isRecord,
+  });
+
+  async function scan(ctx: WorkKindRunCtx): Promise<void> {
+    const now = ctx.clock.now();
+    const sources = await createSources(ctx, options.sources);
+    const { candidates, finished } = await runSources(sources, ctx);
+    if (finished.length === 0) {
+      throw new Error("every dependency source failed; nothing to file this window.");
+    }
+
+    const filed = readFiled(ctx);
+    const parked = readParked(filed.issues, ctx);
+    const failures = readFailures([...filed.prs, ...parkedRecords(parked)]);
+    const plan = planBundles(candidates, options, now, failures);
+    const { bootstrapper, overrides, ignored, immature, failedTwice } = plan.dropped;
+    ctx.log(
+      `${candidates.length} candidate(s): ${bootstrapper} bootstrapper pin(s) left to ` +
+        `\`phoebe upgrade\`, ${overrides} override(s) skipped, ${ignored} ignored, ` +
+        `${immature} not yet mature, ` +
+        `${failedTwice} failed ${MAX_FAILURES} times; ${plan.planned.length} bundle(s).`,
+    );
+
+    const decided = decideFiling(plan.planned, filed.issues, filed.prs, {
+      routingLabel: options.label,
+      cap: options.prConcurrentLimit === 0 ? null : options.prConcurrentLimit,
+    });
+    const { actions } = releaseParked(decided, parked, ctx);
+    applyFiling(actions, ctx, [DEPENDENCIES_LABEL, routingLabel]);
+  }
 
   return defineWorkKind<DependencyUpdatesGathered, ScanUnit>({
     name: DEPENDENCY_UPDATES_KIND_NAME,
@@ -71,8 +111,8 @@ export function createDependencyUpdatesKind(
     },
 
     async fetch(ctx) {
+      if (!scans.isDue(ctx)) return { due: null };
       const now = ctx.clock.now().getTime();
-      if (lastScanAt !== null && now - lastScanAt < window) return { due: null };
       return { due: { ref: SCAN_REF, revision: String(Math.floor(now / window)) } };
     },
 
@@ -89,33 +129,12 @@ export function createDependencyUpdatesKind(
     },
 
     async run(_unit, ctx) {
-      const now = ctx.clock.now();
-      lastScanAt = now.getTime();
-
-      const sources = await createSources(ctx, options.sources);
-      const { candidates, finished } = await runSources(sources, ctx);
-      if (finished.length === 0) {
-        throw new Error("every dependency source failed; nothing to file this window.");
+      scans.start(ctx);
+      try {
+        await scan(ctx);
+      } finally {
+        scans.save({}, ctx);
       }
-
-      const filed = readFiled(ctx);
-      const parked = readParked(filed.issues, ctx);
-      const failures = readFailures([...filed.prs, ...parkedRecords(parked)]);
-      const plan = planBundles(candidates, options, now, failures);
-      const { bootstrapper, overrides, ignored, immature, failedTwice } = plan.dropped;
-      ctx.log(
-        `${candidates.length} candidate(s): ${bootstrapper} bootstrapper pin(s) left to ` +
-          `\`phoebe upgrade\`, ${overrides} override(s) skipped, ${ignored} ignored, ` +
-          `${immature} not yet mature, ` +
-          `${failedTwice} failed ${MAX_FAILURES} times; ${plan.planned.length} bundle(s).`,
-      );
-
-      const decided = decideFiling(plan.planned, filed.issues, filed.prs, {
-        routingLabel: options.label,
-        cap: options.prConcurrentLimit === 0 ? null : options.prConcurrentLimit,
-      });
-      const { actions } = releaseParked(decided, parked, ctx);
-      applyFiling(actions, ctx, [DEPENDENCIES_LABEL, routingLabel]);
     },
   });
 }

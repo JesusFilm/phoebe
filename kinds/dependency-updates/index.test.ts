@@ -1,4 +1,7 @@
-import { describe, expect, test } from "vite-plus/test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, test } from "vite-plus/test";
 import { resolveConfig, type PhoebeUserConfig } from "../../src/config-schema.ts";
 import type { MentioningIssue, MentioningPr } from "../../src/github-client.ts";
 import { stubGitHub, type GitHubStubOverrides } from "../../src/github-stub.ts";
@@ -43,6 +46,10 @@ function candidate(pkg: string, overrides: Partial<Candidate> = {}): Candidate {
     ...overrides,
   };
 }
+
+const root = mkdtempSync(join(tmpdir(), "phoebe-dependency-updates-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+const newStateDir = (): string => mkdtempSync(join(root, "state-"));
 
 type Clock = { now: Date };
 
@@ -106,9 +113,14 @@ function kindWith(
   block: Record<string, unknown>,
   answers: Partial<Record<SourceName, Candidate[]>>,
   asked?: string[][],
+  { stateDir = newStateDir(), pipeline = "deps" } = {},
 ) {
   return createDependencyUpdatesKind(
-    config,
+    {
+      ...config,
+      paths: { ...config.paths, stateDir },
+      pipelines: { [pipeline]: config.pipelines["deps"]! },
+    },
     resolveDependencyUpdatesOptions(block, "kinds.dependency-updates"),
     { createSources: fakeSources(answers, asked) },
   );
@@ -230,6 +242,52 @@ describe("the window", () => {
       total: 1,
     });
     expect(kind.select(gathered, { ...ctx, quarantined: new Set([SCAN_REF]) }).unit).toBeNull();
+  });
+});
+
+describe("a relaunch", () => {
+  const SCANNED = new Date("2026-11-06T00:00:00Z");
+  const offers = async (kind: ReturnType<typeof kindWith>, ctx: WorkKindRunCtx) =>
+    (await kind.fetch(ctx)).due !== null;
+
+  test.each([
+    ["finished", { native: [] }],
+    ["failed", {}],
+  ])("does not repeat a scan that %s until `every` passes", async (_, answers) => {
+    const at = { stateDir: newStateDir() };
+    const clock: Clock = { now: SCANNED };
+    const ctx = ctxFor(gitHub().overrides, clock);
+    await kindWith({ every: "12h" }, answers, [], at)
+      .run({ ref: SCAN_REF, revision: "0" }, ctx)
+      .catch(() => {});
+
+    clock.now = new Date("2026-11-06T11:59:59Z");
+    expect(await offers(kindWith({ every: "12h" }, answers, [], at), ctx)).toBe(false);
+    clock.now = new Date("2026-11-06T12:00:00Z");
+    expect(await offers(kindWith({ every: "12h" }, answers, [], at), ctx)).toBe(true);
+  });
+
+  test("repeats a scan it stopped partway", async () => {
+    const at = { stateDir: newStateDir() };
+    const ctx = ctxFor(gitHub().overrides, { now: SCANNED });
+    const stopped = createDependencyUpdatesKind(
+      { ...config, paths: { ...config.paths, ...at } },
+      resolveDependencyUpdatesOptions({ every: "12h" }, "kinds.dependency-updates"),
+      { createSources: () => new Promise(() => {}) },
+    );
+    void stopped.run({ ref: SCAN_REF, revision: "0" }, ctx);
+    expect(await offers(stopped, ctx)).toBe(false);
+    expect(await offers(kindWith({ every: "12h" }, {}, [], at), ctx)).toBe(true);
+  });
+
+  test("reads the time of its own pipeline alone", async () => {
+    const stateDir = newStateDir();
+    const ctx = ctxFor(gitHub().overrides, { now: SCANNED });
+    const inPipeline = (pipeline: string) =>
+      kindWith({ every: "12h" }, { native: [] }, [], { stateDir, pipeline });
+    await inPipeline("deps").run({ ref: SCAN_REF, revision: "0" }, ctx);
+    expect(await offers(inPipeline("deps"), ctx)).toBe(false);
+    expect(await offers(inPipeline("other"), ctx)).toBe(true);
   });
 });
 

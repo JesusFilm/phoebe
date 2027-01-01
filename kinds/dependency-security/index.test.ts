@@ -1,4 +1,7 @@
-import { describe, expect, test } from "vite-plus/test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, test } from "vite-plus/test";
 import { resolveConfig, type PhoebeUserConfig } from "../../src/config-schema.ts";
 import type { MentioningIssue, MentioningPr } from "../../src/github-client.ts";
 import { stubGitHub, type GitHubStubOverrides } from "../../src/github-stub.ts";
@@ -44,6 +47,10 @@ function candidate(pkg: string, advisories: Advisory[], overrides: Partial<Candi
     ...overrides,
   } satisfies Candidate;
 }
+
+const root = mkdtempSync(join(tmpdir(), "phoebe-dependency-security-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+const newStateDir = (): string => mkdtempSync(join(root, "state-"));
 
 type Clock = { now: Date };
 
@@ -107,9 +114,14 @@ function kindWith(
   block: Record<string, unknown>,
   answers: Partial<Record<SourceName, Candidate[]>>,
   asked?: string[][],
+  { stateDir = newStateDir(), pipeline = "deps" } = {},
 ) {
   return createDependencySecurityKind(
-    config,
+    {
+      ...config,
+      paths: { ...config.paths, stateDir },
+      pipelines: { [pipeline]: config.pipelines["deps"]! },
+    },
     resolveDependencySecurityOptions(block, "kinds.dependency-security"),
     { createSources: fakeSources(answers, asked) },
   );
@@ -220,6 +232,52 @@ describe("the window", () => {
       "every dependency source failed",
     );
     expect(await kind.fetch(ctx)).toEqual({ due: null });
+  });
+});
+
+describe("a relaunch", () => {
+  const SCANNED = new Date("2026-11-06T00:00:00Z");
+  const offers = async (kind: ReturnType<typeof kindWith>, ctx: WorkKindRunCtx) =>
+    (await kind.fetch(ctx)).due !== null;
+
+  test.each([
+    ["finished", { native: [] }],
+    ["failed", {}],
+  ])("does not repeat a scan that %s until `every` passes", async (_, answers) => {
+    const at = { stateDir: newStateDir() };
+    const clock: Clock = { now: SCANNED };
+    const ctx = ctxFor(gitHub().overrides, clock);
+    await kindWith({ every: "12h" }, answers, [], at)
+      .run({ ref: SCAN_REF, revision: "0" }, ctx)
+      .catch(() => {});
+
+    clock.now = new Date("2026-11-06T11:59:59Z");
+    expect(await offers(kindWith({ every: "12h" }, answers, [], at), ctx)).toBe(false);
+    clock.now = new Date("2026-11-06T12:00:00Z");
+    expect(await offers(kindWith({ every: "12h" }, answers, [], at), ctx)).toBe(true);
+  });
+
+  test("repeats a scan it stopped partway", async () => {
+    const at = { stateDir: newStateDir() };
+    const ctx = ctxFor(gitHub().overrides, { now: SCANNED });
+    const stopped = createDependencySecurityKind(
+      { ...config, paths: { ...config.paths, ...at } },
+      resolveDependencySecurityOptions({ every: "12h" }, "kinds.dependency-security"),
+      { createSources: () => new Promise(() => {}) },
+    );
+    void stopped.run({ ref: SCAN_REF, revision: "0" }, ctx);
+    expect(await offers(stopped, ctx)).toBe(false);
+    expect(await offers(kindWith({ every: "12h" }, {}, [], at), ctx)).toBe(true);
+  });
+
+  test("reads the time of its own pipeline alone", async () => {
+    const stateDir = newStateDir();
+    const ctx = ctxFor(gitHub().overrides, { now: SCANNED });
+    const inPipeline = (pipeline: string) =>
+      kindWith({ every: "12h" }, { native: [] }, [], { stateDir, pipeline });
+    await inPipeline("deps").run({ ref: SCAN_REF, revision: "0" }, ctx);
+    expect(await offers(inPipeline("deps"), ctx)).toBe(false);
+    expect(await offers(inPipeline("other"), ctx)).toBe(true);
   });
 });
 
@@ -804,6 +862,27 @@ describe("an open routed issue the plan no longer covers", () => {
     expect(second.logged).toContain(
       "npm:security:lodash: closed #40; nothing it listed is left to fix.",
     );
+  });
+
+  test("a relaunch between two scans that agree still closes it on the second", async () => {
+    const lodash = await filed(40, [direct("lodash")]);
+    const at = { stateDir: newStateDir() };
+    const pass = async (answers: Partial<Record<SourceName, Candidate[]>>) => {
+      const { overrides, writes } = gitHub([lodash]);
+      await kindWith(whole, answers, [], at)
+        .run(unit, ctxFor(overrides, clock))
+        .catch(() => {});
+      return writes;
+    };
+
+    expect(await pass({ native: [] })).toEqual([]);
+    expect(await pass({})).toEqual([]);
+    expect(await pass({ native: [] })).toEqual([]);
+    expect(await pass({ native: [] })).toEqual([
+      "update #40",
+      "comment #40",
+      "close #40 completed",
+    ]);
   });
 
   test("one whose body was emptied but never closed is closed by the next scan, whatever the sources", async () => {

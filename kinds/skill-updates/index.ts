@@ -12,6 +12,8 @@ import {
   type WorkKindRunCtx,
   type WorkUnitGitHubTarget,
 } from "../../src/work-kinds/definition.ts";
+import { isRecord } from "../dependencies/options.ts";
+import { createScanInterval } from "../dependencies/scan-interval.ts";
 import { bumpIntent, bumpTitle, renderBody, renderNewerComment, shortRef } from "./body.ts";
 import { commitSubject } from "../../src/pr-title.ts";
 import { everyMs, resolveSkillUpdatesOptions, type SkillUpdatesOptions } from "./options.ts";
@@ -76,18 +78,59 @@ export type SkillUpdatesDeps = {
   sourceUrl?: (source: string, sourceType: string | null) => string | null;
 };
 
+type Kept = { unfinished: SkillUnit[] };
+
+function isSkillUnit(value: unknown): value is SkillUnit {
+  if (!isRecord(value)) return false;
+  const { action, tag, lockedCommit, pr } = value;
+  const texts = ["ref", "revision", "source", "url", "branch", "from", "to"];
+  return (
+    texts.every((key) => typeof value[key] === "string") &&
+    typeof tag === "boolean" &&
+    (lockedCommit === null || typeof lockedCommit === "string") &&
+    (action === "open"
+      ? pr === null
+      : (action === "refresh" || action === "notify") &&
+        isRecord(pr) &&
+        typeof pr["number"] === "number")
+  );
+}
+
+function isKept(value: unknown): value is Kept {
+  return (
+    isRecord(value) && Array.isArray(value["unfinished"]) && value["unfinished"].every(isSkillUnit)
+  );
+}
+
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export function createSkillUpdatesKind(
+  config: PhoebeConfig,
   options: SkillUpdatesOptions,
   deps: SkillUpdatesDeps = {},
 ): WorkKindDefinition<SkillUpdatesGathered, SkillUnit> {
   const makePrs = deps.prs ?? ghSkillPrs;
   const sourceUrl = deps.sourceUrl ?? defaultSourceUrl;
-  const window = everyMs(options.every);
   const minAgeMs = everyMs(options.minAge);
-  let lastScanAt: number | null = null;
-  const pending = new Map<string, SkillUnit>();
+  const scans = createScanInterval<Kept>({
+    config,
+    kind: SKILL_UPDATES_KIND_NAME,
+    every: options.every,
+    nothing: { unfinished: [] },
+    isKept,
+  });
+  const running = new Map<string, SkillUnit>();
+  let pending: Map<string, SkillUnit> | null = null;
+
+  function pendingUnits(ctx: WorkKindCtx): Map<string, SkillUnit> {
+    pending ??= new Map(scans.kept(ctx).unfinished.map((unit) => [unit.ref, unit]));
+    return pending;
+  }
+
+  function save(ctx: WorkKindCtx): void {
+    const unfinished = new Map([...running, ...pendingUnits(ctx)]);
+    scans.save({ unfinished: [...unfinished.values()] }, ctx);
+  }
 
   function planSource(
     entry: SkillSource,
@@ -344,6 +387,19 @@ export function createSkillUpdatesKind(
     }
   }
 
+  async function work(unit: SkillUnit, ctx: WorkKindRunCtx): Promise<void> {
+    const prs = makePrs(ctx);
+    if (unit.action === "notify") {
+      notify(unit, unit.pr!.number, prs, ctx);
+      return;
+    }
+    if (ctx.engineWorkspace === undefined) {
+      throw new Error(`${SKILL_UPDATES_KIND_NAME} needs the engine's workspace.`);
+    }
+    const engineScratch = ctx.engineWorkspace.scratch;
+    await ctx.agent.withCheckout((checkout) => bump(unit, ctx, prs, checkout, engineScratch));
+  }
+
   return defineWorkKind<SkillUpdatesGathered, SkillUnit>({
     name: SKILL_UPDATES_KIND_NAME,
     oneShotEligible: true,
@@ -361,14 +417,18 @@ export function createSkillUpdatesKind(
     },
 
     async fetch(ctx) {
-      const now = ctx.clock.now().getTime();
-      if (lastScanAt === null || now - lastScanAt >= window) {
+      const units = pendingUnits(ctx);
+      if (scans.isDue(ctx)) {
         ctx.origin.fetch();
-        lastScanAt = now;
-        pending.clear();
-        for (const unit of scan(ctx)) pending.set(unit.ref, unit);
+        scans.start(ctx);
+        units.clear();
+        try {
+          for (const unit of scan(ctx)) units.set(unit.ref, unit);
+        } finally {
+          save(ctx);
+        }
       }
-      return { units: [...pending.values()] };
+      return { units: [...units.values()] };
     },
 
     select(gathered, ctx) {
@@ -387,17 +447,14 @@ export function createSkillUpdatesKind(
     },
 
     async run(unit, ctx) {
-      pending.delete(unit.ref);
-      const prs = makePrs(ctx);
-      if (unit.action === "notify") {
-        notify(unit, unit.pr!.number, prs, ctx);
-        return;
+      pendingUnits(ctx).delete(unit.ref);
+      running.set(unit.ref, unit);
+      try {
+        await work(unit, ctx);
+      } finally {
+        running.delete(unit.ref);
+        save(ctx);
       }
-      if (ctx.engineWorkspace === undefined) {
-        throw new Error(`${SKILL_UPDATES_KIND_NAME} needs the engine's workspace.`);
-      }
-      const engineScratch = ctx.engineWorkspace.scratch;
-      await ctx.agent.withCheckout((checkout) => bump(unit, ctx, prs, checkout, engineScratch));
     },
   });
 }
@@ -441,10 +498,11 @@ async function revertGuarded(
  * block fails `phoebe pipelines` and the pipeline's boot rather than a scan.
  */
 export default function skillUpdatesKind(
-  _config: PhoebeConfig,
+  config: PhoebeConfig,
   options: unknown,
 ): WorkKindDefinition<SkillUpdatesGathered, SkillUnit> {
   return createSkillUpdatesKind(
+    config,
     resolveSkillUpdatesOptions(options, `kinds.${SKILL_UPDATES_KIND_NAME}`),
   );
 }

@@ -12,6 +12,7 @@ import {
   type WorkKindRunCtx,
   type WorkKindRunResult,
 } from "../../src/work-kinds/definition.ts";
+import { pipelineOf } from "../dependencies/state-file.ts";
 import { observerBranches } from "../observer/edit.ts";
 import { observerGate } from "../observer/evidence.ts";
 import { shortRef } from "../skill-updates/body.ts";
@@ -96,13 +97,6 @@ type Start = {
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-function pipelineOf(config: PhoebeConfig): string {
-  for (const [name, pipeline] of Object.entries(config.pipelines)) {
-    if (pipeline.kinds[DOC_UPDATES_KIND_NAME] !== undefined) return name;
-  }
-  throw new Error(`kinds.${DOC_UPDATES_KIND_NAME}: no pipeline declares the doc-updates kind.`);
-}
-
 async function changedPaths(git: UnitGit, base: string, branch: string): Promise<string[]> {
   const range = `${base}...${branch}`;
   return (await git.run(["diff", "--name-only", "--no-renames", "-z", range]))
@@ -134,7 +128,7 @@ export function createDocUpdatesKind(
 ): WorkKindDefinition<DocUpdatesGathered, DocUpdatesUnit> {
   const makePrs = deps.prs ?? ghDocPrs;
   const readHistory = deps.readHistory ?? ((dir: string) => readUnitHistory(dir));
-  const pipeline = pipelineOf(config);
+  const pipeline = pipelineOf(config, DOC_UPDATES_KIND_NAME);
   const statePath = docUpdatesStatePath(config.paths.stateDir, pipeline);
   const branches = `${config.branchPrefix}${DOC_UPDATES_KIND_NAME}/`;
   const heldBranches = observerBranches(config.branchPrefix);
