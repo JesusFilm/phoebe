@@ -19,6 +19,7 @@ const LOCAL_FEATURES = ".devcontainer";
 const NEEDED_BY_DOCKER = [
   "PATH",
   "HOME",
+  "ProgramFiles",
   "XDG_RUNTIME_DIR",
   "SSH_AUTH_SOCK",
   "DOCKER_HOST",
