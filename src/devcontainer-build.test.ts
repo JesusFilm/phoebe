@@ -388,6 +388,22 @@ describe("a devcontainer.json that is refused builds nothing", SLOW, () => {
   });
 });
 
+test(
+  "the CLI gets ProgramFiles, where Docker for Windows finds Buildx, only when it is set",
+  SLOW,
+  async () => {
+    const { url } = repository({ [FILE]: json({ image: "debian:12" }) });
+    const environmentOfCli = async (ProgramFiles: string | undefined) => {
+      const host = hostFor(url, { more: { ProgramFiles }, cli: "succeeds" });
+      expect((await host.build()).failed).toEqual([]);
+      return host.cliRuns[0]!.env;
+    };
+    const folder = "C:\\Program Files";
+    expect(await environmentOfCli(folder)).toHaveProperty("ProgramFiles", folder);
+    expect(await environmentOfCli(undefined)).not.toHaveProperty("ProgramFiles");
+  },
+);
+
 test("a host without npx is told to install npm", async () => {
   const { url } = repository({ [FILE]: json({ image: "debian:12" }) });
   const failed = await buildTenantImages({
