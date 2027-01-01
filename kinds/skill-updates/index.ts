@@ -121,6 +121,7 @@ export function createSkillUpdatesKind(
   });
   const running = new Map<string, SkillUnit>();
   let pending: Map<string, SkillUnit> | null = null;
+  let rechecked = false;
 
   function pendingUnits(ctx: WorkKindCtx): Map<string, SkillUnit> {
     pending ??= new Map(scans.kept(ctx).unfinished.map((unit) => [unit.ref, unit]));
@@ -201,7 +202,7 @@ export function createSkillUpdatesKind(
     };
   }
 
-  function scan(ctx: WorkKindCtx): SkillUnit[] {
+  function lockedSources(ctx: WorkKindCtx): SkillSource[] {
     const repoDir = ctx.config.paths.repoDir;
     let text: string;
     try {
@@ -210,14 +211,37 @@ export function createSkillUpdatesKind(
       ctx.log(`no ${options.lockPath} on ${ctx.config.defaultBranch}; nothing to scan.`);
       return [];
     }
-    let sources: SkillSource[];
     try {
-      sources = groupSources(parseSkillLock(text, options.lockPath), options.ignore);
+      return groupSources(parseSkillLock(text, options.lockPath), options.ignore);
     } catch (error) {
       ctx.log(`${message(error)}. No skill PRs opened.`);
       return [];
     }
+  }
 
+  function dropOutdated(units: Map<string, SkillUnit>, ctx: WorkKindCtx): void {
+    if (units.size === 0) return;
+    ctx.origin.fetch();
+    const sources = lockedSources(ctx);
+    const prs = makePrs(ctx);
+    for (const unit of units.values()) {
+      const entry = sources.find(({ source }) => source === unit.source);
+      const samePin =
+        entry !== undefined &&
+        (entry.pin.kind === "tag"
+          ? unit.tag && entry.pin.ref === unit.from
+          : !unit.tag && entry.lockedCommit === unit.lockedCommit);
+      if (samePin && !vetoedRefs(prs.list(unit.branch), unit.source).has(unit.to)) continue;
+      units.delete(unit.ref);
+      ctx.log(
+        `${unit.source}: dropped the saved update to ${shortRef(unit.to)}; ` +
+          (samePin ? "a closed PR vetoed it." : `${options.lockPath} has changed since its scan.`),
+      );
+    }
+  }
+
+  function scan(ctx: WorkKindCtx): SkillUnit[] {
+    const sources = lockedSources(ctx);
     const prs = makePrs(ctx);
     const scratch = mkdtempSync(join(tmpdir(), "phoebe-skill-scan-"));
     const units: SkillUnit[] = [];
@@ -421,12 +445,17 @@ export function createSkillUpdatesKind(
       if (scans.isDue(ctx)) {
         ctx.origin.fetch();
         scans.start(ctx);
+        rechecked = true;
         units.clear();
         try {
           for (const unit of scan(ctx)) units.set(unit.ref, unit);
         } finally {
           save(ctx);
         }
+      } else if (!rechecked) {
+        dropOutdated(units, ctx);
+        rechecked = true;
+        save(ctx);
       }
       return { units: [...units.values()] };
     },

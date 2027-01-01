@@ -751,8 +751,9 @@ kind saves the time it started in the pipeline's state directory, in
 scan again. A scan that a restart stopped partway saved nothing, so it runs
 again, and the marker below keeps it from filing anything twice. If the file is
 missing or cannot be read, a scan is due, and the kind logs the file it could
-not read. A changed option also waits for the next scan. To scan at once, delete
-the file and restart the pipeline.
+not read. A changed `every` applies at the restart, measured from the saved
+time. Other changed options wait for the next scan. To scan at once, delete the
+file and restart the pipeline.
 
 **The `renovate` source needs memory.** It runs in the deployment's container, also
 for a tenant with a container of its own. If you limit that container's memory, allow at least
@@ -1236,6 +1237,8 @@ Each source with something to do is one unit, `ref`
 finished yet are saved with the time of the scan, in
 `state/<pipeline>/skill-updates.json`. They survive a restart and wait until the
 next scan replaces them. An update whose run a restart stopped is offered again.
+After a restart, a saved update is dropped if the lock's pin for its source has
+moved, or if a closed PR now vetoes its ref.
 A source the token cannot read fails its own scan with a log line, and the other
 sources still run. "Phoebe's" means committed under the engine's own git identity, so a fix
 a janitor pushed counts as Phoebe's and a GitHub "Update branch" does not.

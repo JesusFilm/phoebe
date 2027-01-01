@@ -33,7 +33,7 @@ import skillUpdatesKind, {
   type SkillUnit,
 } from "./index.ts";
 import { resolveSkillUpdatesOptions } from "./options.ts";
-import { parseMarker, type SourcePr } from "./plan.ts";
+import { parseMarker, renderMarker, type SourcePr } from "./plan.ts";
 import type { SkillPrs } from "./prs.ts";
 import { CONVENTIONAL_TYPES, FREE_TITLES, type TitleConvention } from "../../src/pr-title.ts";
 
@@ -815,6 +815,40 @@ describe("a relaunch", () => {
     h.clock.now = new Date(h.clock.now.getTime() + 1);
     await h.offered();
     expect(h.logged.at(-1)).toContain("PR #1 already proposes v1.4.0");
+  });
+
+  function moveLock(fx: Fixture, ref: string): void {
+    const dir = fx.checkout("origin/main");
+    const path = join(dir, "skills-lock.json");
+    writeFileSync(path, readFileSync(path, "utf8").replaceAll("v1.3.2", ref));
+    commitAll(dir, `move the skills to ${ref}`);
+    git(dir, ["push", "--quiet", "origin", "HEAD:main"]);
+  }
+
+  test("drops a saved update whose source the lock has since moved", async () => {
+    const { fx, h } = await offering();
+    moveLock(fx, "v1.5.0");
+    h.relaunch();
+    expect(await h.offered()).toEqual([]);
+    expect(h.logged.at(-1)).toContain("skills-lock.json has changed since its scan");
+    expect(JSON.parse(readFileSync(h.statePath, "utf8")).kept).toEqual({ unfinished: [] });
+    expect(h.github.prs).toEqual([]);
+  });
+
+  test("drops a saved update whose ref a closed PR has since vetoed", async () => {
+    const { h, unit } = await offering();
+    const body = renderMarker({ source: SOURCE, ref: unit.to });
+    h.github.seam.create({
+      branch: BRANCH,
+      base: "main",
+      title: "closed by a maintainer",
+      body,
+      draft: false,
+    });
+    h.github.prs[0]!.state = "closed";
+    h.relaunch();
+    expect(await h.offered()).toEqual([]);
+    expect(h.logged.at(-1)).toContain("a closed PR vetoed it");
   });
 
   test("does not work an update again after its run failed", async () => {
