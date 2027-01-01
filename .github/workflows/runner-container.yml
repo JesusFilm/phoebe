@@ -1,10 +1,11 @@
 name: runner-container
 
 # Runs the backend tests against a runner in a real container, as root with the
-# four privileges a tenant's container gives it (#1309). The `ready` gate runs
+# five privileges a tenant's container gives it (#1309). The `ready` gate runs
 # the same tests against a runner with no root, where every unit has the
 # runner's own user, so what only root can show is tested here alone: a user per
 # unit, stopping everything that user runs, and who is killed when memory runs out.
+# The tests then run again in a container without SYS_RESOURCE.
 #
 # The `tenant-image` job builds a tenant's image the way `phoebe start` does
 # (#1314), from a small repository it makes itself, and runs a unit's command in

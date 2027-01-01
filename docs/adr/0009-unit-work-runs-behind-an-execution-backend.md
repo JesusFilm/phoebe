@@ -40,9 +40,10 @@ it, and calls to the credential proxy and the MCP server travel back over it.
   uses clones.
 - The protocol only grows. The engine names the oldest runner it accepts and starts no
   units on an older one.
-- The runner is root in the tenant's container, with four privileges, so that each open
-  unit has its own user. Killing that user's processes is how a run is stopped. A bug in
-  the runner is a root bug inside that container.
+- The runner is root in the tenant's container, with five privileges. Four let it give each
+  open unit its own user, and killing that user's processes is how a run is stopped. The fifth
+  locks the order in which processes are killed when memory runs out. A bug in the runner is a
+  root bug inside that container.
 - A run does not survive the loss of the connection. The unit starts again from scratch.
 - An opted-in tenant never falls back to the shared container. If its container is down,
   it waits.

@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { Socket } from "node:net";
+import { keepMarked, MARK_FD } from "./memory-mark.ts";
 import { temporaryFolderIn } from "./unit-home.ts";
 import type { UnitUser } from "./unit-users.ts";
 
@@ -41,10 +42,12 @@ export function startUnitHost(
   const host = spawn(process.execPath, [UNIT_HOST, ...ids.map(String)], {
     cwd: "/",
     env: { ...environmentOf(user), [IMAGE_VARIABLES]: JSON.stringify(variables) },
-    stdio: ["ignore", "ignore", "ignore", "pipe"],
+    stdio: ["ignore", "ignore", "ignore", "pipe", user === null ? "ignore" : "pipe"],
   });
   host.on("error", () => {});
   const stream = host.stdio?.[UNIT_STREAM_FD];
   if (!(stream instanceof Socket)) throw new Error("The runner could not start a process.");
+  const requests = host.stdio[MARK_FD];
+  if (requests instanceof Socket) keepMarked(host, requests);
   return { process: host, stream };
 }
