@@ -69,8 +69,6 @@ function settledWithin(promise: Promise<void>, ms: number): Promise<void> {
 export type LocalBackendOptions = {
   /** Where output that a command asked to have collected in a file goes, instead of the temporary folder. */
   readonly stdoutDir?: string;
-  /** Told of each process as soon as it runs. */
-  readonly onStart?: (pid: number) => void;
   /**
    * Called when a process was stopped and when the unit is over, to kill what
    * is not in a process's group. `leaders` are the unit's other processes that
@@ -220,8 +218,6 @@ export function createLocalBackend(opts: LocalBackendOptions = {}): LocalBackend
             opts.stdoutDir,
           );
           started.push(child);
-          const pid = child.runningPid();
-          if (pid !== null) opts.onStart?.(pid);
           return child;
         },
         ...createLocalFiles(assertOpen),
