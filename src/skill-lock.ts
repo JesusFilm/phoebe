@@ -87,6 +87,25 @@ export function parseSkillLock(text: string, label: string = SKILL_LOCK_FILE): S
 }
 
 /**
+ * The source of each skill a lock's text lists, by the skill's name. It reads a
+ * lock of any version and leaves out an entry with no source, because it checks
+ * no hash. Throws when the text is not a lock at all.
+ */
+export function parseSkillSources(text: string): Map<string, string> {
+  const parsed: unknown = JSON.parse(text);
+  const skills = (parsed as { skills?: unknown } | null)?.skills;
+  if (typeof skills !== "object" || skills === null) {
+    throw new Error('it has no "skills" object');
+  }
+  const sources = new Map<string, string>();
+  for (const [name, entry] of Object.entries(skills)) {
+    const source = (entry as { source?: unknown } | null)?.source;
+    if (typeof source === "string" && source.trim() !== "") sources.set(name, source.trim());
+  }
+  return sources;
+}
+
+/**
  * Check every skill in the lock under `repoRoot` against its folder in
  * `.agents/skills/`. Skills on disk that the lock doesn't name are not checked.
  */

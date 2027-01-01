@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import type { Candidate } from "../candidate.ts";
+import { bundleKey } from "../fingerprint.ts";
+import { groupCandidates } from "../grouping.ts";
 import {
   CANDIDATES_FILE,
   agentUpdateType,
@@ -46,14 +48,24 @@ type Harness = {
   promptArgs: Record<string, string> | undefined;
 };
 
-function harness(opts: { writes?: string; throws?: Error; unreadable?: Error } = {}): Harness {
+function harness(
+  opts: {
+    writes?: string;
+    throws?: Error;
+    unreadable?: Error;
+    checkout?: Record<string, string>;
+  } = {},
+): Harness {
   const scratch = "/not-in-the-engine/scratch";
-  const files = new Map<string, string>();
+  const checkout = "/not-in-the-engine/checkout";
+  const files = new Map(
+    Object.entries(opts.checkout ?? {}).map(([path, text]) => [join(checkout, path), text]),
+  );
   const logged: string[] = [];
   let promptArgs: Record<string, string> | undefined;
   const ctx: AgentSourceCtx = {
     log: (line) => logged.push(line),
-    workspace: { mode: "readonly", dir: "/not-in-the-engine/checkout", scratch },
+    workspace: { mode: "readonly", dir: checkout, scratch },
     execution: {
       files: {
         read: async (path) => {
@@ -160,6 +172,108 @@ describe("runAgentSource", () => {
       ok: false,
       problem: `${CANDIDATES_FILE} is not a JSON array`,
     });
+  });
+});
+
+describe("a skill in skills-lock.json", () => {
+  const target = "b".repeat(40);
+  const lock = JSON.stringify({
+    version: 1,
+    skills: {
+      impeccable: { source: "pbakaus/impeccable" },
+      tdd: { source: "mattpocock/skills" },
+      grilling: { source: "mattpocock/skills" },
+    },
+  });
+  const skill = (name: string, overrides: Record<string, unknown> = {}) => ({
+    manager: "skills",
+    package: name,
+    current: "a".repeat(40),
+    target,
+    depType: "prod",
+    workspace: "skills-lock.json",
+    ...overrides,
+  });
+  const scan = async (records: unknown[], checkout: Record<string, string>) => {
+    const h = harness({ writes: JSON.stringify(records), checkout });
+    const result = await runAgentSource(h.ctx, { claimed: [] });
+    if (!result.ok) throw new Error(result.problem);
+    return { candidates: result.candidates, logged: h.logged };
+  };
+  const names = (candidates: readonly Candidate[]) => candidates.map((c) => c.package);
+
+  test("gets one package and one bundle key, named by its key or by its source", async () => {
+    const keys = [];
+    for (const name of ["impeccable", "pbakaus/impeccable"]) {
+      const { candidates } = await scan([skill(name)], { "skills-lock.json": lock });
+      expect(candidates).toMatchObject([
+        { package: "pbakaus/impeccable", aliases: ["impeccable"] },
+      ]);
+      keys.push(...groupCandidates(candidates, "by-relation").map(bundleKey));
+    }
+    expect(keys).toEqual([
+      "skills:relation:pbakaus/impeccable",
+      "skills:relation:pbakaus/impeccable",
+    ]);
+  });
+
+  test("gives one row when the agent lists it under both names, in either order", async () => {
+    const both = [skill("impeccable"), skill("pbakaus/impeccable")];
+    for (const records of [both, both.toReversed()]) {
+      const { candidates } = await scan(records, { "skills-lock.json": lock });
+      expect(names(candidates)).toEqual(["pbakaus/impeccable"]);
+    }
+  });
+
+  test("shares one row with the others from its source at the same target", async () => {
+    const pair = [skill("tdd", { depType: "dev" }), skill("grilling", { current: "c".repeat(40) })];
+    for (const records of [pair, pair.toReversed()]) {
+      const { candidates } = await scan(records, { "skills-lock.json": lock });
+      expect(candidates).toMatchObject([
+        { package: "mattpocock/skills", aliases: ["grilling", "tdd"], depType: "prod" },
+      ]);
+    }
+  });
+
+  test("keeps a row of its own at another target", async () => {
+    const records = [skill("tdd"), skill("grilling", { target: "d".repeat(40) })];
+    const { candidates } = await scan(records, { "skills-lock.json": lock });
+    expect(names(candidates)).toEqual(["mattpocock/skills", "mattpocock/skills"]);
+  });
+
+  test("is looked up in the lockfile its record names", async () => {
+    const nested = JSON.stringify({ skills: { tdd: { source: "acme/skills" } } });
+    const { candidates } = await scan(
+      [skill("tdd"), skill("tdd", { workspace: "apps/web/skills-lock.json" })],
+      { "skills-lock.json": lock, "apps/web/skills-lock.json": nested },
+    );
+    expect(names(candidates)).toEqual(["mattpocock/skills", "acme/skills"]);
+  });
+
+  test("keeps the agent's name when the lock has no such entry", async () => {
+    const { candidates } = await scan([skill("unknown"), skill("constructor")], {
+      "skills-lock.json": lock,
+    });
+    expect(names(candidates)).toEqual(["unknown", "constructor"]);
+    expect(candidates[0]).not.toHaveProperty("aliases");
+  });
+
+  test("keeps the agent's name when the lock cannot be read, and says so", async () => {
+    const missing = await scan([skill("tdd")], {});
+    expect(names(missing.candidates)).toEqual(["tdd"]);
+    const broken = await scan([skill("tdd")], { "skills-lock.json": "{" });
+    expect(names(broken.candidates)).toEqual(["tdd"]);
+    expect(broken.logged).toHaveLength(1);
+    expect(broken.logged[0]).toContain("agent source: could not read skills-lock.json");
+  });
+
+  test("leaves a package of the same name in another manifest alone", async () => {
+    const elsewhere = { ...gradle, package: "impeccable" };
+    const { candidates } = await scan([elsewhere, skill("impeccable")], {
+      "skills-lock.json": lock,
+    });
+    expect(candidates[0]).toEqual(elsewhere);
+    expect(names(candidates)).toEqual(["impeccable", "pbakaus/impeccable"]);
   });
 });
 
