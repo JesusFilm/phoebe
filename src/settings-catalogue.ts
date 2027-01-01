@@ -345,6 +345,10 @@ export const DEPLOYMENT_FACTS: readonly { name: string; why: string }[] = [
     why: "The variables a tenant's image sets, as JSON; the runner hands them to the process that starts a unit's commands.",
   },
   {
+    name: "PHOEBE_IMAGE_MADE_FROM",
+    why: "The files a tenant's image was made from; `phoebe start` writes it into the image, and the runner passes it to the engine.",
+  },
+  {
     name: "PHOEBE_UNIT_NODE_OPTIONS",
     why: "The `NODE_OPTIONS` a tenant's image sets, which its units get and the runner does not.",
   },

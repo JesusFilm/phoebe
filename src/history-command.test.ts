@@ -314,7 +314,10 @@ describe("the flags", () => {
 
   test("an unproductive unit shows its own count, never a completed one, and its quarantine (#985)", () => {
     const records = [
-      { ...record({ outcome: "unproductive", quarantined: true }), cell: "/etc/phoebe#work" },
+      {
+        ...record({ outcome: "unproductive", quarantined: true, memoryKills: 1 }),
+        cell: "/etc/phoebe#work",
+      },
       { ...record({ unit: { kind: "issues", id: "2" } }), cell: "/etc/phoebe#work" },
     ];
     expect(parseHistoryQuery({ outcome: "unproductive" })).toEqual({ outcome: "unproductive" });
@@ -327,7 +330,9 @@ describe("the flags", () => {
       },
       NOW,
     );
-    expect(text).toMatch(/issues #1\s+unproductive \(quarantined\)\s+claude-opus-5-5/);
+    expect(text).toMatch(
+      /issues #1\s+unproductive \(quarantined, memory ran out\)\s+claude-opus-5-5/,
+    );
     expect(text).toContain(
       "[phoebe] matched   2 units, 1 completed, 1 unproductive, 1 quarantined  $0.84 api",
     );

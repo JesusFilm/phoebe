@@ -27,8 +27,8 @@ export const OTHER_TOOL_CALLS = "other";
  * quarantine, failure holds and the observer pass over it.
  *
  * `lost` is a run that was cut off because the connection to its tenant's own
- * container was lost (#1317). The unit starts again from scratch. Failure holds
- * pass over it, and only the third in a row quarantines the unit.
+ * container was lost (#1317), or because its agent was killed there when memory
+ * ran out (#1321). The unit starts again from scratch. Failure holds pass over it, and only the third in a row quarantines the unit.
  */
 export type UnitRecordOutcome =
   | "completed"
@@ -148,6 +148,12 @@ export type UnitRecord = {
   /** The engine commit that ran the unit, `null` when it is not a git checkout. */
   engineCommit: string | null;
   agentRuns: AgentRunRecord[];
+  /**
+   * How many processes were killed in the tenant's own container because memory
+   * ran out while the unit was running. The container's units share its memory, so
+   * they can be another unit's. Absent when there were none, or nobody can tell.
+   */
+  memoryKills?: number;
   /** Absent when the unit had no pre-review. */
   preReview?: PreReviewResult;
   /**

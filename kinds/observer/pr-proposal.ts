@@ -151,7 +151,7 @@ async function proposeInCheckout(
   }
   const vendored = vendoredSkills(lockText);
 
-  const findingFile = join(ctx.workspace.scratch, `finding-${opts.slot}.md`);
+  const findingFile = join(checkout.scratch, `finding-${opts.slot}.md`);
   await files.write(findingFile, `${findingText(finding)}\n## Evidence\n\n${opts.evidence}\n`);
   await ctx.agent.run({
     worktreeDir: checkout.dir,

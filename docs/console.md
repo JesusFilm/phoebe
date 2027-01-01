@@ -145,6 +145,16 @@ with (`vp`, `pnpm`, `yarn`, `bun`) that the container lacks is flagged the same
 way, with a button that writes its install into the Dockerfile. Claude Code saying
 it is not logged in is flagged too, with **Sign in to Claude**, which opens
 `claude setup-token` in a terminal and takes the token it prints as a secret.
+A tenant with [a container of its own](configuration.md#a-container-for-one-tenant-container)
+gets no sign-in, because its units do not read a login file. The companion says which key to set
+as a secret instead.
+
+When such a tenant's container is unavailable, a card says why, how to fix it and how
+long it has been down. The card is on the tenant's page and on the deployment's **Overview**, for a
+remote too. On a local install it has a button. **Start the container** runs `phoebe start`, which
+does not stop other tenants. For the reasons that a start does not fix, the button is **Stop and
+start Phoebe**. It lets units finish and stops every tenant. An install in WSL
+gets no button, because the companion does not start tenants' containers there.
 
 The install tab's **Phoebe** section lists the launcher (`phoebe-agent`, pinned
 in `container/Dockerfile`) and the engine (`engine.ref` in the config), each
@@ -407,14 +417,20 @@ With nothing waiting anywhere, the inbox says you are caught up.
 ## Alerting
 
 Nobody watches a window. The companion raises one notification when an install
-crosses into one of five conditions, and one when it crosses back:
+crosses into one of six conditions, and one when it crosses back:
 
-`wedged`, `crash-looping`, `doctor-fail`, `spend-warning`, `spend-ceiling`.
+`wedged`, `crash-looping`, `doctor-fail`, `spend-warning`, `spend-ceiling`,
+`container-down`.
 
 `spend-warning` fires once when a pipeline reaches a
 [warning limit](configuration.md#spend-limits-spend), and `spend-ceiling` when
 a ceiling starts holding it. Each clears when the window falls back under the
 limit or a config edit raises it above current spend or removes it.
+
+`container-down` fires when a tenant's own container has been unavailable for five
+minutes, once for each such tenant. It clears when the container is back, or when the tenant
+no longer sets `container`. A change of reason does not fire it again, and neither
+does a failed `container-state` check of `phoebe doctor`.
 
 A remote adds `dark`, raised five minutes after the companion last heard from
 it ("unreachable for 5 min"), and `replaced`, when a different deployment

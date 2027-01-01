@@ -27,7 +27,7 @@ import {
   startIn,
   tempDir,
 } from "./runner-test-kit.ts";
-import { startRunner, type Runner, type RunnerOptions } from "./serve.ts";
+import { startRunner, startRunnerWithoutUnits, type Runner, type RunnerOptions } from "./serve.ts";
 
 async function runnerFor(
   key: Buffer,
@@ -180,6 +180,43 @@ describe("connecting to a runner", () => {
     const connection = await connected({ port, key, oldestRunner: RUNNER_VERSION - 1 });
     const execution = await connection.openUnit(PLACE);
     expect(await closed(startIn(execution, "exit 3"))).toBe(3);
+  });
+
+  test("a runner names its start, which is another one each time it starts", async () => {
+    const key = randomBytes(32);
+    const [first, second] = [await runnerFor(key), await runnerFor(key)];
+    const starts: (string | null)[] = [];
+    for (const { port } of [first, first, second]) {
+      starts.push((await connected({ port, key })).start);
+    }
+    expect(starts[0]).toEqual(expect.any(String));
+    expect(starts[1]).toBe(starts[0]);
+    expect(starts[2]).not.toBe(starts[0]);
+  });
+
+  test("a runner says how many processes were killed for memory, if it can tell", async () => {
+    const key = randomBytes(32);
+    let kills = 1;
+    const memoryKills = () => ({ kills: kills++, limitBytes: 1024 });
+    const { port } = await runnerFor(key, { memoryKills });
+    const connection = await connected({ port, key });
+    expect(await connection.memoryKills()).toEqual({ kills: 1, limitBytes: 1024 });
+    expect(await connection.memoryKills()).toEqual({ kills: 2, limitBytes: 1024 });
+    const silent = await runnerFor(key);
+    expect(await (await connected({ port: silent.port, key })).memoryKills()).toBeNull();
+  });
+
+  test("a runner in an image that lacks something stays up to say so", async () => {
+    const key = randomBytes(32);
+    const missing = ["git", "the group node", "\u001b[31m`x`\n"];
+    const runner = await startRunnerWithoutUnits({ key, port: 0, log: () => {}, missing });
+    onTestFinished(() => runner.close());
+    for (let tries = 0; tries < 2; tries += 1) {
+      await expect(connectToRunner({ host: HOST, port: runner.port, key })).rejects.toMatchObject({
+        problem: "image",
+        message: "The image of this tenant's container lacks git, the group node, 31mx.",
+      });
+    }
   });
 
   test("a port nobody listens on is told apart from a wrong key", async () => {
@@ -346,6 +383,62 @@ test("a process asked to stop just before its unit closes gets to finish", async
   await execution.close();
   expect(await code).toBe(6);
   expect(output).toBe("up\nsaved\n");
+});
+
+describe("a runner that is stopping", () => {
+  const inUse = async (opts: Partial<RunnerOptions> = {}) => {
+    const key = randomBytes(32);
+    const runner = await runnerFor(key, opts);
+    const join = () => connected({ port: runner.port, key });
+    let isDone = false;
+    const finish = (): Promise<void> => runner.finish().then(() => void (isDone = true));
+    return { runner, join, finish, isDone: () => isDone };
+  };
+
+  test("tells every engine, and waits until the last one has left", async () => {
+    const { join, finish, isDone } = await inUse();
+    const [busy, idle] = [await join(), await join()];
+    const unit = await busy.openUnit(PLACE);
+    const finished = finish();
+    await Promise.all([busy.stopping, idle.stopping]);
+    await idle.close();
+    await unit.close();
+    const next = await busy.openUnit(PLACE);
+    expect(await closed(startIn(next, "exit 3"))).toBe(3);
+    await next.close();
+    expect(isDone()).toBe(false);
+    await busy.close();
+    await finished;
+  });
+
+  test("takes no engine that was not connected", async () => {
+    const { join, finish } = await inUse();
+    const first = await join();
+    const finished = finish();
+    await first.stopping;
+    await expect(join()).rejects.toMatchObject({ problem: "stopping" });
+    await first.close();
+    await finished;
+  });
+
+  test("does not wait when nobody is connected, and can be asked twice", async () => {
+    const { runner } = await inUse();
+    await Promise.all([runner.finish(), runner.finish()]);
+  });
+
+  test("an engine that is lost does not hold it up", async () => {
+    const { join, finish } = await inUse({ silenceMs: 60_000 });
+    const connection = await join();
+    await connection.openUnit(PLACE);
+    const finished = finish();
+    await connection.close();
+    await finished;
+  });
+
+  test("says what it was made from, when it was told", async () => {
+    expect((await (await inUse({ madeFrom: "a record" })).join()).madeFrom).toBe("a record");
+    expect((await (await inUse()).join()).madeFrom).toBeNull();
+  });
 });
 
 describe("the runner process", () => {

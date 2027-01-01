@@ -45,5 +45,10 @@ export type StatusSnapshot = {
   /** When `lastError` was recorded; `null` with it, and in a snapshot an older engine wrote. */
   lastErrorAt: string | null;
   lastTimeoutAt: string | null;
+  /**
+   * Why the tenant's own container is out of date while units keep using it,
+   * and what to do. Absent when nothing says that it is.
+   */
+  containerOutOfDate?: string;
   updatedAt: string;
 };

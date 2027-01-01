@@ -71,10 +71,11 @@ it, and the one wiring step still outstanding, are in
 
 `vp run -r build` first, from the root: packaging copies the console bundle and
 this package's `dist/` rather than building either. Two directories ride along
-beside the executable rather than inside the asar — the console bundle main loads
-over the `phoebe://` scheme, and the `templates/` and `prompts/` `init` writes into
-a folder, which is what `packageRoot()` in
-[`src/verb-dispatch.ts`](src/verb-dispatch.ts) points at. A packaged main is a
+beside the executable rather than inside the asar. One is the console bundle that main
+loads over the `phoebe://` scheme. The other is `phoebe-agent/`, which `packageRoot()` in
+[`src/verb-dispatch.ts`](src/verb-dispatch.ts) points at. It has the `templates/` and
+`prompts/` that `init` writes into a folder, and the root `package.json` and `src/` that
+`start` builds a tenant's own image from. A packaged main is a
 bundle with no package around it to walk up through, so nothing here can be found
 by the walk-up that works in a checkout.
 

@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vite-plus/test";
+import type { ContainerOutage } from "../src/contracts/container-outage.ts";
 import type { DeploymentReport } from "../src/contracts/deployment.ts";
 import type { TenantEffectiveConfig } from "../src/contracts/effective-config.ts";
 import type { StatusSnapshot } from "../src/contracts/status-snapshot.ts";
@@ -1462,5 +1463,49 @@ describe("spend limits (#990)", () => {
     h.state.noteEngineReport("/t/a#work", { kind: "record" });
 
     expect(h.lastHolds().get("/t/a#work")?.since).toBe("2026-05-05T00:01:00.000Z");
+  });
+});
+
+describe("a tenant's own container (#1318)", () => {
+  const work = pipelineOf("/t", "work");
+  const intake = pipelineOf("/t", "intake");
+  const outage = (reason: ContainerOutage["reason"], since: string): ContainerOutage => ({
+    reason,
+    problem: "p",
+    fix: "f",
+    since,
+  });
+  const EARLY = outage("key", "2026-05-05T00:00:00.000Z");
+  const LATE = outage("not-answering", "2026-05-05T00:00:05.000Z");
+
+  function running() {
+    const h = harness();
+    h.state.notePipelines([work, intake]);
+    h.state.noteSpawn(work);
+    h.state.noteSpawn(intake);
+    const say = (id: string, container: ContainerOutage | null): void =>
+      h.state.noteEngineReport(id, { kind: "container", outage: container });
+    return { ...h, say, container: () => h.latest()!.fleet.tenants[0]!.container };
+  }
+
+  test("the report carries the reason until every engine can use the container again", () => {
+    const { say, container } = running();
+    expect(container()).toBeUndefined();
+    say(work.id, LATE);
+    say(intake.id, EARLY);
+    expect(container()).toEqual(EARLY);
+    say(intake.id, null);
+    expect(container()).toEqual(LATE);
+    say(work.id, null);
+    expect(container()).toBeNull();
+  });
+
+  test("what an engine said goes with that engine", () => {
+    const { state, say, container } = running();
+    say(work.id, EARLY);
+    state.noteExit(work.id, { code: 1, signal: null });
+    expect(container()).toBeUndefined();
+    state.noteSpawn(work);
+    expect(container()).toBeUndefined();
   });
 });

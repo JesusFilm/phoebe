@@ -162,7 +162,7 @@ function ensureTemplate(): string {
 type CheckoutShape = "worktree" | "clone";
 const SHAPES: CheckoutShape[] = ["worktree", "clone"];
 
-function cloneOf(hub: string, dir: string, from: string): KindCheckout {
+function cloneOf(hub: string, dir: string, from: string, scratch: string): KindCheckout {
   const hubCommit = (branch: string): string =>
     git(hub, ["for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${branch}`]);
   const bring = (branch: string): void => {
@@ -177,6 +177,7 @@ function cloneOf(hub: string, dir: string, from: string): KindCheckout {
   git(dir, ["checkout", "--quiet", "--detach", `origin/${from}`]);
   return {
     dir,
+    scratch,
     fetch: async (branches) => {
       git(hub, [...FETCH_ORIGIN_ARGS]);
       branches.forEach(bring);
@@ -256,6 +257,7 @@ function setup(block: Record<string, unknown> = {}, shape: CheckoutShape = "work
   const quarantined = new Set<string>();
   const budget = { spent: new AbortController() };
   const checkouts: string[] = [];
+  const scratch = join(base, "scratch");
   const engineHub = createOriginHub(config, true).withOutput(() => {});
   const withCheckout =
     (folders: Set<string>): WorkKindRunCtx["agent"]["withCheckout"] =>
@@ -263,11 +265,12 @@ function setup(block: Record<string, unknown> = {}, shape: CheckoutShape = "work
       const dir = join(base, `checkout-${checkouts.push(shape)}`);
       engineHub.fetch();
       folders.add(dir);
-      if (shape === "clone") return await work(cloneOf(hub, dir, branch));
+      if (shape === "clone") return await work(cloneOf(hub, dir, branch, scratch));
       engineHub.addWorktreeDetached({ worktreeDir: dir, ref: `origin/${branch}` });
       try {
         return await work({
           dir,
+          scratch,
           fetch: async () => engineHub.fetch(),
           push: async (to, opts) => engineHub.pushHead(dir, asBranchRef(to), opts),
         });
@@ -276,7 +279,6 @@ function setup(block: Record<string, unknown> = {}, shape: CheckoutShape = "work
       }
     };
   const ctx = async (): Promise<WorkKindRunCtx> => {
-    const scratch = join(base, "scratch");
     rmSync(scratch, { recursive: true, force: true });
     mkdirSync(scratch);
     const folders = new Set<string>();

@@ -132,6 +132,18 @@ describe("the tag, which is how a clear replaces its raise (#524 §5)", () => {
     expect(one.tag).toBe("remote/ff00/acme-site/sentry:wedged");
   });
 
+  test("two tenants whose containers are down are two tags (#1319)", () => {
+    const tagOf = (tenant: string) =>
+      notificationFor({
+        alert: alert({ condition: "container-down", tenant }),
+        arm: "remote",
+        ...SHOWING,
+      })!.tag;
+
+    expect(tagOf("acme/one")).toBe("remote/ff00/acme/one:container-down");
+    expect(tagOf("acme/two")).not.toBe(tagOf("acme/one"));
+  });
+
   test("a local install is tagged by its directory, the local arm's identity", () => {
     const local = alert({ deployment: { name: "youtube-studio", keyFingerprint: "/repos/ys" } });
 

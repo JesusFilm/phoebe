@@ -17,7 +17,6 @@ import { runInit } from "../../../src/init.ts";
 import { runMigrate } from "../../../src/migrate.ts";
 import { runPair } from "../../../src/pair.ts";
 import { runSessions } from "../../../src/sessions.ts";
-import { runStart } from "../../../src/start.ts";
 import { runStop } from "../../../src/stop.ts";
 import { defaultNpm, runUpgrade } from "../../../src/upgrade.ts";
 import {
@@ -28,13 +27,15 @@ import {
   setSecretInContainer,
   setSecretInHostEnv,
 } from "./secret-write.ts";
+import { startInstall } from "./start-install.ts";
 import type { Dispatch, Killable } from "./verb-runs.ts";
 import { wslLocationOf, wslRunner, wslStdinSpawner } from "./wsl.ts";
 
 const CONFIG_FILE = "phoebe.config.ts";
 
 /**
- * Where the package's shipped `templates/` and `prompts/` are, for `init`.
+ * Where the package's shipped `templates/` and `prompts/` are, for `init`, and the
+ * `package.json` and `src/` that `start` builds tenants' images from.
  *
  * Main is a bundle, so the walk-up from a module's own directory that works in a
  * checkout has nothing to walk in a packaged app — the sources are gone and the
@@ -94,9 +95,13 @@ export function createDispatchVerb(deps: DispatchDeps): Dispatch {
 
       case "start": {
         const remote = await hostRemote(root);
-        const outcome = await runStart({
+        const outcome = await startInstall({
+          root,
           build: request.build ?? false,
-          deps: { cwd: root, runner, io, ...dockerInDistro, ...remote },
+          packageRoot: packageRoot(),
+          inWsl: wsl !== null,
+          io,
+          deps: { runner, ...dockerInDistro, ...remote },
         });
         return { verb: "start", outcome };
       }

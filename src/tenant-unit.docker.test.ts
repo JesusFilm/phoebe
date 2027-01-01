@@ -1,4 +1,6 @@
+import { writeFileSync } from "node:fs";
 import { connect } from "node:net";
+import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vite-plus/test";
 import { buildEngineChildEnv } from "../bootstrap/engine-child-env.ts";
 import { pushedFile, pushedLog, work, world } from "./issue-run-harness.ts";
@@ -55,6 +57,52 @@ describe.runIf(SLUGS.length > 0)("in the orchestrator's container", () => {
       expect(pushedLog(w)).toEqual(["work"]);
       expect(pushedFile(w, "made.txt")).toMatch(/^made by phoebe-unit-\d+ with a tool$/);
       expect(await runner.listClones()).toEqual([]);
+    },
+  );
+
+  test(
+    "an agent killed for memory is lost, and a command that was leaves a note",
+    SLOW,
+    async () => {
+      const base = { ...process.env };
+      const secret = takeContainerSecret(base)!;
+      const env = buildEngineChildEnv({
+        base,
+        tenantEnv: {},
+        runner: { secret, slug: SLUGS[0]! },
+      });
+      const runner = await connectToRunner(takeRunnerAddress(env)!);
+      onTestFinished(() => runner.close());
+      const promptOf = (prompt: string) => {
+        const w = world();
+        writeFileSync(join(w.root, "issue.md"), `${prompt} #{{ISSUE_NUMBER}}`);
+        return w;
+      };
+
+      const greedyAgent = await work(promptOf("AGENT USES ALL MEMORY"), [], {
+        runner,
+        until: (records) => records.length >= 3,
+      });
+      expect(
+        greedyAgent.records.map(({ outcome, quarantined }) => [outcome, quarantined]),
+        greedyAgent.log,
+      ).toEqual([
+        ["lost", false],
+        ["lost", false],
+        ["lost", true],
+      ]);
+      expect(greedyAgent.records[0]!.detail).toContain("memory limit is 2 GiB");
+      const comments = greedyAgent.writes.filter((write) => write.startsWith("comment"));
+      expect(comments).toEqual([expect.stringContaining("memory limit is 2 GiB")]);
+      expect(await runner.listClones()).toEqual([]);
+
+      const w = promptOf("COMMAND USES ALL MEMORY");
+      const greedyCommand = await work(w, [], { runner });
+      expect(greedyCommand.record, greedyCommand.log).toMatchObject({
+        outcome: "completed",
+        memoryKills: expect.any(Number),
+      });
+      expect(pushedLog(w)).toEqual(["work"]);
     },
   );
 });

@@ -88,7 +88,7 @@ export type RemoteArm = {
 type Live = {
   supervisor: RemoteSupervisor;
   reading: SupervisorReading;
-  darkTimer: unknown;
+  recheckTimer: unknown;
 };
 
 /** Trim a URL down to `https://host[:port]`. */
@@ -155,24 +155,27 @@ export async function createRemoteArm(deps: RemoteArmDeps): Promise<RemoteArm> {
     });
     store.patch(deploymentId, { notified: outcome.notified, seeded: outcome.seeded });
     for (const alert of outcome.alerts) deps.emit.alert(alert);
-    clearDark(entry);
-    if (entry.reading.reachability !== "connected" && entry.reading.reachability !== "blocked") {
-      const heard = stored.lastHeardAt === null ? null : Date.parse(stored.lastHeardAt);
-      if (heard !== null && Number.isFinite(heard)) {
-        const left = heard + ALERT_DARK_AFTER_MS - now();
-        if (left > 0) {
-          entry.darkTimer = setTimer(() => {
-            entry.darkTimer = null;
-            evaluate(deploymentId);
-          }, left + 1);
-        }
-      }
-    }
+    clearRecheck(entry);
+    const { reachability } = entry.reading;
+    const isQuiet = reachability !== "connected" && reachability !== "blocked";
+    const darkAt =
+      isQuiet && stored.lastHeardAt !== null
+        ? Date.parse(stored.lastHeardAt) + ALERT_DARK_AFTER_MS
+        : null;
+    const due = [darkAt, outcome.recheckAt].filter((at) => at !== null && at > now()) as number[];
+    if (due.length === 0) return;
+    entry.recheckTimer = setTimer(
+      () => {
+        entry.recheckTimer = null;
+        evaluate(deploymentId);
+      },
+      Math.min(...due) - now() + 1,
+    );
   };
 
-  const clearDark = (entry: Live): void => {
-    if (entry.darkTimer !== null) clearTimer(entry.darkTimer);
-    entry.darkTimer = null;
+  const clearRecheck = (entry: Live): void => {
+    if (entry.recheckTimer !== null) clearTimer(entry.recheckTimer);
+    entry.recheckTimer = null;
   };
 
   const emitReport = (deploymentId: string): void => {
@@ -190,7 +193,7 @@ export async function createRemoteArm(deps: RemoteArmDeps): Promise<RemoteArm> {
     retire(stored.deploymentId);
     const entry: Live = {
       reading: { reachability: "dark", descriptor: null },
-      darkTimer: null,
+      recheckTimer: null,
       supervisor: createRemoteSupervisor({
         url: stored.url,
         stored: { deploymentId: stored.deploymentId },
@@ -233,7 +236,7 @@ export async function createRemoteArm(deps: RemoteArmDeps): Promise<RemoteArm> {
     logs.stop(deploymentId);
     const entry = live.get(deploymentId);
     if (entry === undefined) return;
-    clearDark(entry);
+    clearRecheck(entry);
     entry.supervisor.stop();
     live.delete(deploymentId);
   };

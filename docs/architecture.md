@@ -112,9 +112,11 @@ non-alphanumerics collapsed to `-`, so they are filesystem-safe and collision-
 resistant. A failed unit never kills the engine: `prepareWorktree` clears any
 stale worktree on the next attempt, breaking its own leftover lease as it goes.
 
-The three directories keyed by the unit rather than the branch are the plain
-`scratch/` workspace, the detached `worktrees/readonly/` tree and the
-`worktrees/checkouts/` tree that a kind opens for itself. Each is `<kind>/<ref>`, with the kind-owned ref percent-encoded (`src/unit-scope.ts`).
+The two directories keyed by the unit rather than the branch are the plain
+`scratch/` workspace and the detached `worktrees/readonly/` tree. Each is `<kind>/<ref>`, with
+the kind-owned ref percent-encoded (`src/unit-scope.ts`). A checkout that a kind asks for with
+`ctx.agent.withCheckout` is a detached tree beside the second, `<ref>~checkout-<n>`, and its
+own scratch folder has the same name beside the first.
 Children a unit spawns write through a prefix rather than inheriting the
 engine's stdout, so a pipeline running several units at once produces a stream an
 operator can attribute line by line.
@@ -218,12 +220,28 @@ uncommitted files, or with commits that are not on GitHub, and keeps it. No othe
 that clone's user while the clone is there, so no other unit can read it. When a pipeline
 starts, it gives up the leases it still held. Each time it connects to the runner, it goes
 through the clones that no pipeline holds, by the same rule. A readonly workspace, a merge that
-failed and the clone of a lost unit are deleted whatever they hold.
+failed, a checkout that a kind asked for and the clone of a lost unit are deleted whatever they
+hold.
+
+A kind that commits its own change gets a detached clone from `ctx.agent.withCheckout`. The
+clone has a user and a scratch folder of its own. To push, the engine fetches the clone's
+`HEAD` into the hub the same way it fetches a unit's branch.
 
 The engine opens the connection itself and keeps it open (`src/runner/keep-connected.ts`).
 When the connection is lost or refused, the engine tries again five seconds later, and it
 gives each try ten seconds. While there is no connection, the pipeline takes no slot and
 starts no unit. Its sweeps, such as the one that clears stale labels, still run on every pass.
+
+The engine also keeps a stream open on which the runner says that it is stopping, as it does
+on `SIGTERM`. The engine then starts nothing new there, finishes the units it has, and closes
+the connection. The runner exits once every engine has done that. It cannot tell by itself when a
+unit is done, because one unit can be opened there several times. An engine that is not connected
+yet is refused, and tries again until the new container answers.
+
+The engine also works out why the container cannot be used (`src/container-outage.ts`) and tells
+the bootstrapper over IPC, which puts the reason in the deployment report. Each start of the
+runner has an id that it sends when the engine connects, so the engine can count restarts. On the
+host, `phoebe status` and `phoebe doctor` ask Docker as well (`src/tenant-container-state.ts`).
 
 When a unit's run throws, the engine sends the runner a ping. If no answer comes, the
 run was cut off, and its record says `lost`. The engine removes the processing label at once,
@@ -231,6 +249,15 @@ and marks the clone's lease so that the clone is deleted when the runner is back
 the losses of each unit in `state/<pipeline>/lost-units.json` (`src/lost-units.ts`). The count
 is not in the comments, because the first two losses post none. If GitHub refuses to release the label,
 the entry stays open and the next pass tries again.
+
+The runner also answers with the kernel's count of processes killed for lack of memory, and
+with the container's memory limit (`src/runner/memory-kills.ts`). The count covers the whole
+container, so it does not say which process was killed. The engine reads it before and after each
+agent run (`src/container-memory.ts`). An agent was killed for memory when a SIGKILL ended it,
+Phoebe had not asked it to stop, and the count went up during the run. The unit is then lost,
+as it is when the connection goes. The engine also reads the count before and after the unit. If it
+went up, the unit's record has the difference in `memoryKills`. A runner from before version 7 does
+not answer, and the engine then reports no memory kills.
 
 When a unit pauses there, the engine fetches its checkpoint into the hub, under the ref the
 checkpoint has in the clone, and then deletes the clone. If the fetch fails, the unit fails and
@@ -249,10 +276,15 @@ come from the finished orchestrator image, which it names with `docker-image://`
 `service:` context would build that image again. Both builds name the builder of the current
 Docker context, because a Buildx builder in a container of its own cannot read local
 images. A label on the image holds a hash of what it was made from, and `phoebe start`
-compares that to decide whether to build. The scripts in `/opt/phoebe/bin` start each CLI by
+compares that to decide whether to build. The image also holds a record of the files it was made
+from and their git blobs (`src/image-record.ts`), which the runner passes to each engine that
+connects. On every pass the engine compares it with the default branch in the hub, and notes in
+its `status.json` why the image is out of date. `phoebe status` and `phoebe doctor` read it there. The scripts in `/opt/phoebe/bin` start each CLI by
 its full path, and Codex and Pi with Phoebe's Node, which is not on `PATH`. The container
 starts `src/runner/image/start.sh`, which reports a system that cannot run that Node. The
-runner itself reports a missing git, `bash` or CA certificates. It gives units the variables the
+runner itself finds a missing git, `bash`, CA certificates or group. It does not exit then,
+because Docker would restart it over and over. It listens and tells the engine what is missing,
+and runs no units. It gives units the variables the
 image sets, but does not use the image's `NODE_OPTIONS` itself.
 
 For a `devcontainer.json`, the first build runs the Dev Containers CLI
@@ -267,12 +299,19 @@ CLI, and one of them fails when the two differ.
 `container/compose.tenants.yml` first (`src/tenant-compose.ts`) and passes it to Compose
 after `compose.yml`. The tenants' services are behind a Compose profile, so the `up` that
 starts the orchestrator does not start them. Phoebe starts each with an `up --no-deps` of its
-own. A tenant has two networks. The first is internal, in Docker's `isolated` gateway mode,
+own. A tenant's memory and CPU limits come from the root config (`src/container-limits.ts`), which
+finds a tenant by its directory, because a tenant can change the `repoSlug` in its own config.
+A tenant has two networks. The first is internal, in Docker's `isolated` gateway mode,
 and holds only the tenant's container and the orchestrator. The second gives the container
 the internet. The orchestrator's service does not list the first one, because Compose
 would then replace the orchestrator for every new tenant. `phoebe start` attaches it with
 `docker network connect` instead. With the Tailscale sidecar, the orchestrator uses the
 sidecar's network, so the sidecar is attached.
+
+A container that runs with an old image or old settings is replaced last. `phoebe start` stops it
+with a limit of an hour, and all such containers at the same time, so that one with long units
+does not hold up the others. The hour is not the container's own stop limit, because Docker would
+wait that long for it when the machine shuts down.
 
 Each tenant has a key of its own, which is an HMAC of its slug under the deployment's
 `PHOEBE_CONTAINER_SECRET` (`src/tenant-keys.ts`). `phoebe start` works it out for the

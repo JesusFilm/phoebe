@@ -42,7 +42,7 @@ import { HarnessSection } from "./harness-section.tsx";
 import { hostnameOf } from "./reachability.ts";
 import { LocalDevices, RemoteStep } from "./remote-step.tsx";
 import { setupApplies, SetupSteps } from "./setup-steps.tsx";
-import { receiptOfRun, useInstallRun } from "./verb-run.ts";
+import { containerFixOf, receiptOfRun, useInstallRun } from "./verb-run.ts";
 
 export function InstallPage({
   install,
@@ -75,7 +75,9 @@ export function InstallPage({
 }) {
   const [tab, setTab] = useState<DeploymentTab | "install">(() => landingTab(install));
   const [environment, setEnvironment] = useState<CompanionEnvironment | null>(null);
-  const { run, running, trouble, start, rebuild } = useInstallRun(bridge, install.dir);
+  const installRun = useInstallRun(bridge, install.dir);
+  const { run, running, trouble, start, rebuild } = installRun;
+  const { fix: containerFix } = containerFixOf(install, installRun);
 
   useEffect(() => {
     let live = true;
@@ -244,6 +246,7 @@ export function InstallPage({
                 observe: localObserve(bridge, install.dir),
               }}
               onTab={setTab}
+              {...(containerFix === undefined ? {} : { containerFix })}
               overview={
                 <LocalDevices
                   install={install}

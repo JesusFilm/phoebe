@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, onTestFinished, test } from "vite-plus/test";
+import { readDeploymentLimits } from "./container-limits.ts";
 import { readContainerTenants } from "./container-tenants.ts";
+import { loadUserConfig } from "./load-config.ts";
 
 const CONTAINER = { dockerfile: "Dockerfile" };
 
@@ -98,4 +100,89 @@ test("a tenant whose config cannot be read is listed as skipped", async () => {
   const { tenants, skipped } = await readContainerTenants(root);
   expect(tenants).toHaveLength(1);
   expect(skipped).toMatchObject([{ dir: join(root, "unreadable") }]);
+});
+
+test("a process that reads twice sees an edit when its load reads the files again", async () => {
+  const root = deployment({
+    "phoebe.config.ts": { workspace: { tenants: ["one"] } },
+    "one/phoebe.config.ts": tenant("one"),
+  });
+  const read = (reloadKey: string) =>
+    readContainerTenants(root, (configPath) => loadUserConfig(configPath, { reloadKey }));
+  expect((await read("first")).tenants).toEqual([]);
+
+  const edited = `export default ${JSON.stringify(tenant("one", { container: CONTAINER }))};`;
+  writeFileSync(join(root, "one/phoebe.config.ts"), edited);
+  expect((await read("second")).tenants).toMatchObject([{ slug: "acme/one" }]);
+});
+
+test("limits come from the root config, field by field, and never from a tenant's own", async () => {
+  const containers = { memory: "8g", cpus: 4, tenants: { "./one": { memory: "12g" } } };
+  const root = deployment({
+    "phoebe.config.ts": { workspace: { tenants: ["one", "two"] }, deployment: { containers } },
+    "one/phoebe.config.ts": tenant("one", { container: CONTAINER }),
+    "two/phoebe.config.ts": tenant("two", {
+      container: CONTAINER,
+      deployment: { containers: { memory: "64g", cpus: 32 } },
+    }),
+  });
+  const { tenants, unknownLimits } = await readContainerTenants(root);
+  expect(tenants.map(({ slug, limits }) => [slug, limits])).toEqual([
+    ["acme/one", { memory: "12g", cpus: 4 }],
+    ["acme/two", { memory: "8g", cpus: 4 }],
+  ]);
+  expect(unknownLimits).toBeUndefined();
+});
+
+test("a tenant cannot take another's limits with the slug in its own config", async () => {
+  const containers = { tenants: { "acme/big": { memory: "64g" } } };
+  const root = deployment({
+    "phoebe.config.ts": { workspace: { tenants: ["small"] }, deployment: { containers } },
+    "small/phoebe.config.ts": tenant("big", { container: CONTAINER }),
+  });
+  const { tenants, unknownLimits } = await readContainerTenants(root);
+  expect(tenants[0]).not.toHaveProperty("limits");
+  expect(unknownLimits).toEqual(["acme/big"]);
+});
+
+test("a tenant that runs alone sets its limits in its one config", async () => {
+  const deploymentBlock = { containers: { memory: "2g" } };
+  const root = deployment({
+    "phoebe.config.ts": tenant("solo", { container: CONTAINER, deployment: deploymentBlock }),
+  });
+  expect((await readContainerTenants(root)).tenants).toMatchObject([{ limits: { memory: "2g" } }]);
+});
+
+test("limits for a tenant that is skipped are known, and a malformed block is refused", async () => {
+  const files = (containers: object) => ({
+    "phoebe.config.ts": { workspace: { tenants: ["absent"] }, deployment: { containers } },
+  });
+  const held = await readContainerTenants(
+    deployment(files({ tenants: { absent: { memory: "1g" } } })),
+  );
+  expect(held.unknownLimits).toBeUndefined();
+  await expect(readContainerTenants(deployment(files({ memory: "8" })))).rejects.toThrow(
+    "`deployment.containers.memory` must be a number",
+  );
+});
+
+test("an undefined field in a tenant's entry keeps the limit for every tenant", () => {
+  const containers = { memory: "8g", tenants: { one: { memory: undefined, cpus: 2 } } };
+  const limits = readDeploymentLimits({ deployment: { containers } }, "/deploy");
+  expect(limits.of("/deploy/one")).toEqual({ memory: "8g", cpus: 2 });
+});
+
+test("a tenant's entry may name its directory with a trailing slash", () => {
+  const containers = { tenants: { "/deploy/one/": { memory: "1g" }, "two/": { memory: "2g" } } };
+  const limits = readDeploymentLimits({ deployment: { containers } }, "/deploy");
+  expect(limits.of("/deploy/one")).toEqual({ memory: "1g" });
+  expect(limits.of("/deploy/two")).toEqual({ memory: "2g" });
+  expect(limits.namesOutside(["/deploy/one", "/deploy/two"])).toEqual([]);
+});
+
+test("a memory limit too large to be a number is refused", () => {
+  const containers = { memory: `${"9".repeat(309)}g` };
+  expect(() => readDeploymentLimits({ deployment: { containers } }, "/deploy")).toThrow(
+    "`deployment.containers.memory` must be a number",
+  );
 });

@@ -10,7 +10,10 @@ export const ALERT_SCHEMA = 1;
 /** How long after the last heartbeat silence becomes an alert (#515 §4). */
 export const ALERT_DARK_AFTER_MS = 300_000;
 
-/** The eight conditions (#515 §3, #991, #1142). Mirror of `ALERT_CONDITIONS` in alerts.ts. */
+/** How long a tenant's own container is unavailable before it becomes an alert (#1319). */
+export const ALERT_CONTAINER_AFTER_MS = 300_000;
+
+/** The nine conditions (#515 §3, #991, #1142, #1319). Mirror of `ALERT_CONDITIONS` in alerts.ts. */
 export const ALERT_CONDITIONS = [
   "dark",
   "wedged",
@@ -20,6 +23,7 @@ export const ALERT_CONDITIONS = [
   "spend-warning",
   "spend-ceiling",
   "needs-input",
+  "container-down",
 ];
 /**
  * The config-edit closed set (#503). Mirror of `CLOSED_EDIT_BLOCKS` in

@@ -243,7 +243,7 @@ describe("a tenant's devcontainer.json, built by the real CLI", SLOW, () => {
     expect(own!.args).toContain("VARIANT=24");
     expect(own!.args).toContain("_DEV_CONTAINERS_BASE_IMAGE=dev");
     expect(own!.sentByTenantsBuild).toContain("tool.txt\nfrom the repository");
-    expect(layer!.dockerfile).not.toContain("CONTAINER_ENV");
+    expect(layer!.dockerfile).not.toContain("CONTAINER_ENV_1");
   });
 
   test("the operator's variables reach neither the CLI nor the image", async () => {

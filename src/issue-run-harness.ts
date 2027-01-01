@@ -34,8 +34,9 @@ import type { AgentChild, SpawnAgent } from "./providers/types.ts";
 import { buildUnitTimeoutMarker } from "./quarantine.ts";
 import { openCloneStore } from "./runner/clone-store.ts";
 import { connectToRunner, type CloneExecution, type RunnerConnection } from "./runner/connect.ts";
+import type { ReportClient } from "./report-client.ts";
 import type { SlotClient } from "./slot-client.ts";
-import { startRunner } from "./runner/serve.ts";
+import { startRunner, type RunnerOptions } from "./runner/serve.ts";
 import type { UnitRecordInput } from "./unit-record.ts";
 import type { AnyWorkKindDefinition } from "./work-kinds/definition.ts";
 import { buildRegistry, type LoadedCustomKind } from "./work-kinds/registry.ts";
@@ -67,8 +68,10 @@ export type Run = {
   session: string | null;
 };
 
-/** What one scripted agent does with its run. A number is its exit code. */
-export type Turn = (run: Run) => Promise<number | void> | number | void;
+/** What one scripted agent does with its run. A number is its exit code, and a signal is what ended it. */
+export type Turn = (run: Run) => Promise<TurnEnd> | TurnEnd;
+
+type TurnEnd = number | "SIGKILL" | void;
 
 /** Run git in `cwd` under a test identity. */
 export function git(cwd: string, ...args: string[]): string {
@@ -141,7 +144,8 @@ function scripted(turns: readonly Turn[], runs: Run[]): SpawnAgent {
       run.tools = ((await rpc("tools/list"))["tools"] as Array<{ name: string }>).map(
         (t) => t.name,
       );
-      const code = await turn(run);
+      const end = await turn(run);
+      if (end === "SIGKILL") return void events.emit("close", null, end);
       if (run.session !== null) {
         line(
           file === "codex"
@@ -162,7 +166,7 @@ function scripted(turns: readonly Turn[], runs: Run[]): SpawnAgent {
           modelUsage: { m: { inputTokens: 100, outputTokens: 10 } },
         });
       }
-      events.emit("close", code ?? 0);
+      events.emit("close", end ?? 0);
     })();
     return {
       stdout: { on: (_event, listener) => events.on("stdout", listener) },
@@ -263,13 +267,21 @@ function giveUnitsAHome(w: World): void {
 }
 
 /** A runner that {@link startRunnerOf} started. */
-export type StartedRunner = { connect(): Promise<RunnerConnection>; stop(): Promise<void> };
+export type StartedRunner = {
+  connect(): Promise<RunnerConnection>;
+  /** Let the engine finish its units first, as a container that is replaced does. */
+  finish(): Promise<void>;
+  stop(): Promise<void>;
+};
 
 /**
  * Start a runner with no users of its own, which keeps its clones in `w`
  * between runs. Its units have a home in `w` too.
  */
-export async function startRunnerOf(w: World): Promise<StartedRunner> {
+export async function startRunnerOf(
+  w: World,
+  told: Pick<RunnerOptions, "madeFrom" | "memoryKills"> = {},
+): Promise<StartedRunner> {
   giveUnitsAHome(w);
   const key = randomBytes(32);
   const runner = await startRunner({
@@ -277,9 +289,11 @@ export async function startRunnerOf(w: World): Promise<StartedRunner> {
     port: 0,
     log: () => {},
     clones: openCloneStore(runnerVolume(w)),
+    ...told,
   });
   return {
     connect: () => connectToRunner({ host: "127.0.0.1", port: runner.port, key }),
+    finish: () => runner.finish(),
     stop: () => runner.close(),
   };
 }
@@ -317,6 +331,10 @@ const grantingProxy: ProxyClient = {
 
 /** Where the units of a run can work: the engine's own container, or a runner in one of their own. */
 export type HarnessBackend = "local" | "runner";
+
+/** The backends this machine can run. A runner needs Linux. */
+export const HARNESS_BACKENDS: readonly HarnessBackend[] =
+  process.platform === "linux" ? ["local", "runner"] : ["local"];
 
 let template = "";
 
@@ -358,7 +376,32 @@ const unused = (): never => {
   throw new Error("not in this test");
 };
 
-const unitToolGitHub = new Proxy({} as UnitToolGitHub, { get: () => unused });
+const unitToolGitHubWith = (stubbed: Partial<UnitToolGitHub>): UnitToolGitHub =>
+  new Proxy(stubbed as UnitToolGitHub, {
+    get: (target, name) => target[name as keyof UnitToolGitHub] ?? unused,
+  });
+
+/**
+ * What the checkouts that a kind asked for should not have been given on a
+ * runner: a GitHub token, or a path in the unit's own scratch, which belongs to
+ * another user when each unit has one.
+ */
+export function leakedIntoClones({ units, runs }: { units: OpenedUnit[]; runs: Run[] }): string[] {
+  const commands = units.flatMap((unit) => unit.commands);
+  const tokens = [...commands, ...runs].flatMap(({ env }) =>
+    Object.keys(env).filter((name) => ["GH_TOKEN", "GITHUB_TOKEN"].includes(name)),
+  );
+  const [own, ...checkouts] = units;
+  const ownDirs = new Set(own?.commands.map(({ cwd }) => cwd));
+  const given = [
+    ...checkouts.flatMap((unit) => unit.commands.map(({ args, env }) => [args, env])),
+    ...runs.filter(({ cwd }) => !ownDirs.has(cwd)).map(({ prompt }) => prompt),
+  ];
+  const paths = given.flatMap(
+    (entry) => JSON.stringify(entry).match(/[^" ]*phoebe-scratch-\w+/g) ?? [],
+  );
+  return [...tokens, ...paths];
+}
 
 /**
  * Run the engine over `w` until one unit settles, or `until` says so, with
@@ -377,12 +420,17 @@ export async function work(
     runner?: RunnerConnection;
     issueBody?: string;
     github?: GitHubStubOverrides;
+    unitToolGitHub?: Partial<UnitToolGitHub>;
     badRuns?: number;
     isBroken?: IsBroken;
     connect?: () => Promise<RunnerConnection>;
     until?: (records: readonly UnitRecordInput[]) => boolean;
     slotClient?: SlotClient;
+    reportClient?: ReportClient;
     onTimer?: (fire: () => void, ms: number) => void;
+    sleep?: (ms: number) => Promise<void>;
+    noteContainer?: (outOfDate: string | null) => void;
+    concurrency?: number;
     env?: NodeJS.ProcessEnv;
     openRelay?: OpenRelay;
     proxyClient?: ProxyClient;
@@ -553,8 +601,8 @@ export async function work(
     },
     inContainer: true,
     github: stubGitHub(github),
-    unitToolGitHub,
-    clock: { sleep: tick, now: () => new Date("2026-08-19T00:00:00Z") },
+    unitToolGitHub: unitToolGitHubWith(opts.unitToolGitHub ?? {}),
+    clock: { sleep: opts.sleep ?? tick, now: () => new Date("2026-08-19T00:00:00Z") },
     drain: {
       get requested() {
         return until(records) || Date.now() > giveUpAt;
@@ -563,6 +611,7 @@ export async function work(
       dispose: () => {},
     },
     slotClient: opts.slotClient ?? null,
+    reportClient: opts.reportClient ?? null,
     credentialClient: null,
     ...(opts.onTimer !== undefined
       ? {
@@ -580,8 +629,14 @@ export async function work(
     runner: hasRunner ? { connect, reconnectMs: 5 } : null,
     proxyClient: opts.proxyClient ?? (hasRunner ? grantingProxy : null),
     emitUnitEvent: () => {},
+    ...(opts.noteContainer !== undefined ? { noteContainer: opts.noteContainer } : {}),
     recordUnit: (record) => void records.push(record),
-    run: { runOnce: false, dryRun: false, pollIntervalMs: 1 },
+    run: {
+      runOnce: false,
+      dryRun: false,
+      pollIntervalMs: 1,
+      concurrency: opts.concurrency ?? 1,
+    },
   });
   const original = { log: console.log, warn: console.warn, error: console.error };
   const say = (...args: unknown[]): void => void lines.push(args.map(String).join(" "));
@@ -597,6 +652,16 @@ export async function work(
   }
   if (records[0] === undefined) throw new Error(`no unit was recorded:\n${lines.join("\n")}`);
   return { runs, units, engineGit, records, record: records[0], writes, log: lines.join("\n") };
+}
+
+/** The clones that are left on the runner of `w`. */
+export async function clonesLeftIn(w: World): Promise<string[]> {
+  const connection = await connectRunnerOf(w);
+  try {
+    return (await connection.listClones()).map(({ id }) => id);
+  } finally {
+    await connection.close();
+  }
 }
 
 /** `name` as origin's issue branch has it, or `null`. */

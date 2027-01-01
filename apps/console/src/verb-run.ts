@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import type { DesktopBridge, EditReceipt, VerbRun, VerbRunRequest } from "phoebe-agent/contracts";
+import type {
+  DesktopBridge,
+  EditReceipt,
+  LocalInstall,
+  VerbRun,
+  VerbRunRequest,
+} from "phoebe-agent/contracts";
+import type { ContainerFix } from "./container-outage.tsx";
 import { applyRunExit, applyRunLine } from "./local-install.ts";
 
 export type InstallRun = {
@@ -16,6 +23,8 @@ export type InstallRun = {
    * leaves the second unstarted.
    */
   rebuild: (stopFirst: boolean) => void;
+  /** A draining stop, then a start. A stop that fails leaves the start undone. */
+  restart: () => void;
 };
 
 export function useInstallRun(bridge: DesktopBridge, dir: string): InstallRun {
@@ -92,7 +101,30 @@ export function useInstallRun(bridge: DesktopBridge, dir: string): InstallRun {
     void runInSequence(bridge, dir, rebuildRequests(dir, stopFirst), setRun).then(setTrouble);
   }
 
-  return { run, running: run !== null && run.exit === undefined, trouble, start, rebuild };
+  function restart(): void {
+    setTrouble(null);
+    const requests: VerbRunRequest[] = [
+      { install: dir, verb: "stop" },
+      { install: dir, verb: "start" },
+    ];
+    void runInSequence(bridge, dir, requests, setRun).then(setTrouble);
+  }
+
+  const running = run !== null && run.exit === undefined;
+  return { run, running, trouble, start, rebuild, restart };
+}
+
+/**
+ * What a page offers for a tenant's own container that is unavailable. Nothing on
+ * an install in WSL, where the companion does not start those containers.
+ */
+export function containerFixOf(
+  install: LocalInstall,
+  { running, start, restart }: InstallRun,
+): { fix?: ContainerFix } {
+  if (install.wsl !== undefined) return {};
+  const onStart = () => start({ install: install.dir, verb: "start" });
+  return { fix: { busy: running, onStart, onRestart: restart } };
 }
 
 /** The runs a rebuild is: a draining stop when the install is up, then a start with a build. */

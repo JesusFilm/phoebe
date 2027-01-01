@@ -20,6 +20,7 @@ import type {
   HarnessUpdate,
   HarnessUpdateOutcome,
   AgentRunRecord,
+  ContainerOutage,
   HistoryPage,
   HistoryQuery,
   HistoryRecord,
@@ -67,6 +68,17 @@ export function tenant(overrides: Partial<TenantFacts> = {}): TenantFacts {
     envPresent: true,
     retainedData: true,
     arm: "app",
+    ...overrides,
+  };
+}
+
+/** A tenant's own container that has been down for ten minutes. */
+export function outage(overrides: Partial<ContainerOutage> = {}): ContainerOutage {
+  return {
+    reason: "not-answering",
+    problem: "Its container does not answer.",
+    fix: "Run `phoebe start` on the host.",
+    since: ago(600),
     ...overrides,
   };
 }

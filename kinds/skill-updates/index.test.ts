@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { resolveConfig, type PhoebeConfig } from "../../src/config-schema.ts";
-import { asSha, type BranchRef, type Sha } from "../../src/branded.ts";
+import { asBranchRef, asSha } from "../../src/branded.ts";
 import type { OpenExecution } from "../../src/execution-backend.ts";
 import { FETCH_ORIGIN_ARGS, pushCommit } from "../../src/git-model.ts";
 import { stubGitHub } from "../../src/github-stub.ts";
@@ -326,22 +326,25 @@ function harness(
     const engineScratch = mkdtempSync(join(root, "engine-"));
     const scratch = `${UNIT_ROOT}/scratch`;
     const tree = `${UNIT_ROOT}/checkout`;
+    const checkoutScratch = `${UNIT_ROOT}/checkout-scratch`;
     const realTree = join(unitRoot, "checkout");
     const toReal = (path: string): string => path.replace(UNIT_ROOT, unitRoot);
     const budget = new AbortController();
     const { signal } = budget;
-    const openCheckout = () => {
-      if (!existsSync(realTree)) {
-        git(fx.hub, ["worktree", "add", "--quiet", "--detach", realTree, "origin/main"]);
-      }
-      return {
+    const withCheckout: WorkKindRunCtx["agent"]["withCheckout"] = async (work) => {
+      git(fx.hub, ["worktree", "add", "--quiet", "--detach", realTree, "origin/main"]);
+      return await work({
         dir: tree,
-        push: async (to: { branch: BranchRef; expected: Sha | null }) => {
+        scratch: checkoutScratch,
+        fetch: () => Promise.reject(new Error("unused")),
+        push: async (to, { expected } = {}) => {
+          if (expected === undefined) throw new Error("the kind says what it expects");
+          const branch = asBranchRef(to);
           const commit = asSha(git(realTree, ["rev-parse", "HEAD"]).trim());
-          pushCommit(fx.hub, { ...to, commit }, (args, opts) => git(opts!.cwd!, args));
+          pushCommit(fx.hub, { branch, expected, commit }, (args, opts) => git(opts!.cwd!, args));
           if (h.stopAfterPush) budget.abort();
         },
-      };
+      });
     };
     return {
       kind: "skill-updates",
@@ -371,9 +374,8 @@ function harness(
       log: (line) => logged.push(line),
       execution: kindExecution({
         execution: executionElsewhere(unitRoot),
-        folders: () => [scratch, tree],
+        folders: () => [scratch, tree, checkoutScratch],
         workspaceDir: () => scratch,
-        checkout: openCheckout,
         env: () => process.env,
         signal,
       }),
@@ -392,7 +394,7 @@ function harness(
         issueWorkflow: async () => {},
         recordRun: () => {},
         cleanMerge: () => Promise.resolve("pushed"),
-        withCheckout: () => Promise.reject(new Error("unused")),
+        withCheckout,
         regradePr: (pr) => void agent.regraded.push(pr),
       },
     };

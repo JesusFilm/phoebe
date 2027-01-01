@@ -320,6 +320,9 @@ export function readStatus(path: string): StatusSnapshot | null {
     lastError: parsed.lastError ?? empty.lastError,
     lastErrorAt: parsed.lastErrorAt ?? empty.lastErrorAt,
     lastTimeoutAt: parsed.lastTimeoutAt ?? empty.lastTimeoutAt,
+    ...(parsed.containerOutOfDate !== undefined
+      ? { containerOutOfDate: parsed.containerOutOfDate }
+      : {}),
     updatedAt: parsed.updatedAt ?? empty.updatedAt,
   };
 }
@@ -448,6 +451,37 @@ export function createForgetInherited(
       deps.onSnapshot?.(inherited.next);
     } catch (error) {
       log(`${tag} could not clear inherited state from status.json — ${String(error)}`);
+    }
+  };
+}
+
+/**
+ * Build the call that keeps `containerOutOfDate` in the snapshot current. It
+ * writes only when that changed, so the loop can make it on every pass.
+ */
+export function createNoteContainer(deps: SnapshotWriterDeps): (outOfDate: string | null) => void {
+  const now = deps.now ?? (() => new Date().toISOString());
+  const log = deps.log ?? ((line) => console.log(line));
+  const read = deps.read ?? readStatus;
+  const write = deps.write ?? writeStatus;
+
+  return (outOfDate) => {
+    try {
+      const prev = read(deps.statusPath) ?? emptyStatus(deps.tenant, deps.pipeline);
+      const { containerOutOfDate = null, ...rest } = prev;
+      if (containerOutOfDate === outOfDate) return;
+      const next: StatusSnapshot = {
+        ...rest,
+        ...(outOfDate !== null ? { containerOutOfDate: outOfDate } : {}),
+        updatedAt: now(),
+      };
+      write(deps.statusPath, next);
+      deps.onSnapshot?.(next);
+    } catch (error) {
+      log(
+        `${unitTag(deps.deployment, deps.tenant, deps.pipeline)} could not note in status.json ` +
+          `whether the container is out of date — ${String(error)}`,
+      );
     }
   };
 }

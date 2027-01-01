@@ -4,7 +4,10 @@ import { OutsideUnitError, type UnitEntry, type UnitFolder } from "../execution-
 import type { OpenedFolder } from "../local-files.ts";
 
 /** The version a runner says it has. It goes up with each addition to the protocol, and nothing is ever taken out. */
-export const RUNNER_VERSION = 4;
+export const RUNNER_VERSION = 7;
+
+/** The oldest runner that an engine works with. */
+export const OLDEST_RUNNER = 6;
 
 /** The port a runner listens on unless it is told another. */
 export const DEFAULT_RUNNER_PORT = 7464;
@@ -16,7 +19,17 @@ export const DEFAULT_RUNNER_DIR = "/data";
 export const SILENCE_MS = 30_000;
 
 /** What a runner answers to {@link HELLO_PATH}. */
-export type Hello = { readonly version: number };
+export type Hello = {
+  readonly version: number;
+  /** Tells one start of the runner from the next. Version 4 does not say. */
+  readonly start?: string;
+  /** What units need and the image does not have. Such a runner answers nothing but this. */
+  readonly missing?: readonly string[];
+  /** The runner is stopping and takes no engine that is not connected yet. */
+  readonly stopping?: boolean;
+  /** What the runner was told about the files it was made from. It passes the text on unread. */
+  readonly madeFrom?: string;
+};
 
 export const HELLO_PATH = "/hello";
 
@@ -29,6 +42,13 @@ export const ENGINE_HEADER = "phoebe-engine";
  * held up. Whatever arrives on it counts for the engine's other connection.
  */
 export const KEEP_ALIVE_PATH = "/keep-alive";
+
+/**
+ * The engine keeps one stream open on this path. The runner sends something on
+ * it once it is stopping. The engine then starts nothing new, and drops its
+ * connection when its units are done. The runner waits for that.
+ */
+export const STOPPING_PATH = "/stopping";
 
 /**
  * One stream on this path is one open unit. All that is asked of the unit goes
@@ -77,6 +97,17 @@ export type Leftover = {
   readonly user: number | null;
   readonly path: string;
   readonly folders: readonly OpenedFolder[];
+};
+
+/** Answers with the runner's {@link MemoryKills}, or null when it cannot tell. Version 7 added it. */
+export const MEMORY_PATH = "/memory";
+
+/** What the kernel did about memory where units run. */
+export type MemoryKills = {
+  /** How many processes it has killed because memory ran out, whichever unit they were of. */
+  readonly kills: number;
+  /** The most memory that everything there may use together. Null without a limit. */
+  readonly limitBytes: number | null;
 };
 
 /** The refs that keep what a clone started from in the runner's copy. */

@@ -44,6 +44,8 @@ export type InstallDirectoryFacts = {
    * field.
    */
   configFields?: ConfigFieldFacts[];
+  /** The config sets `container`, so this install's units run in a container of their own (#1319). */
+  ownContainer?: true;
   /** Is there a root `.env` beside the config? Its contents are never read here. */
   envPresent: boolean;
   /**
@@ -136,6 +138,8 @@ export type TenantConfigFacts = {
   configFingerprint: string | null;
   /** The child's settings, read the same way as the root's. */
   configFields?: ConfigFieldFacts[];
+  /** The child's config sets `container`, so its units run in a container of their own (#1319). */
+  ownContainer?: true;
   /**
    * The child's `.env`, and whether the container can open it. Absent where
    * there is nothing to ask: a folder on a filesystem with no permissions, or a
@@ -200,10 +204,9 @@ export type LocalReportEvent = {
  *
  * The same shape as the relay's `alert` event and for the same reason the
  * report events match: the window subscribes to one arm or the other and does
- * the same thing with what arrives. Only three conditions can appear here —
- * `wedged`, `crash-looping` and `doctor-fail` — because `dark` and `replaced`
- * are a relay's readings of a socket, and there is no socket between a folder on
- * this machine and the process watching it.
+ * the same thing with what arrives. `dark` and `replaced` never appear here,
+ * because they are a relay's readings of a socket, and there is no socket
+ * between a folder on this machine and the process watching it.
  *
  * The body's `deployment.keyFingerprint` is the install's directory, which is
  * the local arm's identity everywhere else, and its `name` is the install's.

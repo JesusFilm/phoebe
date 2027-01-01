@@ -1,25 +1,32 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { MemoryLosses } from "./container-memory.ts";
 import type { UnitRef } from "./unit-event.ts";
 import type { WorkUnitGitHubTarget } from "./work-kinds/definition.ts";
 
 /** The loss in a row that quarantines a unit. The ones before it do not count against it. */
 export const LOSSES_BEFORE_QUARANTINE = 3;
 
-/** A unit whose last run was lost with the connection to its runner. */
+/** A unit whose last run was cut off, with the connection to its runner or because memory ran out. */
 export type LostUnit = {
   readonly unit: UnitRef;
   readonly target: WorkUnitGitHubTarget | null;
   /** How many of its runs in a row were lost. */
   readonly count: number;
+  /** Those of them whose agent was killed because memory ran out. Absent when there were none. */
+  readonly outOfMemory?: MemoryLosses;
   /** False until its claim is released and a quarantine that is due is in place. */
   readonly settled: boolean;
 };
 
 /** One pipeline's lost units, in a file that outlives the engine's process. */
 export type LostUnits = {
-  /** Count one more lost run of a unit. */
-  add(unit: UnitRef, target: WorkUnitGitHubTarget | null): LostUnit;
+  /** Count one more lost run of a unit. `memory` has the limit when its agent was killed for memory. */
+  add(
+    unit: UnitRef,
+    target: WorkUnitGitHubTarget | null,
+    memory?: Pick<MemoryLosses, "limitBytes"> | null,
+  ): LostUnit;
   /** Say that nothing is left to do about a unit's last loss. */
   settle(unit: UnitRef): void;
   /** Start a unit's count over. */
@@ -72,9 +79,19 @@ export function openLostUnits(path: string, report: (line: string) => void): Los
     );
 
   return {
-    add: (unit, target) => {
-      const count = (units.get(keyOf(unit))?.count ?? 0) + 1;
-      const lost: LostUnit = { unit, target, count, settled: false };
+    add: (unit, target, memory = null) => {
+      const before = units.get(keyOf(unit));
+      const outOfMemory =
+        memory === null
+          ? before?.outOfMemory
+          : { count: (before?.outOfMemory?.count ?? 0) + 1, limitBytes: memory.limitBytes };
+      const lost: LostUnit = {
+        unit,
+        target,
+        count: (before?.count ?? 0) + 1,
+        ...(outOfMemory === undefined ? {} : { outOfMemory }),
+        settled: false,
+      };
       units.set(keyOf(unit), lost);
       save();
       return lost;

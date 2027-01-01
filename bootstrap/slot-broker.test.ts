@@ -3,6 +3,7 @@ import {
   createSlotBroker,
   describeCap,
   DEFAULT_SLOT_FLOOR_BUDGET,
+  mostUnitsAtOnce,
   resolveEffectiveCap,
   resolveFloorBudget,
   type BrokerPipeline,
@@ -141,6 +142,35 @@ describe("resolveFloorBudget", () => {
     ).toBe(2);
     expect(resolveFloorBudget({}, { slotFloorBudget: 0 })).toBe(0);
     expect(resolveFloorBudget({ PHOEBE_SLOT_FLOOR_BUDGET: "3" }, { slotFloorBudget: 0 })).toBe(3);
+  });
+});
+
+describe("mostUnitsAtOnce (#1320)", () => {
+  test.each([
+    { concurrencies: [], capacity: 3, floorBudget: 1, most: 0 },
+    { concurrencies: [2], capacity: 5, floorBudget: 1, most: 2 },
+    { concurrencies: [5], capacity: 2, floorBudget: 1, most: 2 },
+    { concurrencies: [3, 1], capacity: 3, floorBudget: 1, most: 4 },
+    { concurrencies: [3, 1], capacity: 3, floorBudget: 0, most: 3 },
+    { concurrencies: [2, 2, 2], capacity: 2, floorBudget: 5, most: 4 },
+  ])("$concurrencies under $capacity + $floorBudget is $most", ({ most, ...given }) => {
+    expect(mostUnitsAtOnce(given.concurrencies, given)).toBe(most);
+  });
+
+  test("a broker reaches that number and never passes it", async () => {
+    const limits = { capacity: 2, floorBudget: 2 };
+    const pipelines = [pipeline("t#a", 3), pipeline("t#b", 1), pipeline("t#c", 1)];
+    const broker = createSlotBroker(limits);
+    broker.setPipelines(pipelines);
+    for (const { id, concurrency } of pipelines) {
+      for (let unit = 0; unit < concurrency; unit += 1) void broker.acquire(id);
+    }
+    await tick();
+    const most = mostUnitsAtOnce(
+      pipelines.map(({ concurrency }) => concurrency),
+      limits,
+    );
+    expect(broker.inUse).toBe(most);
   });
 });
 

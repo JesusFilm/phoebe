@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vite-plus/test";
+import { describe, expect, onTestFinished, test, vi } from "vite-plus/test";
 import type { ContainerTenant } from "./container-tenants.ts";
 import type { FailedTenant } from "./contracts/start-outcome.ts";
 import { defaultCommandRunner, type CommandRunner } from "./deployment-compose.ts";
@@ -24,18 +25,18 @@ const WIDGET = "phoebe-tenant:acme.widget";
 type Repository = {
   readonly url: string;
   commit(files: Record<string, string>): void;
-  git(...args: string[]): void;
+  git(...args: string[]): string;
 };
 
 function repository(files: Record<string, string>): Repository {
   const dir = mkdtempSync(join(tmpdir(), "phoebe-tenant-image-repo-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  const git = (...args: string[]): void => {
+  const git = (...args: string[]): string =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
       cwd: dir,
+      encoding: "utf8",
       stdio: "pipe",
     });
-  };
   const commit = (changed: Record<string, string>): void => {
     for (const [name, content] of Object.entries(changed)) {
       mkdirSync(dirname(join(dir, name)), { recursive: true });
@@ -100,6 +101,7 @@ function realGitAndFakeDocker(opts: { failing?: readonly string[] } = {}) {
     tenants: readonly ContainerTenant[],
     rebuild = false,
     env?: NodeJS.ProcessEnv,
+    packageRoot?: string,
   ): Promise<{ failed: FailedTenant[]; built: string[] }> => {
     const before = builds.length;
     const failed = await buildTenantImages({
@@ -108,6 +110,7 @@ function realGitAndFakeDocker(opts: { failing?: readonly string[] } = {}) {
       rebuild,
       runner,
       ...(env === undefined ? {} : { env }),
+      ...(packageRoot === undefined ? {} : { packageRoot }),
       io: { stdout: (line) => out.push(line), stderr: (line) => out.push(line) },
     });
     return { failed, built: builds.slice(before).map(({ tag }) => tag) };
@@ -127,6 +130,37 @@ function tenantOf(url: string, own: Partial<ContainerTenant> = {}): ContainerTen
 
 const WHOLE_BUILD = ["phoebe-tenant-base:acme.widget", WIDGET];
 const NO_BUILD: string[] = [];
+
+test("the image keeps a record of the file, the stage and the blob it was made from", async () => {
+  const { url, git } = repository({ [DOCKERFILE]: "FROM debian:12 AS dev\n" });
+  const host = realGitAndFakeDocker();
+  await host.build([
+    tenantOf(url, { container: { dockerfile: `./${DOCKERFILE}`, target: "dev" } }),
+  ]);
+  const { args } = host.builds.at(-1)!;
+  const record = args.find((arg) => arg.startsWith("CONTAINER_ENV_0="))!.slice(16);
+  expect(JSON.parse(record)).toEqual({
+    file: DOCKERFILE,
+    target: "dev",
+    files: { [DOCKERFILE]: git("rev-parse", `main:${DOCKERFILE}`).trim() },
+  });
+});
+
+test("a caller that is a bundle names the folder that Phoebe's part is built from", async () => {
+  const { url } = repository({ [DOCKERFILE]: "FROM debian:12" });
+  const packageRoot = mkdtempSync(join(tmpdir(), "phoebe-package-"));
+  onTestFinished(() => rmSync(packageRoot, { recursive: true, force: true }));
+  writeFileSync(join(packageRoot, "package.json"), "{}");
+  const image = join("src", "runner", "image");
+  cpSync(join(import.meta.dirname, "runner", "image"), join(packageRoot, image), {
+    recursive: true,
+  });
+  const host = realGitAndFakeDocker();
+  expect((await host.build([tenantOf(url)], false, undefined, packageRoot)).built).toEqual(
+    WHOLE_BUILD,
+  );
+  expect(host.builds.at(-1)!.args.at(-1)).toBe(packageRoot);
+});
 
 describe("what a tenant's image is built from", () => {
   test("the files on the default branch alone, with nothing of git", async () => {
@@ -195,14 +229,19 @@ describe("what a tenant's image is built from", () => {
   });
 
   test("nothing is left behind but the image", async () => {
+    const own = mkdtempSync(join(tmpdir(), "phoebe-own-tmp-"));
+    vi.stubEnv("TMPDIR", own);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      rmSync(own, { recursive: true, force: true });
+    });
     const folders = (): string[] =>
-      readdirSync(tmpdir()).filter((name) => /^phoebe-tenant-image-(?!repo-)/.test(name));
-    const before = folders();
+      readdirSync(own).filter((name) => /^phoebe-tenant-image-(?!repo-)/.test(name));
     const host = realGitAndFakeDocker({ failing: ["phoebe-tenant:acme.broken"] });
     const { url } = repository({ [DOCKERFILE]: "FROM debian:12" });
     await host.build([tenantOf(url), tenantOf(url, { slug: "acme/broken" })]);
     expect([...host.images.keys()]).toEqual([ORCHESTRATOR.image, WIDGET]);
-    expect(folders()).toEqual(before);
+    expect(folders()).toEqual([]);
   });
 });
 

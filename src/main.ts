@@ -49,8 +49,17 @@ import { createCloneHub, FETCH_TIMEOUT_MS, type CloneHub } from "./clone-hub.ts"
 import { createCloneLeases } from "./clone-lease.ts";
 import { acrossCheckouts, envInContainer, inTenantContainer } from "./container-execution.ts";
 import { connectToRunner, type CloneExecution, type RunnerConnection } from "./runner/connect.ts";
+import {
+  AgentOutOfMemoryError,
+  killsBetween,
+  memoryKillsOf,
+  memoryLimitSentence,
+  watchAgent,
+  type MemoryLosses,
+} from "./container-memory.ts";
 import { takeRunnerAddress } from "./runner-session.ts";
 import { packSession, SESSION_COPY_MS, unpackSession } from "./container-session.ts";
+import type { MemoryKills } from "./runner/protocol.ts";
 import { keepConnected, type KeptConnection, type RunnerSource } from "./runner/keep-connected.ts";
 import {
   LOSSES_BEFORE_QUARANTINE,
@@ -149,6 +158,7 @@ import {
   type StackedPhoebePr,
   type UnitTarget,
 } from "./github-client.ts";
+import { whyOutOfDate } from "./image-record.ts";
 import { buildAgentEnv, providerKeyNames } from "./agent-env.ts";
 import { buildCheckoutGitEnv, buildInstallCommandEnv, buildPromptShellEnv } from "./shell-env.ts";
 import { installDrainSignal, type DrainSignal } from "./drain.ts";
@@ -182,6 +192,7 @@ import {
   createEmitUnitEvent,
   createEngineLog,
   createForgetInherited,
+  createNoteContainer,
   deploymentNameFrom,
   statusPathFor,
   type EmitUnitEvent,
@@ -198,6 +209,7 @@ import {
   buildUnstickComment,
   decideAutoUnstick,
   decideTimeoutRecord,
+  describeLosses,
   latestTimeoutMarker,
   loginMismatchWarning,
   PHOEBE_QUARANTINE_LABEL,
@@ -232,9 +244,10 @@ import { formatLeaseReason, WorktreeLeasedError } from "./worktree-lease.ts";
 import { engineOwned, kindCheckoutDir, unitDir, unitOwner } from "./unit-scope.ts";
 import { prefixedWriter, runCommandPrefixed } from "./prefixed-output.ts";
 import { withCloneLock } from "./clone-lock.ts";
-import { CHECKOUT_WORKTREES_SEGMENT, READONLY_WORKTREES_SEGMENT } from "./paths.ts";
+import { READONLY_WORKTREES_SEGMENT } from "./paths.ts";
 import { sweepScope, type SweepScope } from "./sweep-scope.ts";
-import { CONTAINER_HAS_NO_KEY } from "./tenant-container.ts";
+import { watchForOutage } from "./container-outage.ts";
+import { CONTAINER_HAS_NO_KEY, CONTAINER_IS_STOPPING } from "./tenant-container.ts";
 import { PROVIDERS } from "./providers/providers.ts";
 import { resolveIssueCoAuthorTrailer } from "./co-author.ts";
 import { McpSetupError } from "./providers/run-agent.ts";
@@ -274,7 +287,7 @@ import type {
   UnitPlace,
 } from "./execution-backend.ts";
 import { createLocalBackend } from "./local-backend.ts";
-import { spawnThrough } from "./providers/agent-process.ts";
+import { AGENT_STOP_MAX_MS, spawnThrough } from "./providers/agent-process.ts";
 import {
   addressedByPhoebeComment,
   buildDescribedPrBody,
@@ -336,7 +349,6 @@ import type {
   AgentWorkflowOutcome,
   KindCheckout,
   WorkKindCtx,
-  WorkKindCheckout,
   WorkKindRunCtx,
   WorkKindRunResult,
   WorkKindAnswerResult,
@@ -660,6 +672,11 @@ export type EngineOptions = {
    */
   forgetInherited?: () => void;
   /**
+   * Told on every pass why the tenant's own container is out of date, or null
+   * when it is not known to be or the tenant has none.
+   */
+  noteContainer?: (outOfDate: string | null) => void;
+  /**
    * The pipeline's unit history (#926): one record per unit that completed,
    * failed or timed out, written after its settling event. Unset writes none.
    */
@@ -770,8 +787,14 @@ export function createEngine(options: EngineOptions): Engine {
   const cloneLeases = createCloneLeases(config.paths.stateDir);
   const ownContainer = runner !== null;
   let container: TenantContainer | null = null;
+  let isLeavingRunner = false;
   let reclaimDue = false;
+  const containerOutage = watchForOutage({
+    onChange: (outage) => reportClient?.container(outage),
+    now: () => clock.now().getTime(),
+  });
   const stoppedUnits = new Set<Promise<void>>();
+  const heldCheckouts = new Set<string>();
 
   function containerOver(runnerConnection: RunnerConnection): TenantContainer {
     const connection = inContainerOf(runnerConnection);
@@ -790,25 +813,65 @@ export function createEngine(options: EngineOptions): Engine {
     return keepConnected(source, {
       onConnected: (connection) => {
         container = containerOver(connection);
+        containerOutage.up(connection.start);
         lastRefusal = null;
         reclaimDue = usesRepoWorkspace;
         log.say("Connected to the runner in this tenant's container.");
         announceSettled();
+        void connection.stopping.then(() => leaveRunner(connection));
       },
       onLost: (why) => {
         container = null;
-        log.warn(`${why.message} Starting no units until it is back.`);
+        containerOutage.down(why);
+        if (isLeavingRunner) log.say("Left the runner. Starting no units until it is back.");
+        else log.warn(`${why.message} Starting no units until it is back.`);
+        isLeavingRunner = false;
       },
       onRefused: (why) => {
+        const { fix } = containerOutage.down(why);
         const refusal = errorText(why);
         if (refusal === lastRefusal) return;
         lastRefusal = refusal;
         log.warn(
-          `${refusal} Starting no units, and trying again until it answers. ` +
-            `If it does not come up, run \`phoebe start\` on the host.`,
+          `${refusal} Starting no units, and trying again until the container can be used. ${fix}`,
         );
       },
     });
+  }
+
+  async function leaveRunner(connection: RunnerConnection): Promise<void> {
+    if (container?.connection.lost !== connection.lost) return;
+    container = null;
+    isLeavingRunner = true;
+    log.say(
+      `The runner is stopping. Starting no new units, and leaving it once the ` +
+        `${inFlight.size} in flight are done.`,
+    );
+    noteContainer();
+    await settleInFlight();
+    await stoppedUnitsClosed();
+    await connection.close();
+  }
+
+  function containerOutOfDate(): string | null {
+    if (isLeavingRunner) return CONTAINER_IS_STOPPING;
+    const record = container?.connection.madeFrom ?? null;
+    if (record === null || config.container === undefined) return null;
+    const { container: field, defaultBranch } = config;
+    try {
+      return whyOutOfDate(record, {
+        container: field,
+        defaultBranch,
+        blobAt: (path) => hub.blobAt(`origin/${defaultBranch}`, path),
+      });
+    } catch (error) {
+      log.warn(`Could not tell whether the container is out of date — ${errorText(error)}`);
+      return null;
+    }
+  }
+
+  function noteContainer(): void {
+    if (inContainer && !dryRun) options.noteContainer?.(containerOutOfDate());
   }
 
   async function runnerIsGone(scope: UnitScope): Promise<boolean> {
@@ -851,6 +914,7 @@ export function createEngine(options: EngineOptions): Engine {
     clones: Map<string, UnitClone>;
     sessionDir: string | null;
     checkoutsMade: number;
+    kindCheckouts: Set<() => Promise<void>>;
     agentRuns: (AgentRunTrack | AgentRunRecord)[];
     head: { branch: string | null; sha: string | null } | null;
     toolOutcome: UnitToolOutcome;
@@ -867,6 +931,7 @@ export function createEngine(options: EngineOptions): Engine {
     budgetSpent: boolean;
     checkingTitle: boolean;
     risk: UnitRisk | null;
+    memoryKills: number;
   };
 
   function unitScope(
@@ -894,6 +959,7 @@ export function createEngine(options: EngineOptions): Engine {
       clones: new Map(),
       sessionDir: null,
       checkoutsMade: 0,
+      kindCheckouts: new Set(),
       agentRuns: [],
       head: null,
       toolOutcome: emptyUnitToolOutcome(),
@@ -910,6 +976,7 @@ export function createEngine(options: EngineOptions): Engine {
       budgetSpent: false,
       checkingTitle: false,
       risk: riskGrader?.forUnit({ hub: unitHub, log: echo }) ?? null,
+      memoryKills: 0,
     };
   }
 
@@ -1821,26 +1888,33 @@ export function createEngine(options: EngineOptions): Engine {
       emitUnitEvent({
         unit,
         event: "quarantined",
-        detail: `its container went down ${count}× in a row`,
+        detail: `its runs were cut off ${count}× in a row`,
       });
       return true;
     } catch (error) {
       log.fail(
-        `Could not ${isQuarantined ? "quarantine" : "requeue"} ${name} after its runner went ` +
-          `away — ${errorText(error)}; trying again next pass.`,
+        `Could not ${isQuarantined ? "quarantine" : "requeue"} ${name} after its run was ` +
+          `cut off — ${errorText(error)}; trying again next pass.`,
       );
       return false;
     }
   }
 
-  function quarantineLostUnit({ unit, target, count }: LostUnit, revision?: string): void {
+  function quarantineLostUnit(
+    { unit, target, count, outOfMemory }: LostUnit,
+    revision?: string,
+  ): void {
     const name = `${unit.kind} ${unit.id}`;
     if (target === null) {
       memoryTimeoutsFor(unit.kind).set(unit.id, { count: maxUnproductiveRuns(), revision });
+      const { what, advice } = describeLosses({
+        work: `the \`${unit.kind}\` work on ${unit.id}`,
+        k: count,
+        outOfMemory,
+      });
       const reason =
-        `The tenant's container went down each of the last ${count} times it ran the ` +
-        `\`${unit.kind}\` work on ${unit.id}. Phoebe quarantined it in memory and will not retry ` +
-        `it until this process restarts or the unit changes.`;
+        `Phoebe quarantined this unit in memory: ${what}. It will not be retried until this ` +
+        `process restarts or the unit changes. ${advice}`;
       log.warn(`${name}: ${reason}`);
       return sendNotice(unit, null, null, { event: "quarantined", reason });
     }
@@ -1852,10 +1926,17 @@ export function createEngine(options: EngineOptions): Engine {
     explainQuarantine(
       unit,
       target,
-      buildQuarantineComment({ kind: unit.kind, id: target.id, k: count, baseline, cause: "lost" }),
+      buildQuarantineComment({
+        kind: unit.kind,
+        id: target.id,
+        k: count,
+        baseline,
+        cause: "lost",
+        outOfMemory,
+      }),
     );
     log.warn(
-      `The container went down ${count}× in a row under ${name}, so ` +
+      `The runs of ${name} were cut off ${count}× in a row, so ` +
         `${describeUnitTarget(target)} is labelled ${PHOEBE_QUARANTINE_LABEL}.`,
     );
   }
@@ -1869,16 +1950,25 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
-  function loseUnit(picked: PickedWorkUnit, scope: UnitScope): boolean {
+  function loseUnit(
+    picked: PickedWorkUnit,
+    scope: UnitScope,
+    memory: AgentOutOfMemoryError | null,
+  ): boolean {
     for (const { id } of scope.clones.values()) cloneLeases.discard(id);
     reclaimDue = usesRepoWorkspace;
-    const lost = lostUnits.add(scope.ref, picked.unit.github ?? null);
+    const lost = lostUnits.add(scope.ref, picked.unit.github ?? null, memory);
     const isQuarantined = settleLostUnit(lost, picked.unit.revision);
     if (!isQuarantined) {
       log.warn(
-        `Lost ${describeUnit(picked)}, because the connection to its runner is gone ` +
-          `(${lost.count} of ${LOSSES_BEFORE_QUARANTINE} in a row before quarantine). It starts ` +
-          `again once the runner is back.`,
+        `Lost ${describeUnit(picked)}, because ` +
+          (memory === null
+            ? "the connection to its runner is gone"
+            : "memory ran out and its agent was killed") +
+          ` (${lost.count} of ${LOSSES_BEFORE_QUARANTINE} in a row before quarantine). It starts ` +
+          (memory === null
+            ? "again once the runner is back."
+            : `again from scratch. ${memoryLimitSentence(memory.limitBytes)}`),
       );
     }
     return isQuarantined;
@@ -1947,11 +2037,16 @@ export function createEngine(options: EngineOptions): Engine {
     return dir;
   }
 
-  function releaseWorktree(worktreeDir: string, scope: UnitScope): void {
+  function ownWorktreeLease(worktreeDir: string, scope: UnitScope): { locked: boolean } {
     const lease = scope.hub.worktreeLease(worktreeDir);
     if (lease.locked && lease.holder !== scope.owner) {
       throw new WorktreeLeasedError(worktreeDir, lease.holder);
     }
+    return lease;
+  }
+
+  function releaseWorktree(worktreeDir: string, scope: UnitScope): void {
+    const lease = ownWorktreeLease(worktreeDir, scope);
     if (lease.locked) scope.hub.unlockWorktree(worktreeDir);
     if (scope.checkpointFailed) {
       log.say(`Keeping ${worktreeDir}: the pause could not checkpoint its work.`);
@@ -2241,6 +2336,22 @@ export function createEngine(options: EngineOptions): Engine {
     track: AgentRunTrack;
   };
 
+  async function assertNotOutOfMemory(
+    scope: UnitScope,
+    agent: {
+      readonly wasKilled: boolean;
+      readonly before: MemoryKills | null;
+      readonly duty: PreReviewDuty | undefined;
+    },
+  ): Promise<void> {
+    if (!agent.wasKilled || agent.duty !== undefined) return;
+    const after = await memoryKillsOf(scope.container?.connection);
+    if (after === null || killsBetween(agent.before, after) === 0) return;
+    const { paused, blocked } = scope.toolOutcome;
+    if (paused !== null || blocked !== null) return;
+    throw new AgentOutOfMemoryError(after.limitBytes);
+  }
+
   async function runAgentPass(opts: {
     picked: PickedWorkUnit;
     scope: UnitScope;
@@ -2319,6 +2430,15 @@ export function createEngine(options: EngineOptions): Engine {
         : {}),
     };
     scope.agentRuns.push(track);
+    const spawnAgent = options.spawnAgent ?? spawnThrough(relay.start);
+    const agent = watchAgent(spawnAgent);
+    const memoryBefore = await memoryKillsOf(scope.container?.connection);
+    const checkMemory = (): Promise<void> =>
+      assertNotOutOfMemory(scope, {
+        wasKilled: agent.wasKilled(),
+        before: memoryBefore,
+        duty: opts.duty,
+      });
     try {
       const result = await runTrackedAgent({
         track,
@@ -2358,12 +2478,14 @@ export function createEngine(options: EngineOptions): Engine {
         pipeline,
         unit,
         ...(opts.resumeSessionId !== undefined ? { resumeSessionId: opts.resumeSessionId } : {}),
-        spawn: options.spawnAgent ?? spawnThrough(relay.start),
+        spawn: ownContainer ? agent.spawn : spawnAgent,
         execution: opts.execution,
       });
       if (result.exitCode !== 0) log.say(`Agent exited with code ${result.exitCode}.`);
+      await checkMemory();
       return { result, track };
     } catch (error) {
+      if (!(error instanceof AgentOutOfMemoryError)) await checkMemory();
       if (error instanceof McpSetupError) {
         scope.agentRuns.splice(scope.agentRuns.indexOf(track), 1);
       }
@@ -3406,7 +3528,7 @@ export function createEngine(options: EngineOptions): Engine {
         }),
       cleanMerge: (branch, blockerPrNumbers = [], baseBranch) =>
         cleanMerge(scope, execution, branch, blockerPrNumbers, baseBranch),
-      withCheckout: (work, opts) => withKindCheckout({ scope, signal, work, ...opts }),
+      withCheckout: (work, opts) => withKindCheckout({ scope, execution, signal, work, ...opts }),
       regradePr: (prNumber) => scope.risk?.regrade(prNumber),
     };
   }
@@ -3426,36 +3548,200 @@ export function createEngine(options: EngineOptions): Engine {
     return unitDir(join(config.paths.worktreesDir, READONLY_WORKTREES_SEGMENT), scope.ref);
   }
 
-  async function withKindCheckout<T>(opts: {
-    scope: UnitScope;
-    signal: AbortSignal;
-    work: (checkout: KindCheckout) => Promise<T>;
-    branch?: string;
-  }): Promise<T> {
-    const { scope, signal, work } = opts;
-    if (ownContainer) throw notInContainer("ctx.agent.withCheckout");
-    signal.throwIfAborted();
-    scope.checkoutsMade += 1;
-    const dir = kindCheckoutDir(readonlyDirOf(scope), scope.checkoutsMade);
-    scope.hub.fetch();
-    try {
-      prepareDetachedWorktree(scope, dir, opts.branch);
-      scope.folders.add(dir);
-      return await work({
-        dir,
-        fetch: async () => scope.hub.fetch(),
-        push: async (branch, { fastForward = false } = {}) => {
-          if (!fastForward) scope.hub.fetch();
-          scope.hub.pushHead(dir, asBranchRef(branch), { fastForward });
-        },
-      });
-    } finally {
+  function scratchDirOf(scope: UnitScope): string {
+    return unitDir(config.paths.scratchDir, scope.ref);
+  }
+
+  type OpenedKindCheckout = {
+    readonly checkout: KindCheckout;
+    release(): Promise<void>;
+  };
+
+  type KindCheckoutRequest = {
+    readonly scope: UnitScope;
+    readonly execution: AgentExecution;
+    readonly signal: AbortSignal;
+    readonly branch?: string;
+  };
+
+  function worktreeForKind({
+    scope,
+    execution,
+    signal,
+    branch,
+  }: KindCheckoutRequest): OpenedKindCheckout {
+    const nextDir = (): string => {
+      scope.checkoutsMade += 1;
+      return kindCheckoutDir(readonlyDirOf(scope), scope.checkoutsMade);
+    };
+    let dir = nextDir();
+    while (heldCheckouts.has(dir)) dir = nextDir();
+    heldCheckouts.add(dir);
+    const scratch = kindCheckoutDir(scratchDirOf(scope), scope.checkoutsMade);
+    const remove = (): void => {
       try {
+        ownWorktreeLease(dir, scope);
+        scope.folders.delete(scratch);
+        rmSync(scratch, { recursive: true, force: true });
         releaseWorktree(dir, scope);
-      } catch (error) {
-        log.warn(`Could not remove the checkout at ${dir} — ${errorText(error)}`);
+      } finally {
+        heldCheckouts.delete(dir);
       }
+    };
+    try {
+      prepareDetachedWorktree(scope, dir, branch);
+      prepareScratchDir(scratch);
+    } catch (error) {
+      try {
+        remove();
+      } catch (left) {
+        warnOfLeftCheckout(dir, left);
+      }
+      throw error;
     }
+    scope.folders.add(dir).add(scratch);
+    return {
+      release: async () => remove(),
+      checkout: {
+        dir,
+        scratch,
+        fetch: async () => scope.hub.fetch(),
+        push: async (to, { expected, fastForward = false } = {}) => {
+          signal.throwIfAborted();
+          const pushed = asBranchRef(to);
+          if (expected === undefined) {
+            if (!fastForward) scope.hub.fetch();
+            return scope.hub.pushHead(dir, pushed, { fastForward });
+          }
+          const git = tokenlessGitIn(execution, dir);
+          const commit = asSha((await git(["rev-parse", "--verify", "HEAD^{commit}"])).trim());
+          signal.throwIfAborted();
+          scope.hub.pushCommit({ commit, branch: pushed, expected });
+        },
+      },
+    };
+  }
+
+  async function cloneForKind(
+    unitClones: UnitClones,
+    { scope, signal, branch = config.defaultBranch }: KindCheckoutRequest,
+  ): Promise<OpenedKindCheckout> {
+    const start = `origin/${branch}`;
+    const clone = await unitClones.open(
+      {
+        place: scope.place,
+        owner: scope.owner,
+        branch: null,
+        start,
+        base: asBranchRef(config.defaultBranch),
+        refs: [start],
+      },
+      { signal },
+    );
+    const { dir, execution } = clone;
+    let scratch: string;
+    try {
+      scratch = await clone.closingOnAbort(signal, () =>
+        execution.openFolder({ temporary: "phoebe-checkout-" }),
+      );
+    } catch (error) {
+      await clone.finish({ discard: true });
+      throw error;
+    }
+    scope.clones.set(dir, clone);
+    for (const folder of [dir, scratch]) scope.checkouts.set(folder, execution);
+    return {
+      release: async () => {
+        for (const folder of [dir, scratch]) scope.checkouts.delete(folder);
+        try {
+          await execution.files.remove(scratch);
+        } finally {
+          await clone.finish({ discard: !scope.checkpointFailed });
+        }
+      },
+      checkout: {
+        dir,
+        scratch,
+        fetch: async (branches) => {
+          scope.hub.fetch();
+          await clone.bring(branches.map((name) => `origin/${name}`));
+        },
+        push: async (to, { expected, fastForward = false } = {}) => {
+          signal.throwIfAborted();
+          const commit = await clone.fetchHead();
+          signal.throwIfAborted();
+          const withLease = expected === undefined && !fastForward;
+          if (withLease) scope.hub.fetch();
+          cloneHub(withOutputPrefix(git, scope.echo)).publish({
+            commit,
+            branch: asBranchRef(to),
+            withLease,
+            ...(expected !== undefined ? { expected } : {}),
+          });
+        },
+      },
+    };
+  }
+
+  function warnOfLeftCheckout(dir: string, error: unknown): void {
+    log.warn(`Could not remove the checkout at ${dir} — ${errorText(error)}`);
+  }
+
+  async function withKindCheckout<T>(
+    opts: KindCheckoutRequest & { work: (checkout: KindCheckout) => Promise<T> },
+  ): Promise<T> {
+    const { scope, signal, work } = opts;
+    signal.throwIfAborted();
+    scope.hub.fetch();
+    const { checkout, release } =
+      scope.container === null
+        ? worktreeForKind(opts)
+        : await cloneForKind(scope.container.clones, opts);
+    let released: Promise<void> | null = null;
+    const releaseOnce = (): Promise<void> => {
+      released ??= (async () => {
+        scope.kindCheckouts.delete(releaseOnce);
+        try {
+          await release();
+        } catch (error) {
+          warnOfLeftCheckout(checkout.dir, error);
+        }
+      })();
+      return released;
+    };
+    scope.kindCheckouts.add(releaseOnce);
+    try {
+      signal.throwIfAborted();
+      return await work(checkout);
+    } finally {
+      await releaseOnce();
+    }
+  }
+
+  async function releaseKindCheckouts(
+    scope: UnitScope,
+    running: Promise<unknown>,
+    stoppedByDeadline: boolean,
+  ): Promise<void> {
+    if (scope.kindCheckouts.size === 0) return;
+    const releaseAll = async (): Promise<void> => {
+      await Promise.all([...scope.kindCheckouts].map((release) => release()));
+    };
+    if (!stoppedByDeadline) return await releaseAll();
+    const settled = running.then(
+      () => {},
+      () => {},
+    );
+    const released = Promise.race([settled, clock.sleep(AGENT_STOP_MAX_MS)]).then(releaseAll);
+    reclaimAfterStopped(scope, released);
+  }
+
+  function reclaimAfterStopped(scope: UnitScope, cleanedUp: Promise<void>): void {
+    const reclaimed = cleanedUp.then(async () => {
+      if (await runnerIsGone(scope)) reclaimDue = usesRepoWorkspace;
+    });
+    stoppedUnits.add(reclaimed);
+    void reclaimed.then(() => stoppedUnits.delete(reclaimed));
   }
 
   async function warnIfReadonlyTreeTouched(scope: UnitScope, git: CheckoutGit): Promise<void> {
@@ -3551,7 +3837,6 @@ export function createEngine(options: EngineOptions): Engine {
   ): {
     handle: WorkspaceHandle;
     engine: NonNullable<WorkKindRunCtx["engineWorkspace"]>;
-    checkout: () => WorkKindCheckout;
     dir: () => string;
     restorePaused: () => Promise<void>;
     inspect: () => Promise<void>;
@@ -3561,7 +3846,7 @@ export function createEngine(options: EngineOptions): Engine {
     const branch = asBranchRef(`${config.branchPrefix}workspace`);
     const baseRef = `origin/${config.defaultBranch}`;
     const readonlyDir = readonlyDirOf(scope);
-    const scratchDir = unitDir(config.paths.scratchDir, scope.ref);
+    const scratchDir = scratchDirOf(scope);
     const once = (make: () => string): { read: () => string; made: () => string | null } => {
       let made: string | null = null;
       return { read: () => (made ??= make()), made: () => made };
@@ -3581,11 +3866,6 @@ export function createEngine(options: EngineOptions): Engine {
     const engineDir = once(() => {
       fetchOnce();
       return prepareDetachedWorktree(scope, engineOwned(readonlyDir));
-    });
-    const checkoutDir = once(() => {
-      fetchOnce();
-      const made = unitDir(join(config.paths.worktreesDir, CHECKOUT_WORKTREES_SEGMENT), scope.ref);
-      return forUnit(prepareDetachedWorktree(scope, made));
     });
 
     let dir: string | null = null;
@@ -3623,18 +3903,6 @@ export function createEngine(options: EngineOptions): Engine {
           return engineScratch.read();
         },
       },
-      checkout: () => {
-        if (inPlace !== null) throw notInContainer("ctx.execution.openCheckout");
-        const made = checkoutDir.read();
-        return {
-          dir: made,
-          push: async ({ branch, expected }) => {
-            const git = tokenlessGitIn(execution, made);
-            const commit = asSha((await git(["rev-parse", "--verify", "HEAD^{commit}"])).trim());
-            scope.hub.pushCommit({ commit, branch, expected });
-          },
-        };
-      },
       dir: materialize,
       restorePaused: async () => {
         if (inPlace !== null || mode !== "worktree") return;
@@ -3651,7 +3919,7 @@ export function createEngine(options: EngineOptions): Engine {
         for (const made of [scratch.made(), engineScratch.made()]) {
           if (made !== null) rmSync(made, { recursive: true, force: true });
         }
-        for (const made of [dir, engineDir.made(), checkoutDir.made()]) {
+        for (const made of [dir, engineDir.made()]) {
           if (made !== null) releaseWorktree(made, scope);
         }
       },
@@ -3676,11 +3944,7 @@ export function createEngine(options: EngineOptions): Engine {
     const settled = closed.catch((error: unknown) => {
       log.warn(`Could not close a stopped unit's execution — ${errorText(error)}`);
     });
-    const reclaimed = settled.then(async () => {
-      if (await runnerIsGone(scope)) reclaimDue = usesRepoWorkspace;
-    });
-    stoppedUnits.add(reclaimed);
-    void reclaimed.then(() => stoppedUnits.delete(reclaimed));
+    reclaimAfterStopped(scope, settled);
   }
 
   async function runPickedUnit(
@@ -3743,7 +4007,6 @@ export function createEngine(options: EngineOptions): Engine {
               execution: acrossCheckouts(execution, scope.checkouts),
               folders: () => scope.folders,
               workspaceDir: workspace.dir,
-              checkout: workspace.checkout,
               env: unitCommandEnv,
               signal,
             }),
@@ -3764,7 +4027,24 @@ export function createEngine(options: EngineOptions): Engine {
       try {
         await closeOnceWorkSettles(scope, execution, running, stoppedByDeadline);
       } finally {
+        await releaseKindCheckouts(scope, running, stoppedByDeadline);
         workspace.remove();
+      }
+    }
+  }
+
+  async function notingMemoryKills<T>(scope: UnitScope, run: () => Promise<T>): Promise<T> {
+    const before = await memoryKillsOf(scope.container?.connection);
+    try {
+      return await run();
+    } finally {
+      const after = before === null ? null : await memoryKillsOf(scope.container?.connection);
+      scope.memoryKills = killsBetween(before, after);
+      if (after !== null && scope.memoryKills > 0) {
+        scope.echo(
+          `Memory ran out in the tenant's container while this unit was running, and ` +
+            `${scope.memoryKills} process(es) were killed. ${memoryLimitSentence(after.limitBytes)}`,
+        );
       }
     }
   }
@@ -3891,6 +4171,7 @@ export function createEngine(options: EngineOptions): Engine {
         agentRuns: scope.agentRuns.map((run) =>
           "meter" in run ? agentRunRecord(run, settledAt) : run,
         ),
+        ...(scope.memoryKills > 0 ? { memoryKills: scope.memoryKills } : {}),
         ...(scope.preReview !== null ? { preReview: preReviewResult(scope.preReview) } : {}),
         ...(risk !== null ? { risk } : {}),
       });
@@ -4076,7 +4357,7 @@ export function createEngine(options: EngineOptions): Engine {
     let outcome: UnitOutcome = "worked";
     let startsOver = false;
     try {
-      const result = await runPickedUnit(picked, ctx, scope);
+      const result = await notingMemoryKills(scope, () => runPickedUnit(picked, ctx, scope));
       if (settlePause()) return outcome;
       emitUnitEvent({ unit: ref, event: "completed" });
       parkBlockedPr(picked, scope);
@@ -4094,10 +4375,12 @@ export function createEngine(options: EngineOptions): Engine {
         log.say(`Skipped ${describeUnit(picked)} — ${error.message}.`);
         return "skipped";
       }
-      if (scope.toolOutcome.blocked === null && (await runnerIsGone(scope))) {
-        const detail = `The runner went away: ${errorText(error)}`;
+      const memory = error instanceof AgentOutOfMemoryError ? error : null;
+      if (memory !== null || (scope.toolOutcome.blocked === null && (await runnerIsGone(scope)))) {
+        const detail =
+          memory === null ? `The runner went away: ${errorText(error)}` : memory.message;
         emitUnitEvent({ unit: ref, event: "lost", detail });
-        const quarantined = loseUnit(picked, scope);
+        const quarantined = loseUnit(picked, scope, memory);
         startsOver = !quarantined;
         scope.restoreFailed = false;
         record("lost", detail, quarantined);
@@ -5054,14 +5337,17 @@ export function createEngine(options: EngineOptions): Engine {
     }
   }
 
+  async function stoppedUnitsClosed(): Promise<void> {
+    if (stoppedUnits.size === 0) return;
+    const waited = new AbortController();
+    const longEnough = sleep(STOPPED_UNIT_MAX_MS, undefined, { signal: waited.signal });
+    await Promise.race([Promise.all(stoppedUnits), longEnough]);
+    waited.abort();
+    await longEnough.catch(() => {});
+  }
+
   async function closeRunnerLink(link: KeptConnection | null): Promise<void> {
-    if (stoppedUnits.size > 0) {
-      const waited = new AbortController();
-      const longEnough = sleep(STOPPED_UNIT_MAX_MS, undefined, { signal: waited.signal });
-      await Promise.race([Promise.all(stoppedUnits), longEnough]);
-      waited.abort();
-      await longEnough.catch(() => {});
-    }
+    await stoppedUnitsClosed();
     await link?.close();
   }
 
@@ -5148,6 +5434,9 @@ export function createEngine(options: EngineOptions): Engine {
           `${error instanceof Error ? error.message : String(error)}`,
       );
     }
+
+    const hasNoContainerKey = config.container !== undefined && runner === null && !dryRun;
+    if (hasNoContainerKey) containerOutage.noKey();
 
     while (true) {
       if (drain.requested) {
@@ -5242,9 +5531,12 @@ export function createEngine(options: EngineOptions): Engine {
       }
 
       const paused = syncPausedUnits();
+      noteContainer();
 
-      if (config.container !== undefined && runner === null && !dryRun) {
-        if (!containerHoldSaid) log.warn(CONTAINER_HAS_NO_KEY);
+      if (hasNoContainerKey) {
+        if (!containerHoldSaid) {
+          log.warn(CONTAINER_HAS_NO_KEY);
+        }
         containerHoldSaid = true;
         if (runOnce) break;
         await waitForNextPass();
@@ -5552,6 +5844,7 @@ export async function runEngine(
         (abandoned) => recordUnit(abandonedRecord(abandoned)),
         { clearErrors: config.clearErrorsOnStart },
       ),
+      noteContainer: createNoteContainer(snapshotWriter),
       ...(dryRun ? {} : { recordUnit }),
       run: { runOnce, dryRun, pollIntervalMs, concurrency },
     });

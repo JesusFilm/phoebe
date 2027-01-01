@@ -10,6 +10,7 @@ export type {
 export { CLOSED_EDIT_BLOCKS } from "./config-edit.ts";
 export {
   ALERT_CONDITIONS,
+  ALERT_CONTAINER_AFTER_MS,
   ALERT_DARK_AFTER_MS,
   ALERT_SCHEMA,
   type AlertBody,
@@ -19,6 +20,7 @@ export {
   type AlertState,
   type AlertTestMessage,
   type ConnectionAlertFacts,
+  type ContainerAlertFacts,
   type DeploymentAlertFacts,
   type DoctorVerdict,
   type LastAlert,
@@ -28,6 +30,7 @@ export {
   type RelayAlertFacts,
   type ReportAlertFacts,
 } from "./alerts.ts";
+export type { ContainerOutage, ContainerReason } from "./container-outage.ts";
 export type { CredentialArm } from "./credential-arm.ts";
 export type {
   CheckState,

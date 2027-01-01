@@ -1,11 +1,12 @@
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vite-plus/test";
 import {
   applyUnitEvent,
   createEmitUnitEvent,
   createForgetInherited,
+  createNoteContainer,
   deploymentNameFrom,
   emptyStatus,
   forgetInherited,
@@ -404,6 +405,34 @@ describe("forgetInherited", () => {
 
   test("not asked, clearedErrors says nothing was cleared", () => {
     expect(forgetInherited(abandoned, BOOT)?.clearedErrors).toBe(false);
+  });
+});
+
+describe("createNoteContainer", () => {
+  test("keeps the reason on disk through unit events, and writes only when it changes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoebe-note-container-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const reported: StatusSnapshot[] = [];
+    const deps = {
+      deployment: "fleet",
+      tenant: "acme/widget",
+      pipeline: "work",
+      statusPath: statusPathFor(dir, "work"),
+      log: () => {},
+      onSnapshot: (snapshot: StatusSnapshot) => reported.push(snapshot),
+    };
+    const note = createNoteContainer(deps);
+    const noted = () => readStatus(deps.statusPath)?.containerOutOfDate;
+    note(null);
+    expect(readStatus(deps.statusPath)).toBeNull();
+    note("the Dockerfile changed");
+    note("the Dockerfile changed");
+    expect(reported).toHaveLength(1);
+    createEmitUnitEvent(deps)({ unit: { kind: "issues", id: "issue:1" }, event: "completed" });
+    expect(noted()).toBe("the Dockerfile changed");
+    note(null);
+    expect(noted()).toBeUndefined();
+    expect(reported).toHaveLength(3);
   });
 });
 

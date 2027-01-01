@@ -450,6 +450,10 @@ function deploymentFields(pass: Pass): EffectiveFields {
       "bootstrapper",
     );
   }
+  fields["containers"] = leafFrom(
+    fileCandidate(user.deployment?.containers, configPath),
+    "bootstrapper",
+  );
   return fields;
 }
 

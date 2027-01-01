@@ -262,8 +262,10 @@ The filters are `--tenant <owner/repo>`, `--pipeline <name>`, `--cell <id>`
 run ended without throwing but left its issue claimed with no PR; Phoebe
 re-arms the issue and counts the run toward quarantine. A `lost` unit is one
 that was cut off because [its tenant's own container went
-away](#when-a-tenants-own-container-goes-down). A unit whose run
-quarantined it reads `(quarantined)` after its outcome. They combine with AND. A page holds 50 units by default;
+away](#when-a-tenants-own-container-goes-down), or because [memory ran out
+there](#when-memory-runs-out-in-a-tenants-own-container) and its agent was killed. A unit whose run
+quarantined it reads `(quarantined)` after its outcome. One that was running while memory ran out
+reads `(memory ran out)`. They combine with AND. A page holds 50 units by default;
 `--limit` raises that to at most 200, and a larger number is cut to 200. When
 more units match, the footer prints the `--before <cursor>` that fetches the
 next page.
@@ -965,6 +967,25 @@ The rest run per tenant:
   Doctor run from the host cannot see those files, so
   there a missing key for one of the three is a warn. Doctor never tests whether a key works,
   and never prints one.
+- **container-limits.** Shown for a tenant with
+  [a container of its own](configuration.md#a-container-for-one-tenant-container). It gives the
+  container's [memory and CPU limits](configuration.md#limits-for-tenants-containers-containers),
+  the most units the tenant can run at once, and the size of its volume. The number of units comes
+  from the `concurrency` of its pipelines and the slot cap. Only Docker on the host knows the size,
+  so run doctor there to see it. Warns when there is no memory limit, and when the tenant's own
+  config sets limits, which has no effect. The deployment has a check of the same name, which
+  warns about limits for a directory that is no tenant's.
+- **renovate-memory.** Shown when a tenant schedules a dependency kind with the `renovate` source
+  and the deployment's container has a memory limit below 4 GiB. Renovate runs in that container,
+  not in the tenant's own. **Warn, never fail.**
+- **credential-isolation.** Where each provider's credential is. A provider that holds its
+  key in the agent's environment is named, because the agent can read the key there. See
+  [`trust.md`](trust.md#credential-proxy).
+- **container-state.** Only for a tenant with a
+  [`container` block](configuration.md#a-container-for-one-tenant-container). Fails when the
+  tenant's container cannot be used, with
+  [the reason and the fix](#when-a-tenants-own-container-goes-down). On the host it also asks
+  Docker.
 - **step-ups.** Shown when a kind sets `stepUps`. It warns about each entry that
   can never run because `maxUnproductiveRuns` quarantines the unit first, and
   about each field that a set per-kind environment name such as
@@ -1354,7 +1375,7 @@ and work goes on. A ceiling holding reads `spend ceiling: …; held until about
 
 **`--check` for a cron.** Exit 1 when something needs a look: a wedged pipeline,
 a crash-looping one, a failing check in the report's doctor section, a held
-tenant, a spend ceiling holding a pipeline, a bootstrapper that is not running,
+tenant, a tenant whose own container cannot be used, a spend ceiling holding a pipeline, a bootstrapper that is not running,
 or no report at all. Doctor _warnings_, spend warning limits and stale pipeline
 directories deliberately do not trip it. It names
 the findings on stderr, so the cron mail says which one fired.
@@ -1515,9 +1536,42 @@ ready for general use yet.
 While the container is down, the tenant starts no units and holds no slots, so other tenants
 can use them. Its units never move to the shared container. Work that needs no container,
 such as clearing stale labels, goes on. The engine tries to connect again at least every 30
-seconds, and units start again once it succeeds. If the container does not come up by itself,
-run `phoebe start` on the host. A paused unit whose question was answered waits for the
-container too.
+seconds, and units start again once it succeeds. A paused unit whose question was answered
+waits for the container too.
+
+`phoebe status` and `phoebe doctor` say why the container cannot be used. They take the reason
+from the deployment report, where it is `fleet.tenants[].container` with a `reason`, a
+`problem`, a `fix` and the time it went down. There are five reasons:
+
+| Reason                     | `reason`        | What to do                                                                                                                                          |
+| -------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| not answering              | `not-answering` | Run `phoebe status` on the host to see what Docker says. `phoebe start` starts a container that is down.                                            |
+| keeps restarting           | `restarting`    | Read `docker logs` for the container and correct what stops it. Then run `phoebe stop` and `phoebe start`.                                          |
+| key does not match         | `key`           | Run `phoebe stop` and then `phoebe start`, which gives both sides the same key.                                                                     |
+| runner is too old          | `too-old`       | Upgrade the installed Phoebe on the host with `npm install -g phoebe-agent@latest`. Then run `phoebe stop` and `phoebe start`.                      |
+| image is missing something | `image`         | Add what the message names in the Dockerfile or `devcontainer.json`. Once that is on the default branch, run `phoebe stop` and then `phoebe start`. |
+
+The engine cannot ask Docker. It says that a container keeps restarting only when it
+connected to one that had started again three times in ten minutes. One that stops before
+the engine can connect, as an Alpine image does, is "not answering" there. On the host, both
+commands ask Docker too and tell the difference. A container that finishes its units before
+`phoebe start` replaces it is also "not answering" to an engine that has already left it.
+
+On the host, `phoebe status` prints a `docker` line for each such tenant, and `phoebe doctor`
+uses the same facts:
+
+- **missing.** Docker has no container for the tenant.
+- **stopped.** The line has the exit code.
+- **frozen.** Somebody ran `docker pause`. `docker unpause` ends it.
+- **out of memory.** Docker's flag for it is set and the exit code is 137. The flag alone is not
+  enough, because Docker also sets it when only a process inside the container was killed.
+- **restarting.** Docker is between two starts of the container.
+- **not on its network.** The container runs, but it or the deployment's container is not on the
+  network that links them. The message says which one, and how to connect it.
+
+[The companion](console.md#the-companion) shows the same reason and fix on the tenant's page and on
+the deployment's Overview. It raises one alert for the tenant after five minutes, and clears it
+when the container is back.
 
 A unit that was running is recorded as `lost`. Phoebe removes `processingLabel` right away, so
 the ticket is back in the queue, and the unit starts from scratch. A unit that had resumed after
@@ -1530,5 +1584,29 @@ by using all its memory. The comment says that the container went down each time
 always three, whatever `maxUnproductiveRuns` is. The count survives a restart of the engine,
 and any other outcome in between resets it. The two ways out of quarantine above work here
 too.
+
+### When memory runs out in a tenant's own container
+
+The kernel kills a process when the container reaches its
+[memory limit](configuration.md#limits-for-tenants-containers-containers), or when the machine has
+no memory left. What Phoebe does depends on which process that was:
+
+- **The agent.** The unit is recorded as `lost` and starts again from scratch. It counts together
+  with the losses above, so the third loss in a row quarantines the unit. The record and the
+  comment name the container's memory limit.
+- **A command the agent ran.** The run goes on, because the agent sees the command fail. The
+  unit's record in `units.jsonl` has the number of killed processes in `memoryKills`, and
+  `phoebe history` shows `(memory ran out)` after the outcome.
+- **The agent of a pre-review, or of the run that answers one.** The unit goes on without it and
+  gets the same note.
+- **The container's main process.** The container goes down, as described above.
+
+All units in a container share its memory. `memoryKills` counts every process killed while the unit
+was running, so another unit's command can be among them. A process that Phoebe stops is never
+counted.
+
+To correct it, raise the tenant's limit in the root config and run `phoebe start`, or lower
+`concurrency` for the tenant's pipelines. The limit is the tenant's own `memory` under
+`deployment.containers.tenants` if it has one, and `deployment.containers.memory` otherwise.
 
 </content>

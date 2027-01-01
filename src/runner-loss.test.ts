@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import { asBranchRef, asPrNumber, asSha } from "./branded.ts";
+import type { ContainerOutage } from "./contracts/container-outage.ts";
 import type { GitHubStubOverrides } from "./github-stub.ts";
 import {
   BRANCH,
@@ -136,7 +137,27 @@ describe.skipIf(process.platform !== "linux")("a tenant whose runner goes away (
     expect(record.outcome).toBe("completed");
     expect(whenDown.sweeps).toBeGreaterThan(1);
     expect(slots).toEqual([21]);
-    expect(log.match(/run `phoebe start` on the host/g)).toHaveLength(1);
+    expect(log.match(/trying again until the container can be used/g)).toHaveLength(1);
+  });
+
+  test("the bootstrapper hears why the container cannot be used, and that it is back (#1318)", async () => {
+    const w = world();
+    const container = containerOf(w, 3);
+    const told: (ContainerOutage | null)[] = [];
+    const { records } = await work(w, [takingItDown(container), commit], {
+      backend: "runner",
+      connect: container.connect,
+      until: settled(2),
+      reportClient: {
+        pass: () => {},
+        snapshot: () => {},
+        record: () => {},
+        container: (outage) => told.push(outage),
+      },
+    });
+    expect(outcomes(records)).toEqual(["lost", "completed"]);
+    const down = expect.objectContaining({ reason: "not-answering" });
+    expect(told).toEqual([down, null, down, null]);
   });
 
   test("a slot that is granted once the runner has gone is given back", async () => {
@@ -294,6 +315,39 @@ describe.skipIf(process.platform !== "linux")("a tenant whose runner goes away (
     });
     expect(outcomes(records)).toEqual(["lost", "completed"]);
     expect(comments).toEqual([]);
+  });
+
+  test("a checkout that a kind asked for goes too, and the unit runs again", async () => {
+    const w = world();
+    const container = containerOf(w);
+    const left: number[] = [];
+    const custom = defineWorkKind({
+      name: "mine",
+      oneShotEligible: true,
+      promptFile: "issue.md",
+      workspace: "readonly",
+      usesExecutionBackend: true,
+      report: { noun: "unit(s)", describe: () => "a unit" },
+      fetch: () => Promise.resolve({}),
+      select: () => ({ unit: { ref: "u" }, skipped: [], total: 1 }),
+      run: (_unit, ctx) =>
+        ctx.agent.withCheckout(async ({ dir }) => {
+          left.push(clonesOf(w).length);
+          await ctx.execution.files.write(join(dir, "half.ts"), "export const half =");
+          if (left.length > 1) return;
+          await container.goDown();
+          await ctx.execution.run({ file: "true", args: [], cwd: dir });
+        }),
+    });
+    const { records } = await work(w, [], {
+      backend: "runner",
+      custom,
+      connect: container.connect,
+      until: settled(2),
+    });
+    expect(outcomes(records)).toEqual(["lost", "completed"]);
+    expect(left).toEqual([2, 2]);
+    expect(clonesOf(w)).toEqual([]);
   });
 
   test("a unit with no GitHub target is quarantined in memory", async () => {

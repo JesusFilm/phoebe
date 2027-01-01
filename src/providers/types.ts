@@ -106,7 +106,10 @@ export type AgentChild = {
     on?(event: "error", listener: (err: Error) => void): unknown;
   };
   on(event: "error", listener: (err: Error) => void): unknown;
-  on(event: "close", listener: (code: number | null) => void): unknown;
+  on(
+    event: "exit" | "close",
+    listener: (code: number | null, signal?: NodeJS.Signals | null) => void,
+  ): unknown;
   /** Terminate the child: SIGTERM, escalated to SIGKILL when the run is stopped (#72). */
   kill?(signal?: NodeJS.Signals): boolean;
 };

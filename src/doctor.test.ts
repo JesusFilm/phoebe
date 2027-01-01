@@ -1,7 +1,9 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vite-plus/test";
+import { afterAll, describe, expect, test } from "vite-plus/test";
+import { derivePaths } from "./paths.ts";
+import { emptyStatus, statusPathFor, writeStatus } from "./unit-event.ts";
 import { writeSecretStore } from "./secret-store.ts";
 import {
   buildDoctorReport,
@@ -30,6 +32,7 @@ import {
   providerKeyCheck,
   credentialIsolationCheck,
   containerCheck,
+  containerImageCheck,
   containerKindsCheck,
   scanContainerKinds,
   scanProviderKeys,
@@ -505,6 +508,44 @@ describe("fetchRepoLabels", () => {
     };
     const names = await fetchRepoLabels("acme/widget", "ghp_tok", mockFetch as typeof fetch);
     expect(names).toBeNull();
+  });
+});
+
+describe("containerImageCheck (#1316)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "phoebe-doctor-container-image-"));
+  const { stateDir } = derivePaths("acme/widget", dir);
+  const configPath = join(dir, "phoebe.config.mjs");
+  const found = (container?: object) => {
+    const user = { repoSlug: "acme/widget", repoUrl: "https://x.test/r.git", container };
+    const commands = {
+      installCommand: "i",
+      checkCommand: "c",
+      testCommand: "t",
+      readyCommand: "r",
+    };
+    const path = configPath.replace("config", container === undefined ? "without" : "with");
+    writeFileSync(path, `export default ${JSON.stringify({ ...user, ...commands })};`);
+    return containerImageCheck({ configPath: path, dataBase: dir, env: {} });
+  };
+  const note = (containerOutOfDate?: string) =>
+    writeStatus(statusPathFor(stateDir, "work"), {
+      ...emptyStatus("acme/widget", "work"),
+      ...(containerOutOfDate === undefined ? {} : { containerOutOfDate }),
+    });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  test("warns with what the engine noted, for as long as it does", async () => {
+    const container = { dockerfile: "Dockerfile" };
+    expect(await found(container)).toBeNull();
+    note("Dockerfile changed on main");
+    expect(await found(container)).toEqual({
+      id: "container-image",
+      state: "warn",
+      detail: "Dockerfile changed on main",
+    });
+    expect(await found()).toBeNull();
+    note();
+    expect(await found(container)).toBeNull();
   });
 });
 
@@ -1070,7 +1111,20 @@ describe("credentialIsolationCheck", () => {
     expect(check?.detail).toContain(
       "claude: direct-file-login; cursor: direct-env; codex: proxied",
     );
-    expect(check?.detail).toContain("claude, cursor hand their agents a real credential");
+    expect(check?.detail).toContain("cursor holds its key in the agent's environment");
+    expect(check?.detail).toContain("claude can sign in from a login file");
+  });
+
+  test("every provider that holds its key in the agent's environment is named (#1318)", () => {
+    const uses = (["cursor", "pi", "opencode", "antigravity", "grok"] as const).map((provider) => ({
+      provider,
+      key: "KEY",
+      kinds: ["default/issues"],
+      state: "set" as const,
+    }));
+    expect(credentialIsolationCheck(uses)?.detail).toContain(
+      "cursor, pi, opencode, antigravity, grok hold their key in the agent's environment",
+    );
   });
 
   test("a Claude key under a var the proxy cannot present is direct-env", () => {
