@@ -1,4 +1,3 @@
-import { readFileSync, writeFileSync } from "node:fs";
 import { Socket } from "node:net";
 import { Readable, type Duplex } from "node:stream";
 import type {
@@ -9,6 +8,7 @@ import type {
   UnitProcess,
 } from "../execution-backend.ts";
 import { createLocalBackend, type LocalBackend, type LocalExecution } from "../local-backend.ts";
+import { withCommandMark } from "./memory-mark.ts";
 import {
   bodyOf,
   partsOf,
@@ -27,31 +27,20 @@ import { IMAGE_VARIABLES, REFUSED_EXIT_CODE, UNIT_STREAM_FD } from "./unit-host-
 import { killTheRestOfOwnUser, RUN_VARIABLE } from "./unit-processes.ts";
 
 const IN_MEMORY_DIR = "/dev/shm";
-const HOST_OOM_SCORE = 500;
-const UNIT_OOM_SCORE = 1_000;
 
-function killEarlyWhenMemoryRunsOut(pid: number | "self", score: number): void {
-  const file = `/proc/${pid}/oom_score_adj`;
-  if (Number(readFileSync(file, "utf8")) < score) writeFileSync(file, String(score));
-}
+type CommandStarter = <T>(start: () => T) => T;
 
 function backendOf(ids: readonly number[]): LocalBackend {
   const [uid, gid, ...groups] = ids;
   if (uid === undefined || gid === undefined) {
     return createLocalBackend({ stdoutDir: IN_MEMORY_DIR });
   }
-  killEarlyWhenMemoryRunsOut("self", HOST_OOM_SCORE);
   process.setgroups!([gid, ...groups]);
   process.setgid!(gid);
   process.setuid!(uid);
   readyHome(process.env["HOME"]!);
   return createLocalBackend({
     stdoutDir: IN_MEMORY_DIR,
-    onStart: (pid) => {
-      try {
-        killEarlyWhenMemoryRunsOut(pid, UNIT_OOM_SCORE);
-      } catch {}
-    },
     killStrays: killTheRestOfOwnUser,
   });
 }
@@ -84,6 +73,7 @@ async function useFiles(
 function serveUnit(
   stream: Duplex,
   backend: LocalBackend,
+  startCommand: CommandStarter,
   { [IMAGE_VARIABLES]: variables = "{}", ...own }: NodeJS.ProcessEnv,
 ): void {
   const env: NodeJS.ProcessEnv = { ...(JSON.parse(variables) as Record<string, string>), ...own };
@@ -122,11 +112,14 @@ function serveUnit(
 
   const start = (id: number, command: UnitCommand): void => {
     if (execution === null) throw new Error("The unit is not open.");
-    const child = execution.start({
-      ...command,
-      env: { ...env, ...command.env, [RUN_VARIABLE]: String(id) },
-      stderr: "pipe",
-    });
+    const unit = execution;
+    const child = startCommand(() =>
+      unit.start({
+        ...command,
+        env: { ...env, ...command.env, [RUN_VARIABLE]: String(id) },
+        stderr: "pipe",
+      }),
+    );
     processes.set(id, child);
     running.add(id);
     const ended = (code: number | null, signal: NodeJS.Signals | null): string =>
@@ -201,7 +194,9 @@ function serveUnit(
 const stream = new Socket({ fd: UNIT_STREAM_FD, allowHalfOpen: true });
 stream.on("error", () => process.exit(1));
 try {
-  serveUnit(stream, backendOf(process.argv.slice(2).map(Number)), { ...process.env });
+  const ids = process.argv.slice(2).map(Number);
+  const startCommand: CommandStarter = ids.length === 0 ? (start) => start() : withCommandMark;
+  serveUnit(stream, backendOf(ids), startCommand, { ...process.env });
 } catch (error) {
   sendFrame(stream, ToEngine.refused, 0, sentError(error));
   stream.on("end", () => stream.end(() => process.exit(REFUSED_EXIT_CODE)));

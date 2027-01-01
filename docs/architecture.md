@@ -199,6 +199,14 @@ and temporary folders are emptied first (`src/runner/unit-home.ts`). When memory
 the kernel kills units' commands first, then the process that carries a unit out, and the
 runner last.
 
+That order comes from a mark on each process, its `oom_score_adj`. A command's mark is 1000, its
+unit's process has 500, and the runner keeps the container's own (`src/runner/memory-mark.ts`). The
+mark is locked: the runner sets it with `CAP_SYS_RESOURCE`, and the kernel then refuses a lower one
+from any process without that privilege. No process of a unit has the privilege. A command gets its
+mark from the process that starts it, so the unit's process asks the runner to raise its mark to
+1000 before each start and to put it back to 500 after. In a container without the privilege the
+marks are the same, but a command can lower its own.
+
 The runner also keeps one copy of the repository, in the folder that `PHOEBE_RUNNER_DIR`
 names (`src/runner/clone-store.ts`). The engine pushes commits into it from the hub. Units
 can read the copy and cannot write to it. Each unit works in a clone of its own, which
