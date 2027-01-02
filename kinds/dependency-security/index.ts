@@ -39,7 +39,16 @@ export const DEPENDENCY_SECURITY_KIND_NAME = "dependency-security";
 export const SCAN_REF = `${DEPENDENCY_SECURITY_KIND_NAME}:scan`;
 
 /** The one unit: a scan, its revision the window it falls in. */
-export type ScanUnit = { ref: string; revision: string };
+export type ScanUnit = {
+  ref: string;
+  revision: string;
+  /**
+   * When the poll found the scan due. The engine can take the checkout before
+   * it calls `run`, so this is the time known to come before it. `run` uses its
+   * own start when this is absent.
+   */
+  foundDueAt?: Date;
+};
 
 export type DependencySecurityGathered = { due: ScanUnit | null };
 
@@ -124,9 +133,10 @@ export function createDependencySecurityKind(
     },
 
     async fetch(ctx) {
-      const now = ctx.clock.now().getTime();
+      const foundDueAt = ctx.clock.now();
+      const now = foundDueAt.getTime();
       if (lastScanAt !== null && now - lastScanAt < window) return { due: null };
-      return { due: { ref: SCAN_REF, revision: String(Math.floor(now / window)) } };
+      return { due: { ref: SCAN_REF, revision: String(Math.floor(now / window)), foundDueAt } };
     },
 
     select(gathered, ctx) {
@@ -141,8 +151,9 @@ export function createDependencySecurityKind(
       return { unit, skipped: [], total: 1 };
     },
 
-    async run(_unit, ctx) {
-      lastScanAt = ctx.clock.now().getTime();
+    async run(unit, ctx) {
+      const now = ctx.clock.now();
+      lastScanAt = now.getTime();
       const uncoveredBefore = uncovered;
       uncovered = new Set();
 
@@ -212,6 +223,7 @@ export function createDependencySecurityKind(
       const decided = decideFiling(plan.planned, issues, filed.prs, {
         routingLabel: options.label,
         cap: options.prConcurrentLimit === 0 ? null : options.prConcurrentLimit,
+        checkoutAt: unit.foundDueAt ?? now,
         holdsSlot: isSecurityKey,
       });
       const { actions } = releaseParked(decided, parked, ctx);
