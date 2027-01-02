@@ -851,6 +851,47 @@ describe("a relaunch", () => {
     expect(h.logged.at(-1)).toContain("a closed PR vetoed it");
   });
 
+  function pushAsSomeoneElse(fx: Fixture): void {
+    const other = fx.checkout(`origin/${BRANCH}`);
+    write(other, { "NOTES.md": "a reviewer's note\n" });
+    commitAll(other, "review tweak", { GIT_COMMITTER_EMAIL: "someone@example.com" });
+    git(other, ["push", "--quiet", "origin", `HEAD:${BRANCH}`]);
+  }
+
+  async function savedNote(): Promise<{ h: Harness; note: SkillUnit }> {
+    const fx = await fixture();
+    fx.release(V1_4_0, "v1.4.0");
+    const h = harness(fx);
+    await h.cycle();
+    pushAsSomeoneElse(fx);
+    fx.release({ "skills/eng/alpha/SKILL.md": "# alpha\nv2.1\n" }, "v1.4.1");
+    h.clock.now = new Date(h.clock.now.getTime() + DAY);
+    const [note] = await h.offered();
+    expect(note).toMatchObject({ action: "notify", to: "v1.4.1" });
+    return { h, note: note! };
+  }
+
+  test("opens a PR for the newer ref when the one to comment on has since closed", async () => {
+    const { h, note } = await savedNote();
+    h.github.prs[0]!.state = "closed";
+    h.relaunch();
+    const [unit] = await h.offered();
+    expect(unit).toMatchObject({ action: "open", pr: null, to: note.to });
+    expect(unit).not.toHaveProperty("github");
+    await h.run(unit!);
+    expect(h.github.prs[0]!.comments).toEqual([]);
+    expect(h.github.prs.map((pr) => pr.state)).toEqual(["closed", "open"]);
+    expect(parseMarker(h.github.prs[1]!.body)?.ref).toBe("v1.4.1");
+  });
+
+  test("drops a saved comment that was posted before the relaunch", async () => {
+    const { h, note } = await savedNote();
+    h.github.seam.comment(1, `<!-- phoebe-skills-newer source=${SOURCE} ref=${note.to} -->`);
+    h.relaunch();
+    expect(await h.offered()).toEqual([]);
+    expect(h.logged.at(-1)).toContain("was already pointed out");
+  });
+
   test("does not work an update again after its run failed", async () => {
     const { h, unit } = await offering();
     h.agent.pass = () => Promise.reject(new Error("the agent failed"));
@@ -861,10 +902,17 @@ describe("a relaunch", () => {
   });
 
   test("offers an update again when it stopped the run, whatever finished meanwhile", async () => {
-    const { h, unit } = await offering();
+    const { fx, h, unit } = await offering();
     await h.cycle();
-    const pr = { number: 1, state: "open", body: "", isDraft: false } as const;
-    const note: SkillUnit = { ...unit, ref: "skill-updates:acme/other", action: "notify", pr };
+    pushAsSomeoneElse(fx);
+    h.github.prs[0]!.body = "";
+    const note: SkillUnit = {
+      ...unit,
+      ref: "skill-updates:acme/other",
+      action: "notify",
+      pr: h.github.seam.list(BRANCH)[0]!,
+      github: { objectType: "pr", id: 1 },
+    };
     const saved = JSON.parse(readFileSync(h.statePath, "utf8"));
     writeFileSync(h.statePath, JSON.stringify({ ...saved, kept: { unfinished: [unit, note] } }));
 

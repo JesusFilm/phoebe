@@ -24,6 +24,7 @@ import {
   nextTag,
   sourceBranch,
   vetoedRefs,
+  type Decision,
   type SkillSource,
   type SourcePr,
 } from "./plan.ts";
@@ -102,6 +103,14 @@ function isKept(value: unknown): value is Kept {
   );
 }
 
+function target(
+  decision: Exclude<Decision, { action: "nothing" }>,
+): Pick<SkillUnit, "action" | "pr" | "github"> {
+  if (decision.action === "open") return { action: "open", pr: null };
+  const { action, pr } = decision;
+  return { action, pr, github: { objectType: "pr", id: pr.number } };
+}
+
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export function createSkillUpdatesKind(
@@ -131,6 +140,27 @@ export function createSkillUpdatesKind(
   function save(ctx: WorkKindCtx): void {
     const unfinished = new Map([...running, ...pendingUnits(ctx)]);
     scans.save({ unfinished: [...unfinished.values()] }, ctx);
+  }
+
+  function decideNow(
+    source: string,
+    proposal: string,
+    onBranch: readonly SourcePr[],
+    ctx: WorkKindCtx,
+    prs: SkillPrs,
+  ): Decision {
+    const open = onBranch.find((pr) => pr.state === "open") ?? null;
+    const branch = sourceBranch(ctx.config.branchPrefix, source);
+    const foreign =
+      open !== null &&
+      hasForeignCommits(ctx.config.paths.repoDir, ctx.config.defaultBranch, branch);
+    return decide({
+      source,
+      proposal,
+      open,
+      foreign,
+      comments: open !== null && foreign ? prs.comments(open.number) : [],
+    });
   }
 
   function planSource(
@@ -166,31 +196,21 @@ export function createSkillUpdatesKind(
       return null;
     }
 
-    const open = onBranch.find((pr) => pr.state === "open") ?? null;
-    const foreign =
-      open !== null &&
-      hasForeignCommits(ctx.config.paths.repoDir, ctx.config.defaultBranch, branch);
-    const decision = decide({
-      source,
-      proposal,
-      open,
-      foreign,
-      comments: open !== null && foreign ? prs.comments(open.number) : [],
-    });
+    const decision = decideNow(source, proposal, onBranch, ctx, prs);
     if (decision.action === "nothing") {
       ctx.log(`${source}: ${decision.reason}.`);
       return null;
     }
-    const pr = decision.action === "open" ? null : decision.pr;
     ctx.log(
       `${source}: ${shortRef(from)} → ${shortRef(proposal)}; ` +
-        (pr === null ? "opening a PR." : `${decision.action} PR #${pr.number}.`),
+        (decision.action === "open"
+          ? "opening a PR."
+          : `${decision.action} PR #${decision.pr.number}.`),
     );
     return {
       ref: `${SKILL_UPDATES_KIND_NAME}:${source}`,
       revision: proposal,
-      ...(pr !== null ? { github: { objectType: "pr" as const, id: pr.number } } : {}),
-      action: decision.action,
+      ...target(decision),
       source,
       url,
       branch,
@@ -198,7 +218,6 @@ export function createSkillUpdatesKind(
       to: proposal,
       tag: entry.pin.kind === "tag",
       lockedCommit: entry.lockedCommit,
-      pr,
     };
   }
 
@@ -231,13 +250,34 @@ export function createSkillUpdatesKind(
         (entry.pin.kind === "tag"
           ? unit.tag && entry.pin.ref === unit.from
           : !unit.tag && entry.lockedCommit === unit.lockedCommit);
-      if (samePin && !vetoedRefs(prs.list(unit.branch), unit.source).has(unit.to)) continue;
-      units.delete(unit.ref);
-      ctx.log(
-        `${unit.source}: dropped the saved update to ${shortRef(unit.to)}; ` +
-          (samePin ? "a closed PR vetoed it." : `${options.lockPath} has changed since its scan.`),
-      );
+      if (!samePin) {
+        drop(units, unit, `${options.lockPath} has changed since its scan.`, ctx);
+        continue;
+      }
+      const onBranch = prs.list(unit.branch);
+      if (vetoedRefs(onBranch, unit.source).has(unit.to)) {
+        drop(units, unit, "a closed PR vetoed it.", ctx);
+        continue;
+      }
+      if (unit.action !== "notify") continue;
+      const decision = decideNow(unit.source, unit.to, onBranch, ctx, prs);
+      if (decision.action === "nothing") {
+        drop(units, unit, `${decision.reason}.`, ctx);
+        continue;
+      }
+      const { github: _saved, ...kept } = unit;
+      units.set(unit.ref, { ...kept, ...target(decision) });
     }
+  }
+
+  function drop(
+    units: Map<string, SkillUnit>,
+    unit: SkillUnit,
+    reason: string,
+    ctx: WorkKindCtx,
+  ): void {
+    units.delete(unit.ref);
+    ctx.log(`${unit.source}: dropped the saved update to ${shortRef(unit.to)}; ${reason}`);
   }
 
   function scan(ctx: WorkKindCtx): SkillUnit[] {

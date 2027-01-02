@@ -1253,6 +1253,8 @@ finished yet are saved with the time of the scan, in
 next scan replaces them. An update whose run a restart stopped is offered again.
 After a restart, a saved update is dropped if the lock's pin for its source has
 moved, or if a closed PR now vetoes its ref.
+A saved comment about a newer ref is decided again against the branch's PR as it
+is now, so if that PR has since closed, the update opens a new one.
 A source the token cannot read fails its own scan with a log line, and the other
 sources still run. "Phoebe's" means committed under the engine's own git identity, so a fix
 a janitor pushed counts as Phoebe's and a GitHub "Update branch" does not.
