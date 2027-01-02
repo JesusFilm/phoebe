@@ -1,5 +1,0 @@
----
-"phoebe-agent": minor
----
-
-The companion's console has a Needs input inbox for paused units, at `#/paused`. An inbox icon at the foot of the rail, beside the gear and the chart icon, shows an amber count of the paused units across every local install and paired remote. Clicking the icon lists every paused unit, the one whose question lapses first at the top. Chips along the top filter the list by deployment. The pane beside the list shows the selected unit's question, its context and a link to the issue or PR. The keys `1` to `5` pick a choice. Ctrl+Enter or Cmd+Enter sends an answer of your own. Cancelling takes two clicks. Answering opens the next paused unit. A question someone already answered on GitHub leaves the list, and a banner links to that reply. A remote paired with `read` scope can be read but not answered. Clicking a `needs-input` notification opens the inbox on its paused unit. The desktop bridge gains `installs.paused`, `installs.answerPaused` and `installs.cancelPaused`, which run `phoebe paused`, `phoebe answer` and `phoebe cancel-paused` with `--json` in the install's container.
