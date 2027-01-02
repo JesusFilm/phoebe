@@ -33,7 +33,7 @@ import skillUpdatesKind, {
   type SkillUnit,
 } from "./index.ts";
 import { resolveSkillUpdatesOptions } from "./options.ts";
-import { parseMarker, type SourcePr } from "./plan.ts";
+import { parseMarker, renderMarker, type SourcePr } from "./plan.ts";
 import type { SkillPrs } from "./prs.ts";
 import { CONVENTIONAL_TYPES, FREE_TITLES, type TitleConvention } from "../../src/pr-title.ts";
 
@@ -294,10 +294,13 @@ function executionElsewhere(realRoot: string): OpenExecution {
   };
 }
 
-type AgentPass = (opts: { worktreeDir: string; promptArgs: Record<string, string> }) => void;
+type AgentPass = (opts: { worktreeDir: string; promptArgs: Record<string, string> }) => unknown;
 
 type Harness = {
-  kind: ReturnType<typeof createSkillUpdatesKind>;
+  statePath: string;
+  relaunch(): void;
+  offered(): Promise<SkillUnit[]>;
+  run(unit: SkillUnit): Promise<void>;
   github: ReturnType<typeof fakeGitHub>;
   logged: string[];
   clock: { now: Date };
@@ -315,11 +318,17 @@ function harness(
   const logged: string[] = [];
   const clock = { now: new Date("2026-11-17T00:00:00Z") };
   const agent: Harness["agent"] = { pass: null, calls: [], regraded: [] };
-  const kind = createSkillUpdatesKind(resolveSkillUpdatesOptions(block, "kinds.skill-updates"), {
-    prs: () => github.seam,
-    sourceUrl: () => `file://${fx.upstream}`,
-  });
-  const config: PhoebeConfig = { ...baseConfig, paths: { ...baseConfig.paths, repoDir: fx.hub } };
+  const stateDir = mkdtempSync(join(root, "state-"));
+  const config: PhoebeConfig = {
+    ...baseConfig,
+    paths: { ...baseConfig.paths, repoDir: fx.hub, stateDir },
+  };
+  const newKind = () =>
+    createSkillUpdatesKind(config, resolveSkillUpdatesOptions(block, "kinds.skill-updates"), {
+      prs: () => github.seam,
+      sourceUrl: () => `file://${fx.upstream}`,
+    });
+  let kind = newKind();
 
   const ctx = (): WorkKindRunCtx => {
     const unitRoot = realpathSync(mkdtempSync(join(root, "unit-")));
@@ -388,7 +397,7 @@ function harness(
           const promptArgs = Object.fromEntries(
             Object.entries(opts.promptArgs ?? {}).map(([name, value]) => [name, toReal(value)]),
           );
-          agent.pass?.({ worktreeDir: toReal(opts.worktreeDir!), promptArgs });
+          await agent.pass?.({ worktreeDir: toReal(opts.worktreeDir!), promptArgs });
         },
         prWorkflow: async () => {},
         issueWorkflow: async () => {},
@@ -402,7 +411,12 @@ function harness(
 
   const h: Harness = {
     stopAfterPush: false,
-    kind,
+    statePath: join(stateDir, "skills", "skill-updates.json"),
+    relaunch: () => {
+      kind = newKind();
+    },
+    offered: async () => (await kind.fetch(ctx())).units,
+    run: async (unit) => void (await kind.run(unit, ctx())),
     github,
     logged,
     clock,
@@ -761,6 +775,181 @@ describe("a tag-pinned source", () => {
     rmSync(fx.upstream, { recursive: true, force: true });
     expect(await h.cycle()).toEqual([]);
     expect(h.logged.some((l) => l.startsWith(`${SOURCE}: scan failed`))).toBe(true);
+  });
+});
+
+describe("a relaunch", () => {
+  const scans = (h: Harness) =>
+    h.logged.filter((line) => line.startsWith(`${SOURCE}: `) && !line.includes("PR #")).length;
+
+  async function offering(): Promise<{ fx: Fixture; h: Harness; unit: SkillUnit }> {
+    const fx = await fixture();
+    fx.release(V1_4_0, "v1.4.0");
+    const h = harness(fx);
+    const [unit] = await h.offered();
+    return { fx, h, unit: unit! };
+  }
+
+  function neverFinishes(h: Harness): Promise<void> {
+    return new Promise((resolve) => {
+      h.agent.pass = () => {
+        resolve();
+        return new Promise(() => {});
+      };
+    });
+  }
+
+  test("inside `every` works what the last scan found, without another scan", async () => {
+    const { h, unit } = await offering();
+    h.relaunch();
+    expect(await h.offered()).toEqual([unit]);
+    expect(await h.cycle()).toEqual([unit]);
+    expect(h.github.prs.map((pr) => pr.title)).toEqual([
+      "Phoebe: update acme/skills skills to v1.4.0",
+    ]);
+
+    h.relaunch();
+    h.clock.now = new Date(h.clock.now.getTime() + DAY - 1);
+    expect(await h.offered()).toEqual([]);
+    expect(scans(h)).toBe(1);
+    h.clock.now = new Date(h.clock.now.getTime() + 1);
+    await h.offered();
+    expect(h.logged.at(-1)).toContain("PR #1 already proposes v1.4.0");
+  });
+
+  function moveLock(fx: Fixture, ref: string): void {
+    const dir = fx.checkout("origin/main");
+    const path = join(dir, "skills-lock.json");
+    writeFileSync(path, readFileSync(path, "utf8").replaceAll("v1.3.2", ref));
+    commitAll(dir, `move the skills to ${ref}`);
+    git(dir, ["push", "--quiet", "origin", "HEAD:main"]);
+  }
+
+  test("drops a saved update whose source the lock has since moved", async () => {
+    const { fx, h } = await offering();
+    moveLock(fx, "v1.5.0");
+    h.relaunch();
+    expect(await h.offered()).toEqual([]);
+    expect(h.logged.at(-1)).toContain("skills-lock.json has changed since its scan");
+    expect(JSON.parse(readFileSync(h.statePath, "utf8")).kept).toEqual({ unfinished: [] });
+    expect(h.github.prs).toEqual([]);
+  });
+
+  test("drops a saved update whose ref a closed PR has since vetoed", async () => {
+    const { h, unit } = await offering();
+    const body = renderMarker({ source: SOURCE, ref: unit.to });
+    h.github.seam.create({
+      branch: BRANCH,
+      base: "main",
+      title: "closed by a maintainer",
+      body,
+      draft: false,
+    });
+    h.github.prs[0]!.state = "closed";
+    h.relaunch();
+    expect(await h.offered()).toEqual([]);
+    expect(h.logged.at(-1)).toContain("a closed PR vetoed it");
+  });
+
+  function pushAsSomeoneElse(fx: Fixture): void {
+    const other = fx.checkout(`origin/${BRANCH}`);
+    write(other, { "NOTES.md": "a reviewer's note\n" });
+    commitAll(other, "review tweak", { GIT_COMMITTER_EMAIL: "someone@example.com" });
+    git(other, ["push", "--quiet", "origin", `HEAD:${BRANCH}`]);
+  }
+
+  async function savedNote(): Promise<{ h: Harness; note: SkillUnit }> {
+    const fx = await fixture();
+    fx.release(V1_4_0, "v1.4.0");
+    const h = harness(fx);
+    await h.cycle();
+    pushAsSomeoneElse(fx);
+    fx.release({ "skills/eng/alpha/SKILL.md": "# alpha\nv2.1\n" }, "v1.4.1");
+    h.clock.now = new Date(h.clock.now.getTime() + DAY);
+    const [note] = await h.offered();
+    expect(note).toMatchObject({ action: "notify", to: "v1.4.1" });
+    return { h, note: note! };
+  }
+
+  test("opens a PR for the newer ref when the one to comment on has since closed", async () => {
+    const { h, note } = await savedNote();
+    h.github.prs[0]!.state = "closed";
+    h.relaunch();
+    const [unit] = await h.offered();
+    expect(unit).toMatchObject({ action: "open", pr: null, to: note.to });
+    expect(unit).not.toHaveProperty("github");
+    await h.run(unit!);
+    expect(h.github.prs[0]!.comments).toEqual([]);
+    expect(h.github.prs.map((pr) => pr.state)).toEqual(["closed", "open"]);
+    expect(parseMarker(h.github.prs[1]!.body)?.ref).toBe("v1.4.1");
+  });
+
+  test("drops a saved comment that was posted before the relaunch", async () => {
+    const { h, note } = await savedNote();
+    h.github.seam.comment(1, `<!-- phoebe-skills-newer source=${SOURCE} ref=${note.to} -->`);
+    h.relaunch();
+    expect(await h.offered()).toEqual([]);
+    expect(h.logged.at(-1)).toContain("was already pointed out");
+  });
+
+  test("does not work an update again after its run failed", async () => {
+    const { h, unit } = await offering();
+    h.agent.pass = () => Promise.reject(new Error("the agent failed"));
+    await expect(h.run(unit)).rejects.toThrow("the agent failed");
+    h.relaunch();
+    expect(await h.offered()).toEqual([]);
+    expect(scans(h)).toBe(1);
+  });
+
+  test("offers an update again when it stopped the run, whatever finished meanwhile", async () => {
+    const { fx, h, unit } = await offering();
+    await h.cycle();
+    pushAsSomeoneElse(fx);
+    h.github.prs[0]!.body = "";
+    const note: SkillUnit = {
+      ...unit,
+      ref: "skill-updates:acme/other",
+      action: "notify",
+      pr: h.github.seam.list(BRANCH)[0]!,
+      github: { objectType: "pr", id: 1 },
+    };
+    const saved = JSON.parse(readFileSync(h.statePath, "utf8"));
+    writeFileSync(h.statePath, JSON.stringify({ ...saved, kept: { unfinished: [unit, note] } }));
+
+    h.relaunch();
+    expect(await h.offered()).toEqual([unit, note]);
+    const agentStarted = neverFinishes(h);
+    void h.run(unit);
+    await agentStarted;
+    await h.run(note);
+    expect(await h.offered()).toEqual([]);
+
+    h.relaunch();
+    expect(await h.offered()).toEqual([unit]);
+  });
+
+  test("repeats a scan it stopped partway, because the scan saves nothing until it ends", async () => {
+    const fx = await fixture();
+    const h = harness(fx);
+    const savedDuringScan: boolean[] = [];
+    const { list } = h.github.seam;
+    h.github.seam.list = (branch) => {
+      savedDuringScan.push(existsSync(h.statePath));
+      return list(branch);
+    };
+    await h.offered();
+    expect(savedDuringScan).toEqual([false]);
+    expect(existsSync(h.statePath)).toBe(true);
+  });
+
+  test("scans again when the saved updates are not ones it can work", async () => {
+    const { h, unit } = await offering();
+    const saved = JSON.parse(readFileSync(h.statePath, "utf8"));
+    writeFileSync(h.statePath, JSON.stringify({ ...saved, kept: { unfinished: [{ ref: "x" }] } }));
+    h.relaunch();
+    expect(await h.offered()).toEqual([unit]);
+    expect(scans(h)).toBe(2);
+    expect(h.logged.some((line) => line.startsWith(`could not read ${h.statePath}`))).toBe(true);
   });
 });
 

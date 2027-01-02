@@ -13,8 +13,9 @@ import {
   type FilingAction,
 } from "../dependencies/filing.ts";
 import { bundleKey } from "../dependencies/fingerprint.ts";
-import { everyMs } from "../dependencies/options.ts";
+import { everyMs, isRecord } from "../dependencies/options.ts";
 import { describeMinSeverity } from "../dependencies/policy.ts";
+import { createScanInterval } from "../dependencies/scan-interval.ts";
 import { DEPENDENCY_DETECT_PROMPT_FILE } from "../dependencies/sources/agent.ts";
 import {
   realSources,
@@ -54,6 +55,16 @@ export type DependencySecurityGathered = { due: ScanUnit | null };
 
 /** Test seam: the sources behind the kind. */
 export type DependencySecurityDeps = { createSources?: CreateSources };
+
+type Kept = { uncovered: number[] };
+
+function isKept(value: unknown): value is Kept {
+  return (
+    isRecord(value) &&
+    Array.isArray(value["uncovered"]) &&
+    value["uncovered"].every((issue) => typeof issue === "number")
+  );
+}
 
 function routeFixedIssues(
   actions: readonly FilingAction[],
@@ -116,8 +127,104 @@ export function createDependencySecurityKind(
     name: options.label,
     description: "A dependency bundle for Phoebe to update",
   };
-  let lastScanAt: number | null = null;
-  let uncovered: ReadonlySet<number> = new Set();
+  const scans = createScanInterval<Kept>({
+    config,
+    kind: DEPENDENCY_SECURITY_KIND_NAME,
+    every: options.every,
+    nothing: { uncovered: [] },
+    isKept,
+  });
+  let uncovered: number[] = [];
+
+  async function scan(unit: ScanUnit, ctx: WorkKindRunCtx): Promise<void> {
+    const now = ctx.clock.now();
+    const sources = await createSources(ctx, options.sources);
+    const { candidates, finished, complete } = await runSources(sources, ctx);
+    if (finished.length === 0) {
+      throw new Error("every dependency source failed; nothing to file this window.");
+    }
+
+    const filed = readFiled(ctx);
+    const bundleIssues =
+      options.transitive === "bundle" ? transitiveBundleIssues(filed.issues) : [];
+    const parked = readParked(commentedBundleIssues(bundleIssues), ctx);
+    const moved = readMoved(filed.prs, bundleIssues, parked);
+
+    const plan = planSecurity(candidates, {
+      minSeverity: options.minSeverity,
+      routingLabel,
+      bootstrapperPin: options.bootstrapperPin,
+      transitive: options.transitive,
+      moved,
+    });
+    const routed = plan.planned.filter((p) => p.routed).length;
+    ctx.log(
+      `${candidates.length} candidate(s): ${plan.bootstrapper} bootstrapper pin(s) left to ` +
+        `\`phoebe upgrade\`, ${plan.below} with every advisory under minSeverity ` +
+        `(${describeMinSeverity(options.minSeverity)}), not filed here, ${plan.unfixable} transitive ` +
+        `with no fix released, not tracked; ${routed} issue(s) with a fix, ` +
+        `${plan.planned.length - routed} awaiting one.`,
+    );
+
+    const criticalNow = new Map(
+      plan.planned.map((p) => [
+        bundleKey(p.bundle),
+        new Set(
+          p.bundle.candidates
+            .flatMap((c) => c.advisories)
+            .filter((a) => a.severity === "critical")
+            .map((a) => a.id),
+        ),
+      ]),
+    );
+    const judged = actOnVerdicts(
+      filed.issues,
+      readParked(verdictIssues(filed.issues, options.label), ctx),
+      options.label,
+      ctx,
+      criticalNow,
+    );
+    const retired = retireUncovered(
+      judged,
+      {
+        plan,
+        moved,
+        prs: filed.prs,
+        routingLabel: options.label,
+        processingLabel: config.processingLabel,
+        transitive: options.transitive,
+        minSeverity: options.minSeverity,
+        complete,
+        uncovered: new Set(scans.kept(ctx).uncovered),
+      },
+      ctx,
+    );
+    uncovered = [...retired.uncovered];
+    const issues = retired.issues;
+    const decided = decideFiling(plan.planned, issues, filed.prs, {
+      routingLabel: options.label,
+      cap: options.prConcurrentLimit === 0 ? null : options.prConcurrentLimit,
+      checkoutAt: unit.foundDueAt ?? now,
+      holdsSlot: isSecurityKey,
+    });
+    const { actions } = releaseParked(decided, parked, ctx);
+    for (const a of actions) {
+      if (a.action !== "create" && a.action !== "update" && a.action !== "leave") continue;
+      const leftOut = transitiveRows(a.planned.leftOut ?? []).length;
+      if (leftOut === 0) continue;
+      ctx.log(
+        `${bundleKey(a.planned.bundle)}: the issue body is full; ${leftOut} package version(s) ` +
+          "left out until earlier rows merge.",
+      );
+    }
+    applyFiling(actions, ctx, [DEPENDENCIES_LABEL]);
+    routeFixedIssues(
+      actions,
+      new Map(issues.map((issue) => [issue.number, issue])),
+      routingLabel,
+      ctx,
+    );
+  }
 
   return defineWorkKind<DependencySecurityGathered, ScanUnit>({
     name: DEPENDENCY_SECURITY_KIND_NAME,
@@ -133,10 +240,10 @@ export function createDependencySecurityKind(
     },
 
     async fetch(ctx) {
+      if (!scans.isDue(ctx)) return { due: null };
       const foundDueAt = ctx.clock.now();
-      const now = foundDueAt.getTime();
-      if (lastScanAt !== null && now - lastScanAt < window) return { due: null };
-      return { due: { ref: SCAN_REF, revision: String(Math.floor(now / window)), foundDueAt } };
+      const revision = String(Math.floor(foundDueAt.getTime() / window));
+      return { due: { ref: SCAN_REF, revision, foundDueAt } };
     },
 
     select(gathered, ctx) {
@@ -152,97 +259,13 @@ export function createDependencySecurityKind(
     },
 
     async run(unit, ctx) {
-      const now = ctx.clock.now();
-      lastScanAt = now.getTime();
-      const uncoveredBefore = uncovered;
-      uncovered = new Set();
-
-      const sources = await createSources(ctx, options.sources);
-      const { candidates, finished, complete } = await runSources(sources, ctx);
-      if (finished.length === 0) {
-        throw new Error("every dependency source failed; nothing to file this window.");
+      scans.start(ctx);
+      uncovered = [];
+      try {
+        await scan(unit, ctx);
+      } finally {
+        scans.save({ uncovered }, ctx);
       }
-
-      const filed = readFiled(ctx);
-      const bundleIssues =
-        options.transitive === "bundle" ? transitiveBundleIssues(filed.issues) : [];
-      const parked = readParked(commentedBundleIssues(bundleIssues), ctx);
-      const moved = readMoved(filed.prs, bundleIssues, parked);
-
-      const plan = planSecurity(candidates, {
-        minSeverity: options.minSeverity,
-        routingLabel,
-        bootstrapperPin: options.bootstrapperPin,
-        transitive: options.transitive,
-        moved,
-      });
-      const routed = plan.planned.filter((p) => p.routed).length;
-      ctx.log(
-        `${candidates.length} candidate(s): ${plan.bootstrapper} bootstrapper pin(s) left to ` +
-          `\`phoebe upgrade\`, ${plan.below} with every advisory under minSeverity ` +
-          `(${describeMinSeverity(options.minSeverity)}), not filed here, ${plan.unfixable} transitive ` +
-          `with no fix released, not tracked; ${routed} issue(s) with a fix, ` +
-          `${plan.planned.length - routed} awaiting one.`,
-      );
-
-      const criticalNow = new Map(
-        plan.planned.map((p) => [
-          bundleKey(p.bundle),
-          new Set(
-            p.bundle.candidates
-              .flatMap((c) => c.advisories)
-              .filter((a) => a.severity === "critical")
-              .map((a) => a.id),
-          ),
-        ]),
-      );
-      const judged = actOnVerdicts(
-        filed.issues,
-        readParked(verdictIssues(filed.issues, options.label), ctx),
-        options.label,
-        ctx,
-        criticalNow,
-      );
-      const retired = retireUncovered(
-        judged,
-        {
-          plan,
-          moved,
-          prs: filed.prs,
-          routingLabel: options.label,
-          processingLabel: config.processingLabel,
-          transitive: options.transitive,
-          minSeverity: options.minSeverity,
-          complete,
-          uncovered: uncoveredBefore,
-        },
-        ctx,
-      );
-      uncovered = retired.uncovered;
-      const issues = retired.issues;
-      const decided = decideFiling(plan.planned, issues, filed.prs, {
-        routingLabel: options.label,
-        cap: options.prConcurrentLimit === 0 ? null : options.prConcurrentLimit,
-        checkoutAt: unit.foundDueAt ?? now,
-        holdsSlot: isSecurityKey,
-      });
-      const { actions } = releaseParked(decided, parked, ctx);
-      for (const a of actions) {
-        if (a.action !== "create" && a.action !== "update" && a.action !== "leave") continue;
-        const leftOut = transitiveRows(a.planned.leftOut ?? []).length;
-        if (leftOut === 0) continue;
-        ctx.log(
-          `${bundleKey(a.planned.bundle)}: the issue body is full; ${leftOut} package version(s) ` +
-            "left out until earlier rows merge.",
-        );
-      }
-      applyFiling(actions, ctx, [DEPENDENCIES_LABEL]);
-      routeFixedIssues(
-        actions,
-        new Map(issues.map((issue) => [issue.number, issue])),
-        routingLabel,
-        ctx,
-      );
     },
   });
 }

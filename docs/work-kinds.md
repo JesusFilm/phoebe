@@ -720,7 +720,7 @@ Every option has a default, so an empty block is a working detector:
 
 | Option              | Default                               | Meaning                                                                                                                                                                                                                                                           |
 | ------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `every`             | `"1d"`                                | How long one scan's results stand. `30m`, `12h`, `1d`, `1w`.                                                                                                                                                                                                      |
+| `every`             | `"1d"`                                | How long one scan's results stand. `30m`, `12h`, `1d`, `1w`. [The interval survives a restart](#scan-interval).                                                                                                                                                   |
 | `sources`           | `["native", "agent", "renovate"]`     | The sources to run, in order of trust. When two report the same update, the earlier one's fields win.                                                                                                                                                             |
 | `ignore`            | `[]`                                  | Package names never proposed. `*` matches any run of characters: `"@types/*"`.                                                                                                                                                                                    |
 | `maturity`          | `{ patch: 3, minor: 7, major: 14 }`   | Days a release must age before it is proposed. `undated: "hold"` holds back a release with no publish date instead of proposing it at once.                                                                                                                       |
@@ -740,9 +740,20 @@ and re-point `promptFile`.
 **One unit is one scan**, `ref` `dependency-updates:scan`, with
 `unitKey: "none"`. `fetch` reads nothing over the network. Inside the `every`
 window since the last scan it gathers nothing; past it, the one unit. The
-window lives in memory, so a restart scans again at once, and the marker below
-keeps that scan from filing anything twice. The scan stamps the window when it
-starts, so a scan that fails waits for the next window too.
+window counts from the start of the scan, so a scan that fails waits for the
+next window too.
+
+<a id="scan-interval"></a>
+
+**The interval survives a restart.** When a scan ends, finished or failed, the
+kind saves the time it started in the pipeline's state directory, in
+`state/<pipeline>/dependency-updates.json`. A restart inside the window does not
+scan again. A scan that a restart stopped partway saved nothing, so it runs
+again, and the marker below keeps it from filing anything twice. If the file is
+missing or cannot be read, a scan is due, and the kind logs the file it could
+not read. A changed `every` applies at the restart, measured from the saved
+time. Other changed options wait for the next scan. To scan at once, delete the
+file and restart the pipeline.
 
 **The `renovate` source needs memory.** It runs in the deployment's container, also
 for a tenant with a container of its own. If you limit that container's memory, allow at least
@@ -887,7 +898,7 @@ pipelines: {
 
 | Option              | Default                             | Meaning                                                                                                                                                                                                                                                                                                  |
 | ------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `every`             | `"1h"`                              | How long one scan's results stand.                                                                                                                                                                                                                                                                       |
+| `every`             | `"1h"`                              | How long one scan's results stand. [The interval survives a restart](#scan-interval).                                                                                                                                                                                                                    |
 | `sources`           | `["native", "agent"]`               | The sources to run, in order of trust. `renovate` is allowed too.                                                                                                                                                                                                                                        |
 | `minSeverity`       | `{ prod: "high", dev: "critical" }` | `low`, `moderate`, `high` or `critical`: one severity for both sides, or `{ prod, dev }`, where a side left out keeps its default. Production covers `prod`, `optional` and `peer` dependencies. Advisories under their side's threshold are not filed here. Set the same value on `dependency-updates`. |
 | `label`             | `"phoebe:dependencies"`             | The routing label. It must match the `dependencies` kind's `label`, and it may not be the tenant's `readyLabel`.                                                                                                                                                                                         |
@@ -908,7 +919,8 @@ routes a tracking issue.
 
 An unknown option fails registration. The window, the unit
 (`dependency-security:scan`) and the per-source deadlines work as they do for
-`dependency-updates`.
+`dependency-updates`. [The interval survives a restart](#scan-interval) here too,
+in `state/<pipeline>/dependency-security.json`.
 
 **The native source is cheaper here.** It lists each project with the rows,
 sends one OSV batch for the listed versions, runs the managers' audits, and
@@ -1077,8 +1089,7 @@ source, a failed audit, a failed OSV call, a project that would not list, a
 package manager or audit tool that is not installed, and an agent record that
 failed its check each put retirement off, and the scan logs how many issues
 are waiting. Such a scan also breaks the run of two, so the count starts
-again. It is held in memory, so the first scan after a restart retires none
-of these. A tenant whose container lacks an audit tool, `pip-audit` or
+again. The count is saved with the time of the scan, so it survives a restart. A tenant whose container lacks an audit tool, `pip-audit` or
 `cargo-audit`, never has a full answer, so none of these three is retired
 there.
 
@@ -1202,7 +1213,7 @@ pipelines: {
 
 | Option     | Default              | Meaning                                                                                    |
 | ---------- | -------------------- | ------------------------------------------------------------------------------------------ |
-| `every`    | `"1d"`               | How long one scan's results stand. Kept in memory, as for the dependency detectors.        |
+| `every`    | `"1d"`               | How long one scan's results stand. [The interval survives a restart](#scan-interval).      |
 | `minAge`   | `"3d"`               | How old a commit must be before a SHA-pinned source moves to it. `"0d"` waits for nothing. |
 | `ignore`   | `[]`                 | Skill names never synced. Their files and lock entries stay as they are.                   |
 | `lockPath` | `"skills-lock.json"` | Where the lock is, relative to the repository root.                                        |
@@ -1244,9 +1255,15 @@ Then it reads the PRs on the source's branch, `<branchPrefix>skill-updates/<sour
 
 Each source with something to do is one unit, `ref`
 `skill-updates:<source>`, with `unitKey: "none"`. Units the pipeline has not
-run yet wait in memory until the next scan replaces them. A source the token
-cannot read fails its own scan with a log line, and the other sources still
-run. "Phoebe's" means committed under the engine's own git identity, so a fix
+finished yet are saved with the time of the scan, in
+`state/<pipeline>/skill-updates.json`. They survive a restart and wait until the
+next scan replaces them. An update whose run a restart stopped is offered again.
+After a restart, a saved update is dropped if the lock's pin for its source has
+moved, or if a closed PR now vetoes its ref.
+A saved comment about a newer ref is decided again against the branch's PR as it
+is now, so if that PR has since closed, the update opens a new one.
+A source the token cannot read fails its own scan with a log line, and the other
+sources still run. "Phoebe's" means committed under the engine's own git identity, so a fix
 a janitor pushed counts as Phoebe's and a GitHub "Update branch" does not.
 
 **A run** works in a detached checkout of the default branch. The engine fetches the
