@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 
-import { hashSkillFolder, verifySkills } from "./skill-lock.ts";
+import { hashSkillFolder, parseSkillSources, verifySkills } from "./skill-lock.ts";
 
 const repoRoot = join(import.meta.dirname, "..");
 
@@ -113,6 +113,23 @@ describe("hashSkillFolder", () => {
     symlinkSync(".", join(dir, "self"));
 
     expect(await hashSkillFolder(dir)).toBe(A_NEWLINE_B);
+  });
+});
+
+describe("parseSkillSources", () => {
+  test("reads a lock of any version, and leaves out an entry with no source", () => {
+    const skills = { impeccable: { source: "pbakaus/impeccable" }, local: {}, broken: null };
+    for (const version of [1, 2]) {
+      expect([...parseSkillSources(JSON.stringify({ version, skills }))]).toEqual([
+        ["impeccable", "pbakaus/impeccable"],
+      ]);
+    }
+  });
+
+  test("throws on text that is not a lock", () => {
+    for (const text of ["null", "[]", "{}", "{"]) {
+      expect(() => parseSkillSources(text)).toThrow();
+    }
   });
 });
 

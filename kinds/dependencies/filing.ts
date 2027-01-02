@@ -4,9 +4,9 @@ import { addLabelCreatingIfMissing, type PhoebeLabel } from "../../src/labels.ts
 import type { WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
 import { parseDropped } from "../dependencies-work/dropped.ts";
 import { bundleKey, fingerprint, MARKER_TEXT, parseMarker } from "./fingerprint.ts";
-import { normalizeVersionForKey, type Candidate } from "./candidate.ts";
+import { normalizeVersionForKey, packageNames, type Candidate } from "./candidate.ts";
 import type { Bundle } from "./grouping.ts";
-import { readIssueRows } from "./issue-body.ts";
+import { readIssueRows, type FiledRow } from "./issue-body.ts";
 
 /** The label every dependency issue wears, beside the routing label. */
 export const DEPENDENCIES_LABEL: PhoebeLabel = {
@@ -127,6 +127,22 @@ function pushTo<T>(map: Map<string, T[]>, key: string, value: T): void {
   map.set(key, list);
 }
 
+type OpenIssue = { number: number; fingerprint: string; rows: readonly FiledRow[] };
+
+function openUnderAlias(
+  bundle: Bundle,
+  open: ReadonlyMap<string, OpenIssue>,
+): OpenIssue | undefined {
+  for (const c of bundle.candidates) {
+    for (const alias of c.aliases ?? []) {
+      const group = bundle.group.replace(`:${c.package}`, () => `:${alias}`);
+      const issue = open.get(bundleKey({ manager: bundle.manager, group }));
+      if (issue?.rows.some((r) => r.package === alias && r.workspace === c.workspace)) return issue;
+    }
+  }
+  return undefined;
+}
+
 type MergedSince = {
   prByRow: ReadonlyMap<string, number>;
   prByPair: ReadonlyMap<string, number>;
@@ -196,6 +212,10 @@ function mergedSince(
  * if the old version is still there, someone reverted the update. An occurrence
  * with no version to move to is not an update, so no PR holds it.
  *
+ * A candidate with aliases is matched under each of its names. When its target
+ * has moved, the open issue filed under an alias is refreshed, and takes the
+ * bundle's key with its new body.
+ *
  * Held rows are dropped before a bundle is filed or refreshed and the bundle
  * is rendered again without them. A bundle left with none is vetoed whole when
  * a closed issue held any of its rows. Otherwise the first held row decides
@@ -223,7 +243,7 @@ export function decideFiling(
     }
   }
 
-  const open = new Map<string, { number: number; fingerprint: string }>();
+  const open = new Map<string, OpenIssue>();
   const vetoes = new Map<string, number>();
   const rowVetoes = new Map<string, RowVeto[]>();
   const rowListings = new Map<string, RowListing[]>();
@@ -233,7 +253,7 @@ export function decideFiling(
     const rows = readIssueRows(issue.body);
     if (issue.state === "open") {
       if (!open.has(marker.key)) {
-        open.set(marker.key, { number: issue.number, fingerprint: marker.fingerprint });
+        open.set(marker.key, { number: issue.number, fingerprint: marker.fingerprint, rows });
       }
       if (
         issue.labels.includes(options.routingLabel) &&
@@ -264,19 +284,22 @@ export function decideFiling(
     const own = bundleKey(given.bundle);
     const held: HeldRow[] = [];
     const kept = [...given.bundle.candidates, ...(given.leftOut ?? [])].filter((c) => {
-      const row = rowKey(c.package, c.workspace, c.target);
-      const mergedIn = c.target === c.current ? undefined : merged.prByRow.get(row);
+      const rowKeys = packageNames(c).map((name) => rowKey(name, c.workspace, c.target));
+      const mergedIn =
+        c.target === c.current
+          ? undefined
+          : rowKeys.map((row) => merged.prByRow.get(row)).find((n) => n !== undefined);
       if (mergedIn !== undefined) {
         held.push({ package: c.package, target: c.target, by: "merged", pr: mergedIn });
         return false;
       }
       const covers = (v: RowVeto) => c.advisories.every((a) => v.advisories.has(a.id));
-      const veto = rowVetoes.get(row)?.find(covers);
+      const veto = rowKeys.flatMap((row) => rowVetoes.get(row) ?? []).find(covers);
       if (veto !== undefined) {
         held.push({ package: c.package, target: c.target, issue: veto.issue, by: "vetoed" });
         return false;
       }
-      const listings = rowListings.get(row) ?? [];
+      const listings = rowKeys.flatMap((row) => rowListings.get(row) ?? []);
       const elsewhere = listings.find((l) => l.key !== own && covers(l));
       if (elsewhere === undefined || listings.some((l) => l.key === own)) return true;
       held.push({ package: c.package, target: c.target, issue: elsewhere.issue, by: "proposed" });
@@ -307,7 +330,7 @@ export function decideFiling(
       }));
       return { action: "merged", planned: p, pr: mergedIn, held: [...held, ...rows] };
     }
-    const filed = open.get(key);
+    const filed = open.get(key) ?? openUnderAlias(p.bundle, open);
     if (filed !== undefined) {
       return filed.fingerprint === print
         ? { action: "leave", planned: p, issue: filed.number, held }

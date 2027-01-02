@@ -41,6 +41,8 @@ You are Phoebe, **listing outdated dependencies** for manifests no built-in tool
    ]
    ```
 
+   For a skill in a `skills-lock.json`, `package` is the entry's `source` (`owner/repo`), not its key. Every skill from one source moves to the same commit, so write one record per source, not one per skill.
+
    Phoebe works out the size of each move from `current` and `target`, so there is no field for it. When only an image or commit digest changes, put the full digests in `current` and `target`: `sha256:` and 64 hex characters for an image, the 40-character SHA for a commit. For `depType`, report the section of the manifest the package is declared in: `dev` for a dev or test section, `optional` and `peer` for those sections, and `prod` for the main one. A manifest with no such split, such as a Dockerfile, a workflow file or a script, is always `prod`. Leave `advisories` and `peers` as empty arrays when there are none. A dependency already at its newest version, with no advisory, gets no record.
 
    If you found no manifests to cover, or nothing in them is outdated, write `[]`.
