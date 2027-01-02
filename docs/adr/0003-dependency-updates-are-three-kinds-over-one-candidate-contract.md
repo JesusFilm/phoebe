@@ -107,8 +107,9 @@ results stand.
   closed issue whose body has no table to read still vetoes its fingerprint.
   A bump the
   implementer had to drop is re-filed on its own and stops after two failures
-  per package-version. Window state is in memory, so a boot re-runs detection
-  and files nothing new.
+  per package-version. Window state was in memory at first, so every boot re-ran
+  detection. It is now saved in the pipeline's state directory (#1398), so only
+  a scan that a restart stopped partway runs again, and it files nothing new.
 - Applying the routing label is a standing config decision, as it is for the
   Sentry kind's `applyReadyLabel`. `preparing-work.md` gains that sentence.
 - The container image grows by a pinned Renovate, about 460 MB, and the

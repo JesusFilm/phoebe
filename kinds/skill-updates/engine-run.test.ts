@@ -1,6 +1,7 @@
 import { cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
+import { resolveConfig } from "../../src/config-schema.ts";
 import { gitSubcommand } from "../../src/git-auth.ts";
 import {
   clonesLeftIn,
@@ -54,7 +55,19 @@ test.each(HARNESS_BACKENDS)(
     const unused = (): never => {
       throw new Error("not in this test");
     };
-    const custom = createSkillUpdatesKind(resolveSkillUpdatesOptions({}, "kinds.skill-updates"), {
+    const config = resolveConfig(
+      {
+        repoSlug: "acme/widget",
+        repoUrl: w.origin,
+        installCommand: "true",
+        checkCommand: "true",
+        testCommand: "true",
+        pipelines: { skills: { kinds: { "skill-updates": { path: "./custom.ts" } } } },
+      },
+      { dataBase: w.root },
+    );
+    const options = resolveSkillUpdatesOptions({}, "kinds.skill-updates");
+    const custom = createSkillUpdatesKind(config, options, {
       sourceUrl: () => `file://${upstream}`,
       prs: () => ({
         list: () => [],

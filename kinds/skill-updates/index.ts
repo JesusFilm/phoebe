@@ -12,6 +12,8 @@ import {
   type WorkKindRunCtx,
   type WorkUnitGitHubTarget,
 } from "../../src/work-kinds/definition.ts";
+import { isRecord } from "../dependencies/options.ts";
+import { createScanInterval } from "../dependencies/scan-interval.ts";
 import { bumpIntent, bumpTitle, renderBody, renderNewerComment, shortRef } from "./body.ts";
 import { commitSubject } from "../../src/pr-title.ts";
 import { everyMs, resolveSkillUpdatesOptions, type SkillUpdatesOptions } from "./options.ts";
@@ -22,6 +24,7 @@ import {
   nextTag,
   sourceBranch,
   vetoedRefs,
+  type Decision,
   type SkillSource,
   type SourcePr,
 } from "./plan.ts";
@@ -76,18 +79,89 @@ export type SkillUpdatesDeps = {
   sourceUrl?: (source: string, sourceType: string | null) => string | null;
 };
 
+type Kept = { unfinished: SkillUnit[] };
+
+function isSkillUnit(value: unknown): value is SkillUnit {
+  if (!isRecord(value)) return false;
+  const { action, tag, lockedCommit, pr } = value;
+  const texts = ["ref", "revision", "source", "url", "branch", "from", "to"];
+  return (
+    texts.every((key) => typeof value[key] === "string") &&
+    typeof tag === "boolean" &&
+    (lockedCommit === null || typeof lockedCommit === "string") &&
+    (action === "open"
+      ? pr === null
+      : (action === "refresh" || action === "notify") &&
+        isRecord(pr) &&
+        typeof pr["number"] === "number")
+  );
+}
+
+function isKept(value: unknown): value is Kept {
+  return (
+    isRecord(value) && Array.isArray(value["unfinished"]) && value["unfinished"].every(isSkillUnit)
+  );
+}
+
+function target(
+  decision: Exclude<Decision, { action: "nothing" }>,
+): Pick<SkillUnit, "action" | "pr" | "github"> {
+  if (decision.action === "open") return { action: "open", pr: null };
+  const { action, pr } = decision;
+  return { action, pr, github: { objectType: "pr", id: pr.number } };
+}
+
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export function createSkillUpdatesKind(
+  config: PhoebeConfig,
   options: SkillUpdatesOptions,
   deps: SkillUpdatesDeps = {},
 ): WorkKindDefinition<SkillUpdatesGathered, SkillUnit> {
   const makePrs = deps.prs ?? ghSkillPrs;
   const sourceUrl = deps.sourceUrl ?? defaultSourceUrl;
-  const window = everyMs(options.every);
   const minAgeMs = everyMs(options.minAge);
-  let lastScanAt: number | null = null;
-  const pending = new Map<string, SkillUnit>();
+  const scans = createScanInterval<Kept>({
+    config,
+    kind: SKILL_UPDATES_KIND_NAME,
+    every: options.every,
+    nothing: { unfinished: [] },
+    isKept,
+  });
+  const running = new Map<string, SkillUnit>();
+  let pending: Map<string, SkillUnit> | null = null;
+  let rechecked = false;
+
+  function pendingUnits(ctx: WorkKindCtx): Map<string, SkillUnit> {
+    pending ??= new Map(scans.kept(ctx).unfinished.map((unit) => [unit.ref, unit]));
+    return pending;
+  }
+
+  function save(ctx: WorkKindCtx): void {
+    const unfinished = new Map([...running, ...pendingUnits(ctx)]);
+    scans.save({ unfinished: [...unfinished.values()] }, ctx);
+  }
+
+  function decideNow(
+    source: string,
+    proposal: string,
+    onBranch: readonly SourcePr[],
+    ctx: WorkKindCtx,
+    prs: SkillPrs,
+  ): Decision {
+    const open = onBranch.find((pr) => pr.state === "open") ?? null;
+    const branch = sourceBranch(ctx.config.branchPrefix, source);
+    const foreign =
+      open !== null &&
+      hasForeignCommits(ctx.config.paths.repoDir, ctx.config.defaultBranch, branch);
+    return decide({
+      source,
+      proposal,
+      open,
+      foreign,
+      comments: open !== null && foreign ? prs.comments(open.number) : [],
+    });
+  }
 
   function planSource(
     entry: SkillSource,
@@ -122,31 +196,21 @@ export function createSkillUpdatesKind(
       return null;
     }
 
-    const open = onBranch.find((pr) => pr.state === "open") ?? null;
-    const foreign =
-      open !== null &&
-      hasForeignCommits(ctx.config.paths.repoDir, ctx.config.defaultBranch, branch);
-    const decision = decide({
-      source,
-      proposal,
-      open,
-      foreign,
-      comments: open !== null && foreign ? prs.comments(open.number) : [],
-    });
+    const decision = decideNow(source, proposal, onBranch, ctx, prs);
     if (decision.action === "nothing") {
       ctx.log(`${source}: ${decision.reason}.`);
       return null;
     }
-    const pr = decision.action === "open" ? null : decision.pr;
     ctx.log(
       `${source}: ${shortRef(from)} → ${shortRef(proposal)}; ` +
-        (pr === null ? "opening a PR." : `${decision.action} PR #${pr.number}.`),
+        (decision.action === "open"
+          ? "opening a PR."
+          : `${decision.action} PR #${decision.pr.number}.`),
     );
     return {
       ref: `${SKILL_UPDATES_KIND_NAME}:${source}`,
       revision: proposal,
-      ...(pr !== null ? { github: { objectType: "pr" as const, id: pr.number } } : {}),
-      action: decision.action,
+      ...target(decision),
       source,
       url,
       branch,
@@ -154,11 +218,10 @@ export function createSkillUpdatesKind(
       to: proposal,
       tag: entry.pin.kind === "tag",
       lockedCommit: entry.lockedCommit,
-      pr,
     };
   }
 
-  function scan(ctx: WorkKindCtx): SkillUnit[] {
+  function lockedSources(ctx: WorkKindCtx): SkillSource[] {
     const repoDir = ctx.config.paths.repoDir;
     let text: string;
     try {
@@ -167,14 +230,58 @@ export function createSkillUpdatesKind(
       ctx.log(`no ${options.lockPath} on ${ctx.config.defaultBranch}; nothing to scan.`);
       return [];
     }
-    let sources: SkillSource[];
     try {
-      sources = groupSources(parseSkillLock(text, options.lockPath), options.ignore);
+      return groupSources(parseSkillLock(text, options.lockPath), options.ignore);
     } catch (error) {
       ctx.log(`${message(error)}. No skill PRs opened.`);
       return [];
     }
+  }
 
+  function dropOutdated(units: Map<string, SkillUnit>, ctx: WorkKindCtx): void {
+    if (units.size === 0) return;
+    ctx.origin.fetch();
+    const sources = lockedSources(ctx);
+    const prs = makePrs(ctx);
+    for (const unit of units.values()) {
+      const entry = sources.find(({ source }) => source === unit.source);
+      const samePin =
+        entry !== undefined &&
+        (entry.pin.kind === "tag"
+          ? unit.tag && entry.pin.ref === unit.from
+          : !unit.tag && entry.lockedCommit === unit.lockedCommit);
+      if (!samePin) {
+        drop(units, unit, `${options.lockPath} has changed since its scan.`, ctx);
+        continue;
+      }
+      const onBranch = prs.list(unit.branch);
+      if (vetoedRefs(onBranch, unit.source).has(unit.to)) {
+        drop(units, unit, "a closed PR vetoed it.", ctx);
+        continue;
+      }
+      if (unit.action !== "notify") continue;
+      const decision = decideNow(unit.source, unit.to, onBranch, ctx, prs);
+      if (decision.action === "nothing") {
+        drop(units, unit, `${decision.reason}.`, ctx);
+        continue;
+      }
+      const { github: _saved, ...kept } = unit;
+      units.set(unit.ref, { ...kept, ...target(decision) });
+    }
+  }
+
+  function drop(
+    units: Map<string, SkillUnit>,
+    unit: SkillUnit,
+    reason: string,
+    ctx: WorkKindCtx,
+  ): void {
+    units.delete(unit.ref);
+    ctx.log(`${unit.source}: dropped the saved update to ${shortRef(unit.to)}; ${reason}`);
+  }
+
+  function scan(ctx: WorkKindCtx): SkillUnit[] {
+    const sources = lockedSources(ctx);
     const prs = makePrs(ctx);
     const scratch = mkdtempSync(join(tmpdir(), "phoebe-skill-scan-"));
     const units: SkillUnit[] = [];
@@ -344,6 +451,19 @@ export function createSkillUpdatesKind(
     }
   }
 
+  async function work(unit: SkillUnit, ctx: WorkKindRunCtx): Promise<void> {
+    const prs = makePrs(ctx);
+    if (unit.action === "notify") {
+      notify(unit, unit.pr!.number, prs, ctx);
+      return;
+    }
+    if (ctx.engineWorkspace === undefined) {
+      throw new Error(`${SKILL_UPDATES_KIND_NAME} needs the engine's workspace.`);
+    }
+    const engineScratch = ctx.engineWorkspace.scratch;
+    await ctx.agent.withCheckout((checkout) => bump(unit, ctx, prs, checkout, engineScratch));
+  }
+
   return defineWorkKind<SkillUpdatesGathered, SkillUnit>({
     name: SKILL_UPDATES_KIND_NAME,
     oneShotEligible: true,
@@ -361,14 +481,23 @@ export function createSkillUpdatesKind(
     },
 
     async fetch(ctx) {
-      const now = ctx.clock.now().getTime();
-      if (lastScanAt === null || now - lastScanAt >= window) {
+      const units = pendingUnits(ctx);
+      if (scans.isDue(ctx)) {
         ctx.origin.fetch();
-        lastScanAt = now;
-        pending.clear();
-        for (const unit of scan(ctx)) pending.set(unit.ref, unit);
+        scans.start(ctx);
+        rechecked = true;
+        units.clear();
+        try {
+          for (const unit of scan(ctx)) units.set(unit.ref, unit);
+        } finally {
+          save(ctx);
+        }
+      } else if (!rechecked) {
+        dropOutdated(units, ctx);
+        rechecked = true;
+        save(ctx);
       }
-      return { units: [...pending.values()] };
+      return { units: [...units.values()] };
     },
 
     select(gathered, ctx) {
@@ -387,17 +516,14 @@ export function createSkillUpdatesKind(
     },
 
     async run(unit, ctx) {
-      pending.delete(unit.ref);
-      const prs = makePrs(ctx);
-      if (unit.action === "notify") {
-        notify(unit, unit.pr!.number, prs, ctx);
-        return;
+      pendingUnits(ctx).delete(unit.ref);
+      running.set(unit.ref, unit);
+      try {
+        await work(unit, ctx);
+      } finally {
+        running.delete(unit.ref);
+        save(ctx);
       }
-      if (ctx.engineWorkspace === undefined) {
-        throw new Error(`${SKILL_UPDATES_KIND_NAME} needs the engine's workspace.`);
-      }
-      const engineScratch = ctx.engineWorkspace.scratch;
-      await ctx.agent.withCheckout((checkout) => bump(unit, ctx, prs, checkout, engineScratch));
     },
   });
 }
@@ -441,10 +567,11 @@ async function revertGuarded(
  * block fails `phoebe pipelines` and the pipeline's boot rather than a scan.
  */
 export default function skillUpdatesKind(
-  _config: PhoebeConfig,
+  config: PhoebeConfig,
   options: unknown,
 ): WorkKindDefinition<SkillUpdatesGathered, SkillUnit> {
   return createSkillUpdatesKind(
+    config,
     resolveSkillUpdatesOptions(options, `kinds.${SKILL_UPDATES_KIND_NAME}`),
   );
 }

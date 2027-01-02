@@ -1,6 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { isRecord } from "../dependencies/options.ts";
+import { kindStatePath, readStateFile, writeStateFile } from "../dependencies/state-file.ts";
 import { later, type Position } from "./merges.ts";
 import type { UnitGit } from "./unit-git.ts";
 
@@ -16,7 +15,7 @@ export type DocUpdatesState = {
 };
 
 export function docUpdatesStatePath(stateDir: string, pipeline: string): string {
-  return join(stateDir, pipeline, "doc-updates.json");
+  return kindStatePath(stateDir, pipeline, "doc-updates");
 }
 
 function isState(value: unknown): value is DocUpdatesState {
@@ -32,18 +31,12 @@ function isState(value: unknown): value is DocUpdatesState {
 
 /** The saved state, or `null` when there is none. Throws on a file it cannot read. */
 export function readDocUpdatesState(path: string): DocUpdatesState | null {
-  if (!existsSync(path)) return null;
-  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-  if (!isState(parsed)) throw new Error("it is not a doc-updates state file.");
-  return parsed;
+  return readStateFile(path, "doc-updates", isState);
 }
 
 /** Write the state, whole or not at all. */
 export function writeDocUpdatesState(path: string, state: DocUpdatesState): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`);
-  renameSync(temp, path);
+  writeStateFile(path, state);
 }
 
 /**
