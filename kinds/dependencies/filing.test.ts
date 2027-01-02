@@ -603,6 +603,83 @@ describe("decideFiling", () => {
     });
   });
 
+  describe("a skill an earlier issue listed under its key", () => {
+    const from = "a".repeat(40);
+    const sha = "b".repeat(40);
+    const pin = (pkg: string, target: string, overrides: Partial<Candidate> = {}) =>
+      candidate(pkg, target, {
+        manager: "skills",
+        workspace: "skills-lock.json",
+        current: from,
+        updateType: "digest",
+        ...overrides,
+      });
+    const bySource = (target: string) =>
+      pin("pbakaus/impeccable", target, { aliases: ["impeccable"] });
+    const bundled = (c: Candidate): PlannedBundle =>
+      planBundle(
+        { manager: "skills", group: `prod:relation:${c.package}`, candidates: [c] },
+        (bundle) => ({ title: renderIssueTitle(bundle), body: renderIssueBody(bundle) }),
+      );
+    const filedAs = (number: number, c: Candidate, state: "open" | "closed") => ({
+      ...issue(number, null, state),
+      body: bundled(c).body,
+    });
+
+    test("is not filed again while that issue is open", () => {
+      const issues = [filedAs(10, pin("impeccable", sha), "open")];
+      const actions = decideFiling([bundled(bySource(sha))], issues, [], options);
+      expect(actionsOf(actions)).toEqual(["proposed #10"]);
+    });
+
+    test("is vetoed when that issue was closed unmerged, and not at another target", () => {
+      const issues = [filedAs(10, pin("impeccable", sha), "closed")];
+      const same = decideFiling([bundled(bySource(sha))], issues, [], options);
+      const moved = decideFiling([bundled(bySource("c".repeat(40)))], issues, [], options);
+      expect(actionsOf(same)).toEqual(["vetoed #10"]);
+      expect(actionsOf(moved)).toEqual(["create"]);
+    });
+
+    test("is not filed again when that issue's PR merged during the scan", () => {
+      const issues = [filedAs(10, pin("impeccable", sha), "closed")];
+      const merged = {
+        ...pr(11, "Closes #10", "closed", true),
+        closedAt: "2026-11-06T00:05:00Z",
+      };
+      const actions = decideFiling([bundled(bySource(sha))], issues, [merged], options);
+      expect(actions).toMatchObject([
+        { action: "merged", pr: 11, held: [{ package: "pbakaus/impeccable", by: "merged" }] },
+      ]);
+    });
+
+    test("refreshes that issue when the target moves, and gives it the source's key", () => {
+      const issues = [filedAs(10, pin("impeccable", sha), "open")];
+      const moved = bundled(bySource("c".repeat(40)));
+      const actions = decideFiling([moved], issues, [], options);
+      expect(actionsOf(actions)).toEqual(["update #10"]);
+      expect(actions[0]!.planned.body).toContain(markerOf(moved.bundle));
+    });
+
+    test("does not refresh an issue for a package of the same name in another manifest", () => {
+      const other = pin("impeccable", sha, { workspace: "package.json" });
+      const moved = bundled(bySource("c".repeat(40)));
+      const actions = decideFiling([moved], [filedAs(10, other, "open")], [], options);
+      expect(actionsOf(actions)).toEqual(["create"]);
+    });
+
+    test("stays with the issue under its source when both are open, in either order", () => {
+      const byKey = filedAs(10, pin("impeccable", sha), "open");
+      const own = filedAs(11, bySource(sha), "open");
+      for (const issues of [
+        [byKey, own],
+        [own, byKey],
+      ]) {
+        const actions = decideFiling([bundled(bySource(sha))], issues, [], options);
+        expect(actionsOf(actions)).toEqual(["leave #11"]);
+      }
+    });
+  });
+
   describe("a bundle cut to fit its body", () => {
     const rows = ["a", "b", "c", "d"].map((name) => candidate(name));
     const firstTwo = (bundle: Bundle): Bundle => ({
