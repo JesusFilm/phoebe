@@ -4602,7 +4602,36 @@ export function createEngine(options: EngineOptions): Engine {
     return failureStreak.current(clock.now()) !== null;
   }
 
-  type Admission = "started" | "refused" | "drain" | "stop";
+  type Lease = "renewed" | "kept" | "no-credential" | "stop";
+
+  async function leaseCredential(consequence: string): Promise<Lease> {
+    if (!credentialClient) return "kept";
+    try {
+      const token = await credentialClient.requestLease(credentialBudgetMs);
+      if (token === null) return "kept";
+      env["GH_TOKEN"] = token;
+      return "renewed";
+    } catch (error) {
+      if (error instanceof BrokerDisconnectedError) {
+        log.fail(`${error.message} — stopping this engine.`);
+        return "stop";
+      }
+      if (error instanceof CredentialRefreshBlockedError) {
+        log.warn(`Credential refresh unavailable — ${consequence}.`);
+        return "no-credential";
+      }
+      if (error instanceof CredentialLeaseTimedOutError) {
+        log.warn(`Credential lease timed out — ${consequence}.`);
+        return "no-credential";
+      }
+      throw error;
+    }
+  }
+
+  type Admission = "started" | "refused" | "no-credential" | "drain" | "stop";
+
+  const endsAdmissions = (admission: Admission): boolean =>
+    admission !== "started" && admission !== "refused";
 
   async function admit(
     picked: PickedWorkUnit,
@@ -4641,6 +4670,12 @@ export function createEngine(options: EngineOptions): Engine {
         }
         throw error;
       }
+    }
+
+    const lease = drain.requested ? "kept" : await leaseCredential("admitting no unit this cycle");
+    if (lease === "stop" || lease === "no-credential") {
+      slotClient?.release();
+      return lease;
     }
 
     if (drain.requested) {
@@ -5452,30 +5487,13 @@ export function createEngine(options: EngineOptions): Engine {
       const arm = resolveArm();
       logArmIfChanged(arm);
 
-      let leasedToken: string | null = null;
-      if (credentialClient) {
-        try {
-          leasedToken = await credentialClient.requestLease(credentialBudgetMs);
-          if (leasedToken !== null) env["GH_TOKEN"] = leasedToken;
-        } catch (error) {
-          if (error instanceof BrokerDisconnectedError) {
-            log.fail(`${error.message} — stopping this engine.`);
-            break;
-          }
-          if (error instanceof CredentialRefreshBlockedError) {
-            log.warn("Credential refresh unavailable — skipping work this cycle.");
-            await waitForNextPass();
-            continue;
-          }
-          if (error instanceof CredentialLeaseTimedOutError) {
-            log.warn("Credential lease timed out — skipping work this cycle.");
-            await waitForNextPass();
-            continue;
-          }
-          throw error;
-        }
+      const lease = await leaseCredential("skipping work this cycle");
+      if (lease === "stop") break;
+      if (lease === "no-credential") {
+        await waitForNextPass();
+        continue;
       }
-      if (leasedToken === null && arm === "app" && !dryRun) {
+      if (lease === "kept" && arm === "app" && !dryRun) {
         const creds = detectAppCredentials(env);
         if (!creds) {
           log.fail("App mode active but GH_APP_ID or GH_APP_PRIVATE_KEY is missing.");
@@ -5623,48 +5641,23 @@ export function createEngine(options: EngineOptions): Engine {
         break;
       }
 
-      if (credentialClient) {
-        try {
-          const token = await credentialClient.requestLease(credentialBudgetMs);
-          if (token !== null) env["GH_TOKEN"] = token;
-        } catch (error) {
-          if (error instanceof BrokerDisconnectedError) {
-            log.fail(`${error.message} — stopping this engine.`);
-            break;
-          }
-          if (error instanceof CredentialRefreshBlockedError) {
-            log.warn("Credential refresh unavailable — admitting no unit this cycle.");
-            await waitForNextPass();
-            continue;
-          }
-          if (error instanceof CredentialLeaseTimedOutError) {
-            log.warn("Credential lease timed out — admitting no unit this cycle.");
-            await waitForNextPass();
-            continue;
-          }
-          throw error;
-        }
-      }
-
-      let stopping = false;
+      let admission: Admission = "refused";
       for (const state of resuming) {
         log.say(
           `Resuming ${state.unit.kind} ${state.unit.id} — question ${state.question.id} was answered.`,
         );
-        const admission = await admit(pickedOf(state), cycle.ctxFor(state.unit.kind), state);
-        if (admission === "stop" || admission === "drain") {
-          stopping = true;
-          break;
-        }
+        admission = await admit(pickedOf(state), cycle.ctxFor(state.unit.kind), state);
+        if (endsAdmissions(admission)) break;
       }
-      for (const picked of stopping ? [] : units) {
-        const admission = await admit(picked, cycle.ctxFor(picked.kind));
-        if (admission === "stop" || admission === "drain") {
-          stopping = true;
-          break;
-        }
+      for (const picked of endsAdmissions(admission) ? [] : units) {
+        admission = await admit(picked, cycle.ctxFor(picked.kind));
+        if (endsAdmissions(admission)) break;
       }
-      if (stopping) break;
+      if (admission === "stop" || admission === "drain") break;
+      if (admission === "no-credential") {
+        await waitForNextPass();
+        continue;
+      }
 
       if (runOnce) break;
       await waitForNextPass();

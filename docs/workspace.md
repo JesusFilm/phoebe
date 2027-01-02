@@ -131,6 +131,14 @@ an absence and the respawn is what stops a deleted token being used. Any **other
 Those values are frozen into the scrubbed child env at spawn and a relaunch is
 the only way to deliver them.
 
+**A new GitHub App token lands the same way.** A tenant with no `GH_TOKEN` of its
+own runs on an installation token that the bootstrapper mints, and that token
+expires after an hour. The bootstrapper hands the running child a newer one at its
+next credential lease, so a refresh relaunches nothing. All pipelines of a tenant
+share one token. If a mint fails, the pipeline starts no unit that cycle and asks
+again on the next one. See
+[How a token is refreshed](github-app-mode.md#how-a-token-is-refreshed).
+
 **Git identity is layered, not scrubbed.** A child's declared `gitIdentity`
 (`phoebe.config.ts`) is applied above the bootstrapper's own `GIT_*` and the App
 arm's bot fallback, and below that child's `.env`, so a repo can carry its own

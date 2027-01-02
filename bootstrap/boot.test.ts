@@ -19,7 +19,6 @@ import {
   pipelineArgv,
   tenantFingerprint,
   tenantPatReader,
-  liveLeases,
   warnOnce,
   trackFleetPipelines,
   trackPipelines,
@@ -237,12 +236,11 @@ describe("a rotated GH_TOKEN (#205)", () => {
     const listeners: Array<(message: unknown) => void> = [];
     const sent: unknown[] = [];
     attachCredentialHandler({
-      tenantId: pipeline.id,
+      pipelineId: pipeline.id,
       child: {
         on: (_event, listener) => listeners.push(listener as (message: unknown) => void),
         send: (message) => sent.push(message),
       },
-      cache: new Map(),
       mint: null,
       readPatToken: tenantPatReader(tenant),
       warnedOverBudget: new Set(),
@@ -1083,33 +1081,6 @@ describe("crash reporting hooks (#474)", () => {
     expect((events[0]!["error"] as Error).message).toBe("engine abc exited 1 after 1s");
     expect(events[0]).not.toHaveProperty("extra");
     expect(events[0]!["fingerprint"]).toEqual(["fast-exit", "no-stderr"]);
-  });
-});
-
-describe("the leases a doctor run is handed (#507 §5)", () => {
-  const now = Date.parse("2026-05-05T00:00:00.000Z");
-
-  test("every live mint, keyed by the slug it was minted for", () => {
-    const cache = new Map([
-      ["acme/widget", { token: "ghs_one", expiresAt: now + 60_000 }],
-      ["acme/gadget", { token: "ghs_two", expiresAt: now + 60_000 }],
-    ]);
-    expect(liveLeases(cache, now)).toEqual({
-      "acme/widget": "ghs_one",
-      "acme/gadget": "ghs_two",
-    });
-  });
-
-  test("a lapsed lease is left out rather than re-minted on doctor's account", () => {
-    const cache = new Map([
-      ["acme/widget", { token: "ghs_live", expiresAt: now + 60_000 }],
-      ["acme/stale", { token: "ghs_expired", expiresAt: now - 1 }],
-    ]);
-    expect(liveLeases(cache, now)).toEqual({ "acme/widget": "ghs_live" });
-  });
-
-  test("a PAT-only fleet leases nothing, so the doctor child's env is untouched", () => {
-    expect(liveLeases(new Map(), now)).toEqual({});
   });
 });
 

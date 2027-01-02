@@ -8,10 +8,10 @@ import {
   attachCredentialHandler,
   CACHE_MARGIN_MS,
   TOKEN_LIFETIME_MS,
-  type CredentialCache,
   type CredentialChild,
   type MintFn,
 } from "./credential-ipc.ts";
+import type { MintedToken } from "./github-app.ts";
 
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
@@ -31,13 +31,10 @@ function fakeChild(): CredentialChild & {
   };
 }
 
-function makeMint(
-  overrides: Partial<{ installationId: string; token: string; expiresAtMs: number }> = {},
-): MintFn {
+function makeMint(overrides: Partial<MintedToken> = {}): MintFn {
   return async () => ({
-    installationId: "inst-123",
     token: "ghs_freshtoken",
-    expiresAtMs: Date.now() + TOKEN_LIFETIME_MS,
+    expiresAt: Date.now() + TOKEN_LIFETIME_MS,
     ...overrides,
   });
 }
@@ -45,11 +42,9 @@ function makeMint(
 describe("attachCredentialHandler", () => {
   test("PAT arm: answers CREDENTIAL_ANSWER with null token", async () => {
     const child = fakeChild();
-    const cache: CredentialCache = new Map();
     attachCredentialHandler({
-      tenantId: "acme/widget",
+      pipelineId: "acme/widget",
       child,
-      cache,
       mint: null,
       warnedOverBudget: new Set(),
     });
@@ -59,101 +54,31 @@ describe("attachCredentialHandler", () => {
     expect(child.sent).toEqual([{ type: CREDENTIAL_ANSWER, token: null }]);
   });
 
-  test("PAT arm: does not interact with the cache", async () => {
+  test("App arm: asks for a token that outlasts the budget and answers with it", async () => {
     const child = fakeChild();
-    const cache: CredentialCache = new Map();
-    attachCredentialHandler({
-      tenantId: "acme/widget",
-      child,
-      cache,
-      mint: null,
-      warnedOverBudget: new Set(),
-    });
-
-    child.emitMessage({ type: CREDENTIAL_REQUEST, budgetMs: 120_000 });
-    await tick();
-    expect(cache.size).toBe(0);
-  });
-
-  test("App arm: cache miss → mints, stores, and answers with token", async () => {
-    const child = fakeChild();
-    const cache: CredentialCache = new Map();
     const mint = vi.fn(makeMint({ token: "ghs_minted" }));
     attachCredentialHandler({
-      tenantId: "acme/repo",
+      pipelineId: "acme/repo",
       child,
-      cache,
       mint,
       warnedOverBudget: new Set(),
     });
 
     child.emitMessage({ type: CREDENTIAL_REQUEST, budgetMs: 120_000 });
     await tick();
-    expect(mint).toHaveBeenCalledOnce();
+    expect(mint.mock.calls).toEqual([[120_000 + CACHE_MARGIN_MS]]);
     expect(child.sent).toEqual([{ type: CREDENTIAL_ANSWER, token: "ghs_minted" }]);
-    expect(cache.get("acme/repo")?.token).toBe("ghs_minted");
-  });
-
-  test("App arm: cache hit → answers from cache without minting", async () => {
-    const child = fakeChild();
-    const cache: CredentialCache = new Map();
-    const budgetMs = 120_000;
-    const nowMs = Date.now();
-    cache.set("acme/repo", {
-      installationId: "inst-99",
-      token: "ghs_cached",
-      expiresAtMs: nowMs + budgetMs + CACHE_MARGIN_MS + 5_000,
-    });
-    const mint = vi.fn(makeMint());
-    attachCredentialHandler({
-      tenantId: "acme/repo",
-      child,
-      cache,
-      mint,
-      warnedOverBudget: new Set(),
-    });
-
-    child.emitMessage({ type: CREDENTIAL_REQUEST, budgetMs });
-    await tick();
-    expect(mint).not.toHaveBeenCalled();
-    expect(child.sent).toEqual([{ type: CREDENTIAL_ANSWER, token: "ghs_cached" }]);
-  });
-
-  test("App arm: expired cache → mints a fresh token", async () => {
-    const child = fakeChild();
-    const cache: CredentialCache = new Map();
-    const budgetMs = 120_000;
-    cache.set("acme/repo", {
-      installationId: "inst-99",
-      token: "ghs_stale",
-      expiresAtMs: Date.now() + budgetMs,
-    });
-    const mint = vi.fn(makeMint({ token: "ghs_fresh" }));
-    attachCredentialHandler({
-      tenantId: "acme/repo",
-      child,
-      cache,
-      mint,
-      warnedOverBudget: new Set(),
-    });
-
-    child.emitMessage({ type: CREDENTIAL_REQUEST, budgetMs });
-    await tick();
-    expect(mint).toHaveBeenCalledOnce();
-    expect(child.sent).toEqual([{ type: CREDENTIAL_ANSWER, token: "ghs_fresh" }]);
   });
 
   test("App arm: mint failure → sends CREDENTIAL_BLOCKED and logs fixed message (no token)", async () => {
     const child = fakeChild();
-    const cache: CredentialCache = new Map();
     const errorMessages: string[] = [];
     const mint: MintFn = async () => {
       throw new Error("ghs_SECRETVALUE GitHub API 503");
     };
     attachCredentialHandler({
-      tenantId: "acme/repo",
+      pipelineId: "acme/repo",
       child,
-      cache,
       mint,
       warnedOverBudget: new Set(),
       error: (msg) => errorMessages.push(msg),
@@ -169,47 +94,30 @@ describe("attachCredentialHandler", () => {
     expect(logMsg).not.toContain("GitHub API 503");
   });
 
-  test("App arm: cache outlives child respawns — second child reuses the live token", async () => {
-    const cache: CredentialCache = new Map();
-    const mint = vi.fn(makeMint({ token: "ghs_shared" }));
-
-    const child1 = fakeChild();
+  test("App arm: an answer that outlives its child is sent with a callback, so nothing throws", async () => {
+    const callbacks: unknown[] = [];
+    const child = fakeChild();
+    child.send = (_message, callback) => callbacks.push(callback);
     attachCredentialHandler({
-      tenantId: "acme/repo",
-      child: child1,
-      cache,
-      mint,
+      pipelineId: "acme/repo",
+      child,
+      mint: makeMint(),
       warnedOverBudget: new Set(),
     });
-    child1.emitMessage({ type: CREDENTIAL_REQUEST, budgetMs: 120_000 });
-    await tick();
-    expect(mint).toHaveBeenCalledOnce();
 
-    mint.mockClear();
-    const child2 = fakeChild();
-    attachCredentialHandler({
-      tenantId: "acme/repo",
-      child: child2,
-      cache,
-      mint,
-      warnedOverBudget: new Set(),
-    });
-    child2.emitMessage({ type: CREDENTIAL_REQUEST, budgetMs: 120_000 });
+    child.emitMessage({ type: CREDENTIAL_REQUEST, budgetMs: 120_000 });
     await tick();
-    expect(mint).not.toHaveBeenCalled();
-    expect(child2.sent).toEqual([{ type: CREDENTIAL_ANSWER, token: "ghs_shared" }]);
+    expect(callbacks).toEqual([expect.any(Function)]);
   });
 
-  test("warns once per tenant when budget exceeds the 60-minute token ceiling", async () => {
+  test("warns once per pipeline when budget exceeds the 60-minute token ceiling", async () => {
     const child = fakeChild();
-    const cache: CredentialCache = new Map();
     const warnings: string[] = [];
     const warnedOverBudget = new Set<string>();
     const mint = makeMint({ token: "ghs_big" });
     attachCredentialHandler({
-      tenantId: "acme/repo",
+      pipelineId: "acme/repo",
       child,
-      cache,
       mint,
       warnedOverBudget,
       warn: (msg) => warnings.push(msg),
@@ -224,20 +132,17 @@ describe("attachCredentialHandler", () => {
     expect(msg).not.toContain("ghs_");
   });
 
-  test("only warns once per tenant across multiple over-budget requests", async () => {
+  test("only warns once per pipeline across multiple over-budget requests", async () => {
     const child = fakeChild();
-    const cache: CredentialCache = new Map();
     const warnings: string[] = [];
     const warnedOverBudget = new Set<string>();
 
     attachCredentialHandler({
-      tenantId: "acme/repo",
+      pipelineId: "acme/repo",
       child,
-      cache,
       mint: async () => ({
-        installationId: "inst-1",
         token: "ghs_big",
-        expiresAtMs: Date.now() + 5_000,
+        expiresAt: Date.now() + 5_000,
       }),
       warnedOverBudget,
       warn: (msg) => warnings.push(msg),
@@ -253,12 +158,10 @@ describe("attachCredentialHandler", () => {
 
   test("does not warn when budget is within the 60-minute ceiling", async () => {
     const child = fakeChild();
-    const cache: CredentialCache = new Map();
     const warnings: string[] = [];
     attachCredentialHandler({
-      tenantId: "acme/repo",
+      pipelineId: "acme/repo",
       child,
-      cache,
       mint: makeMint(),
       warnedOverBudget: new Set(),
       warn: (msg) => warnings.push(msg),
@@ -270,14 +173,12 @@ describe("attachCredentialHandler", () => {
   });
 
   describe("readPatToken", () => {
-    test("answers with the live PAT and never touches mint or the cache", async () => {
+    test("answers with the live PAT and never mints", async () => {
       const child = fakeChild();
-      const cache: CredentialCache = new Map();
       const mint = vi.fn(makeMint());
       attachCredentialHandler({
-        tenantId: "acme/widget",
+        pipelineId: "acme/widget",
         child,
-        cache,
         mint,
         readPatToken: () => "ghp_rotated",
         warnedOverBudget: new Set(),
@@ -287,16 +188,14 @@ describe("attachCredentialHandler", () => {
       await tick();
       expect(child.sent).toEqual([{ type: CREDENTIAL_ANSWER, token: "ghp_rotated" }]);
       expect(mint).not.toHaveBeenCalled();
-      expect(cache.size).toBe(0);
     });
 
     test("re-reads per request — a rotation between requests answers the new token", async () => {
       const child = fakeChild();
       let token = "ghp_before";
       attachCredentialHandler({
-        tenantId: "acme/widget",
+        pipelineId: "acme/widget",
         child,
-        cache: new Map(),
         mint: null,
         readPatToken: () => token,
         warnedOverBudget: new Set(),
@@ -317,9 +216,8 @@ describe("attachCredentialHandler", () => {
       const child = fakeChild();
       const mint = vi.fn(makeMint({ token: "ghs_minted" }));
       attachCredentialHandler({
-        tenantId: "acme/repo",
+        pipelineId: "acme/repo",
         child,
-        cache: new Map(),
         mint,
         readPatToken: () => null,
         warnedOverBudget: new Set(),
@@ -334,9 +232,8 @@ describe("attachCredentialHandler", () => {
     test("a null read with no mint answers the null no-op", async () => {
       const child = fakeChild();
       attachCredentialHandler({
-        tenantId: "acme/widget",
+        pipelineId: "acme/widget",
         child,
-        cache: new Map(),
         mint: null,
         readPatToken: () => null,
         warnedOverBudget: new Set(),
@@ -350,9 +247,8 @@ describe("attachCredentialHandler", () => {
     test("an empty or whitespace-only read is treated as absent", async () => {
       const child = fakeChild();
       attachCredentialHandler({
-        tenantId: "acme/widget",
+        pipelineId: "acme/widget",
         child,
-        cache: new Map(),
         mint: null,
         readPatToken: () => "  ",
         warnedOverBudget: new Set(),
@@ -366,12 +262,10 @@ describe("attachCredentialHandler", () => {
 
   test("ignores unrelated IPC messages", async () => {
     const child = fakeChild();
-    const cache: CredentialCache = new Map();
     const mint = vi.fn(makeMint());
     attachCredentialHandler({
-      tenantId: "acme/repo",
+      pipelineId: "acme/repo",
       child,
-      cache,
       mint,
       warnedOverBudget: new Set(),
     });
@@ -386,12 +280,10 @@ describe("attachCredentialHandler", () => {
 
   test("ignores a CREDENTIAL_REQUEST with a non-numeric budgetMs", async () => {
     const child = fakeChild();
-    const cache: CredentialCache = new Map();
     const mint = vi.fn(makeMint());
     attachCredentialHandler({
-      tenantId: "acme/repo",
+      pipelineId: "acme/repo",
       child,
-      cache,
       mint,
       warnedOverBudget: new Set(),
     });

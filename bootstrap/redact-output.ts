@@ -30,25 +30,39 @@ export type Redactor = {
   learnEnv: (env: Readonly<Record<string, string | undefined>>) => void;
   /** Learn values outright: a store's, a minted token. */
   learn: (values: Iterable<string | undefined | null>) => void;
+  /**
+   * Learn a token that stops working at `expiresAt`, in epoch milliseconds. It
+   * is forgotten once it expires, so a deployment that mints for weeks does not
+   * match every line against every token it ever held.
+   */
+  learnUntil: (token: string, expiresAt: number) => void;
   /** One line, with everything learned and every shape replaced. */
   redact: (line: string) => string;
   /** How many values are learned, for a test and a log line. */
   size: () => number;
 };
 
-export function createRedactor(): Redactor {
-  const known = new Set<string>();
+export function createRedactor(now: () => number = Date.now): Redactor {
+  const known = new Map<string, number>();
   let compiled: RegExp | null = null;
   let dirty = false;
 
-  const add = (value: string): void => {
+  const add = (value: string, expiresAt = Infinity): void => {
     for (const piece of [value, ...value.split(/\r?\n/)]) {
       const trimmed = piece.trim();
       if (trimmed.length < MIN_SECRET_LENGTH) continue;
-      if (!known.has(trimmed)) {
-        known.add(trimmed);
-        dirty = true;
-      }
+      const held = known.get(trimmed);
+      if (held === undefined) dirty = true;
+      known.set(trimmed, Math.max(held ?? expiresAt, expiresAt));
+    }
+  };
+
+  const forgetExpired = (): void => {
+    const nowMs = now();
+    for (const [value, expiresAt] of known) {
+      if (expiresAt > nowMs) continue;
+      known.delete(value);
+      dirty = true;
     }
   };
 
@@ -58,7 +72,7 @@ export function createRedactor(): Redactor {
       if (known.size === 0) {
         compiled = null;
       } else {
-        const sorted = [...known].sort((a, b) => b.length - a.length);
+        const sorted = [...known.keys()].sort((a, b) => b.length - a.length);
         compiled = new RegExp(sorted.map(escape).join("|"), "g");
       }
     }
@@ -73,6 +87,10 @@ export function createRedactor(): Redactor {
     },
     learn(values) {
       for (const value of values) if (typeof value === "string") add(value);
+    },
+    learnUntil(token, expiresAt) {
+      forgetExpired();
+      add(token, expiresAt);
     },
     redact(line) {
       let out = line;

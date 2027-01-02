@@ -448,9 +448,9 @@ the same config may legitimately report different pipelines.
 ### Supervising pipelines
 
 The unit the supervisor runs is a **pipeline**: one `(tenant × pipeline)` cell, keyed
-`<tenant config dir>#<pipeline>`. That id is the child-map key, the concurrency
-broker's owner id, and the credential lease's, so a pipeline reclaims its own slots
-and its own token when it dies. A tenant declaring `work` and `intake` gets two
+`<tenant config dir>#<pipeline>`. That id is the child-map key and the concurrency
+broker's owner id, so a pipeline reclaims its own slots when it dies. The GitHub
+token is the tenant's, and all of its pipelines lease the same one. A tenant declaring `work` and `intake` gets two
 children, each spawned with its own `--pipeline`. A solo deployment is a
 one-tenant fleet on the same loop, and a checkout that cannot enumerate gives
 every tenant one implicit `work` pipeline — the one-child-per-tenant fleet, unchanged,

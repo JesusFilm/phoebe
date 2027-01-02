@@ -99,9 +99,9 @@ you.
 ## Supervision and faults
 
 The unit the supervisor runs is a **pipeline**: one `(tenant × pipeline)` cell, keyed
-`<tenant config dir>#<pipeline>`. That id is the child-map key, the slot broker's
-owner id, and the credential lease's, so a pipeline reclaims its own slots and its own
-token when it dies.
+`<tenant config dir>#<pipeline>`. That id is the child-map key and the slot broker's
+owner id, so a pipeline reclaims its own slots when it dies. The GitHub token is the
+tenant's, and all of its pipelines lease the same one.
 
 The supervisor does not read the `pipelines` block. It asks the materialized
 engine checkout instead. `phoebe pipelines --config <tenant config>` prints one

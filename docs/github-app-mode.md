@@ -55,9 +55,12 @@ its siblings on either arm. See [Capacity](#5-capacity) for the arithmetic.
 
 An installation token expires in exactly sixty minutes. Phoebe's default run
 timeout is 45 minutes (`PHOEBE_RUN_TIMEOUT_MS`), which fits within the
-lease. A static PAT has no such bound. If you raise `PHOEBE_RUN_TIMEOUT_MS`
-past the token's remaining lifetime, the in-flight unit will start seeing 401s
-before it finishes. Keep the run timeout below sixty minutes on the App arm.
+lease. A static PAT has no such bound. Before each unit the engine asks for a
+token that lasts the run timeout plus twelve minutes, so a timeout of up to 48
+minutes is always covered. No token can last long enough for a longer timeout. The
+bootstrapper then mints at every lease, and a unit that runs past its token's hour
+can see 401s before it finishes. Keep the run timeout at 48 minutes or less on the App
+arm.
 
 ### Notification and contribution shift
 
@@ -161,7 +164,8 @@ The companion writes exactly this line when it registers the App.
 Do **not** set `GH_TOKEN` in the deployment-level `.env`. That is now a
 per-tenant field (see [Migrating](#7-moving-an-existing-deployment-to-the-app-arm)).
 Each tenant's `GH_TOKEN` is left blank; the bootstrapper mints a fresh token
-from the App credentials and hands it to the engine child at boot time.
+from the App credentials, hands it to the engine child at spawn, and
+[keeps it fresh](#how-a-token-is-refreshed) while the child runs.
 
 ### Install only what you serve
 
@@ -189,11 +193,32 @@ Vouch reads the `.github/VOUCHED.td` file only for human handles. A bot handle
 ending in `[bot]` resolves to `trusted` on its own, without reading
 the file. There is no step to take here.
 
-The token itself is not narrowed per pipeline: the supervisor leases it per pipeline
-and caches the minted installation token per tenant, so every pipeline of a tenant
-works its repo with the same full grant. What _is_ per pipeline is any key a kind
+The token itself is not narrowed per pipeline. Every pipeline of a tenant leases the
+same installation token and works its repo with the same full grant. What _is_ per pipeline is any key a kind
 declared, so an intake pipeline's Slack token never reaches the work pipeline's child. See
 [`pipelines.md` → Credentials per pipeline](pipelines.md#credentials-per-pipeline).
+
+### How a token is refreshed
+
+In a workspace, the bootstrapper mints every App token and keeps the newest one for
+each tenant. A running pipeline asks for it at the top of each poll, and again
+before each unit, once it holds the slot the unit runs in. This is its credential lease, and a new token never
+relaunches a pipeline.
+
+- The engine says how long the token has to last, which is the run timeout plus a
+  margin. The bootstrapper answers with the token it holds when that one lasts long
+  enough, and mints a new one when it does not. With the default 45-minute timeout
+  it reuses a token for about three minutes.
+- All pipelines of a tenant share one token. Pipelines that ask at the same time
+  cause one mint.
+- When a mint fails, the pipeline logs `Credential refresh unavailable`, starts no
+  unit that cycle, and asks again on the next one. Units already in flight go on.
+- The bootstrapper's `phoebe doctor` runs use the newest token of each tenant.
+
+A tenant with its own `GH_TOKEN` never gets an App token. Adding or removing that
+`GH_TOKEN` still relaunches the tenant's pipelines.
+
+In a solo deployment the engine mints its own token at the top of each poll.
 
 ### Reviews and branch protection
 
@@ -309,8 +334,8 @@ multi-owner fleet partitions itself. Running deliberately separate
 installations for same-owner tenants is possible but not supported: past that
 point you are running multiple independent deployments.
 
-**Rotation** happens over the bootstrapper-to-child channel with no restart and
-nothing to configure. It is not operator-facing, and it does **not** reset the
+**Rotation** happens over the bootstrapper-to-child channel with no relaunch and
+nothing to configure ([how a token is refreshed](#how-a-token-is-refreshed)). It is not operator-facing, and it does **not** reset the
 rate budget. The budget belongs to the installation, so a rotated key mints tokens
 against the same installation.
 
