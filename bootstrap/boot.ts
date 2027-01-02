@@ -40,17 +40,11 @@ import {
 } from "./state-sweep.ts";
 import { lsRemoteBranchSha, materializeGithubEngine } from "./github-engine.ts";
 import { buildEngineChildEnv, envReconcileDigest, parseDotenv } from "./engine-child-env.ts";
-import { attachCredentialHandler, type CredentialCache } from "./credential-ipc.ts";
+import { createAppMinter, type AppMinter } from "./app-minter.ts";
+import { attachCredentialHandler, type MintFn } from "./credential-ipc.ts";
 import { createCredentialProxy, type CredentialProxy } from "./credential-proxy.ts";
 import { attachCredentialProxy } from "./credential-proxy-ipc.ts";
-import {
-  fetchAppBotIdentity,
-  mintInstallationToken,
-  readAppCredentials,
-  type AppBotIdentity,
-  type AppCredentials,
-  type MintedToken,
-} from "./github-app.ts";
+import { fetchAppBotIdentity, mintInstallationToken, readAppCredentials } from "./github-app.ts";
 import { attachBroker } from "./broker-ipc.ts";
 import { attachEngineReports } from "./engine-report-ipc.ts";
 import { displayUrl, otelEnvKeys, resolveOtlpTarget } from "./otlp.ts";
@@ -878,7 +872,7 @@ export function learnChildSecrets(
   redactor.learn((pipeline.pipeline.noticeEnv ?? []).map((key) => env[key]));
 }
 
-function runFleet(opts: {
+type FleetOptions = {
   configPath: string;
   guard: CrashGuard;
   reporter: CrashReporter;
@@ -901,19 +895,61 @@ function runFleet(opts: {
   telemetry: TelemetryForwarder | null;
   spendHolds: SpendHoldRelay;
   credentialProxy: CredentialProxy;
+  appMinter: AppMinter | null;
   output: OutputTap;
   redactor: Redactor;
   containerSecret: string | null;
-}): Promise<EngineExit> {
+};
+
+function appCredentials(
+  { slug, mintedEnv }: DiscoveredTenant,
+  minter: AppMinter | null,
+): { atSpawn: MintedCredentials | undefined; mint: MintFn | null } {
+  if (minter === null || slug === null || mintedEnv === undefined) {
+    return { atSpawn: mintedEnv, mint: null };
+  }
+  return {
+    atSpawn: { ...mintedEnv, GH_TOKEN: minter.leases()[slug] ?? "" },
+    mint: (minLifeMs) => minter.lease(slug, minLifeMs),
+  };
+}
+
+/**
+ * How the workspace arm starts one pipeline's engine child and wires its IPC.
+ *
+ * A respawn can come long after the discovery that found its tenant, so an App
+ * tenant's child starts on the newest token the minter holds, not the one
+ * discovery saw. When that one has expired the child starts with none, and its
+ * first credential lease brings it one.
+ */
+export function createFleetSpawner(
+  opts: Pick<
+    FleetOptions,
+    | "argv"
+    | "broker"
+    | "deployment"
+    | "doctor"
+    | "observer"
+    | "waker"
+    | "paused"
+    | "telemetry"
+    | "spendHolds"
+    | "credentialProxy"
+    | "appMinter"
+    | "output"
+    | "redactor"
+    | "containerSecret"
+  >,
+): SuperviseFleetDeps["spawn"] {
   const { broker, deployment, doctor } = opts;
-  const credentialCache: CredentialCache = new Map();
   const warnedOverBudget = new Set<string>();
 
-  const spawnFleetChild = (pipeline: SupervisedPipeline, engine: LaunchedEngine): FleetChild => {
+  return (pipeline, engine) => {
     const tenant = pipeline.tenant;
+    const { atSpawn, mint } = appCredentials(tenant, opts.appMinter);
     const env = buildEngineChildEnv({
       base: process.env,
-      mintedEnv: tenant.mintedEnv,
+      mintedEnv: atSpawn,
       configIdentity: tenant.gitIdentity,
       tenantEnv: readTenantEnv(tenant.envPath),
       secretStore: tenantSecretStore(tenant),
@@ -968,10 +1004,9 @@ function runFleet(opts: {
       log: (message) => console.warn(message),
     });
     attachCredentialHandler({
-      tenantId: pipeline.id,
+      pipelineId: pipeline.id,
       child,
-      cache: credentialCache,
-      mint: null,
+      mint,
       readPatToken: tenantPatReader(tenant),
       warnedOverBudget,
     });
@@ -985,6 +1020,10 @@ function runFleet(opts: {
       exitedAt: () => exitedAt,
     };
   };
+}
+
+function runFleet(opts: FleetOptions): Promise<EngineExit> {
+  const { broker, deployment, doctor } = opts;
 
   return superviseFleet({
     onNudge: (wake) => {
@@ -1005,7 +1044,7 @@ function runFleet(opts: {
       return engine;
     },
     discover: opts.hold.gate(opts.containerGate.gate(opts.discover)),
-    spawn: spawnFleetChild,
+    spawn: createFleetSpawner(opts),
     stop: opts.stop,
     intervalMs: opts.intervalMs,
     onEngineChange: (reason) => {
@@ -1189,63 +1228,17 @@ function pipelineExitPolicy(guard: CrashGuard): PipelineExitPolicy {
   };
 }
 
-type AppMintFn = (slug: string) => Promise<MintedToken & { mintedEnv: MintedCredentials }>;
-
-type AppMinter = AppMintFn & { leases: () => DoctorLeases };
-
-const MINT_REFRESH_MARGIN_MS = 10 * 60 * 1000;
-
-function createAppMintFn(creds: AppCredentials, identity: AppBotIdentity): AppMinter {
-  const cache = new Map<string, MintedToken & { mintedEnv: MintedCredentials }>();
-
-  const mint = async (slug: string) => {
-    const cached = cache.get(slug);
-    if (cached !== undefined && cached.expiresAt - Date.now() > MINT_REFRESH_MARGIN_MS) {
-      return cached;
-    }
-    const { token, expiresAt } = await mintInstallationToken(creds, slug);
-    const mintedEnv: MintedCredentials = {
-      GH_TOKEN: token,
-      PHOEBE_GH_LOGIN: identity.login,
-      GIT_AUTHOR_NAME: identity.gitName,
-      GIT_AUTHOR_EMAIL: identity.gitEmail,
-      GIT_COMMITTER_NAME: identity.gitName,
-      GIT_COMMITTER_EMAIL: identity.gitEmail,
-    };
-    const result = { token, expiresAt, mintedEnv };
-    cache.set(slug, result);
-    return result;
-  };
-
-  return Object.assign(mint, { leases: () => liveLeases(cache, Date.now()) });
-}
-
 /**
- * The leases a doctor run is handed (#507 §5): the minted tokens the fleet's
- * own children are running on, keyed by the slug each was minted for.
- *
- * An expired entry is left out rather than re-minted. This is read on the way
- * to spawning a doctor child, and a mint failure there would be a doctor
- * problem caused by nothing doctor did; the tenant whose lease lapsed reports
- * what an unleased App-arm tenant has always reported, and the fleet's own
- * refresh puts the lease back within the poll.
+ * The workspace arm's discovery. An App tenant's sample carries the credentials
+ * its child would be spawned with and none of them in its fingerprint: a running
+ * child gets each new token through its credential lease, so a mint relaunches
+ * nothing.
  */
-export function liveLeases(
-  cache: ReadonlyMap<string, { token: string; expiresAt: number }>,
-  nowMs: number,
-): DoctorLeases {
-  const live: DoctorLeases = {};
-  for (const [slug, minted] of cache) {
-    if (minted.expiresAt > nowMs) live[slug] = minted.token;
-  }
-  return live;
-}
-
-function workspaceDiscover(
+export function workspaceDiscover(
   configDir: string,
   configPath: string,
   initialWorkspace: ResolvedWorkspace,
-  appMint?: AppMintFn,
+  appMinter: AppMinter | null,
   onHolds: (held: readonly HeldTenant[]) => void = () => {},
 ): () => FleetDiscoverInput {
   let lastArm = workspaceArm(initialWorkspace);
@@ -1269,19 +1262,18 @@ function workspaceDiscover(
     const mintFailed: HeldTenant[] = [];
 
     for (const tenant of discovery.tenants) {
-      if (appMint && tenant.slug !== null) {
+      if (appMinter !== null && tenant.slug !== null) {
         const tenantEnv = readTenantEnv(tenant.envPath);
         if (!tenantEnv["GH_TOKEN"]) {
           try {
-            const { mintedEnv, expiresAt } = await appMint(tenant.slug);
-            const configFp = tenantFingerprint(
-              tenant.configPath,
-              tenant.envPath,
-              tenantSecretStore(tenant),
-            );
+            const mintedEnv = await appMinter.credentials(tenant.slug);
             samples.push({
               tenant: { ...tenant, mintedEnv },
-              fingerprint: configFp !== null ? `${configFp}|mint:${expiresAt}` : null,
+              fingerprint: tenantFingerprint(
+                tenant.configPath,
+                tenant.envPath,
+                tenantSecretStore(tenant),
+              ),
             });
           } catch (error) {
             const diagnosis = error instanceof Error ? error.message : String(error);
@@ -1779,15 +1771,18 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
     log: (message) => console.log(message),
   });
   if (workspace !== null) {
-    let appMint: AppMinter | undefined;
+    let appMinter: AppMinter | null = null;
     const appCreds = readAppCredentials(process.env);
     if (appCreds) {
       try {
         const identity = await fetchAppBotIdentity(appCreds);
         console.log(`[phoebe] boot: GitHub App mode active — minting tokens as ${identity.login}.`);
-        appMint = createAppMintFn(appCreds, identity);
-        const minter = appMint;
-        doctorLeases = () => minter.leases();
+        appMinter = createAppMinter({
+          identity,
+          mintToken: (slug) => mintInstallationToken(appCreds, slug),
+          onMint: ({ token, expiresAt }) => redactor.learnUntil(token, expiresAt),
+        });
+        doctorLeases = appMinter.leases;
       } catch (error) {
         console.warn(
           `[phoebe] boot: could not fetch App bot identity — ${describe(error)}. ` +
@@ -1819,11 +1814,12 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
         telemetry,
         spendHolds,
         credentialProxy,
+        appMinter,
         output,
         redactor,
         containerSecret,
         heldTenants,
-        discover: workspaceDiscover(configDir, configPath, workspace, appMint, (holding) => {
+        discover: workspaceDiscover(configDir, configPath, workspace, appMinter, (holding) => {
           discoveryHolds = holding;
           deployment.noteHolds(heldTenants());
         }),
@@ -1860,7 +1856,6 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
     `[phoebe] boot: credential arm: ${resolveCredentialArm(process.env as Record<string, string | undefined>)}.`,
   );
 
-  const soloCredentialCache: CredentialCache = new Map();
   const soloWarnedOverBudget = new Set<string>();
 
   let soloIdentity: GitIdentity | null = readGitIdentity(rootConfig);
@@ -1953,9 +1948,8 @@ export async function runBoot(argv: readonly string[]): Promise<void> {
       log: (message) => console.warn(message),
     });
     attachCredentialHandler({
-      tenantId: pipeline.id,
+      pipelineId: pipeline.id,
       child,
-      cache: soloCredentialCache,
       mint: null,
       readPatToken: () => tenantSecretStore(soloTenant)["GH_TOKEN"] ?? null,
       warnedOverBudget: soloWarnedOverBudget,

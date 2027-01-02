@@ -93,7 +93,7 @@ function normalizeDiscover(raw: TenantSample[] | FleetDiscoverResult): FleetDisc
 
 /** A finished run of one pipeline: {@link EngineRun} plus which pipeline ran it. */
 export type FleetRun = EngineRun & {
-  /** `<tenantId>#<pipeline>` — the child-map key, broker owner and lease id. */
+  /** `<tenantId>#<pipeline>` — the child-map key and broker owner. */
   pipelineId: string;
   /** The tenant half of {@link pipelineId}, for hooks that answer per tenant. */
   tenantId: string;

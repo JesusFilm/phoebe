@@ -1029,7 +1029,7 @@ diagnosis, doctor points at the deeper probe below.
 Under the PAT arm, Phoebe acts entirely as `GH_TOKEN`'s identity. When that
 token is short a permission, or its org approval never landed, nothing fails at
 boot. It fails mid-run as a 403 from whichever API hop needed the grant. Under
-the App arm, `GH_TOKEN` is a synthesized installation token minted at startup;
+the App arm, `GH_TOKEN` is an installation token that Phoebe mints and refreshes;
 org approval does not apply, but the same six permissions must be granted to the
 App installation.
 

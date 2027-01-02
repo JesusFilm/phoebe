@@ -5139,12 +5139,41 @@ describe("rolling top-up inside one pipeline", () => {
 
     expect(gated.started).toEqual(["u:1"]);
     expect(engine.env["GH_TOKEN"]).toBe("t3");
-    expect(slots).toEqual({ acquired: 1, released: 0 });
+    expect(slots).toEqual({ acquired: 2, released: 1 });
 
     engine.drain.request();
     await gated.release("u:1");
     await loop;
-    expect(slots).toEqual({ acquired: 1, released: 1 });
+    expect(slots).toEqual({ acquired: 2, released: 2 });
+  });
+
+  test("a unit that waited for its slot starts on a token leased after the grant", async () => {
+    let grant = (): void => {};
+    let newest = "before-the-wait";
+    const tokens: Array<string | undefined> = [];
+    const gated = gatedKind({ refs: [1], onRun: () => void tokens.push(engine.env["GH_TOKEN"]) });
+    const engine = concurrentEngine({
+      kinds: [gated],
+      concurrency: 1,
+      slotClient: {
+        acquire: () => new Promise<void>((resolve) => (grant = resolve)),
+        release: () => {},
+      },
+      credentialClient: { requestLease: () => Promise.resolve(newest) },
+    });
+    const loop = engine.loop();
+    await settle();
+    expect(engine.env["GH_TOKEN"]).toBe("before-the-wait");
+
+    newest = "after-the-grant";
+    grant();
+    await settle();
+    expect(gated.started).toEqual(["u:1"]);
+    expect(tokens).toEqual(["after-the-grant"]);
+
+    engine.drain.request();
+    await gated.release("u:1");
+    await loop;
   });
 });
 

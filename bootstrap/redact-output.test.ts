@@ -51,6 +51,21 @@ describe("learned values", () => {
     expect(redactor.redact("saw aXb+c(d)[e] here")).toBe("saw aXb+c(d)[e] here");
   });
 
+  test("a token that expires is forgotten at the next one, unless it was also learned outright", () => {
+    let now = 0;
+    const redactor = createRedactor(() => now);
+    redactor.learnUntil("token-number-one", 60);
+    redactor.learnUntil("token-number-two", 60);
+    redactor.learn(["token-number-two"]);
+    expect(redactor.redact("token-number-one token-number-two")).toBe(`${REDACTED} ${REDACTED}`);
+    now = 60;
+    redactor.learnUntil("token-number-three", 120);
+    expect(redactor.redact("token-number-one token-number-two token-number-three")).toBe(
+      `token-number-one ${REDACTED} ${REDACTED}`,
+    );
+    expect(redactor.size()).toBe(2);
+  });
+
   test("the key rule", () => {
     for (const key of [
       "GH_TOKEN",

@@ -336,9 +336,9 @@ export function pipelineId(tenantId: string, pipeline: string): string {
 
 /**
  * One cell of the supervision matrix: a tenant, one of its pipelines, and the
- * id that names the pair. That id is the child-map key, the broker owner and
- * the credential-lease id, so a pipeline's slots and its token are reclaimed with the
- * pipeline rather than with everything its tenant runs.
+ * id that names the pair. That id is the child-map key and the broker owner, so a
+ * pipeline's slots are reclaimed with the pipeline rather than with everything its
+ * tenant runs. The GitHub token is the tenant's, shared by all of its pipelines.
  */
 export type SupervisedPipeline = {
   /** `<tenantId>#<pipeline>`. */
