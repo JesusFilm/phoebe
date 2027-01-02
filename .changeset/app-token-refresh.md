@@ -6,4 +6,6 @@ A new GitHub App token no longer relaunches pipelines. In a workspace, the boots
 
 The token lasts at least as long as the run timeout plus a margin when the timeout is 48 minutes or less, so it no longer expires before a run pushes. All pipelines of a tenant share one token. When a mint fails, the pipeline starts no unit that cycle and asks again on the next one.
 
-Tenants with their own `GH_TOKEN` are unaffected. To get this change, update the installed `phoebe-agent` package, because the bootstrapper mints the tokens.
+Tenants with their own `GH_TOKEN` are unaffected. To get this change, update both the installed `phoebe-agent` package, because the bootstrapper mints the tokens, and `engine.ref`, because the engine asks for the lease after the slot wait. `phoebe upgrade <version> --both` moves both ([Upgrading](https://github.com/JesusFilm/phoebe/blob/main/docs/upgrading.md#upgrading)).
+
+App tenants need an engine at `v0.7.0` or later. Older engines have no credential lease, and nothing relaunches them for a new token any more, so their GitHub calls fail once the first token expires. Move `engine.ref` forward before taking this package.

@@ -156,4 +156,16 @@ describe("createSlotClient", () => {
     client.release();
     expect(channel.sent).toEqual([{ type: SLOT_RELEASE }]);
   });
+
+  test("release after the supervisor closed the channel reports to its caller, not process", () => {
+    const unhandled: Error[] = [];
+    const channel = mockChannel();
+    channel.send = (_message, callback) => {
+      const closed = new Error("Channel closed");
+      if (callback) callback(closed);
+      else unhandled.push(closed);
+    };
+    createSlotClient(channel)!.release();
+    expect(unhandled).toEqual([]);
+  });
 });

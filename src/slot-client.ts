@@ -9,10 +9,10 @@ export const SLOT_RELEASE = "phoebe:slot:release";
  *
  * `send` takes an optional error-first callback. Without one, a send over a
  * channel the supervisor has already closed emits an `'error'` on `process` that
- * nothing is listening for — which ends the engine. The broker's own messages
- * stay callback-less (they are answered, so a dead channel surfaces as a
- * disconnect instead); the report client, whose messages nobody answers, passes
- * one. The real `process.send` takes it in fourth position, which is where
+ * nothing is listening for — which ends the engine. An acquire stays
+ * callback-less (it is answered, so a dead channel surfaces as a disconnect
+ * instead); a slot release and the report client's messages, which nobody
+ * answers, pass one. The real `process.send` takes it in fourth position, which is where
  * runEngine's adapter puts it.
  */
 export type ParentChannel = {
@@ -119,7 +119,7 @@ export function createSlotClient(proc: ParentChannel): SlotClient | null {
       });
     },
     release(): void {
-      send({ type: SLOT_RELEASE });
+      send({ type: SLOT_RELEASE }, () => {});
     },
   };
 }

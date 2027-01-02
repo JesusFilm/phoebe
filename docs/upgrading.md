@@ -120,6 +120,11 @@ npm install -g phoebe-agent@<version>
 you can see the skew before it bites. An engine whose `package.json` has no
 `phoebe.minBootstrap` declares no floor and runs under any launcher.
 
+There is one limit in the other direction. A workspace tenant that uses a GitHub
+App needs an engine at `v0.7.0` or later. Older engines have no credential lease,
+and the launcher no longer relaunches them for a new token, so their GitHub
+calls fail once the first token expires. `phoebe boot` does not check this.
+
 ## Permissions an upgrade does not change
 
 An upgrade moves code. It never changes a GitHub token or App, so when a release
