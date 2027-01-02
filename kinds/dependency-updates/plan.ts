@@ -1,6 +1,11 @@
 import { parseDropped } from "../dependencies-work/dropped.ts";
 import { withoutBootstrapperPin } from "../dependencies/bootstrapper.ts";
-import { byText, compareCandidates, type Candidate } from "../dependencies/candidate.ts";
+import {
+  byText,
+  compareCandidates,
+  packageNames,
+  type Candidate,
+} from "../dependencies/candidate.ts";
 import {
   groupCandidates,
   linkAcrossManagers,
@@ -47,6 +52,11 @@ export function readFailures(records: readonly DroppedRecord[]): Failures {
     }
   }
   return failures;
+}
+
+function failuresOf(c: Candidate, failures: Failures): number[] {
+  const numbers = packageNames(c).flatMap((name) => failures.get(failureKey(name, c.target)) ?? []);
+  return [...new Set(numbers)].sort((a, b) => b - a);
 }
 
 function newestPerLine(candidates: readonly Candidate[]): Candidate[] {
@@ -156,7 +166,7 @@ export function planBundles(
   let failedTwice = 0;
   const lines = newestPerLine(mature);
   for (const c of lines) {
-    const prs = failures.get(failureKey(c.package, c.target)) ?? [];
+    const prs = failuresOf(c, failures);
     if (prs.length === 0) {
       fresh.push(c);
     } else if (prs.length >= MAX_FAILURES) {

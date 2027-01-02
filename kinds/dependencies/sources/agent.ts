@@ -9,6 +9,7 @@ import {
   type DepType,
   type UpdateType,
 } from "../candidate.ts";
+import { nameSkillsBySource } from "./skill-names.ts";
 import { moveOf } from "./native.ts";
 import type { SourceResult } from "./source.ts";
 
@@ -121,13 +122,14 @@ const UNSPLIT_PATHS = [
   /(?:^|\/)action\.ya?ml$/,
   /(?:^|\/)\.gitlab-ci\.ya?ml$/,
   /^\.circleci\/config\.ya?ml$/,
+  /(?:^|\/)skills-lock\.json$/,
   /\.(?:sh|bash|zsh|ps1|psm1|bat|cmd)$/i,
 ];
 
 /**
- * Whether a manifest has no dev and prod split: a Dockerfile, a workflow file
- * or a script. A pin in one is `prod`, as the native rows file a workflow step
- * or a pip requirement.
+ * Whether a manifest has no dev and prod split: a Dockerfile, a workflow file,
+ * a skills lockfile or a script. A pin in one is `prod`, as the native rows
+ * file a workflow step or a pip requirement.
  */
 export function hasNoDepTypeSplit(manager: string, workspace: string): boolean {
   return (
@@ -283,7 +285,9 @@ export async function runAgentSource(
         `(${shown}${more > 0 ? `; ${more} more` : ""}).`,
     );
   }
-  return parsed.malformed > 0
-    ? { ok: true, candidates: parsed.candidates, partial: true }
-    : { ok: true, candidates: parsed.candidates };
+  const candidates = await nameSkillsBySource(parsed.candidates, {
+    read: (path) => files.read(join(ctx.workspace.dir, path)),
+    log: (line) => ctx.log(line),
+  });
+  return parsed.malformed > 0 ? { ok: true, candidates, partial: true } : { ok: true, candidates };
 }
