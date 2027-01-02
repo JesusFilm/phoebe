@@ -816,14 +816,16 @@ unioned, and then:
 **Filing reads GitHub, not memory.** Each issue body ends with
 `<!-- phoebe-dependencies bundle=<key> fingerprint=<hex> -->`, and the
 engine copies it into the PR it opens for the `dependencies` kind. Each scan
-runs one search for issues carrying it and one for PRs. Then, per bundle, it first drops every
-row a closed issue vetoed, then decides what to do with what is left:
+runs one search for issues carrying it and one for PRs. Then, per bundle, it
+first drops every row a closed issue vetoed and every row a PR merged during the
+scan, then decides what to do with what is left:
 
 | What GitHub holds                                       | Action                                                         |
 | ------------------------------------------------------- | -------------------------------------------------------------- |
 | an open issue with the same key and fingerprint         | leave it                                                       |
 | an open issue with the same key and another fingerprint | replace its body and post one comment naming both fingerprints |
 | every row vetoed                                        | skip: a person closed an issue listing them                    |
+| every row merged during the scan                        | skip: the checkout is older than the merge                     |
 | nothing open                                            | create the issue, labelled `dependencies` and `label`          |
 
 A closed issue that no merged PR closed vetoes each row it listed: one package
@@ -837,7 +839,19 @@ nothing on the tracker shows it. A closed issue whose body has no table to read
 vetoes its fingerprint instead, which covers the package-version pairs and the
 advisory ids. A merged PR
 counts as closing an issue when it names it with a closing keyword
-(`Closes #N`) or carries its marker. New issues stop once the open routed
+(`Closes #N`) or carries its marker.
+
+A scan reads a checkout that can be several minutes old when it files. When a
+PR merges in that time, the checkout still shows the old version, so the scan
+drops each row that the PR's issue listed, unless the PR body names the row
+under `## Dropped`. The log names the row and the PR
+(`held back pnpm@12.31.0 (merged in #1391 after the scan started)`). If the
+issue was refreshed after its PR opened, the rows the refresh added wait for the
+next scan too. A PR that merged before the scan started holds nothing: if the
+checkout still shows the old version, someone reverted the update, and the scan
+proposes it again.
+
+New issues stop once the open routed
 issues and open dependency PRs reach `prConcurrentLimit`; an issue and the PR
 working it share a bundle and count once. Refreshing an open issue is never
 capped. Advisory-carrying bundles are filed first.

@@ -40,7 +40,16 @@ export const DEPENDENCY_SECURITY_KIND_NAME = "dependency-security";
 export const SCAN_REF = `${DEPENDENCY_SECURITY_KIND_NAME}:scan`;
 
 /** The one unit: a scan, its revision the window it falls in. */
-export type ScanUnit = { ref: string; revision: string };
+export type ScanUnit = {
+  ref: string;
+  revision: string;
+  /**
+   * When the poll found the scan due. The engine can take the checkout before
+   * it calls `run`, so this is the time known to come before it. `run` uses its
+   * own start when this is absent.
+   */
+  foundDueAt?: Date;
+};
 
 export type DependencySecurityGathered = { due: ScanUnit | null };
 
@@ -127,7 +136,8 @@ export function createDependencySecurityKind(
   });
   let uncovered: number[] = [];
 
-  async function scan(ctx: WorkKindRunCtx): Promise<void> {
+  async function scan(unit: ScanUnit, ctx: WorkKindRunCtx): Promise<void> {
+    const now = ctx.clock.now();
     const sources = await createSources(ctx, options.sources);
     const { candidates, finished, complete } = await runSources(sources, ctx);
     if (finished.length === 0) {
@@ -194,6 +204,7 @@ export function createDependencySecurityKind(
     const decided = decideFiling(plan.planned, issues, filed.prs, {
       routingLabel: options.label,
       cap: options.prConcurrentLimit === 0 ? null : options.prConcurrentLimit,
+      checkoutAt: unit.foundDueAt ?? now,
       holdsSlot: isSecurityKey,
     });
     const { actions } = releaseParked(decided, parked, ctx);
@@ -230,8 +241,9 @@ export function createDependencySecurityKind(
 
     async fetch(ctx) {
       if (!scans.isDue(ctx)) return { due: null };
-      const now = ctx.clock.now().getTime();
-      return { due: { ref: SCAN_REF, revision: String(Math.floor(now / window)) } };
+      const foundDueAt = ctx.clock.now();
+      const revision = String(Math.floor(foundDueAt.getTime() / window));
+      return { due: { ref: SCAN_REF, revision, foundDueAt } };
     },
 
     select(gathered, ctx) {
@@ -246,11 +258,11 @@ export function createDependencySecurityKind(
       return { unit, skipped: [], total: 1 };
     },
 
-    async run(_unit, ctx) {
+    async run(unit, ctx) {
       scans.start(ctx);
       uncovered = [];
       try {
-        await scan(ctx);
+        await scan(unit, ctx);
       } finally {
         scans.save({ uncovered }, ctx);
       }

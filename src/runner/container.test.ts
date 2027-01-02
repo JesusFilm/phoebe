@@ -26,9 +26,12 @@ import {
 } from "./runner-test-kit.ts";
 
 const IN_THE_TEST_IMAGE = process.env["PHOEBE_RUNNER_TEST_IMAGE"] === "1";
+const WITHOUT_SYS_RESOURCE = process.env["PHOEBE_RUNNER_TEST_WITHOUT_SYS_RESOURCE"] === "1";
 const GROUP_IN_THE_IMAGE = "shared-tools";
 const FILE_OF_THE_GROUP = "/opt/shared-tools/licence";
 const SLOW = { timeout: 60_000 };
+const MEMORY_LIMIT = "/sys/fs/cgroup/memory.max";
+const SMALL_PROCESS_MB = 20;
 
 type RunnerInUse = {
   readonly runner: RunnerProcess;
@@ -83,6 +86,17 @@ const parentOf = (pid: number): number => Number(processStatus(pid, "PPid"));
 const oomScoreOf = (pid: number): number =>
   Number(readFileSync(`/proc/${pid}/oom_score_adj`, "utf8"));
 
+const memoryKills = (): number =>
+  Number(/^oom_kill (\d+)$/m.exec(readFileSync("/sys/fs/cgroup/memory.events", "utf8"))![1]);
+
+function usesAllMemory(): string {
+  const limit = Number(readFileSync(MEMORY_LIMIT, "utf8"));
+  expect(limit, "the container needs a memory limit").toBeGreaterThan(0);
+  const count = Math.ceil((limit / (SMALL_PROCESS_MB * 1024 * 1024)) * 1.5);
+  const holdsMemory = `(head -c ${SMALL_PROCESS_MB}m /dev/zero; sleep 60) | tail -n 1 >/dev/null &`;
+  return `for i in $(seq ${count}); do ${holdsMemory} done; wait`;
+}
+
 function processesOf(uid: number): string[] {
   return readdirSync("/proc")
     .filter((name) => /^\d+$/.test(name))
@@ -118,18 +132,24 @@ describe.runIf(IN_THE_TEST_IMAGE)("in a container, with a user for each unit", (
     };
   });
 
-  test("the runner has four privileges, and a unit has none and cannot gain any", async () => {
+  test("the runner has its container's privileges, and no process of a unit has one or can gain one", async () => {
     const { runner, connection } = await runnerInUse();
     const runnerPid = runner.child.pid!;
     const chownKillSetgidSetuid = "00000000000000e1";
-    expect(processStatus(runnerPid, "CapEff")).toBe(chownKillSetgidSetuid);
+    const thoseAndSysResource = "00000000010000e1";
+    expect(processStatus(runnerPid, "CapEff")).toBe(
+      WITHOUT_SYS_RESOURCE ? chownKillSetgidSetuid : thoseAndSysResource,
+    );
     expect(processStatus(runnerPid, "NoNewPrivs")).toBe("1");
     const unit = await connection.openUnit(PLACE);
-    const status = await said(unit, "cat /proc/self/status");
-    expect(status).toMatch(/^CapPrm:\t0+$/m);
-    expect(status).toMatch(/^CapEff:\t0+$/m);
-    expect(status).toMatch(/^NoNewPrivs:\t1$/m);
-    expect(status).not.toMatch(/^(Uid|Gid):.*\b0\b/m);
+    const command = await pidFrom(startIn(unit, "echo $$; exec sleep 60"));
+    for (const pid of [command, parentOf(command)]) {
+      for (const set of ["CapInh", "CapPrm", "CapEff", "CapAmb"]) {
+        expect(processStatus(pid, set)).toMatch(/^0+$/);
+      }
+      expect(processStatus(pid, "NoNewPrivs")).toBe("1");
+      for (const ids of ["Uid", "Gid"]) expect(processStatus(pid, ids)).not.toMatch(/\b0\b/);
+    }
     expect(await said(unit, "id -G")).toBe(await said(unit, "id -g"));
   });
 
@@ -519,14 +539,81 @@ describe.runIf(IN_THE_TEST_IMAGE)("in a container, with a user for each unit", (
     test("a unit's processes are killed before what carries them out, and that before the runner", async () => {
       const { runner, connection } = await runnerInUse();
       const child = await pidFrom(
-        startIn(await connection.openUnit(PLACE), "sleep 0.1; sleep 60 & echo $!; wait"),
+        startIn(await connection.openUnit(PLACE), "sleep 60 & echo $!; wait"),
       );
       const [command, host] = [parentOf(child), parentOf(parentOf(child))];
       expect(parentOf(host)).toBe(runner.child.pid);
       expect([child, command].map(oomScoreOf)).toEqual([1_000, 1_000]);
-      expect(oomScoreOf(host)).toBe(500);
+      await expect.poll(() => oomScoreOf(host)).toBe(500);
       expect(oomScoreOf(runner.child.pid!)).toBeLessThan(500);
     });
+
+    test("a command has its full mark when it begins", async () => {
+      const { connection } = await runnerInUse();
+      const unit = await connection.openUnit(PLACE);
+      const marks = await Promise.all(
+        Array.from({ length: 20 }, async () => {
+          const child = startIn(unit, "", { file: "cat", args: ["/proc/self/oom_score_adj"] });
+          return (await firstOutput(child)).trim();
+        }),
+      );
+      expect(new Set(marks)).toEqual(new Set(["1000"]));
+    });
+
+    const LOWERS_ITS_MARK =
+      "for mark in 999 500 0; do echo $mark > /proc/self/oom_score_adj; done 2>/dev/null";
+
+    test.skipIf(WITHOUT_SYS_RESOURCE)(
+      "neither a command nor what it starts can lower its mark",
+      async () => {
+        const { connection } = await runnerInUse();
+        const unit = await connection.openUnit(PLACE);
+        const lowers = `${LOWERS_ITS_MARK}; cat /proc/self/oom_score_adj`;
+        const refused = await run(unit, "echo 999 > /proc/self/oom_score_adj");
+        expect(refused.code).toBe(1);
+        expect(await said(unit, lowers)).toBe("1000");
+        expect(await said(unit, `setsid sh -c '${lowers}'`)).toBe("1000");
+      },
+    );
+
+    test.runIf(WITHOUT_SYS_RESOURCE)(
+      "a command can lower its mark when the container lacks the privilege that locks it",
+      async () => {
+        const { connection } = await runnerInUse();
+        const unit = await connection.openUnit(PLACE);
+        expect(await said(unit, `${LOWERS_ITS_MARK}; cat /proc/self/oom_score_adj`)).toBe("0");
+      },
+    );
+
+    test.skipIf(WITHOUT_SYS_RESOURCE)(
+      "a unit that tries to remove its mark and uses all memory takes down neither another unit nor the runner",
+      SLOW,
+      async () => {
+        const { runner, connection } = await runnerInUse();
+        const [greedy, other] = [
+          await connection.openUnit(PLACE),
+          await connection.openUnit(PLACE),
+        ];
+        const working = startIn(other, "echo up; read line; echo $line", { cwd: "/" });
+        let output = "";
+        const up = firstOutput(working);
+        working.stdout.on("data", (chunk) => (output += chunk.toString()));
+        await up;
+        const before = memoryKills();
+        startIn(greedy, `${LOWERS_ITS_MARK}; ${usesAllMemory()}`, { cwd: "/" }).on(
+          "error",
+          () => {},
+        );
+        await expect.poll(memoryKills, { timeout: 45_000 }).toBeGreaterThan(before + 5);
+        const end = closed(working);
+        working.stdin.write("finished\n");
+        expect(await end).toBe(0);
+        expect(output).toBe("up\nfinished\n");
+        await greedy.close();
+        expect(isRunning(runner.child.pid!)).toBe(true);
+        expect(await said(other, "echo still here")).toBe("still here");
+      },
+    );
 
     test(
       "the runner's count tells a command that was killed for memory from one the engine killed",
@@ -535,7 +622,7 @@ describe.runIf(IN_THE_TEST_IMAGE)("in a container, with a user for each unit", (
         const { connection } = await runnerInUse();
         const unit = await connection.openUnit(PLACE);
         const before = (await connection.memoryKills())!;
-        expect(before.limitBytes).toBe(Number(readFileSync("/sys/fs/cgroup/memory.max", "utf8")));
+        expect(before.limitBytes).toBe(Number(readFileSync(MEMORY_LIMIT, "utf8")));
         const endOf = (child: UnitProcess): Promise<unknown[]> =>
           new Promise((done) => child.on("close", (...end) => done(end)));
 
@@ -554,20 +641,11 @@ describe.runIf(IN_THE_TEST_IMAGE)("in a container, with a user for each unit", (
     );
 
     test("the runner survives many small processes that use all of it", SLOW, async () => {
-      const limit = Number(readFileSync("/sys/fs/cgroup/memory.max", "utf8"));
-      expect(limit, "the container needs a memory limit").toBeGreaterThan(0);
-      const kills = (): number =>
-        Number(/^oom_kill (\d+)$/m.exec(readFileSync("/sys/fs/cgroup/memory.events", "utf8"))![1]);
-      const before = kills();
+      const before = memoryKills();
       const { runner, connection } = await runnerInUse();
       const unit = await connection.openUnit(PLACE);
-      const eachMb = 20;
-      const count = Math.ceil((limit / (eachMb * 1024 * 1024)) * 1.5);
-      const holdsMemory = `(head -c ${eachMb}m /dev/zero; sleep 60) | tail -n 1 >/dev/null &`;
-      startIn(unit, `for i in $(seq ${count}); do ${holdsMemory} done; wait`, {
-        cwd: "/",
-      }).on("error", () => {});
-      await expect.poll(kills, { timeout: 45_000 }).toBeGreaterThan(before);
+      startIn(unit, usesAllMemory(), { cwd: "/" }).on("error", () => {});
+      await expect.poll(memoryKills, { timeout: 45_000 }).toBeGreaterThan(before);
       await unit.close();
       expect(isRunning(runner.child.pid!)).toBe(true);
       const next = await connection.openUnit(PLACE);

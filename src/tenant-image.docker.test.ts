@@ -90,7 +90,7 @@ function startRunnerIn(image: string, key: string): { log: () => string; port: (
     "--init",
     "--cap-drop",
     "ALL",
-    ...["SETUID", "SETGID", "KILL", "CHOWN"].flatMap((name) => ["--cap-add", name]),
+    ...["SETUID", "SETGID", "KILL", "CHOWN", "SYS_RESOURCE"].flatMap((name) => ["--cap-add", name]),
     "--security-opt",
     "no-new-privileges",
     "--env",

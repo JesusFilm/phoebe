@@ -949,6 +949,38 @@ describe("an open routed issue the plan no longer covers", () => {
     ]);
   });
 
+  test("a fix whose PR merges between the poll and the filing is not filed again", async () => {
+    const lodash = await filed(40, [direct("lodash")]);
+    const scan = async (mergedAt: string) => {
+      const closed: MentioningIssue = { ...lodash, state: "closed", stateReason: "completed" };
+      const merged: MentioningPr = {
+        number: 41,
+        title: "",
+        body: "Closes #40",
+        state: "closed",
+        merged: true,
+        closedAt: mergedAt,
+      };
+      const kind = kindWith({}, { native: [direct("lodash"), direct("zod")] });
+      const { overrides, writes } = gitHub([closed], [merged]);
+      const moving: Clock = { now: new Date("2026-11-06T00:00:00Z") };
+      const logged: string[] = [];
+      const ctx = ctxFor(overrides, moving, logged);
+      const { unit } = kind.select(await kind.fetch(ctx), ctx);
+      moving.now = new Date("2026-11-06T00:02:00Z");
+      await kind.run(unit!, ctx);
+      return { created: writes.filter((w) => w.startsWith("create")), logged };
+    };
+
+    const during = await scan("2026-11-06T00:01:00Z");
+    expect(during.created).toEqual(["create #100 Security advisories in zod (npm)"]);
+    expect(during.logged.join("\n")).toMatch(
+      /npm:security:lodash: held back lodash@\S+ \(merged in #41 after the scan started\)\./,
+    );
+    const reverted = await scan("2026-11-05T23:00:00Z");
+    expect(reverted.created).toContain("create #100 Security advisories in lodash (npm)");
+  });
+
   test("a scan with a failed source closes nothing, however many times it runs", async () => {
     const lodash = await filed(40, [direct("lodash")]);
     const [first, second] = await twice({}, [], { issues: [lodash] });

@@ -363,6 +363,51 @@ describe("run", () => {
     expect(writes).toEqual(["update #2", "comment #2"]);
   });
 
+  test("an update whose PR merges between the poll and the filing is not filed again", async () => {
+    const moving: Clock = { now: new Date("2026-11-06T00:00:00Z") };
+    const scan = async (mergedAt: string) => {
+      const first = gitHub();
+      await kindWith({}, { native: [candidate("pnpm")] }).run(
+        { ref: SCAN_REF, revision: "0" },
+        ctxFor(first.overrides, clock),
+      );
+      const issue: MentioningIssue = {
+        number: 1390,
+        title: "",
+        body: first.bodies.get(100)!,
+        state: "closed",
+        stateReason: "completed",
+        closedAt: mergedAt,
+        labels: ["dependencies", "phoebe:dependencies"],
+      };
+      const merged: MentioningPr = {
+        number: 1391,
+        title: "",
+        body: "Closes #1390",
+        state: "closed",
+        merged: true,
+        closedAt: mergedAt,
+      };
+      const kind = kindWith({}, { native: [candidate("pnpm")] });
+      const { overrides, writes } = gitHub([issue], [merged]);
+      const logged: string[] = [];
+      const ctx = ctxFor(overrides, moving, logged);
+      moving.now = new Date("2026-11-06T00:00:00Z");
+      const { unit } = kind.select(await kind.fetch(ctx), ctx);
+      moving.now = new Date("2026-11-06T00:02:00Z");
+      await kind.run(unit!, ctx);
+      return { writes, logged };
+    };
+
+    const during = await scan("2026-11-06T00:01:00Z");
+    expect(during.writes).toEqual([]);
+    expect(during.logged).toContain(
+      "npm:prod:relation:pnpm: held back pnpm@1.1.0 (merged in #1391 after the scan started).",
+    );
+    const reverted = await scan("2026-11-05T23:00:00Z");
+    expect(reverted.writes).toContain("create #100 Update pnpm to 1.1.0");
+  });
+
   const bootstrapperPin = (workspace: string) =>
     candidate("phoebe-agent", {
       manager: "dockerfile",

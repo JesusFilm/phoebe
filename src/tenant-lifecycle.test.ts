@@ -274,7 +274,7 @@ describe("phoebe start with tenants that have a container of their own", () => {
       image: tenantImageName(ONE.slug),
       init: true,
       cap_drop: ["ALL"],
-      cap_add: ["SETUID", "SETGID", "KILL", "CHOWN"],
+      cap_add: ["SETUID", "SETGID", "KILL", "CHOWN", "SYS_RESOURCE"],
       security_opt: ["no-new-privileges:true"],
       shm_size: "1gb",
       environment: { PHOEBE_RUNNER_GROUP: "node" },
