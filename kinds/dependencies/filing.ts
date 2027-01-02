@@ -2,6 +2,7 @@ import { PHOEBE_BLOCKED_LABEL } from "../../src/blocked.ts";
 import type { MentioningIssue, MentioningPr } from "../../src/github-client.ts";
 import { addLabelCreatingIfMissing, type PhoebeLabel } from "../../src/labels.ts";
 import type { WorkKindRunCtx } from "../../src/work-kinds/definition.ts";
+import { parseDropped } from "../dependencies-work/dropped.ts";
 import { bundleKey, fingerprint, MARKER_TEXT, parseMarker } from "./fingerprint.ts";
 import { normalizeVersionForKey, packageNames, type Candidate } from "./candidate.ts";
 import type { Bundle } from "./grouping.ts";
@@ -67,20 +68,21 @@ export function planBundle(
 
 /**
  * A row dropped from its bundle before filing: `vetoed` when a closed issue
- * listed it, `proposed` when an open issue under another key already does.
+ * listed it, `proposed` when an open issue under another key already does,
+ * `merged` when a PR applied it after the scan took its checkout.
  */
-export type HeldRow = {
-  package: string;
-  target: string;
-  issue: number;
-  by: "vetoed" | "proposed";
-};
+export type HeldRow = { package: string; target: string } & (
+  | { by: "vetoed"; issue: number }
+  | { by: "proposed"; issue: number }
+  | { by: "merged"; pr: number }
+);
 
 export type FilingAction = (
   | { action: "leave"; planned: PlannedBundle; issue: number }
   | { action: "update"; planned: PlannedBundle; issue: number; previous: string }
   | { action: "vetoed"; planned: PlannedBundle; issue: number }
   | { action: "proposed"; planned: PlannedBundle; issue: number }
+  | { action: "merged"; planned: PlannedBundle; pr: number }
   | { action: "create"; planned: PlannedBundle }
   | { action: "capped"; planned: PlannedBundle }
 ) & { held: readonly HeldRow[] };
@@ -90,6 +92,11 @@ export type FilingOptions = {
   routingLabel: string;
   /** Open routed bundles allowed at once; null for no cap. */
   cap: number | null;
+  /**
+   * A time no later than the scan's checkout. The checkout may not show a PR
+   * merged from then on, so the rows that PR applied are dropped.
+   */
+  checkoutAt: Date;
   /**
    * Which bundle keys hold a slot in the cap; every key when left out. Both
    * detectors file under one marker and one routing label, so a detector
@@ -136,6 +143,46 @@ function openUnderAlias(
   return undefined;
 }
 
+type MergedSince = {
+  prByRow: ReadonlyMap<string, number>;
+  prByPair: ReadonlyMap<string, number>;
+};
+
+function mergedSince(
+  since: Date,
+  issues: readonly MentioningIssue[],
+  prs: readonly MentioningPr[],
+): MergedSince {
+  const prByRow = new Map<string, number>();
+  const prByPair = new Map<string, number>();
+  for (const pr of prs) {
+    if (!pr.merged || pr.closedAt === null) continue;
+    if (Date.parse(pr.closedAt) < since.getTime()) continue;
+    const marker = parseMarker(pr.body);
+    const pair = marker === null ? null : pairKey(marker.key, marker.fingerprint);
+    const closes = new Set(closedIssues(pr.body));
+    const listed = issues
+      .filter((issue) => {
+        const filed = parseMarker(issue.body);
+        if (filed === null) return false;
+        return closes.has(issue.number) || pairKey(filed.key, filed.fingerprint) === pair;
+      })
+      .flatMap((issue) => readIssueRows(issue.body));
+    if (listed.length === 0 && pair !== null && !prByPair.has(pair)) prByPair.set(pair, pr.number);
+
+    const dropped = parseDropped(pr.body);
+    for (const row of listed) {
+      const target = normalizeVersionForKey(row.target);
+      const wasDropped = dropped.some(
+        (d) => d.package === row.package && normalizeVersionForKey(d.version) === target,
+      );
+      const key = rowKey(row.package, row.workspace, row.target);
+      if (!wasDropped && !prByRow.has(key)) prByRow.set(key, pr.number);
+    }
+  }
+  return { prByRow, prByPair };
+}
+
 /**
  * One decision per bundle, in the order the bundles come. The cap counts
  * bundles in flight, not objects: an open routed issue and the open PR working
@@ -158,15 +205,23 @@ function openUnderAlias(
  * an issue that already lists a row keeps it. As with a veto, a row carrying
  * an advisory the open issue does not list is not held.
  *
+ * A PR merged since `checkoutAt` holds each row its issue listed, by the same
+ * three fields, except the ones its `## Dropped` section names. The checkout
+ * still shows the old version of a row the PR applied. Advisories do not
+ * matter here, since the update is in. A PR merged before that holds nothing:
+ * if the old version is still there, someone reverted the update. An occurrence
+ * with no version to move to is not an update, so no PR holds it.
+ *
  * A candidate with aliases is matched under each of its names. When its target
  * has moved, the open issue filed under an alias is refreshed, and takes the
  * bundle's key with its new body.
  *
  * Held rows are dropped before a bundle is filed or refreshed and the bundle
  * is rendered again without them. A bundle left with none is vetoed whole when
- * a closed issue held any of its rows, and is left as proposed otherwise. A
- * bundle cut to fit its body is cut again from every row it has, those left
- * out included, so the room a held row gives up goes to the next row.
+ * a closed issue held any of its rows. Otherwise the first held row decides
+ * whether it is left as merged or as proposed. A bundle cut to fit its body is
+ * cut again from every row it has, those left out included, so the room a held
+ * row gives up goes to the next row.
  */
 export function decideFiling(
   planned: readonly PlannedBundle[],
@@ -223,11 +278,21 @@ export function decideFiling(
     }
   }
 
+  const merged = mergedSince(options.checkoutAt, issues, prs);
+
   return planned.map((given): FilingAction => {
     const own = bundleKey(given.bundle);
     const held: HeldRow[] = [];
     const kept = [...given.bundle.candidates, ...(given.leftOut ?? [])].filter((c) => {
       const rowKeys = packageNames(c).map((name) => rowKey(name, c.workspace, c.target));
+      const mergedIn =
+        c.target === c.current
+          ? undefined
+          : rowKeys.map((row) => merged.prByRow.get(row)).find((n) => n !== undefined);
+      if (mergedIn !== undefined) {
+        held.push({ package: c.package, target: c.target, by: "merged", pr: mergedIn });
+        return false;
+      }
       const covers = (v: RowVeto) => c.advisories.every((a) => v.advisories.has(a.id));
       const veto = rowKeys.flatMap((row) => rowVetoes.get(row) ?? []).find(covers);
       if (veto !== undefined) {
@@ -246,13 +311,25 @@ export function decideFiling(
         : planBundle({ ...given.bundle, candidates: kept }, given.render, given.fit);
     if (held.length > 0 && (kept.length === 0 || p.bundle.candidates.length === 0)) {
       const veto = held.find((r) => r.by === "vetoed");
-      return veto !== undefined
-        ? { action: "vetoed", planned: given, issue: veto.issue, held }
-        : { action: "proposed", planned: given, issue: held[0]!.issue, held };
+      if (veto !== undefined) return { action: "vetoed", planned: given, issue: veto.issue, held };
+      const first = held[0]!;
+      return first.by === "merged"
+        ? { action: "merged", planned: given, pr: first.pr, held }
+        : { action: "proposed", planned: given, issue: first.issue, held };
     }
 
     const key = bundleKey(p.bundle);
     const print = fingerprint(p.bundle);
+    const mergedIn = merged.prByPair.get(pairKey(key, print));
+    if (mergedIn !== undefined) {
+      const rows = p.bundle.candidates.map((c): HeldRow => ({
+        package: c.package,
+        target: c.target,
+        by: "merged",
+        pr: mergedIn,
+      }));
+      return { action: "merged", planned: p, pr: mergedIn, held: [...held, ...rows] };
+    }
     const filed = open.get(key) ?? openUnderAlias(p.bundle, open);
     if (filed !== undefined) {
       return filed.fingerprint === print
@@ -271,8 +348,10 @@ export function decideFiling(
 
 /** The log line naming each row held back from a bundle, once per package and target. */
 export function renderHeldLine(key: string, held: readonly HeldRow[]): string {
-  const why = (r: HeldRow) =>
-    r.by === "vetoed" ? `vetoed by #${r.issue}` : `already proposed in #${r.issue}`;
+  const why = (r: HeldRow) => {
+    if (r.by === "merged") return `merged in #${r.pr} after the scan started`;
+    return r.by === "vetoed" ? `vetoed by #${r.issue}` : `already proposed in #${r.issue}`;
+  };
   const named = new Set(held.map((r) => `${r.package}@${r.target} (${why(r)})`));
   return `${key}: held back ${[...named].join(", ")}.`;
 }
@@ -305,6 +384,7 @@ export function applyFiling(
     update: 0,
     vetoed: 0,
     proposed: 0,
+    merged: 0,
     create: 0,
     capped: 0,
   };
@@ -337,7 +417,7 @@ export function applyFiling(
   ctx.log(
     `filing: ${counts.create} filed, ${counts.update} refreshed, ${counts.leave} unchanged, ` +
       `${counts.vetoed} vetoed by a closed issue, ${counts.proposed} already proposed by an open ` +
-      `issue, ${counts.capped} held by the open cap.`,
+      `issue, ${counts.merged} merged after the scan started, ${counts.capped} held by the open cap.`,
   );
   return counts;
 }

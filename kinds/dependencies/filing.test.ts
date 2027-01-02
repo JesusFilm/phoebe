@@ -84,7 +84,11 @@ function pr(number: number, body: string, state: "open" | "closed", merged = fal
   };
 }
 
-const options = { routingLabel: "phoebe:dependencies", cap: 5 };
+const options = {
+  routingLabel: "phoebe:dependencies",
+  cap: 5,
+  checkoutAt: new Date("2026-11-06T00:00:00Z"),
+};
 const actionsOf = (actions: FilingAction[]) =>
   actions.map((a) => ("issue" in a ? `${a.action} #${a.issue}` : a.action));
 
@@ -295,7 +299,7 @@ describe("decideFiling", () => {
         "npm:dev:all: held back electron@45.3.2 (vetoed by #855), jsdom@31.0.1 (vetoed by #855).",
         "npm:dev:all: filed #856.",
         "npm:dev:other: held back electron@45.3.2 (vetoed by #855).",
-        "filing: 1 filed, 0 refreshed, 0 unchanged, 1 vetoed by a closed issue, 0 already proposed by an open issue, 0 held by the open cap.",
+        "filing: 1 filed, 0 refreshed, 0 unchanged, 1 vetoed by a closed issue, 0 already proposed by an open issue, 0 merged after the scan started, 0 held by the open cap.",
       ]);
     });
   });
@@ -430,7 +434,171 @@ describe("decideFiling", () => {
       );
       expect(logged).toEqual([
         "dockerfile:relation:renovate: held back renovate@44.239.1 (already proposed in #850).",
-        "filing: 0 filed, 0 refreshed, 0 unchanged, 0 vetoed by a closed issue, 1 already proposed by an open issue, 0 held by the open cap.",
+        "filing: 0 filed, 0 refreshed, 0 unchanged, 0 vetoed by a closed issue, 1 already proposed by an open issue, 0 merged after the scan started, 0 held by the open cap.",
+      ]);
+    });
+  });
+
+  describe("a PR merged after the scan took its checkout", () => {
+    const pnpm = candidate("pnpm", "12.31.0");
+    const vite = candidate("vite");
+    const filed = (
+      number: number,
+      state: "open" | "closed",
+      group: string,
+      ...rows: Candidate[]
+    ): MentioningIssue => ({
+      ...issue(number, null, state),
+      body: rendered(group, ...rows).body,
+    });
+    const mergedAt = (closedAt: string, body = "Closes #1390"): MentioningPr => ({
+      ...pr(1391, body, "closed", true),
+      closedAt,
+    });
+    const during = "2026-11-06T00:05:00Z";
+    const before = "2026-11-05T23:59:59Z";
+    const names = (action: FilingAction | undefined) =>
+      action?.planned.bundle.candidates.map((c) => c.package);
+
+    test("its update is not filed again, by closing keyword or by marker", () => {
+      const issues = [filed(1390, "closed", "relation:pnpm", pnpm)];
+      const again = rendered("relation:pnpm", pnpm);
+      for (const body of ["Closes #1390", markerOf(again.bundle)]) {
+        const actions = decideFiling([again], issues, [mergedAt(during, body)], options);
+        expect(actions).toMatchObject([
+          { action: "merged", pr: 1391, held: [{ package: "pnpm", by: "merged", pr: 1391 }] },
+        ]);
+      }
+    });
+
+    test("its update is not filed under another bundle, or with an advisory its issue left out", () => {
+      const advised = candidate("pnpm", "v12.31.0", {
+        advisories: [{ id: "GHSA-1111-2222-3333", severity: "high", fixedIn: "12.31.0" }],
+      });
+      const issues = [filed(1390, "closed", "relation:pnpm", pnpm)];
+      const actions = decideFiling(
+        [rendered("security:pnpm", advised)],
+        issues,
+        [mergedAt(during)],
+        options,
+      );
+      expect(actions).toMatchObject([{ action: "merged", pr: 1391 }]);
+    });
+
+    test("an update merged before the checkout and then reverted is filed again", () => {
+      const issues = [filed(1390, "closed", "relation:pnpm", pnpm)];
+      const actions = decideFiling(
+        [rendered("relation:pnpm", pnpm)],
+        issues,
+        [mergedAt(before)],
+        options,
+      );
+      expect(actions).toMatchObject([{ action: "create", held: [] }]);
+    });
+
+    test("a bundle with one merged row and one new row is filed with the new row only", () => {
+      const issues = [filed(1390, "closed", "all", pnpm)];
+      const [action] = decideFiling(
+        [rendered("all", pnpm, vite)],
+        issues,
+        [mergedAt(during)],
+        options,
+      );
+      expect(action).toMatchObject({ action: "create", held: [{ package: "pnpm", pr: 1391 }] });
+      expect(names(action)).toEqual(["vite"]);
+      expect(action!.planned.body).not.toContain("pnpm");
+    });
+
+    test("an open issue is not refreshed to add a merged row", () => {
+      const issues = [
+        filed(1400, "open", "all", vite),
+        filed(1390, "closed", "security:pnpm", pnpm),
+      ];
+      const actions = decideFiling(
+        [rendered("all", pnpm, vite)],
+        issues,
+        [mergedAt(during)],
+        options,
+      );
+      expect(actions).toMatchObject([{ action: "leave", issue: 1400, held: [{ by: "merged" }] }]);
+    });
+
+    test("a newer target, or the same package in another workspace, is still filed", () => {
+      const issues = [filed(1390, "closed", "relation:pnpm", pnpm)];
+      const newer = candidate("pnpm", "12.32.0");
+      const elsewhere = candidate("pnpm", "12.31.0", { workspace: "apps/console/package.json" });
+      for (const c of [newer, elsewhere]) {
+        const actions = decideFiling(
+          [rendered("relation:pnpm", c)],
+          issues,
+          [mergedAt(during)],
+          options,
+        );
+        expect(actions).toMatchObject([{ action: "create", held: [] }]);
+      }
+    });
+
+    test("a row the PR lists as dropped is still filed", () => {
+      const issues = [filed(1390, "closed", "all", pnpm, vite)];
+      const body = "Closes #1390\n\n## Dropped\n\n- `vite@1.1.0`: broke\n";
+      const actions = decideFiling(
+        [rendered("relation:pnpm", pnpm), rendered("retry:vite", vite)],
+        issues,
+        [mergedAt(during, body)],
+        options,
+      );
+      expect(actionsOf(actions)).toEqual(["merged", "create"]);
+    });
+
+    test("a PR closed without merging still leaves the veto in place", () => {
+      const issues = [filed(1390, "closed", "relation:pnpm", pnpm)];
+      const closed = { ...mergedAt(during), merged: false };
+      const actions = decideFiling([rendered("relation:pnpm", pnpm)], issues, [closed], options);
+      expect(actionsOf(actions)).toEqual(["vetoed #1390"]);
+    });
+
+    test("an occurrence with no version to move to is not held", () => {
+      const stays = candidate("pnpm", "12.31.0", { current: "12.31.0" });
+      const issues = [filed(1390, "closed", "relation:pnpm", pnpm)];
+      const actions = decideFiling(
+        [rendered("security:pnpm", stays)],
+        issues,
+        [mergedAt(during)],
+        options,
+      );
+      expect(actionsOf(actions)).toEqual(["create"]);
+    });
+
+    test("an issue with no rows to read holds its whole bundle by fingerprint", () => {
+      const body = markerOf(react.bundle);
+      const issues = [issue(1390, react.bundle, "closed")];
+      const held = decideFiling([react], issues, [mergedAt(during, body)], options);
+      expect(held).toMatchObject([
+        { action: "merged", pr: 1391, held: [{ package: "react" }, { package: "react-dom" }] },
+      ]);
+      const newer = planned("relation:react", candidate("react", "1.2.0"));
+      const actions = decideFiling([newer], issues, [mergedAt(during, body)], options);
+      expect(actionsOf(actions)).toEqual(["create"]);
+    });
+
+    test("the log names each dropped row and the PR that merged it", () => {
+      const github = stubGitHub({ createIssue: () => 1393, addIssueLabel: () => {} });
+      const logged: string[] = [];
+      applyFiling(
+        decideFiling(
+          [rendered("all", pnpm, vite), rendered("relation:pnpm", pnpm)],
+          [filed(1390, "closed", "all", pnpm)],
+          [mergedAt(during)],
+          options,
+        ),
+        { github: github.forCycle() as WorkKindRunCtx["github"], log: (l) => logged.push(l) },
+        [],
+      );
+      expect(logged).toEqual([
+        "npm:all: held back pnpm@12.31.0 (merged in #1391 after the scan started).",
+        "npm:all: filed #1393.",
+        "npm:relation:pnpm: held back pnpm@12.31.0 (merged in #1391 after the scan started).",
+        "filing: 1 filed, 0 refreshed, 0 unchanged, 0 vetoed by a closed issue, 0 already proposed by an open issue, 1 merged after the scan started, 0 held by the open cap.",
       ]);
     });
   });
@@ -470,6 +638,18 @@ describe("decideFiling", () => {
       const moved = decideFiling([bundled(bySource("c".repeat(40)))], issues, [], options);
       expect(actionsOf(same)).toEqual(["vetoed #10"]);
       expect(actionsOf(moved)).toEqual(["create"]);
+    });
+
+    test("is not filed again when that issue's PR merged during the scan", () => {
+      const issues = [filedAs(10, pin("impeccable", sha), "closed")];
+      const merged = {
+        ...pr(11, "Closes #10", "closed", true),
+        closedAt: "2026-11-06T00:05:00Z",
+      };
+      const actions = decideFiling([bundled(bySource(sha))], issues, [merged], options);
+      expect(actions).toMatchObject([
+        { action: "merged", pr: 11, held: [{ package: "pbakaus/impeccable", by: "merged" }] },
+      ]);
     });
 
     test("refreshes that issue when the target moves, and gives it the source's key", () => {
@@ -702,9 +882,17 @@ describe("applyFiling", () => {
       "body #41 body package:b",
       `comment #41 Phoebe refreshed this issue: the bundle now proposes 1 update(s) (fingerprint 000000000000 → ${fingerprint(b.bundle)}).`,
     ]);
-    expect(counts).toEqual({ create: 1, update: 1, leave: 1, vetoed: 0, proposed: 0, capped: 1 });
+    expect(counts).toEqual({
+      create: 1,
+      update: 1,
+      leave: 1,
+      vetoed: 0,
+      proposed: 0,
+      merged: 0,
+      capped: 1,
+    });
     expect(logged.at(-1)).toBe(
-      "filing: 1 filed, 1 refreshed, 1 unchanged, 0 vetoed by a closed issue, 0 already proposed by an open issue, 1 held by the open cap.",
+      "filing: 1 filed, 1 refreshed, 1 unchanged, 0 vetoed by a closed issue, 0 already proposed by an open issue, 0 merged after the scan started, 1 held by the open cap.",
     );
   });
 

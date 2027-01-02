@@ -27,7 +27,16 @@ export const DEPENDENCY_UPDATES_KIND_NAME = "dependency-updates";
 export const SCAN_REF = `${DEPENDENCY_UPDATES_KIND_NAME}:scan`;
 
 /** The one unit: a scan, its revision the window it falls in. */
-export type ScanUnit = { ref: string; revision: string };
+export type ScanUnit = {
+  ref: string;
+  revision: string;
+  /**
+   * When the poll found the scan due. The engine can take the checkout before
+   * it calls `run`, so this is the time known to come before it. `run` uses its
+   * own start when this is absent.
+   */
+  foundDueAt?: Date;
+};
 
 export type DependencyUpdatesGathered = { due: ScanUnit | null };
 
@@ -71,9 +80,10 @@ export function createDependencyUpdatesKind(
     },
 
     async fetch(ctx) {
-      const now = ctx.clock.now().getTime();
+      const foundDueAt = ctx.clock.now();
+      const now = foundDueAt.getTime();
       if (lastScanAt !== null && now - lastScanAt < window) return { due: null };
-      return { due: { ref: SCAN_REF, revision: String(Math.floor(now / window)) } };
+      return { due: { ref: SCAN_REF, revision: String(Math.floor(now / window)), foundDueAt } };
     },
 
     select(gathered, ctx) {
@@ -88,7 +98,7 @@ export function createDependencyUpdatesKind(
       return { unit, skipped: [], total: 1 };
     },
 
-    async run(_unit, ctx) {
+    async run(unit, ctx) {
       const now = ctx.clock.now();
       lastScanAt = now.getTime();
 
@@ -113,6 +123,7 @@ export function createDependencyUpdatesKind(
       const decided = decideFiling(plan.planned, filed.issues, filed.prs, {
         routingLabel: options.label,
         cap: options.prConcurrentLimit === 0 ? null : options.prConcurrentLimit,
+        checkoutAt: unit.foundDueAt ?? now,
       });
       const { actions } = releaseParked(decided, parked, ctx);
       applyFiling(actions, ctx, [DEPENDENCIES_LABEL, routingLabel]);
