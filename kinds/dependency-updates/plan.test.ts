@@ -237,6 +237,20 @@ describe("planBundles", () => {
     });
   });
 
+  test("a failure recorded under an alias counts, once per PR", () => {
+    const skill = candidate("acme/skills", { aliases: ["lint", "review"] });
+    const once: Failures = new Map([
+      ["lint@1.1.0", [31]],
+      ["review@1.1.0", [31]],
+    ]);
+    const retried = plan([skill], {}, once);
+    expect(shape(retried)).toEqual(["npm:retry:acme/skills: acme/skills@1.1.0"]);
+    expect(retried.planned[0]!.body.startsWith("Failed in #31;")).toBe(true);
+
+    const twice: Failures = new Map([...once, ["acme/skills@1.1.0", [40]]]);
+    expect(plan([skill], {}, twice).dropped.failedTwice).toBe(1);
+  });
+
   test("a failure at another version does not hold this one back", () => {
     const failures: Failures = new Map([["vite@1.0.5", [31]]]);
     expect(shape(plan([candidate("vite")], {}, failures))).toEqual([

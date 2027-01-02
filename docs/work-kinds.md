@@ -766,6 +766,13 @@ Below that, take `renovate` out of `sources`. `phoebe doctor` warns when the lim
 managers and the agent run in the unit, so a scan with the `renovate` source
 checks the default branch out twice. The second copy is removed with the scan.
 
+**A skill is named by its source.** The `agent` source lists the skills in a
+`skills-lock.json`, and Phoebe names each one by its entry's `source`
+(`mattpocock/skills`), not its key. Skills from one source that move to one
+commit are one row. Write `ignore` and `grouping.groups` patterns against the
+source. An issue that lists a skill under its key still counts as that skill's
+issue, whether it is open or closed.
+
 **The sources run at once**, each under its own deadline: 15 minutes for
 `native`, 30 for `agent`, and 21 for `renovate`, a minute past Renovate's own.
 The native rows' detection runs first, because the agent is told which

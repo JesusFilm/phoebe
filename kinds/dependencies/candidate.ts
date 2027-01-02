@@ -25,6 +25,12 @@ export type Candidate = {
   /** The ecosystem's manager — `npm`, `cargo`, `pip_requirements`, `dockerfile`. */
   manager: string;
   package: string;
+  /**
+   * Other names the manifest has for the same entry, which an issue or PR
+   * filed earlier may use. A skill is named by its source, and its keys in the
+   * lockfile are here.
+   */
+  aliases?: readonly string[];
   current: string;
   target: string;
   updateType: UpdateType;
@@ -84,7 +90,13 @@ function uniqueSorted(values: Iterable<string>): string[] {
   return [...new Set(values)].sort(byText);
 }
 
-function merge(a: Candidate, b: Candidate): Candidate {
+/** Every name an earlier issue or PR may have for a candidate, its own first. */
+export function packageNames(c: Pick<Candidate, "package" | "aliases">): string[] {
+  return [c.package, ...(c.aliases ?? [])];
+}
+
+/** Two reports of one update as one candidate. `a` wins where they disagree. */
+export function mergeCandidates(a: Candidate, b: Candidate): Candidate {
   const advisories = new Map(a.advisories.map((advisory) => [advisory.id, advisory]));
   for (const advisory of b.advisories) {
     if (!advisories.has(advisory.id)) advisories.set(advisory.id, advisory);
@@ -98,6 +110,9 @@ function merge(a: Candidate, b: Candidate): Candidate {
   if (publishedAt !== undefined) merged.publishedAt = publishedAt;
   const repositoryUrl = a.repositoryUrl ?? b.repositoryUrl;
   if (repositoryUrl !== undefined) merged.repositoryUrl = repositoryUrl;
+  if (a.aliases !== undefined || b.aliases !== undefined) {
+    merged.aliases = uniqueSorted([...(a.aliases ?? []), ...(b.aliases ?? [])]);
+  }
   if (a.via !== undefined || b.via !== undefined) {
     merged.via = uniqueSorted([...(a.via ?? []), ...(b.via ?? [])]);
   }
@@ -120,7 +135,7 @@ export function unionCandidates(lists: readonly (readonly Candidate[])[]): Candi
     for (const candidate of list) {
       const key = occurrenceKey(candidate);
       const seen = byKey.get(key);
-      byKey.set(key, seen === undefined ? candidate : merge(seen, candidate));
+      byKey.set(key, seen === undefined ? candidate : mergeCandidates(seen, candidate));
     }
   }
   return [...byKey.values()];
